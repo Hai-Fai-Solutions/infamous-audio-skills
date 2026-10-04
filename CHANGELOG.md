@@ -1,3 +1,22 @@
+## v0.3.0 (2026-10-04)
+
+### Feat
+
+- **ui**: categorize outputs, add mixdowns section, play and preview output wavs
+- **ui**: metadata filenames and embedded markers for region exports
+- **ui**: track headers, regions track and per-stem normalize
+- **ui**: add waveforms, regions, playback, settings and shortcuts
+- **ui**: launch in browser; ship UI as subcommand and binary
+- **ui**: add local web UI with project sidebar
+
+### Fix
+
+- **ci**: bootstrap baseline tag so commitizen can bump
+- **security**: copy exports inside an explicit allow-list guard
+- **security**: restrict export folders, add host/origin guard, name redirects
+- **ui**: check redirect targets for host and scheme
+- **ui**: validate project names and sanitize paths and redirects
+
 ## v0.2.0 (2026-10-04)
 
 ### Feat
