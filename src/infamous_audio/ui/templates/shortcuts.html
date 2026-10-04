@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Shortcuts — infamous-audio{% endblock %}
+{% block content %}
+
+<div class="flex items-center gap-3 mb-6">
+  <a href="/" class="btn btn-ghost btn-sm">← Projects</a>
+  <h1 class="text-2xl font-bold">Shortcuts</h1>
+</div>
+
+{% with active_tab="shortcuts" %}{% include "_settings_tabs.html" %}{% endwith %}
+
+<form id="shortcuts-form" hx-post="/settings/shortcuts" hx-target="#shortcuts-result">
+  {% for group in groups %}
+  <div class="card bg-base-100 shadow mb-6" data-group="{{ group }}">
+    <div class="card-body">
+      <h2 class="card-title mb-1">{{ group }}</h2>
+      <table class="table">
+        <tbody>
+          {% for row in rows if row.group == group %}
+          {% set default_key = defaults | selectattr(0, "equalto", row.action) | map(attribute=1) | first %}
+          <tr data-action="{{ row.action }}" data-default="{{ default_key }}">
+            <td class="w-full">
+              {{ row.label }}
+              <span class="shortcut-conflict-badge badge badge-warning badge-sm ml-2 hidden">Conflict</span>
+            </td>
+            <td class="whitespace-nowrap">
+              <input type="hidden" name="action" value="{{ row.action }}" />
+              <input type="hidden" name="key" value="{{ row.key }}" />
+              <button type="button" class="shortcut-key btn btn-sm btn-outline min-w-32 font-mono"
+                      data-action="{{ row.action }}">{{ row.key or "Unbound" }}</button>
+              <button type="button" class="shortcut-clear btn btn-sm btn-ghost"
+                      title="Unbind">Clear</button>
+              <button type="button" class="shortcut-reset btn btn-sm btn-ghost"
+                      title="Back to default"{% if row.key == default_key %} disabled{% endif %}>Reset</button>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endfor %}
+
+  <p class="text-sm text-base-content/60 mb-4">
+    Escape always cancels region creation. Tab cannot be bound. Click a key, then press the new
+    combination; Escape cancels capturing.
+  </p>
+
+  <div class="flex gap-2">
+    <button id="shortcuts-save" type="submit" class="btn btn-primary">Save</button>
+    <button id="shortcuts-reset-all" type="button" class="btn btn-outline">
+      Reset all to defaults
+    </button>
+  </div>
+
+  <div id="shortcuts-result" class="mt-4"></div>
+</form>
+
+<script src="/static/keys.js" defer></script>
+<script src="/static/shortcuts.js" defer></script>
+{% endblock %}

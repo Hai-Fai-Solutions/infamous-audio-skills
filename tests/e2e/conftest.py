@@ -21,19 +21,32 @@ _PORT = 18_765
 
 
 @pytest.fixture(scope="session")
+def browser_type_launch_args(browser_type_launch_args: Any) -> Any:
+    """Let headless Chromium start an AudioContext without a user gesture."""
+    flags = [
+        *browser_type_launch_args.get("args", []),
+        "--autoplay-policy=no-user-gesture-required",
+    ]
+    return {**browser_type_launch_args, "args": flags}
+
+
+@pytest.fixture(scope="session")
 def e2e_server(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, Path]:
     """Start a uvicorn server and return (base_url, projects_root)."""
     import uvicorn
 
     from infamous_audio.ui import app as ui_app
     from infamous_audio.ui.projects import ProjectStore
+    from infamous_audio.ui.settings import SettingsStore
 
     projects_root: Path = tmp_path_factory.mktemp("e2e_projects")
     test_store = ProjectStore(root=projects_root)
 
     # Patch the store so all routes hit the temp directory.
     original_store = ui_app._store
+    original_settings = ui_app._settings
     ui_app._store = test_store
+    ui_app._settings = SettingsStore(tmp_path_factory.mktemp("e2e_settings") / "settings.json")
 
     config = uvicorn.Config(ui_app.app, host="127.0.0.1", port=_PORT, log_level="error")
     server = uvicorn.Server(config)
@@ -53,6 +66,7 @@ def e2e_server(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, Path]:
         server.should_exit = True
         thread.join(timeout=5)
         ui_app._store = original_store
+        ui_app._settings = original_settings
 
 
 def _fake_analyze_result(beats_path: Path) -> MagicMock:

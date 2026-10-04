@@ -1,22 +1,13 @@
 {% set rows = project.artifacts(group) %}
 <div id="artifacts-{{ group or 'all' }}"{% if oob %} hx-swap-oob="true"{% endif %}>
   {% if rows %}
+  {% if group == 'tempo' or group == 'regions' %}
+  {% include "_artifact_tree.html" %}
+  {% else %}
   <ul class="space-y-1">
-    {% for artifact in rows %}
-    <li class="flex items-center gap-2 px-3 py-2 bg-base-200 rounded-lg" data-artifact="{{ artifact.name }}">
-      <span class="font-mono text-sm truncate flex-1">{{ artifact.name }}</span>
-      {% if artifact.label %}<span class="badge badge-ghost badge-sm">{{ artifact.label }}</span>{% endif %}
-      {% if artifact.stale %}<span class="badge badge-warning badge-sm">stale</span>{% endif %}
-      <a href="{{ artifact.url }}" class="btn btn-xs btn-outline">Download</a>
-      <form method="post"
-            action="/projects/{{ project.name }}/artifacts/{{ artifact.group }}/{{ artifact.name }}/delete"
-            onsubmit="return confirm('Delete {{ artifact.name }}?')">
-        <input type="hidden" name="return_to" value="{{ return_to }}"/>
-        <button type="submit" class="btn btn-ghost btn-xs text-error leading-none" aria-label="Delete {{ artifact.name }}">✕</button>
-      </form>
-    </li>
-    {% endfor %}
+    {% for artifact in rows %}{% include "_artifact_row.html" %}{% endfor %}
   </ul>
+  {% endif %}
   {% else %}
   <p class="text-base-content/40 text-sm">No outputs yet.</p>
   {% endif %}

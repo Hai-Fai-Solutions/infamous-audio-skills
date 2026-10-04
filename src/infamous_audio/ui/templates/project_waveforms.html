@@ -1,0 +1,81 @@
+{% extends "project_base.html" %}
+{% block page %}
+<div class="card bg-base-100 shadow mb-6">
+  <div class="card-body min-w-0">
+    <div class="flex items-center gap-2 mb-1">
+      <h2 class="card-title flex-1">Waveforms</h2>
+    </div>
+
+    {% if not project.analyze_done %}
+    <div id="locked-notice" class="text-base-content/50 text-sm">Run Tempo Analyze first.
+      <a href="{{ project.page_url('tempo') }}" class="link link-primary">Go to Tempo</a></div>
+    {% else %}
+    <div id="waveform-app" data-project="{{ project.name }}" class="min-w-0">
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-2 mb-2">
+        <label class="flex items-center gap-2 text-sm">
+          <span>Source</span>
+          <select id="wf-source" class="select select-bordered select-sm">
+            <option value="original">Original</option>
+          </select>
+        </label>
+        <span id="wf-source-label" class="badge badge-outline badge-sm" aria-live="polite">Original</span>
+        <div class="join">
+          <button type="button" id="wf-zoom-out" class="btn btn-sm join-item" aria-label="Zoom out" title="Zoom out">&minus;</button>
+          <button type="button" id="wf-fit" class="btn btn-sm join-item">Fit</button>
+          <button type="button" id="wf-zoom-in" class="btn btn-sm join-item" aria-label="Zoom in" title="Zoom in">+</button>
+        </div>
+        <label class="flex items-center gap-2 text-sm cursor-pointer">
+          <input type="checkbox" id="wf-onsets-toggle" class="checkbox checkbox-sm"/> Onsets
+        </label>
+        <label class="flex items-center gap-2 text-sm cursor-pointer">
+          <input type="checkbox" id="wf-suspects-toggle" class="checkbox checkbox-sm"/> Highlight drift
+        </label>
+        <button type="button" id="wf-region-tool" class="btn btn-sm btn-outline" aria-pressed="false"
+                title="While on, click one beat then another on the lanes to create a region">Region tool</button>
+      </div>
+
+      <div id="wf-transport" class="flex flex-wrap items-center gap-x-4 gap-y-2 mb-2">
+        <div class="join">
+          <button type="button" id="wf-play" class="btn btn-sm btn-primary join-item" aria-label="Play"
+                  title="Play from locator (Space)">&#9654;</button>
+          <button type="button" id="wf-stop" class="btn btn-sm join-item" aria-label="Stop"
+                  title="Stop and return to the locator">&#9209;</button>
+        </div>
+        <span id="wf-time" class="font-mono text-sm tabular-nums" aria-label="Playhead position">0:00.000 &middot; 1.1</span>
+        <label class="flex items-center gap-2 text-sm cursor-pointer">
+          <input type="checkbox" id="wf-metronome" class="checkbox checkbox-sm"/> Metronome
+        </label>
+        <label class="flex items-center gap-2 text-sm cursor-pointer">
+          <input type="checkbox" id="wf-follow" class="checkbox checkbox-sm" checked/> Follow
+        </label>
+        <a id="wf-shortcuts-link" href="/settings/shortcuts" target="_self" class="link text-xs">Shortcuts</a>
+        <span id="wf-quality" class="badge badge-sm badge-outline" title="Change in Settings">&hellip;</span>
+      </div>
+
+      <p class="text-xs text-base-content/60 mb-1">
+        Click the ruler or a lane to set the locator (Alt = free position), the play shortcut (Space by default) plays from it and Home returns to the start; see <a href="/settings/shortcuts" class="link">Shortcuts</a>.
+        Drag on the ruler to create a region, or switch on the Region tool and click a start and an end beat (Esc cancels).
+        Region edges snap to whole beats; hold Alt for a free position. Drag a region's left or right edge to resize it.
+        Ctrl/&#8984;+wheel zooms.
+      </p>
+      <div id="wf-status" class="text-sm min-h-6 mb-2" role="status" aria-live="polite"></div>
+
+      <div class="flex flex-col xl:flex-row gap-4 min-w-0">
+        <div class="min-w-0 flex-1">
+          <div id="wf-lanes" class="rounded-box border border-base-300 bg-base-200"
+               style="overflow-x:auto;overflow-y:hidden;max-width:100%"></div>
+        </div>
+        <div class="xl:w-80 shrink-0 min-w-0">
+          <h3 class="font-semibold text-sm mb-2">Regions</h3>
+          <p id="region-empty" class="text-sm text-base-content/50">No regions yet.</p>
+          <ul id="region-list" class="flex flex-col gap-2"></ul>
+        </div>
+      </div>
+    </div>
+    <script src="/static/player.js" defer></script>
+    <script src="/static/keys.js" defer></script>
+    <script src="/static/waveform.js" defer></script>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

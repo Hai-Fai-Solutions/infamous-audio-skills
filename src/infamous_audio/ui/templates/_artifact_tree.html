@@ -1,0 +1,36 @@
+{% macro file_list(files) %}
+<ul class="space-y-1">
+  {% for artifact in files %}{% include "_artifact_row.html" %}{% endfor %}
+</ul>
+{% endmacro %}
+{% if group == 'tempo' %}
+{% for tempo in project.warped_tree() %}
+<details open class="artifact-group artifact-tempo mb-2" data-tempo="{{ tempo.label }}">
+  <summary class="cursor-pointer select-none font-medium text-sm py-1">
+    <span class="artifact-group-label">{{ tempo.label }}</span>
+    <span class="badge badge-ghost badge-sm ml-2">{{ tempo.files|length }} file{{ '' if tempo.files|length == 1 else 's' }}</span>
+  </summary>
+  <div class="pl-3 mt-1">{{ file_list(tempo.files) }}</div>
+</details>
+{% endfor %}
+{% elif group == 'regions' %}
+{% for region in project.region_tree() %}
+<details open class="artifact-group artifact-region mb-2" data-region="{{ region.region }}">
+  <summary class="cursor-pointer select-none font-medium text-sm py-1">
+    <span class="artifact-group-label">{{ region.region }}</span>
+    <span class="badge badge-ghost badge-sm ml-2">{{ region.file_count }} file{{ '' if region.file_count == 1 else 's' }}</span>
+  </summary>
+  <div class="pl-3 mt-1">
+    {% for source in region.sources %}
+    <details open class="artifact-group artifact-source mb-2" data-source="{{ source.source_token }}">
+      <summary class="cursor-pointer select-none text-sm py-1">
+        <span class="artifact-group-label">{{ source.label }}</span>
+        <span class="badge badge-ghost badge-sm ml-2">{{ source.files|length }} file{{ '' if source.files|length == 1 else 's' }}</span>
+      </summary>
+      <div class="pl-3 mt-1">{{ file_list(source.files) }}</div>
+    </details>
+    {% endfor %}
+  </div>
+</details>
+{% endfor %}
+{% endif %}

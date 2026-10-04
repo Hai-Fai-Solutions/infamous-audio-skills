@@ -22,6 +22,15 @@
   {{ entry('overview', 'Overview', '') }}
   {{ entry('files', 'Files', 'files') }}
   {{ entry('tempo', 'Tempo', 'analyze') }}
+  <li><a href="{{ project.page_url('waveforms') }}" data-page="waveforms"{% if active == 'waveforms' %} class="menu-active"{% endif %}>
+    <span class="flex-1">Waveforms</span>
+    {%- set analyze_state = (steps|selectattr('id', 'equalto', 'analyze')|first).state -%}
+    {%- if analyze_state == 'done' -%}
+      {{ marker('ready') }}
+    {%- else -%}
+      {{ marker('locked') }}
+    {%- endif -%}
+  </a></li>
   <li class="menu-title">Transcribe</li>
   {{ entry('drums', 'Drums', 'drums') }}
   {{ entry('bass', 'Bass', 'bass') }}

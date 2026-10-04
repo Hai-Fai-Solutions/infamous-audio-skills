@@ -1,0 +1,764 @@
+"""Waveform viewer API: peaks, onsets, beat-indexed regions and region export."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import math
+import mimetypes
+import re
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+from urllib.parse import urlencode
+
+import numpy as np
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import FileResponse, HTMLResponse
+from pydantic import BaseModel, Field, ValidationError
+from starlette.responses import Response
+
+from infamous_audio.domain.regions import (
+    BEATS_PER_BAR,
+    bar_beat_label,
+    beat_position_seconds,
+    beat_span_seconds,
+    beats_fingerprint,
+    format_timecode,
+    seconds_to_beat_position,
+    seconds_to_sample,
+    suspect_intervals,
+    timecode_token,
+    warped_beat_times,
+)
+from infamous_audio.ui import container as ui_container
+from infamous_audio.ui.locator import LocatorStore
+from infamous_audio.ui.projects import Project
+from infamous_audio.ui.regions import Anchor, Region, RegionInput, RegionStore, slugify
+
+router = APIRouter()
+
+SourceKind = Literal["original", "warped"]
+Quality = Literal["preview", "full"]
+PEAKS_PER_SECOND = 100
+_UNDECODABLE = frozenset({".aif", ".aiff"})
+_WARPED_NAME = re.compile(r"^(?P<stem>.+)_(?P<bpm>\d+(?:\.\d+)?)bpm$")
+_SOURCE_TEXT = re.compile(
+    r"^(?:(?P<original>original)|(?P<warped>warped)(?:@(?P<bpm>\d+(?:\.\d+)?))?)$"
+)
+_BPM_TOLERANCE = 1e-6
+
+
+@dataclass(frozen=True)
+class ParsedSource:
+    kind: SourceKind
+    bpm: float | None
+    legacy: bool = False
+
+    @property
+    def id(self) -> str:
+        if self.kind == "original" or self.bpm is None:
+            return self.kind
+        return f"warped@{self.bpm:g}"
+
+    @property
+    def token(self) -> str:
+        if self.kind == "original" or self.bpm is None:
+            return self.kind
+        return f"warped-{self.bpm:g}bpm"
+
+
+def parse_source(text: str) -> ParsedSource:
+    match = _SOURCE_TEXT.match(text)
+    if match is None:
+        raise HTTPException(status_code=422, detail=f"Invalid source '{text}'.")
+    if match.group("original"):
+        return ParsedSource(kind="original", bpm=None)
+    raw = match.group("bpm")
+    if raw is None:
+        return ParsedSource(kind="warped", bpm=None, legacy=True)
+    bpm = float(raw)
+    if bpm <= 0:
+        raise HTTPException(status_code=422, detail=f"Invalid source '{text}'.")
+    return ParsedSource(kind="warped", bpm=bpm)
+
+
+class Lane(BaseModel):
+    stem: str
+    file: str
+    peaks_per_second: int
+    peaks: list[float]
+    audio_url: str
+    audio_quality: Quality
+
+
+class SourceOption(BaseModel):
+    id: str
+    label: str
+    kind: SourceKind
+    bpm: float | None
+
+
+class WaveformData(BaseModel):
+    source: str
+    available_sources: list[str]
+    source_options: list[SourceOption]
+    playback_quality: Quality
+    duration: float
+    bpm: float | None
+    beats: list[float]
+    beats_per_bar: int = BEATS_PER_BAR
+    suspects: list[tuple[int, int]]
+    lanes: list[Lane]
+
+
+class LocatorBody(BaseModel):
+    beat: float | None = None
+
+
+class OnsetsData(BaseModel):
+    stem: str
+    onsets: list[float]
+
+
+class OkResponse(BaseModel):
+    ok: bool = True
+
+
+class ExportRequest(BaseModel):
+    source: str = "original"
+    stems: list[str] = Field(default_factory=list)
+
+
+class ExportedFile(BaseModel):
+    name: str
+    url: str
+
+
+class ExportResult(BaseModel):
+    files: list[ExportedFile]
+    manifests: list[ExportedFile]
+    directory: str
+
+
+class RegionTimeline(BaseModel):
+    source: str
+    bpm: float | None
+    start_seconds: float
+    end_seconds: float
+    duration_seconds: float
+    start_sample: int
+    end_sample: int
+    sample_rate: int
+    start_timecode: str
+    end_timecode: str
+    start_bar_beat: str
+    end_bar_beat: str
+
+
+class RegionView(Region):
+    analysis_changed: bool = False
+    timeline: list[RegionTimeline] = Field(default_factory=list)
+
+
+class ResolveRequest(BaseModel):
+    mode: Literal["resnap", "keep"]
+
+
+class RegionManifest(BaseModel):
+    region_id: str
+    region_name: str
+    color: str
+    source: str
+    source_token: str = ""
+    stem: str
+    file: str
+    filename: str = ""
+    bpm: float | None
+    sample_rate: int
+    start_beat: float
+    end_beat: float
+    start_bar_beat: str
+    end_bar_beat: str
+    start_seconds: float
+    end_seconds: float
+    duration_seconds: float
+    start_sample: int
+    end_sample: int
+    start_timecode: str
+    end_timecode: str
+    beats_fingerprint: str
+    exported_at: str
+
+
+class _PeaksCache(BaseModel):
+    mtime_ns: int
+    size: int
+    duration: float
+    sample_rate: int
+    peaks_per_second: int
+    peaks: list[float]
+
+
+class _OnsetsCache(BaseModel):
+    mtime_ns: int
+    size: int
+    onsets: list[float]
+
+
+@dataclass(frozen=True)
+class SourceFile:
+    stem: Path
+    file: Path
+    bpm: float | None
+
+
+def parse_warped_name(path: Path) -> tuple[str, float] | None:
+    """Warped file `<stem>_<bpm>bpm.<ext>` -> (original stem name without extension, bpm)."""
+    match = _WARPED_NAME.match(path.stem)
+    if match is None:
+        return None
+    return match.group("stem"), float(match.group("bpm"))
+
+
+def warped_file_for(stem: Path, warped: list[Path]) -> tuple[Path, float] | None:
+    pattern = re.compile(rf"^{re.escape(stem.stem)}_(\d+(?:\.\d+)?)bpm$")
+    candidates = [(p, float(m.group(1))) for p in warped if (m := pattern.match(p.stem))]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: item[0].stat().st_mtime)
+
+
+@dataclass(frozen=True)
+class TempoGroup:
+    bpm: float
+    files: list[SourceFile]
+    newest_mtime: float
+
+
+def tempo_groups(project: Project) -> list[TempoGroup]:
+    originals = {s.stem: s for s in project.stems()}
+    found: list[tuple[float, Path, Path]] = []
+    for path in project.warped_stems():
+        parsed = parse_warped_name(path)
+        if parsed is not None and parsed[0] in originals:
+            found.append((parsed[1], originals[parsed[0]], path))
+    bpms: list[float] = []
+    for bpm in sorted(b for b, _, _ in found):
+        if not bpms or bpm - bpms[-1] > _BPM_TOLERANCE:
+            bpms.append(bpm)
+    groups: list[TempoGroup] = []
+    for bpm in bpms:
+        newest: dict[Path, Path] = {}
+        for b, stem, path in found:
+            current = newest.get(stem)
+            if abs(b - bpm) <= _BPM_TOLERANCE and (
+                current is None or path.stat().st_mtime > current.stat().st_mtime
+            ):
+                newest[stem] = path
+        files = [SourceFile(stem=st, file=f, bpm=bpm) for st, f in sorted(newest.items())]
+        mtime = max(f.file.stat().st_mtime for f in files)
+        groups.append(TempoGroup(bpm=bpm, files=files, newest_mtime=mtime))
+    return groups
+
+
+def _find_group(groups: list[TempoGroup], bpm: float) -> TempoGroup | None:
+    return next((g for g in groups if abs(g.bpm - bpm) <= _BPM_TOLERANCE), None)
+
+
+def source_files(project: Project, source: str) -> list[SourceFile]:
+    parsed = parse_source(source)
+    if parsed.kind == "original":
+        return [SourceFile(stem=s, file=s, bpm=None) for s in project.stems()]
+    groups = tempo_groups(project)
+    if parsed.bpm is None:
+        return max(groups, key=lambda g: g.newest_mtime).files if groups else []
+    group = _find_group(groups, parsed.bpm)
+    return group.files if group else []
+
+
+def available_sources(project: Project) -> list[str]:
+    return [o.id for o in source_options(project)]
+
+
+def source_options(project: Project) -> list[SourceOption]:
+    options: list[SourceOption] = []
+    if project.stems():
+        options.append(SourceOption(id="original", label="Original", kind="original", bpm=None))
+    for group in tempo_groups(project):
+        options.append(
+            SourceOption(
+                id=f"warped@{group.bpm:g}",
+                label=f"Warped \u00b7 {group.bpm:g} BPM",
+                kind="warped",
+                bpm=group.bpm,
+            )
+        )
+    return options
+
+
+def _project(name: str) -> Project:
+    from infamous_audio.ui import app as ui_app
+
+    project = ui_app._store.get(name)
+    if project is None:
+        raise HTTPException(status_code=404, detail=f"Project '{name}' not found.")
+    return project
+
+
+def _beats(project: Project) -> np.ndarray:
+    if not project.analyze_done:
+        raise HTTPException(status_code=409, detail="Run Tempo Analyze first.")
+    try:
+        raw = json.loads(project.beats_path.read_text())
+        beats = np.asarray(raw["beats"], dtype=np.float64)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise HTTPException(status_code=409, detail="Run Tempo Analyze first.") from exc
+    if beats.size < 2:
+        raise HTTPException(status_code=409, detail="Run Tempo Analyze first.")
+    return beats
+
+
+def _source_beats(beats: np.ndarray, files: list[SourceFile]) -> np.ndarray:
+    bpm = files[0].bpm if files else None
+    if bpm is None:
+        return beats
+    result: np.ndarray = warped_beat_times(beats, bpm)
+    return result
+
+
+def _resolve_source(project: Project, source: str) -> tuple[ParsedSource, list[SourceFile]]:
+    parsed = parse_source(source)
+    files = source_files(project, source)
+    if not files:
+        raise HTTPException(status_code=400, detail=f"No {source} audio available.")
+    if parsed.kind == "warped" and parsed.bpm is None:
+        parsed = ParsedSource(kind="warped", bpm=files[0].bpm)
+    return parsed, files
+
+
+def _stamp(path: Path) -> tuple[int, int]:
+    info = path.stat()
+    return info.st_mtime_ns, info.st_size
+
+
+def _cache_path(project: Project, kind: str, token: str, file: Path) -> Path:
+    return project.path / "cache" / kind / f"{token}__{file.name}.json"
+
+
+def _write_cache(path: Path, payload: BaseModel) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(payload.model_dump_json())
+
+
+def _peaks_for(project: Project, token: str, file: Path) -> _PeaksCache:
+    mtime_ns, size = _stamp(file)
+    cache_file = _cache_path(project, "waveforms", token, file)
+    if cache_file.exists():
+        try:
+            cached = _PeaksCache.model_validate_json(cache_file.read_text())
+            if (cached.mtime_ns, cached.size) == (mtime_ns, size):
+                return cached
+        except (ValidationError, OSError):
+            pass
+    wave = ui_container.compute_waveform().execute(file, PEAKS_PER_SECOND)
+    flat: list[float] = np.round(np.asarray(wave.peaks, dtype=np.float64), 3).reshape(-1).tolist()
+    fresh = _PeaksCache(
+        mtime_ns=mtime_ns,
+        size=size,
+        duration=float(wave.duration),
+        sample_rate=int(wave.sample_rate),
+        peaks_per_second=int(wave.peaks_per_second),
+        peaks=flat,
+    )
+    _write_cache(cache_file, fresh)
+    return fresh
+
+
+def _onsets_for(project: Project, token: str, file: Path) -> list[float]:
+    mtime_ns, size = _stamp(file)
+    cache_file = _cache_path(project, "onsets", token, file)
+    if cache_file.exists():
+        try:
+            cached = _OnsetsCache.model_validate_json(cache_file.read_text())
+            if (cached.mtime_ns, cached.size) == (mtime_ns, size):
+                return cached.onsets
+        except (ValidationError, OSError):
+            pass
+    found = ui_container.detect_onsets().execute(file)
+    onsets: list[float] = np.asarray(found, dtype=np.float64).tolist()
+    _write_cache(cache_file, _OnsetsCache(mtime_ns=mtime_ns, size=size, onsets=onsets))
+    return onsets
+
+
+def _playback_quality() -> Quality:
+    from infamous_audio.ui import app as ui_app
+
+    quality: Quality = ui_app._settings.load().playback_quality
+    return quality
+
+
+def _media_type(file: Path) -> str:
+    ext = file.suffix.lower()
+    known = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac"}
+    known.update({".ogg": "audio/ogg", ".m4a": "audio/mp4"})
+    return known.get(ext) or mimetypes.guess_type(file.name)[0] or "application/octet-stream"
+
+
+def _lane_quality(setting: Quality, file: Path) -> Quality:
+    if setting == "full" and file.suffix.lower() in _UNDECODABLE:
+        return "preview"
+    return setting
+
+
+def _audio_url(project: Project, source: str, stem: str) -> str:
+    return f"/projects/{project.name}/waveforms/audio?{urlencode({'source': source, 'stem': stem})}"
+
+
+@router.get("/projects/{name}/waveforms", response_class=HTMLResponse)
+def waveforms_page(request: Request, name: str) -> Response:
+    from infamous_audio.ui import app as ui_app
+
+    return ui_app._render_page(request, name, "project_waveforms.html", "waveforms")
+
+
+@router.get("/projects/{name}/waveforms/data", response_model=WaveformData)
+def waveform_data(name: str, source: str = "original") -> WaveformData:
+    project = _project(name)
+    beats = _beats(project)
+    parsed, files = _resolve_source(project, source)
+    lanes: list[Lane] = []
+    setting = _playback_quality()
+    duration = 0.0
+    for item in files:
+        peaks = _peaks_for(project, parsed.token, item.file)
+        duration = max(duration, peaks.duration)
+        lanes.append(
+            Lane(
+                stem=item.stem.name,
+                file=item.file.name,
+                peaks_per_second=peaks.peaks_per_second,
+                peaks=peaks.peaks,
+                audio_url=_audio_url(project, parsed.id, item.stem.name),
+                audio_quality=_lane_quality(setting, item.file),
+            )
+        )
+    timeline = _source_beats(beats, files)
+    return WaveformData(
+        source=parsed.id,
+        available_sources=available_sources(project),
+        source_options=source_options(project),
+        playback_quality=setting,
+        duration=duration,
+        bpm=files[0].bpm if files else None,
+        beats=[float(b) for b in timeline],
+        suspects=suspect_intervals(timeline),
+        lanes=lanes,
+    )
+
+
+@router.get("/projects/{name}/waveforms/onsets", response_model=OnsetsData)
+def waveform_onsets(name: str, stem: str, source: str = "original") -> OnsetsData:
+    project = _project(name)
+    parsed, files = _resolve_source(project, source)
+    match = next((f for f in files if f.stem.name == stem), None)
+    if match is None:
+        raise HTTPException(status_code=404, detail=f"No {source} file for stem '{stem}'.")
+    return OnsetsData(stem=stem, onsets=_onsets_for(project, parsed.token, match.file))
+
+
+def _preview_for(project: Project, token: str, file: Path) -> Path:
+    target = project.path / "cache" / "preview" / f"{token}__{file.name}.wav"
+    if not target.exists() or target.stat().st_mtime_ns < file.stat().st_mtime_ns:
+        try:
+            ui_container.render_preview().execute(file, target)
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=f"Preview failed: {exc}") from exc
+    return target
+
+
+@router.get("/projects/{name}/waveforms/audio")
+def waveform_audio(name: str, stem: str, source: str = "original") -> FileResponse:
+    project = _project(name)
+    parsed, files = _resolve_source(project, source)
+    match = next((f for f in files if f.stem.name == stem), None)
+    if match is None:
+        raise HTTPException(status_code=404, detail=f"No {source} file for stem '{stem}'.")
+    quality = _lane_quality(_playback_quality(), match.file)
+    headers = {"Cache-Control": "no-cache", "X-Audio-Quality": quality}
+    if quality == "full":
+        return FileResponse(str(match.file), media_type=_media_type(match.file), headers=headers)
+    preview = _preview_for(project, parsed.token, match.file)
+    return FileResponse(str(preview), media_type="audio/wav", headers=headers)
+
+
+@router.get("/projects/{name}/locator", response_model=LocatorBody)
+def get_locator(name: str) -> LocatorBody:
+    return LocatorBody(beat=LocatorStore(_project(name).locator_path).get())
+
+
+@router.put("/projects/{name}/locator", response_model=LocatorBody)
+def put_locator(name: str, body: LocatorBody) -> LocatorBody:
+    project = _project(name)
+    beat = body.beat
+    if beat is not None:
+        if not math.isfinite(beat) or beat < 0:
+            raise HTTPException(status_code=422, detail="Locator beat must be finite and >= 0.")
+        if project.analyze_done:
+            with contextlib.suppress(HTTPException):
+                beat = min(beat, float(len(_beats(project)) - 1))
+    LocatorStore(project.locator_path).set(beat)
+    return LocatorBody(beat=beat)
+
+
+MIN_SPAN_BEATS = 0.01
+
+
+def _validated(project: Project, data: RegionInput) -> Anchor:
+    beats = _beats(project)
+    if not 0 <= data.start_beat < data.end_beat <= len(beats) - 1:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Beats must satisfy 0 <= start < end <= {len(beats) - 1}.",
+        )
+    known = {s.name for s in project.stems()}
+    unknown = [s for s in data.stems if s not in known]
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown stems: {', '.join(unknown)}.")
+    return _anchor_for(beats, data.start_beat, data.end_beat)
+
+
+def _anchor_for(beats: np.ndarray, start: float, end: float) -> Anchor:
+    start_s, end_s = beat_span_seconds(beats, start, end)
+    return Anchor(start_seconds=start_s, end_seconds=end_s, fingerprint=beats_fingerprint(beats))
+
+
+def _store(project: Project) -> RegionStore:
+    return RegionStore(project.regions_path)
+
+
+def _sample_rate(project: Project, token: str, files: list[SourceFile]) -> int | None:
+    if not files:
+        return None
+    try:
+        return _peaks_for(project, token, files[0].file).sample_rate
+    except Exception:
+        return None
+
+
+def _clamp_position(beats: np.ndarray, position: float) -> float:
+    return min(max(position, 0.0), float(len(beats) - 1))
+
+
+def _timeline_entry(
+    source: str, bpm: float | None, rate: int, beats: np.ndarray, region: Region
+) -> RegionTimeline:
+    start_pos = _clamp_position(beats, region.start_beat)
+    end_pos = _clamp_position(beats, region.end_beat)
+    start = beat_position_seconds(beats, start_pos)
+    end = beat_position_seconds(beats, end_pos)
+    return RegionTimeline(
+        source=source,
+        bpm=bpm,
+        start_seconds=start,
+        end_seconds=end,
+        duration_seconds=end - start,
+        start_sample=seconds_to_sample(start, rate),
+        end_sample=seconds_to_sample(end, rate),
+        sample_rate=rate,
+        start_timecode=format_timecode(start),
+        end_timecode=format_timecode(end),
+        start_bar_beat=bar_beat_label(region.start_beat),
+        end_bar_beat=bar_beat_label(region.end_beat),
+    )
+
+
+@dataclass(frozen=True)
+class _Timelines:
+    beats: np.ndarray
+    fingerprint: str
+    sources: list[tuple[str, float | None, int, np.ndarray]]
+
+
+def _timelines(project: Project) -> _Timelines | None:
+    try:
+        beats = _beats(project)
+    except HTTPException:
+        return None
+    sources: list[tuple[str, float | None, int, np.ndarray]] = []
+    for option in source_options(project):
+        parsed = parse_source(option.id)
+        files = source_files(project, option.id)
+        rate = _sample_rate(project, parsed.token, files)
+        if rate is None:
+            continue
+        sources.append((option.id, files[0].bpm, rate, _source_beats(beats, files)))
+    return _Timelines(beats=beats, fingerprint=beats_fingerprint(beats), sources=sources)
+
+
+def _view(region: Region, lines: _Timelines | None) -> RegionView:
+    if lines is None:
+        return RegionView(**region.model_dump())
+    changed = bool(region.beats_fingerprint) and region.beats_fingerprint != lines.fingerprint
+    timeline = [_timeline_entry(s, b, r, bt, region) for s, b, r, bt in lines.sources]
+    return RegionView(**region.model_dump(), analysis_changed=changed, timeline=timeline)
+
+
+@router.get("/projects/{name}/regions", response_model=list[RegionView])
+def list_regions(name: str) -> list[RegionView]:
+    project = _project(name)
+    regions = _store(project).list()
+    lines = _timelines(project) if regions else None
+    return [_view(r, lines) for r in regions]
+
+
+@router.post("/projects/{name}/regions", response_model=RegionView)
+def create_region(name: str, body: RegionInput) -> RegionView:
+    project = _project(name)
+    region = _store(project).create(body, _validated(project, body))
+    return _view(region, _timelines(project))
+
+
+@router.put("/projects/{name}/regions/{region_id}", response_model=RegionView)
+def update_region(name: str, region_id: str, body: RegionInput) -> RegionView:
+    project = _project(name)
+    updated = _store(project).update(region_id, body, _validated(project, body))
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Region not found.")
+    return _view(updated, _timelines(project))
+
+
+@router.post("/projects/{name}/regions/{region_id}/resolve", response_model=RegionView)
+def resolve_region(name: str, region_id: str, body: ResolveRequest) -> RegionView:
+    project = _project(name)
+    store = _store(project)
+    region = store.get(region_id)
+    if region is None:
+        raise HTTPException(status_code=404, detail="Region not found.")
+    beats = _beats(project)
+    start, end = region.start_beat, region.end_beat
+    if (
+        body.mode == "resnap"
+        and region.anchor_start_seconds is not None
+        and region.anchor_end_seconds is not None
+    ):
+        start = round(seconds_to_beat_position(beats, region.anchor_start_seconds), 6)
+        end = round(seconds_to_beat_position(beats, region.anchor_end_seconds), 6)
+    if start < 0 or end - start < MIN_SPAN_BEATS or end > len(beats) - 1:
+        raise HTTPException(status_code=422, detail="Region does not fit the current beat grid.")
+    updated = store.reanchor(region_id, start, end, _anchor_for(beats, start, end))
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Region not found.")
+    return _view(updated, _timelines(project))
+
+
+@router.delete("/projects/{name}/regions/{region_id}", response_model=OkResponse)
+def delete_region(name: str, region_id: str) -> OkResponse:
+    if not _store(_project(name)).delete(region_id):
+        raise HTTPException(status_code=404, detail="Region not found.")
+    return OkResponse()
+
+
+@router.post("/projects/{name}/regions/{region_id}/export", response_model=ExportResult)
+def export_region(name: str, region_id: str, body: ExportRequest) -> ExportResult:
+    project = _project(name)
+    region = _store(project).get(region_id)
+    if region is None:
+        raise HTTPException(status_code=404, detail="Region not found.")
+    beats = _beats(project)
+    parsed, files = _resolve_source(project, body.source)
+    wanted = body.stems or region.stems
+    chosen = [f for f in files if f.stem.name in wanted] if wanted else files
+    missing = [s for s in wanted if s not in {f.stem.name for f in files}]
+    if missing or not chosen:
+        raise HTTPException(
+            status_code=400,
+            detail=f"No {parsed.id} audio for: {', '.join(missing) or 'selection'}.",
+        )
+    try:
+        source_beats = _source_beats(beats, files)
+        start, end = beat_span_seconds(source_beats, region.start_beat, region.end_beat)
+        project.regions_dir.mkdir(parents=True, exist_ok=True)
+        slug = _single_underscore(slugify(region.name))
+        rates = [_peaks_for(project, parsed.token, item.file).sample_rate for item in chosen]
+        span = f"b{region.start_beat:.3f}-{region.end_beat:.3f}"
+        tc = f"{timecode_token(start)}-{timecode_token(end)}"
+        targets = [
+            project.regions_dir
+            / "__".join(
+                (slug, _single_underscore(item.stem.stem), parsed.token, span, tc, f"{rate}hz")
+            )
+            for item, rate in zip(chosen, rates, strict=True)
+        ]
+        targets = [t.with_name(t.name + ".wav") for t in targets]
+        ui_container.extract_region().execute([c.file for c in chosen], start, end, targets)
+        exported_at = datetime.now(UTC).replace(microsecond=0).isoformat()
+        fingerprint = beats_fingerprint(beats)
+        for item, target, rate in zip(chosen, targets, rates, strict=True):
+            first, last = seconds_to_sample(start, rate), seconds_to_sample(end, rate)
+            manifest = RegionManifest(
+                region_id=region.id,
+                region_name=region.name,
+                color=region.color,
+                source=parsed.id,
+                source_token=parsed.token,
+                stem=item.stem.name,
+                file=target.name,
+                filename=target.name,
+                bpm=item.bpm if item.bpm is not None else _median_bpm(project),
+                sample_rate=rate,
+                start_beat=region.start_beat,
+                end_beat=region.end_beat,
+                start_bar_beat=bar_beat_label(region.start_beat),
+                end_bar_beat=bar_beat_label(region.end_beat),
+                start_seconds=start,
+                end_seconds=end,
+                duration_seconds=end - start,
+                start_sample=first,
+                end_sample=last,
+                start_timecode=format_timecode(start),
+                end_timecode=format_timecode(end),
+                beats_fingerprint=fingerprint,
+                exported_at=exported_at,
+            )
+            target.with_suffix(".json").write_text(manifest.model_dump_json(indent=2))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    base = f"/projects/{project.name}/regions-files"
+    return ExportResult(
+        files=[ExportedFile(name=t.name, url=f"{base}/{t.name}") for t in targets],
+        manifests=[
+            ExportedFile(
+                name=t.with_suffix(".json").name, url=f"{base}/{t.with_suffix('.json').name}"
+            )
+            for t in targets
+        ],
+        directory=str(project.regions_dir),
+    )
+
+
+def _single_underscore(text: str) -> str:
+    return re.sub(r"_{2,}", "_", text)
+
+
+def _median_bpm(project: Project) -> float | None:
+    try:
+        value = json.loads(project.beats_path.read_text()).get("median_bpm")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return float(value) if isinstance(value, int | float) else None
+
+
+@router.get("/projects/{name}/regions-files/{filename}")
+def download_region_file(name: str, filename: str) -> FileResponse:
+    project = _project(name)
+    sidecar = filename.endswith(".json")
+    for artifact in project.artifacts("regions"):
+        target = artifact.path.with_suffix(".json") if sidecar else artifact.path
+        if target.name == filename and target.is_file():
+            media = "application/json" if sidecar else "audio/wav"
+            return FileResponse(str(target), media_type=media, filename=filename)
+    raise HTTPException(status_code=404, detail="File not found.")

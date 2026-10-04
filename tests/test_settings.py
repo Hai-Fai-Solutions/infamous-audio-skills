@@ -1,0 +1,327 @@
+"""Tests for application-wide settings and the Settings page."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+from infamous_audio.ui import app as ui_module
+from infamous_audio.ui.app import app
+from infamous_audio.ui.folder_picker import PickerUnavailable
+from infamous_audio.ui.projects import ProjectStore
+from infamous_audio.ui.settings import (
+    DEFAULT_PROJECTS_ROOT,
+    AppSettings,
+    SettingsStore,
+    validate_playback_quality,
+    validate_projects_root,
+)
+from infamous_audio.ui.shortcuts import ShortcutBinding
+
+
+def test_load_defaults_when_missing(tmp_path: Path) -> None:
+    assert SettingsStore(tmp_path / "s.json").load() == AppSettings()
+    assert AppSettings().projects_root == DEFAULT_PROJECTS_ROOT
+
+
+def test_save_and_load_roundtrip(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "cfg" / "s.json")
+    store.save(AppSettings(projects_root=tmp_path / "mine"))
+    assert store.load().projects_root == tmp_path / "mine"
+
+
+@pytest.mark.parametrize("content", ["not json", "[]", '{"projects_root": 5}', "{}"])
+def test_load_falls_back_on_corrupt_file(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(content)
+    assert SettingsStore(path).load() == AppSettings()
+
+
+def test_load_rejects_relative_path(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"projects_root": "relative/dir"}))
+    assert SettingsStore(path).load() == AppSettings()
+
+
+def test_validate_creates_folder(tmp_path: Path) -> None:
+    target = tmp_path / "a" / "b"
+    assert validate_projects_root(f"  {target}  ") == target
+    assert target.is_dir()
+
+
+@pytest.mark.parametrize("text", ["", "   ", "relative/path"])
+def test_validate_rejects_bad_input(text: str) -> None:
+    with pytest.raises(ValueError):
+        validate_projects_root(text)
+
+
+def test_validate_rejects_file(tmp_path: Path) -> None:
+    f = tmp_path / "file"
+    f.write_text("x")
+    with pytest.raises(ValueError, match="not a folder"):
+        validate_projects_root(str(f))
+
+
+@pytest.fixture()
+def client(tmp_path: Path) -> TestClient:
+    with (
+        patch.object(ui_module, "_store", ProjectStore(root=tmp_path / "projects")),
+        patch.object(ui_module, "_settings", SettingsStore(tmp_path / "settings.json")),
+    ):
+        yield TestClient(app, raise_server_exceptions=False)
+
+
+def test_settings_page_shows_current_folder(client: TestClient, tmp_path: Path) -> None:
+    resp = client.get("/settings")
+    assert resp.status_code == 200
+    assert str(tmp_path / "projects") in resp.text
+
+
+def test_save_settings_switches_store_and_persists(client: TestClient, tmp_path: Path) -> None:
+    new_root = tmp_path / "elsewhere"
+    resp = client.post("/settings", data={"projects_root": str(new_root)})
+    assert resp.status_code == 200
+    assert "alert-success" in resp.text
+    assert ui_module._store.root == new_root
+    assert ui_module._settings.load().projects_root == new_root
+    client.post("/projects/new", data={"name": "fresh"})
+    assert (new_root / "fresh").is_dir()
+
+
+def test_save_settings_rejects_relative_path(client: TestClient, tmp_path: Path) -> None:
+    resp = client.post("/settings", data={"projects_root": "nope"})
+    assert "alert-error" in resp.text
+    assert ui_module._store.root == tmp_path / "projects"
+
+
+def test_pick_folder_fills_field(client: TestClient, tmp_path: Path) -> None:
+    chosen = tmp_path / "picked"
+    with patch.object(ui_module, "pick_folder", return_value=chosen) as picker:
+        resp = client.post("/settings/pick-folder", data={"projects_root": str(tmp_path)})
+    assert resp.status_code == 200
+    assert f'value="{chosen}"' in resp.text
+    picker.assert_called_once_with(tmp_path)
+
+
+def test_pick_folder_cancel_keeps_typed_value(client: TestClient, tmp_path: Path) -> None:
+    with patch.object(ui_module, "pick_folder", return_value=None):
+        resp = client.post("/settings/pick-folder", data={"projects_root": str(tmp_path)})
+    assert f'value="{tmp_path}"' in resp.text
+    assert "pick-error" not in resp.text
+
+
+def test_pick_folder_unavailable_shows_message(client: TestClient, tmp_path: Path) -> None:
+    with patch.object(ui_module, "pick_folder", side_effect=PickerUnavailable("no tool.")):
+        resp = client.post("/settings/pick-folder", data={"projects_root": str(tmp_path)})
+    assert resp.status_code == 200
+    assert 'id="pick-error"' in resp.text
+    assert "Type the path instead" in resp.text
+
+
+def test_validate_playback_quality_preview() -> None:
+    assert validate_playback_quality("preview") == "preview"
+
+
+def test_validate_playback_quality_full() -> None:
+    assert validate_playback_quality("full") == "full"
+
+
+def test_validate_playback_quality_invalid() -> None:
+    with pytest.raises(ValueError):
+        validate_playback_quality("ultra")
+
+
+def test_playback_quality_roundtrip(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "cfg" / "s.json")
+    store.save(AppSettings(projects_root=tmp_path / "mine", playback_quality="full"))
+    loaded = store.load()
+    assert loaded.playback_quality == "full"
+
+
+def test_playback_quality_backward_compatibility_missing(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"projects_root": str(tmp_path)}))
+    loaded = SettingsStore(path).load()
+    assert loaded.playback_quality == "preview"
+
+
+def test_playback_quality_backward_compatibility_invalid(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"projects_root": str(tmp_path), "playback_quality": "unknown"}))
+    loaded = SettingsStore(path).load()
+    assert loaded.playback_quality == "preview"
+
+
+def test_save_settings_route_saves_playback_quality(client: TestClient, tmp_path: Path) -> None:
+    resp = client.post(
+        "/settings",
+        data={"projects_root": str(tmp_path / "proj"), "playback_quality": "full"},
+    )
+    assert resp.status_code == 200
+    assert "alert-success" in resp.text
+    assert ui_module._settings.load().playback_quality == "full"
+
+
+def test_save_settings_route_keeps_current_quality_when_empty(
+    client: TestClient, tmp_path: Path
+) -> None:
+    new_root = tmp_path / "first"
+    client.post(
+        "/settings",
+        data={"projects_root": str(new_root), "playback_quality": "full"},
+    )
+    second_root = tmp_path / "second"
+    resp = client.post(
+        "/settings",
+        data={"projects_root": str(second_root), "playback_quality": ""},
+    )
+    assert resp.status_code == 200
+    assert "alert-success" in resp.text
+    assert ui_module._settings.load().playback_quality == "full"
+
+
+def test_save_settings_route_rejects_invalid_quality(client: TestClient, tmp_path: Path) -> None:
+    original_root = tmp_path / "original"
+    client.post(
+        "/settings",
+        data={"projects_root": str(original_root), "playback_quality": "full"},
+    )
+    resp = client.post(
+        "/settings",
+        data={"projects_root": str(original_root), "playback_quality": "bad"},
+    )
+    assert "alert-error" in resp.text
+    assert ui_module._settings.load().projects_root == original_root
+    assert ui_module._settings.load().playback_quality == "full"
+
+
+# ---------------------------------------------------------------------------
+# Shortcuts
+# ---------------------------------------------------------------------------
+
+
+def test_shortcuts_roundtrip_including_unbound(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "s.json")
+    overrides = (ShortcutBinding("metronome", "K"), ShortcutBinding("zoom_in", ""))
+    store.save(AppSettings(projects_root=tmp_path, shortcuts=overrides))
+    assert store.load().shortcuts == overrides
+    doc = json.loads((tmp_path / "s.json").read_text())
+    assert doc["shortcuts"] == [
+        {"action": "metronome", "key": "K"},
+        {"action": "zoom_in", "key": ""},
+    ]
+
+
+def test_shortcuts_backward_compatible_and_lenient(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"projects_root": str(tmp_path)}))
+    assert SettingsStore(path).load().shortcuts == ()
+    path.write_text(
+        json.dumps(
+            {
+                "projects_root": str(tmp_path),
+                "shortcuts": [
+                    {"action": "metronome", "key": "k"},
+                    {"action": "nope", "key": "X"},
+                    {"action": "follow", "key": "Tab"},
+                    {"action": "zoom_out"},
+                    "junk",
+                ],
+            }
+        )
+    )
+    assert SettingsStore(path).load().shortcuts == (ShortcutBinding("metronome", "K"),)
+    path.write_text(json.dumps({"projects_root": str(tmp_path), "shortcuts": "bad"}))
+    assert SettingsStore(path).load().shortcuts == ()
+
+
+def test_shortcuts_page_and_tabs(client: TestClient) -> None:
+    resp = client.get("/settings/shortcuts")
+    assert resp.status_code == 200
+    assert 'id="shortcuts-form"' in resp.text
+    assert 'data-action="play_pause"' in resp.text
+    assert 'id="settings-tab-shortcuts"' in resp.text
+    assert "tab-active" in resp.text
+    general = client.get("/settings").text
+    assert 'id="settings-tab-general"' in general
+    assert 'id="settings-storage"' in general
+
+
+def test_shortcuts_json_defaults_and_no_store(client: TestClient) -> None:
+    resp = client.get("/settings/shortcuts.json")
+    assert resp.status_code == 200
+    assert resp.headers["cache-control"] == "no-store"
+    rows = resp.json()
+    assert rows[0] == {
+        "action": "play_pause",
+        "key": "Space",
+        "label": "Play from locator / stop",
+        "group": "Transport",
+    }
+    assert len(rows) == 9
+
+
+def _post_shortcuts(client: TestClient, pairs: list[tuple[str, str]], **extra: str) -> object:
+    data = {"action": [a for a, _ in pairs], "key": [k for _, k in pairs], **extra}
+    return client.post("/settings/shortcuts", data=data)
+
+
+def test_save_shortcuts_stores_only_overrides(client: TestClient, tmp_path: Path) -> None:
+    from infamous_audio.ui.shortcuts import ACTIONS
+
+    pairs = [(a.id, a.default) for a in ACTIONS]
+    pairs = [(a, "shift+k" if a == "metronome" else "" if a == "zoom_in" else k) for a, k in pairs]
+    resp = _post_shortcuts(client, pairs)
+    assert "alert-success" in resp.text and "Shortcuts saved." in resp.text  # type: ignore[attr-defined]
+    stored = SettingsStore(tmp_path / "settings.json").load().shortcuts
+    assert stored == (ShortcutBinding("metronome", "Shift+K"), ShortcutBinding("zoom_in", ""))
+    keys = {r["action"]: r["key"] for r in client.get("/settings/shortcuts.json").json()}
+    assert keys["metronome"] == "Shift+K" and keys["zoom_in"] == ""
+
+
+def test_save_shortcuts_conflict_names_both_actions(client: TestClient, tmp_path: Path) -> None:
+    resp = _post_shortcuts(client, [("metronome", "R")])
+    text = resp.text  # type: ignore[attr-defined]
+    assert "alert-error" in text
+    assert "Toggle metronome" in text and "Toggle region tool" in text
+    assert not (tmp_path / "settings.json").exists()
+
+
+@pytest.mark.parametrize(("action", "key"), [("metronome", "Tab"), ("metronome", "AB"), ("x", "K")])
+def test_save_shortcuts_invalid(client: TestClient, action: str, key: str) -> None:
+    resp = _post_shortcuts(client, [(action, key)])
+    assert "alert-error" in resp.text  # type: ignore[attr-defined]
+
+
+def test_reset_all_clears_overrides_and_keeps_other_settings(
+    client: TestClient, tmp_path: Path
+) -> None:
+    store = SettingsStore(tmp_path / "settings.json")
+    store.save(
+        AppSettings(
+            projects_root=tmp_path / "projects",
+            playback_quality="full",
+            shortcuts=(ShortcutBinding("metronome", "K"),),
+        )
+    )
+    resp = client.post("/settings/shortcuts", data={"reset": "all"})
+    assert "alert-success" in resp.text
+    loaded = store.load()
+    assert loaded.shortcuts == ()
+    assert loaded.playback_quality == "full"
+    assert loaded.projects_root == tmp_path / "projects"
+
+
+def test_general_save_preserves_shortcuts(client: TestClient, tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "settings.json")
+    store.save(
+        AppSettings(
+            projects_root=tmp_path / "projects", shortcuts=(ShortcutBinding("follow", "G"),)
+        )
+    )
+    client.post("/settings", data={"projects_root": str(tmp_path / "projects")})
+    assert store.load().shortcuts == (ShortcutBinding("follow", "G"),)

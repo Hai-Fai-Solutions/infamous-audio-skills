@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
 from typing import Literal
 
 PROJECTS_ROOT = Path.home() / ".infamous-audio" / "projects"
 _AUDIO_EXTS = frozenset({".wav", ".mp3", ".flac", ".aiff", ".aif", ".ogg", ".m4a"})
 
+_WARPED_STEM_RE = re.compile(r"^.+_(?P<bpm>\d+(?:\.\d+)?)bpm$")
+_WARPED_TOKEN_RE = re.compile(r"^warped-(?P<bpm>\d+(?:\.\d+)?)bpm$")
+
 StepState = Literal["done", "ready", "locked", "stale"]
-ArtifactGroup = Literal["tempo", "drums", "bass"]
+ArtifactGroup = Literal["tempo", "drums", "bass", "regions"]
 
 
 @dataclass(frozen=True)
@@ -26,6 +31,60 @@ class Artifact:
     @property
     def name(self) -> str:
         return self.path.name
+
+
+@dataclass(frozen=True)
+class TempoGroup:
+    bpm: float | None
+    label: str
+    files: tuple[Artifact, ...]
+
+
+@dataclass(frozen=True)
+class RegionSourceGroup:
+    source_token: str
+    label: str
+    files: tuple[Artifact, ...]
+
+
+@dataclass(frozen=True)
+class RegionExportGroup:
+    region: str
+    sources: tuple[RegionSourceGroup, ...]
+
+    @property
+    def file_count(self) -> int:
+        return sum(len(s.files) for s in self.sources)
+
+
+def _source_sort_key(token: str) -> tuple[int, float]:
+    if token == "original":
+        return (0, 0.0)
+    match = _WARPED_TOKEN_RE.match(token)
+    if match:
+        return (1, float(match.group("bpm")))
+    return (2, 0.0)
+
+
+def _source_label(token: str) -> str:
+    if token == "original":
+        return "Original"
+    match = _WARPED_TOKEN_RE.match(token)
+    if match:
+        return f"Warped · {float(match.group('bpm')):g} BPM"
+    return "Other"
+
+
+def _parse_region_name(stem: str) -> tuple[str, str]:
+    parts = stem.split("__")
+    if len(parts) >= 3 and parts[0] and _source_label(parts[2]) != "Other":
+        return parts[0], parts[2]
+    return "other", "other"
+
+
+def _warped_bpm(artifact: Artifact) -> float | None:
+    match = _WARPED_STEM_RE.match(artifact.path.stem)
+    return float(match.group("bpm")) if match else None
 
 
 @dataclass(frozen=True)
@@ -60,6 +119,18 @@ class Project:
     @property
     def midi_dir(self) -> Path:
         return self.path / "midi"
+
+    @property
+    def regions_dir(self) -> Path:
+        return self.path / "regions"
+
+    @property
+    def regions_path(self) -> Path:
+        return self.path / "regions.json"
+
+    @property
+    def locator_path(self) -> Path:
+        return self.path / "locator.json"
 
     @property
     def analyze_done(self) -> bool:
@@ -123,6 +194,9 @@ class Project:
         label = ""
         if group == "tempo":
             url = f"/projects/{self.name}/warped/{path.name}"
+        elif group == "regions":
+            url = f"/projects/{self.name}/regions-files/{path.name}"
+            label = path.stem.split("__", 1)[0]
         else:
             url = f"/projects/{self.name}/midi/{path.name}"
             if group == "drums" and path.stem.startswith("drums_"):
@@ -131,7 +205,7 @@ class Project:
 
     def artifacts(self, group: ArtifactGroup | None = None) -> list[Artifact]:
         groups: tuple[ArtifactGroup, ...] = (
-            ("tempo", "drums", "bass") if group is None else (group,)
+            ("tempo", "drums", "bass", "regions") if group is None else (group,)
         )
         result: list[Artifact] = []
         for g in groups:
@@ -139,9 +213,47 @@ class Project:
                 paths = self.warped_stems()
             elif g == "drums":
                 paths = self.drums_midi_files()
+            elif g == "regions":
+                paths = sorted(self.regions_dir.glob("*.wav")) if self.regions_dir.exists() else []
             else:
                 paths = sorted(self.midi_dir.glob("bass*.mid")) if self.midi_dir.exists() else []
             result.extend(self._make_artifact(p, g) for p in sorted(paths, key=lambda p: p.name))
+        return result
+
+    def warped_tree(self) -> list[TempoGroup]:
+        files = self.artifacts("tempo")
+        matched = sorted(
+            ((b, a) for a in files if (b := _warped_bpm(a)) is not None), key=lambda t: t[0]
+        )
+        groups = [
+            TempoGroup(bpm=bpm, label=f"{bpm:g} BPM", files=tuple(a for _, a in items))
+            for bpm, items in groupby(matched, key=lambda t: t[0])
+        ]
+        other = tuple(a for a in files if _warped_bpm(a) is None)
+        if other:
+            groups.append(TempoGroup(bpm=None, label="Other", files=other))
+        return groups
+
+    def region_tree(self) -> list[RegionExportGroup]:
+        parsed = sorted(
+            (
+                (*_parse_region_name(a.path.stem), a)
+                for a in self.artifacts("regions")
+                if a.path.suffix.lower() == ".wav"
+            ),
+            key=lambda t: (t[0] == "other", t[0], _source_sort_key(t[1]), t[1], t[2].name),
+        )
+        result: list[RegionExportGroup] = []
+        for region, region_items in groupby(parsed, key=lambda t: t[0]):
+            sources = tuple(
+                RegionSourceGroup(
+                    source_token=token,
+                    label="Other" if token == "other" else _source_label(token),
+                    files=tuple(t[2] for t in items),
+                )
+                for token, items in groupby(region_items, key=lambda t: t[1])
+            )
+            result.append(RegionExportGroup(region=region, sources=sources))
         return result
 
     def page_url(self, page: str) -> str:
@@ -158,6 +270,8 @@ class Project:
             return f"{base}/transcribe/bass"
         if page == "outputs":
             return f"{base}/outputs"
+        if page == "waveforms":
+            return f"{base}/waveforms"
         raise ValueError(f"Unknown page: {page}")
 
     def _artifact_step(
@@ -244,6 +358,14 @@ class Project:
 class ProjectStore:
     def __init__(self, root: Path = PROJECTS_ROOT) -> None:
         self._root = root
+
+    @property
+    def root(self) -> Path:
+        return self._root
+
+    @root.setter
+    def root(self, value: Path) -> None:
+        self._root = value
 
     def list_all(self) -> list[Project]:
         if not self._root.exists():

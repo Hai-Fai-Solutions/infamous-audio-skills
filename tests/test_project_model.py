@@ -222,3 +222,12 @@ def test_page_url(tmp_path: Path, page: str, suffix: str) -> None:
 def test_page_url_unknown(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         _project(tmp_path).page_url("nope")
+
+
+def test_warped_tree_and_artifact_labels_unchanged(tmp_path: Path) -> None:
+    p = _project(tmp_path)
+    _touch(p.warped_dir / "a_120bpm.wav")
+    _touch(p.regions_dir / "intro__drums__original.wav")
+    assert [g.label for g in p.warped_tree()] == ["120 BPM"]
+    assert [a.label for a in p.artifacts("regions")] == ["intro"]
+    assert [r.region for r in p.region_tree()] == ["intro"]

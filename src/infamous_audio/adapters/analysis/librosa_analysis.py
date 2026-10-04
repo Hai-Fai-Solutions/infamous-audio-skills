@@ -105,3 +105,19 @@ class LibrosaAttackDetector:
             delta=sensitivity,
             wait=int(min_gap_seconds / (hop / signal.sample_rate)),
         )
+
+
+class LibrosaOnsetDetector:
+    def onsets(self, signal: MonoSignal, hop: int, sensitivity: float) -> np.ndarray:
+        envelope = librosa.onset.onset_strength(
+            y=signal.samples, sr=signal.sample_rate, hop_length=hop
+        )
+        times: np.ndarray = librosa.onset.onset_detect(
+            onset_envelope=envelope,
+            sr=signal.sample_rate,
+            hop_length=hop,
+            backtrack=False,
+            units="time",
+            delta=sensitivity,
+        )
+        return np.asarray(times, dtype=np.float64)

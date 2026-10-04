@@ -580,3 +580,71 @@ def test_theme_switcher_on_project_page(page: Page, e2e_server: tuple[str, Path]
     page.locator("#project-sidebar a[data-page=files]").click()
     page.wait_for_url(f"{base_url}/projects/theme-proj/files")
     assert page.evaluate("document.documentElement.getAttribute('data-theme')") == "synthwave"
+
+
+def test_settings_link_opens_settings_page(page: Page, e2e_server: tuple[str, Path]) -> None:
+    base_url, projects_root = e2e_server
+    page.goto(base_url)
+    page.click("#settings-link")
+    page.wait_for_url(f"{base_url}/settings")
+    expect(page.get_by_role("heading", name="Settings")).to_be_visible()
+    expect(page.locator("input[name=projects_root]")).to_have_value(str(projects_root))
+
+
+def test_settings_change_projects_folder(
+    page: Page, e2e_server: tuple[str, Path], tmp_path: Path
+) -> None:
+    base_url, projects_root = e2e_server
+    new_root = tmp_path / "moved-projects"
+    page.goto(f"{base_url}/settings")
+    try:
+        page.fill("input[name=projects_root]", str(new_root))
+        page.click("#settings-storage button[type=submit]")
+        expect(page.locator("#settings-result .alert-success")).to_contain_text(str(new_root))
+        assert new_root.is_dir()
+        page.goto(base_url)
+        page.fill("input[name=name]", "in-new-root")
+        page.click("button[type=submit]")
+        page.wait_for_url(f"{base_url}/projects/in-new-root")
+        assert (new_root / "in-new-root").is_dir()
+    finally:
+        page.request.post(f"{base_url}/settings", form={"projects_root": str(projects_root)})
+
+
+def test_settings_rejects_relative_folder(page: Page, e2e_server: tuple[str, Path]) -> None:
+    base_url, _ = e2e_server
+    page.goto(f"{base_url}/settings")
+    page.fill("input[name=projects_root]", "relative/dir")
+    page.click("#settings-storage button[type=submit]")
+    expect(page.locator("#settings-result .alert-error")).to_contain_text("absolute")
+
+
+def test_settings_choose_button_fills_path(
+    page: Page, e2e_server: tuple[str, Path], tmp_path: Path
+) -> None:
+    from unittest.mock import patch
+
+    from infamous_audio.ui import app as ui_app
+
+    base_url, _ = e2e_server
+    chosen = tmp_path / "from-picker"
+    page.goto(f"{base_url}/settings")
+    with patch.object(ui_app, "pick_folder", return_value=chosen):
+        page.click("#pick-folder")
+        expect(page.locator("input[name=projects_root]")).to_have_value(str(chosen))
+
+
+def test_settings_choose_button_reports_unavailable(
+    page: Page, e2e_server: tuple[str, Path]
+) -> None:
+    from unittest.mock import patch
+
+    from infamous_audio.ui import app as ui_app
+    from infamous_audio.ui.folder_picker import PickerUnavailable
+
+    base_url, projects_root = e2e_server
+    page.goto(f"{base_url}/settings")
+    with patch.object(ui_app, "pick_folder", side_effect=PickerUnavailable("no dialog.")):
+        page.click("#pick-folder")
+        expect(page.locator("#pick-error")).to_contain_text("Type the path instead")
+    expect(page.locator("input[name=projects_root]")).to_have_value(str(projects_root))

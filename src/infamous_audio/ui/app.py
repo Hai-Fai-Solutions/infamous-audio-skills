@@ -9,20 +9,45 @@ from typing import Annotated
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from pydantic import BaseModel
 from starlette.responses import Response
 
 from infamous_audio.ui import container as ui_container
+from infamous_audio.ui.folder_picker import PickerUnavailable, pick_folder
 from infamous_audio.ui.projects import Project, ProjectStore
+from infamous_audio.ui.settings import (
+    AppSettings,
+    SettingsStore,
+    validate_playback_quality,
+    validate_projects_root,
+)
+from infamous_audio.ui.shortcuts import (
+    ACTIONS,
+    ShortcutBinding,
+    effective_bindings,
+    find_conflicts,
+    is_known_action,
+    normalize_key,
+)
+from infamous_audio.ui.waveform_routes import router as waveform_router
+from infamous_audio.ui.zip_routes import router as zip_router
 
 _TEMPLATES = Path(__file__).parent / "templates"
+_STATIC = Path(__file__).parent / "static"
+_STATIC.mkdir(exist_ok=True)
 
 app = FastAPI(title="infamous-audio")
+app.include_router(waveform_router)
+app.include_router(zip_router)
+app.mount("/static", StaticFiles(directory=_STATIC), name="static")
 templates = Jinja2Templates(directory=str(_TEMPLATES))
-_store = ProjectStore()
+_settings = SettingsStore()
+_store = ProjectStore(root=_settings.load().projects_root)
 
 _DRUM_KITS = frozenset({"gm", "bfd3", "sd3", "ez"})
-_PAGES = frozenset({"overview", "files", "tempo", "drums", "bass", "outputs"})
+_PAGES = frozenset({"overview", "files", "tempo", "drums", "bass", "outputs", "waveforms"})
 _VALID_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_ ")
 
 
@@ -90,6 +115,151 @@ def _parse_float(text: str, default: float | None = None) -> float | None:
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request) -> Response:
     return _render(request, "index.html", projects=_store.list_all())
+
+
+# ---------------------------------------------------------------------------
+# Settings
+# ---------------------------------------------------------------------------
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request) -> Response:
+    current = _settings.load()
+    return _render(
+        request,
+        "settings.html",
+        settings=current,
+        projects_root=_store.root,
+        project_count=len(_store.list_all()),
+    )
+
+
+@app.post("/settings/pick-folder", response_class=HTMLResponse)
+def pick_projects_folder(request: Request, projects_root: Annotated[str, Form()] = "") -> Response:
+    current = Path(projects_root.strip()).expanduser() if projects_root.strip() else _store.root
+    error = ""
+    try:
+        chosen = pick_folder(current)
+    except PickerUnavailable as exc:
+        chosen = None
+        error = f"Folder picker unavailable: {exc} Type the path instead."
+    value = str(chosen) if chosen is not None else projects_root
+    return _render(request, "_projects_root_field.html", value=value, error=error)
+
+
+@app.post("/settings", response_class=HTMLResponse)
+def save_settings(
+    request: Request,
+    projects_root: Annotated[str, Form()] = "",
+    playback_quality: Annotated[str, Form()] = "",
+) -> Response:
+    current = _settings.load()
+    try:
+        root = validate_projects_root(projects_root)
+        quality = current.playback_quality
+        if playback_quality.strip():
+            quality = validate_playback_quality(playback_quality.strip())
+        _settings.save(
+            AppSettings(projects_root=root, playback_quality=quality, shortcuts=current.shortcuts)
+        )
+    except (ValueError, OSError) as exc:
+        return _render(request, "_error.html", message=str(exc))
+    _store.root = root
+    return _render(
+        request,
+        "_settings_result.html",
+        projects_root=root,
+        playback_quality=quality,
+        project_count=len(_store.list_all()),
+    )
+
+
+class ShortcutOut(BaseModel):
+    action: str
+    key: str
+    label: str
+    group: str
+
+
+_ACTION_LABELS = {a.id: a for a in ACTIONS}
+
+
+def _shortcut_rows(overrides: tuple[ShortcutBinding, ...]) -> list[ShortcutOut]:
+    return [
+        ShortcutOut(
+            action=b.action,
+            key=b.key,
+            label=_ACTION_LABELS[b.action].label,
+            group=_ACTION_LABELS[b.action].group,
+        )
+        for b in effective_bindings(overrides)
+    ]
+
+
+@app.get("/settings/shortcuts", response_class=HTMLResponse)
+def shortcuts_page(request: Request) -> Response:
+    rows = _shortcut_rows(_settings.load().shortcuts)
+    groups = list(dict.fromkeys(r.group for r in rows))
+    return _render(
+        request,
+        "shortcuts.html",
+        rows=rows,
+        groups=groups,
+        defaults=[(a.id, a.default) for a in ACTIONS],
+    )
+
+
+@app.get("/settings/shortcuts.json")
+def shortcuts_json(response: Response) -> list[ShortcutOut]:
+    response.headers["Cache-Control"] = "no-store"
+    return _shortcut_rows(_settings.load().shortcuts)
+
+
+@app.post("/settings/shortcuts", response_class=HTMLResponse)
+def save_shortcuts(
+    request: Request,
+    action: Annotated[list[str] | None, Form()] = None,
+    key: Annotated[list[str] | None, Form()] = None,
+    reset: Annotated[str, Form()] = "",
+) -> Response:
+    current = _settings.load()
+    if reset == "all":
+        overrides: tuple[ShortcutBinding, ...] = ()
+    else:
+        actions, keys = action or [], key or []
+        if len(actions) != len(keys):
+            return _render(request, "_error.html", message="Mismatched shortcut fields.")
+        try:
+            parsed: list[ShortcutBinding] = []
+            for action_id, raw in zip(actions, keys, strict=True):
+                if not is_known_action(action_id):
+                    raise ValueError(f"Unknown action: {action_id}")
+                parsed.append(ShortcutBinding(action_id, normalize_key(raw)))
+        except ValueError as exc:
+            return _render(request, "_error.html", message=str(exc))
+        merged = effective_bindings(parsed)
+        conflicts = find_conflicts(merged)
+        if conflicts:
+            first, second = conflicts[0]
+            shared = next(b.key for b in merged if b.action == first)
+            return _render(
+                request,
+                "_error.html",
+                message=(
+                    f"Conflict: '{_ACTION_LABELS[first].label}' and "
+                    f"'{_ACTION_LABELS[second].label}' both use {shared}."
+                ),
+            )
+        overrides = tuple(b for b in merged if b.key != _ACTION_LABELS[b.action].default)
+    _settings.save(
+        AppSettings(
+            projects_root=current.projects_root,
+            playback_quality=current.playback_quality,
+            shortcuts=overrides,
+        )
+    )
+    message = "Shortcuts reset to defaults." if reset == "all" else "Shortcuts saved."
+    return _render(request, "_shortcuts_result.html", message=message)
 
 
 # ---------------------------------------------------------------------------
@@ -325,6 +495,7 @@ def do_export(
     destination: Annotated[str, Form()] = "",
     include_warped: Annotated[str, Form()] = "",
     include_midi: Annotated[str, Form()] = "",
+    include_regions: Annotated[str, Form()] = "",
 ) -> Response:
     import shutil
 
@@ -345,6 +516,14 @@ def do_export(
             for midi in project.midi_files():
                 shutil.copy2(midi, dest / midi.name)
                 copied.append(midi.name)
+        if include_regions.lower() in ("1", "true", "on", "yes"):
+            for artifact in project.artifacts("regions"):
+                shutil.copy2(artifact.path, dest / artifact.name)
+                copied.append(artifact.name)
+                sidecar = artifact.path.with_suffix(".json")
+                if sidecar.is_file():
+                    shutil.copy2(sidecar, dest / sidecar.name)
+                    copied.append(sidecar.name)
     except OSError as exc:
         return _render(request, "_error.html", message=str(exc))
     return _render(request, "_export_result.html", copied=copied, destination=dest)
@@ -390,6 +569,8 @@ def delete_artifact(
     for artifact in project.artifacts():
         if artifact.group == group and artifact.name == filename and artifact.path.is_file():
             artifact.path.unlink()
+            if group == "regions":
+                artifact.path.with_suffix(".json").unlink(missing_ok=True)
             break
     page = return_to if return_to in _PAGES else "outputs"
     return RedirectResponse(project.page_url(page), status_code=303)
