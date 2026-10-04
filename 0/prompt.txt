@@ -1,0 +1,5 @@
+please gitignore generated test and coverage reports?
+
+---
+
+back to our coverage missing?

@@ -1,0 +1,54 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M43ARD172Z6BKHHR25N5DS6W",
+  "session_id": "8e9748ef-8522-4d80-ac54-c818d9c2f4c5",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-04T11:28:33.621385Z",
+  "branch": "docs/uv-install-instructions",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "pyproject.toml",
+    "tests/test_application.py",
+    "tests/test_cli.py",
+    "tests/test_hits_and_cymbals.py",
+    "tests/test_signal.py",
+    "tests/test_speed.py"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-4-6",
+  "turn_id": "c69040209cd6",
+  "checkpoint_transcript_start": 468,
+  "transcript_lines_at_start": 468,
+  "compact_transcript_start": 74,
+  "token_usage": {
+    "input_tokens": 47,
+    "cache_creation_tokens": 61502,
+    "cache_read_tokens": 5563817,
+    "output_tokens": 28466,
+    "api_call_count": 43
+  },
+  "session_metrics": {
+    "turn_count": 9
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-10-04T11:28:33.574424Z",
+    "agent_lines": 936,
+    "agent_removed": 1,
+    "human_added": 0,
+    "human_modified": 0,
+    "human_removed": 0,
+    "total_committed": 936,
+    "total_lines_changed": 937,
+    "agent_percentage": 100,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0
+    }
+  ]
+}
