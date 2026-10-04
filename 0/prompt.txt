@@ -1,0 +1,5 @@
+please also update the readme to the current state
+
+---
+
+also explain howto install mise with links to docs?
