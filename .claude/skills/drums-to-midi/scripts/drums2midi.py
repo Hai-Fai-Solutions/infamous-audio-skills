@@ -1,23 +1,26 @@
-"""Drum stereo pair -> GM drum MIDI at a constant tempo. Every detected hit gets a note.
+"""Drum recording -> GM drum MIDI at a constant tempo. Every detected hit gets a note.
 
-The audio must already be at a constant tempo (see the tempo-align skill). Notes are written
-on channel 10 with GM numbers; --map moves notes for kits that are laid out differently.
+Input is one file (mono or stereo) or the two mono files of a stereo pair. The audio must
+already be at a constant tempo. Notes are written on channel 10 with GM numbers; --map moves
+notes for samplers or kits that are laid out differently.
 """
 import argparse, struct, collections, numpy as np, librosa, soundfile as sf, warnings
 warnings.filterwarnings("ignore")
 from scipy.signal import find_peaks
 GM = {36: "kick", 38: "snare", 43: "floor tom", 47: "mid tom", 50: "high tom", 42: "closed hat", 46: "open hat", 49: "crash", 44: "pedal hat (faint/uncertain)"}
 ap = argparse.ArgumentParser(description=__doc__)
-ap.add_argument("left"); ap.add_argument("right")
+ap.add_argument("files", nargs="+", help="one drum file (mono or stereo) or the two mono files of a stereo pair")
 ap.add_argument("--bpm", type=float, required=True, help="constant tempo of the audio")
 ap.add_argument("--first-beat", type=float, required=True, help="approximate time in seconds of any beat (refined from the kick/snare hits)")
 ap.add_argument("--out", required=True)
 ap.add_argument("--quantize", action="store_true", help="snap to 16ths, with the first beat on bar 1 beat 2")
-ap.add_argument("--map", default="", help="note remaps for the target kit, e.g. 47=48,50=48")
+ap.add_argument("--map", default="", help="GM note remaps applied to the output, e.g. 47=48,50=48 (one rack tom) or 42=51,46=51 (ride instead of hi-hat)")
 args = ap.parse_args()
-Lp, Rp, bpm, out = args.left, args.right, args.bpm, args.out
-L, sr = sf.read(Lp, dtype="float32"); R = sf.read(Rp, dtype="float32")[0]
-y = (L+R)/2; hop = 128; nfft = 2048; per = 60/bpm
+bpm, out = args.bpm, args.out
+chans = []
+for fp in args.files:
+    x, sr = sf.read(fp, dtype="float32", always_2d=True); chans.append(x.mean(axis=1))
+y = np.mean([c[:min(map(len, chans))] for c in chans], axis=0); hop = 128; nfft = 2048; per = 60/bpm
 Sm = np.abs(librosa.stft(y, n_fft=nfft, hop_length=hop)); f = librosa.fft_frequencies(sr=sr, n_fft=nfft)
 d = np.diff(np.log1p(100*Sm), axis=1); d[d < 0] = 0
 fl = np.concatenate([[0], d[(f >= 35) & (f < 16000)].mean(axis=0)])
@@ -60,7 +63,7 @@ for grp, src in (((36, 43), lev[:, 0]), ((38, 47, 50), lev[:, 1])):
     if m.any(): v[m] = vel(src, m)[m]
 v[note == 44] = 35
 REMAP = {int(a): int(b) for a, b in (x.split("=") for x in args.map.split(",") if x)}
-notes = [(tt, REMAP.get(int(n), int(n)), int(vv)) for tt, n, vv in zip(t, note, v)]
+notes = [(tt, int(n), int(vv)) for tt, n, vv in zip(t, note, v)]
 first = args.first_beat; quant = args.quantize
 ks = t[np.isin(note, (36, 38))]; e = per/2
 off = (np.angle(np.mean(np.exp(2j*np.pi*ks/e)))/(2*np.pi))*e % e
@@ -75,7 +78,7 @@ crashes = []
 for q in [q for q in cp if after[q] >= np.percentile(ce, 50) + 2]:
     tq = q/fps; near = t[(t > tq-0.15) & (t < tq+0.15)]
     crashes.append((float(near[np.argmin(np.abs(near-tq))]) if len(near) else tq, 49, int(np.clip(70+3*step[q], 80, 127))))
-# --- hi-hat (the kit has no ride): a note on every eighth-note slot that shows a cymbal onset.
+# --- steady cymbal, written as hi-hat: a note on every eighth-note slot that shows a cymbal onset.
 # Off-beat slots that coincide with a snare/tom are skipped, since the drum itself explains the onset.
 dh = np.diff(np.log1p(100*Sm[(f >= 7000) & (f < 16000)]), axis=1); dh[dh < 0] = 0; hfl = np.concatenate([[0], dh.mean(axis=0)])
 hlev = band(6000, 16000); thr = np.percentile(hfl, 90); w = kf(0.035)
@@ -85,7 +88,7 @@ for k in range(k0, n8):
     c = int((b0+k*e)*fps); lo_ = max(0, c-w); seg = hfl[lo_:c+w+1]
     if len(seg) == 0 or seg.max() <= thr: continue
     th = (lo_+int(np.argmax(seg)))/fps
-    drum_here = any(abs(tt-th) < 0.06 and n in (38, 43, 48) for tt, n, _ in notes)
+    drum_here = any(abs(tt-th) < 0.06 and n in (38, 43, 47, 50) for tt, n, _ in notes)
     if k % 2 and drum_here: continue
     slots.append((k, th, seg.max(), hlev[c:c+kf(e)].mean()))
 # open vs closed, per stroke: a closed hat dies away before the next stroke, an open one rings through.
@@ -109,8 +112,9 @@ for th, n, _ in hats + [(1e9, 46, 0)]:
 print("closed-hat passages (3+ strokes in a row): %s" % (" ".join("%.1f-%.1fs(%d)" % tuple(r) for r in runs) or "none"))
 notes = [n for n in notes if not (n[1] == 44 and any(abs(n[0]-h[0]) < 0.06 for h in hats+crashes))] + hats + crashes
 c = collections.Counter(n for _, n, _ in notes)
-print("%s: %d notes -> %s" % (out.split("/")[-1], len(notes), ", ".join("%s (%d) x%d" % (GM.get(n, "remapped"), n, c[n]) for n in sorted(c))))
+print("%s: %d notes -> %s" % (out.split("/")[-1], len(notes), ", ".join("%s (%d%s) x%d" % (GM[n], n, "->%d" % REMAP[n] if n in REMAP else "", c[n]) for n in GM if c[n])))
 print("crashes at: %s" % " ".join("%.1fs" % x[0] for x in crashes))
+notes = [(tt, REMAP.get(n, n), vv) for tt, n, vv in notes]
 onb = sum(1 for k, *_ in slots if k % 2 == 0); print("hi-hat slots: %d on the beat, %d on off-beat eighths; beat anchor %.4fs" % (onb, len(slots)-onb, b0))
 def vlq(n):
     b = [n & 0x7F]; n >>= 7

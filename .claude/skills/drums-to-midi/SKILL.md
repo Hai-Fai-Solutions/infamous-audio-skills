@@ -1,29 +1,31 @@
 ---
 name: drums-to-midi
-description: Transcribe a recorded drum stereo pair into a MIDI drum track (kick, snare, toms, hi-hat, crashes) on GM notes, optionally quantized, ready for a drum sampler in Cubase. Use this whenever the user wants drum MIDI from audio, drum replacement or triggering, a MIDI version of the drums, to map drum hits to notes, to fix or redo the hi-hat/crash/tom guesses, or mentions ML Drums, Groove Agent, GM drum mapping or quantizing the drums - even if they just say "can we get the drums as MIDI".
+description: Transcribe a recorded drum track (stereo pair or mono) into a MIDI drum track (kick, snare, toms, hi-hat, crashes) on GM notes, optionally quantized, ready for a drum sampler. Use this whenever the user wants drum MIDI from audio, drum replacement or triggering, a MIDI version of the drums, to map drum hits to notes, to fix or redo the hi-hat/crash/tom guesses, or mentions a drum sampler, GM drum mapping or quantizing the drums - even if they just say "can we get the drums as MIDI".
 ---
 
 # Drum audio to MIDI
 
-Turns the drum stereo pair of a take into a GM drum MIDI file. It is a best guess from a room-style stereo recording, not a clean transcription: kick and snare are dependable, everything else is inferred. Be upfront about that split when reporting.
+Turns the drum recording of a take into a GM drum MIDI file. It is a best guess from an overall kit recording (stereo pair, overheads or room), not a clean transcription: kick and snare are dependable, everything else is inferred. Be upfront about that split when reporting.
 
 ## Before running
 
-- **The audio has to be at a constant tempo.** The script writes one tempo and places hi-hats on an eighth-note grid, so run it on tempo-aligned files (the `tempo-align` skill produces them, e.g. `Audio_167bpm/`). On an unaligned take the grid-based parts are meaningless.
-- **Python environment** is shared with tempo-align: `.claude/skills/tempo-align/.venv/bin/python` (run that skill's `scripts/setup.sh` if it is missing).
-- **Ask about the kit and the sampler if unknown.** What cymbals the drummer has and which notes the sampler uses change the output more than any threshold. For this project both are in memory (`drum-kit-and-midi-mapping`): no ride, and ML Drums "Pop Punk" needs `--map 47=48,50=48` because only one rack tom is loaded.
+- **The audio has to be at a constant tempo.** The script writes one tempo and places cymbal strokes on an eighth-note grid, so run it on tempo-aligned files (the `tempo-align` skill produces them). On an unaligned take the grid-based parts are meaningless.
+- **Python environment** is shared with `tempo-align`, which sits next to this skill: `<skills-dir>/tempo-align/.venv/bin/python`, where `<skills-dir>` is the folder containing this skill's folder. Run `tempo-align/scripts/setup.sh` if it is missing.
+- **Ask about the kit and the sampler if unknown.** Which cymbals and how many toms the drummer has, and which notes the sampler responds to, change the output more than any threshold. Get the sampler's note mapping (a screenshot of its MIDI page is enough), check which GM notes it has no sound for, and keep both in project memory.
 
 ## Run
 
 ```sh
-PY=.claude/skills/tempo-align/.venv/bin/python
-$PY .claude/skills/drums-to-midi/scripts/drums2midi.py \
-  Audio_167bpm/05ST1-01_167bpm.WAV Audio_167bpm/06ST1-01_167bpm.WAV \
-  --bpm 167 --first-beat 0.347 --map 47=48,50=48 \
-  --out Audio_167bpm/drums_gm_167bpm.mid
+PY=<skills-dir>/tempo-align/.venv/bin/python
+$PY <skills-dir>/drums-to-midi/scripts/drums2midi.py \
+  take_125bpm/drums_L.wav take_125bpm/drums_R.wav \
+  --bpm 125 --first-beat 0.35 \
+  --out take_125bpm/drums_gm_125bpm.mid
 ```
 
-- `--first-beat` is any beat time in seconds; take it from the tempo-align output ("first beat stays at ..."). It only needs to be within a quarter beat - the script refines it from the kick and snare hits and prints the refined anchor.
+- Input is one file (mono or stereo) or the two mono files of a stereo pair.
+- `--first-beat` is any beat time in seconds; take it from the tempo-align output ("first beat stays at ..."). It only needs to be within a quarter beat - the script refines it from the kick and snare hits and prints the refined anchor. Reuse that anchor for other instruments' MIDI so everything shares one grid.
+- `--map` rewrites GM notes for the target sampler, e.g. `--map 47=48,50=48` when only one rack tom is loaded, or `--map 42=51,46=51` when the steady cymbal is a ride rather than a hi-hat.
 - Add `--quantize` for a second file snapped to 16ths (name it `..._quantized16.mid`). Deliver both: the unquantized one lines up with the audio as-is; the quantized one puts the first beat on bar 1 beat 2 and prints how many ms the audio must be moved later to match. Pass that number on to the user.
 - Put the MIDI next to the audio it was made from, and make one per tempo set - hit times differ between sets.
 
@@ -43,15 +45,15 @@ Knowing this lets you explain results and adjust when the user says a guess is w
 Things that are assumed, not observed - say so:
 
 - **Hat on snare beats.** A snare makes its own high-frequency burst, so a hat there is inferred from the on-beat pattern. Off-beat slots that coincide with a snare or tom get no hat for the same reason.
-- **Open means "rings through".** The script prints the decay histogram and the closed-hat passages. A loose, sloshy hat reads as open on nearly every stroke, which is right for that playing but sounds washy in a sampler. If the histogram has no dip near 11 dB, the open/closed split is not meaningful for that take; say so.
-- **No ride.** All steady cymbal playing becomes hi-hat. If the kit has a ride, or the drummer rides a crash in loud sections, those stretches come out as open hat; the fix is to move those notes in the editor, or to change the note in the script.
+- **Open means "rings through".** The script prints the decay histogram and the closed-hat passages. A loose, sloshy hat reads as open on nearly every stroke, which is right for that playing but sounds washy in a sampler; a semi-open articulation, if the sampler has one, is often closer. If the histogram has no dip near 11 dB, the open/closed split is not meaningful for that take; say so.
+- **Steady cymbal is written as hi-hat.** Hat, ride and a ridden crash cannot be told apart in an overall kit recording, so ask what the drummer plays. For a ride, remap with `--map`; if it changes by section, the user moves those notes in the editor.
 - **Crashes inside a loud section are not findable** against a constant cymbal wash. A looser threshold produced dozens of false crashes in testing; if the user knows the arrangement (crash on the "one" of each section), placing them by rule is better than lowering the threshold.
 - **Fast fills thin out.** Hits closer than 50 ms merge, so 16ths survive at typical tempos but 32nds, flams and rolls collapse to single hits.
 
-Note 44 is deliberately a parking spot: the user can select that pitch in the key editor and delete or reassign everything on it at once. Mention this, because in most samplers those notes are audible as a hi-hat pedal.
+Note 44 is deliberately a parking spot: the user can select that pitch in the editor and delete or reassign everything on it at once. Mention this, because in most samplers those notes are audible as a hi-hat pedal.
 
 ## Check and report
 
-Validate the file opens and count notes per pitch (the script prints this). A healthy result: kick/snare hits within ~10 ms median of the grid when quantizing, tom notes clustered in short runs rather than scattered, hi-hat mostly on the beat. Scattered toms or hats on nearly every 16th point at a wrong tempo, wrong `--first-beat`, or unaligned audio.
+Validate the file opens and count notes per pitch (the script prints this). A healthy result: kick/snare hits within ~10 ms median of the grid when quantizing, tom notes clustered in short runs rather than scattered, hi-hat mostly on the beat, and - if several tempo sets exist - the same passages showing up in each. Scattered toms or hats on nearly every 16th point at a wrong tempo, wrong `--first-beat`, or unaligned audio.
 
-Report the per-piece counts with the confidence split above, the crash times, the audio offset for the quantized file, and that nobody has listened to it against the audio.
+Report the per-piece counts with the confidence split above, the crash times, the audio offset for the quantized file, and that nobody has listened to it against the audio. Remind the user that a DAW copies imported MIDI into the project, so a regenerated file has to be imported again.

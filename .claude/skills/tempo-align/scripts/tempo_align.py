@@ -8,7 +8,7 @@ Subcommands:
   midi     write a MIDI tempo map + click track that follows the performance (for Cubase import)
   verify   measure how well files sit on a constant-tempo grid
 
-Run with the skill's venv: .claude/skills/tempo-align/.venv/bin/python tempo_align.py ...
+Run with the Python environment that scripts/setup.sh creates in this skill's folder (.venv).
 """
 import argparse, json, os, shutil, struct, subprocess, sys, tempfile, warnings
 
