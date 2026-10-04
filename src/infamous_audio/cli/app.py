@@ -58,9 +58,29 @@ def tempo_analyze(
     bpm_hint: Annotated[
         float | None, typer.Option(help="Rough tempo, if the tracker picks half or double.")
     ] = None,
+    report: Annotated[
+        bool,
+        typer.Option(
+            "--report/--no-report",
+            help="Print a human-readable summary to the terminal.",
+        ),
+    ] = True,
+    md: Annotated[
+        Path | None, typer.Option(help="Also write a Markdown report to this file.")
+    ] = None,
 ) -> None:
     """Detect the beats of a take (all its tracks, summed) and report how the tempo moves."""
-    _run(lambda: reports.take_analysis(container.analyze_take().execute(files, out, bpm_hint), out))
+    try:
+        result = container.analyze_take().execute(files, out, bpm_hint)
+    except AudioWorkflowError as error:
+        typer.secho(f"error: {error}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from error
+    if report:
+        for line in reports.take_analysis(result, out):
+            typer.echo(line)
+    if md is not None:
+        md.write_text(reports.take_analysis_md(result, out))
+        typer.echo(f"markdown report written to {md}")
 
 
 @tempo.command("compare")

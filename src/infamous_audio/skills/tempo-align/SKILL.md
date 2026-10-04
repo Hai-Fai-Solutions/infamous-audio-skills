@@ -29,7 +29,13 @@ Stretching also needs Rubber Band: `brew install rubberband` on macOS, `apt inst
 infamous-audio tempo analyze take/bass.wav take/guitar.wav take/vocals.wav take/drums_L.wav take/drums_R.wav --out beats.json
 ```
 
-Pass every track of one take; they are summed for beat detection (the full band tracks more reliably than drums alone). Keep `beats.json` in a scratch location unless the user wants it. Read the output before doing anything else:
+Pass every track of one take; they are summed for beat detection (the full band tracks more reliably than drums alone). Keep `beats.json` in a scratch location unless the user wants it.
+
+Optional flags:
+- `--no-report` — suppress the terminal summary (useful in scripts or when only the JSON is needed).
+- `--md REPORT.md` — also write a Markdown report alongside the beats file; includes a tracks table, the tempo curve, a suspect-intervals table, and auto-generated warnings for silent tracks, mismatched durations, and high suspect counts. Offer this when the user wants a document to share or keep with the session.
+
+Read the output before doing anything else:
 
 - **Lengths and sample rate.** Tracks from one recorder are identical in length and sample-locked. That means "drift" is the band's tempo against the grid, not tracks drifting against each other - no inter-track alignment is needed, and it is what makes one shared time map valid. If lengths differ, the files are not one take (or come from different devices) and this workflow does not apply as-is.
 - **Activity and levels.** A track peaking around -80 dBFS is silent. A take whose drums are silent or whose instruments only play for part of it is not a full performance; say so and skip it rather than warping it.
