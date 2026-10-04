@@ -236,3 +236,15 @@ def skills_install(
 
 if __name__ == "__main__":
     app()
+
+
+@app.command("ui")
+def ui(
+    host: Annotated[str, typer.Option(help="Interface to bind.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option(help="Port to listen on.")] = 8000,
+    no_browser: Annotated[bool, typer.Option(help="Do not open a browser.")] = False,
+) -> None:
+    """Start the local web UI and open it in the default browser."""
+    from infamous_audio.ui.server import serve
+
+    serve(host, port, open_browser=not no_browser)

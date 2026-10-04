@@ -29,21 +29,36 @@ jobs:
           --collect-all infamous_audio
           --collect-all librosa
           --collect-all soundfile
+          --collect-all uvicorn
           --hidden-import scipy._lib.messagestream
           scripts/pyinstaller_entry.py
 
-      - name: Rename binary (Unix)
+      - name: Build web UI binary
+        run: >
+          uv run --with pyinstaller pyinstaller
+          --onefile
+          --name infamous-audio-ui
+          --collect-all infamous_audio
+          --collect-all librosa
+          --collect-all soundfile
+          --collect-all uvicorn
+          --hidden-import scipy._lib.messagestream
+          scripts/pyinstaller_ui_entry.py
+
+      - name: Rename binaries (Unix)
         if: runner.os != 'Windows'
         run: |
           SUFFIX=$(echo "${{ runner.os }}-${{ runner.arch }}" | tr '[:upper:]' '[:lower:]')
           mv dist/infamous-audio "dist/infamous-audio-${SUFFIX}"
+          mv dist/infamous-audio-ui "dist/infamous-audio-ui-${SUFFIX}"
 
-      - name: Rename binary (Windows)
+      - name: Rename binaries (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $suffix = "${{ runner.os }}-${{ runner.arch }}".ToLower()
           Rename-Item dist\infamous-audio.exe "infamous-audio-${suffix}.exe"
+          Rename-Item dist\infamous-audio-ui.exe "infamous-audio-ui-${suffix}.exe"
 
       - uses: actions/upload-artifact@v4
         with:
