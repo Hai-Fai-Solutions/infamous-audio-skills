@@ -9,7 +9,11 @@ __pycache__/
 .ruff_cache/
 dist/
 .coverage
+.coverage.*
 coverage.xml
+coverage.json
+htmlcov/
+junit.xml
 
 # Audio sessions that happen to share a folder with this repo
 *.wav
