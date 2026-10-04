@@ -44,7 +44,7 @@ class DrumTranscription:
     hat_decay_db: np.ndarray
     closed_hat_passages: list[ClosedPassage]
 
-    def counts(self) -> Counter:
+    def counts(self) -> Counter[DrumPiece]:
         return Counter(stroke.piece for stroke in self.strokes)
 
 
@@ -109,7 +109,9 @@ def render_drum_song(
     return song, report
 
 
-def _snap_to_sixteenths(hits, grid: BeatGrid) -> list[tuple[int, int, int]]:
+def _snap_to_sixteenths(
+    hits: list[tuple[float, int, int]], grid: BeatGrid
+) -> list[tuple[int, int, int]]:
     """When two hits of one piece land on the same sixteenth, the louder one stays."""
     loudest: dict[tuple[int, int], int] = {}
     for time, pitch, velocity in hits:

@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
+import numpy.typing as npt
 
 from infamous_audio.domain.errors import AudioWorkflowError
 
@@ -40,8 +41,9 @@ class MonoSignal:
         return len(self.samples) / self.sample_rate
 
 
-def to_db(amplitude):
-    return 20 * np.log10(amplitude + 1e-9)
+def to_db(amplitude: npt.ArrayLike) -> np.ndarray:
+    result: np.ndarray = 20 * np.log10(np.asarray(amplitude) + 1e-9)
+    return result
 
 
 def _common_sample_rate(signals: Sequence[MonoSignal]) -> int:

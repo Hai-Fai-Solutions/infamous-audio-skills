@@ -29,18 +29,21 @@ def classify_hits(hits: HitMeasurements) -> tuple[np.ndarray, float]:
 
 def _is_kick(hits: HitMeasurements) -> np.ndarray:
     loud_enough = hits.level[:, SUB] >= np.percentile(hits.level[:, SUB], 90) - 14
-    return (hits.rise[:, SUB] >= 8) & loud_enough
+    result: np.ndarray = (hits.rise[:, SUB] >= 8) & loud_enough
+    return result
 
 
 def _is_snare(hits: HitMeasurements) -> np.ndarray:
     loud_enough = hits.level[:, BODY] >= np.percentile(hits.level[:, BODY], 90) - 9
-    return (hits.rise[:, BODY] >= 15) & loud_enough
+    result: np.ndarray = (hits.rise[:, BODY] >= 15) & loud_enough
+    return result
 
 
 def _is_tonal_drum(hits: HitMeasurements) -> np.ndarray:
     rises = np.maximum(hits.rise[:, SUB], hits.rise[:, BODY]) >= 7
     loud_enough = hits.level[:, BODY] >= np.percentile(hits.level[:, BODY], 90) - 16
-    return rises & loud_enough & (hits.body_db >= 20)
+    result: np.ndarray = rises & loud_enough & (hits.body_db >= 20)
+    return result
 
 
 def _refine(piece: int, hits: HitMeasurements, i: int, snare_hz: float, tonal_drum: bool) -> int:
@@ -84,4 +87,7 @@ def hit_velocities(hits: HitMeasurements, pieces: np.ndarray) -> np.ndarray:
 
 def _scale(loudness: np.ndarray, selected: np.ndarray) -> np.ndarray:
     quiet, loud = np.percentile(loudness[selected], 5), np.percentile(loudness[selected], 95)
-    return np.clip(45 + (loudness - quiet) / (loud - quiet + 1e-9) * 75, 30, 127).astype(int)
+    result: np.ndarray = np.clip(
+        45 + (loudness - quiet) / (loud - quiet + 1e-9) * 75, 30, 127
+    ).astype(int)
+    return result

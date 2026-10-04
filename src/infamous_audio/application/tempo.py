@@ -19,7 +19,7 @@ from infamous_audio.application.ports import (
 from infamous_audio.domain import beats as beat_rules
 from infamous_audio.domain.beats import DetectedBeats, GridFit, SuspectInterval
 from infamous_audio.domain.errors import AudioWorkflowError
-from infamous_audio.domain.signal import AudioClip, MonoSignal, sum_signals, to_db
+from infamous_audio.domain.signal import AudioClip, AudioInfo, MonoSignal, sum_signals, to_db
 from infamous_audio.domain.speed import (
     PROFILE_FRAMES_PER_SECOND,
     SpeedMatch,
@@ -228,7 +228,7 @@ class WarpTake:
             bpm, time_map, outputs, len(lengths) == 1, checks, self._verify.execute(outputs, bpm)
         )
 
-    def _require_sample_locked(self, files: Sequence[Path]):
+    def _require_sample_locked(self, files: Sequence[Path]) -> AudioInfo:
         reference = self._audio.info(files[0])
         for path in files[1:]:
             info = self._audio.info(path)
@@ -241,7 +241,7 @@ class WarpTake:
 
     def _warp_pair(
         self, left: Path, right: Path, left_out: Path, right_out: Path, time_map: TimeMap
-    ):
+    ) -> StereoPairCheck:
         """A stereo pair goes through the stretcher as one linked clip, or its image smears."""
         left_clip, right_clip = self._audio.read_clip(left), self._audio.read_clip(right)
         l_in, r_in = left_clip.samples[:, 0], right_clip.samples[:, 0]
