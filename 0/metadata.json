@@ -1,0 +1,59 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M44EYG0KPFM57DC0PDW6NY0G",
+  "session_id": "cc2d7696-4120-472c-9850-6a8789fb641d",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-04T22:01:01.200575Z",
+  "branch": "feat/web-ui",
+  "checkpoints_count": 2,
+  "save_step_count": 1,
+  "files_touched": [
+    "src/infamous_audio/ui/templates/_artifact_row.html",
+    "src/infamous_audio/ui/templates/_artifact_tree.html",
+    "src/infamous_audio/ui/templates/base.html"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "05b017381166",
+  "checkpoint_transcript_start": 341,
+  "transcript_lines_at_start": 341,
+  "compact_transcript_start": 57,
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 969,
+    "cache_read_tokens": 170464,
+    "output_tokens": 850,
+    "api_call_count": 2
+  },
+  "session_metrics": {
+    "turn_count": 11
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-10-04T22:01:01.179859Z",
+    "agent_lines": 10,
+    "agent_removed": 4,
+    "human_added": 0,
+    "human_modified": 0,
+    "human_removed": 0,
+    "total_committed": 10,
+    "total_lines_changed": 14,
+    "agent_percentage": 100,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0
+    },
+    {
+      "checkpoint_number": 2,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 10,
+      "agent_lines_removed": 4
+    }
+  ]
+}

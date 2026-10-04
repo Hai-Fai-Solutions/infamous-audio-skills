@@ -1,0 +1,28 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M44EYG0KPFM57DC0PDW6NY0G",
+  "strategy": "manual-commit",
+  "branch": "feat/web-ui",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "src/infamous_audio/ui/templates/_artifact_row.html",
+    "src/infamous_audio/ui/templates/_artifact_tree.html",
+    "src/infamous_audio/ui/templates/base.html"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 969,
+    "cache_read_tokens": 170464,
+    "output_tokens": 850,
+    "api_call_count": 2
+  }
+}
