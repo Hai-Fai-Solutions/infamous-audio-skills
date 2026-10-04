@@ -100,6 +100,7 @@ class _Quality:
             playback_quality=self.value,
             normalize_target_lufs=self.target,
             normalize_peak_ceiling_db=self.ceiling,
+            export_roots=(),
         )
 
 

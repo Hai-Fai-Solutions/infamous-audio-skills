@@ -1,0 +1,17 @@
+<div class="form-control">
+  <label class="label" for="export-destination"><span class="label-text">Destination folder</span></label>
+  <div class="join w-full">
+    <input id="export-destination" type="text" name="destination" value="{{ value }}"
+           class="input input-bordered join-item font-mono flex-1"
+           placeholder="/path/to/my-daw-session" required/>
+    <button type="button" id="pick-export-folder" class="btn join-item"
+            hx-post="/projects/{{ project.name }}/outputs/pick-destination"
+            hx-include="#export-destination"
+            hx-target="#export-destination-field" hx-swap="innerHTML">
+      Choose…
+    </button>
+  </div>
+  {% if error %}
+  <p class="text-xs text-error mt-2" id="pick-export-error">{{ error }}</p>
+  {% endif %}
+</div>

@@ -17,6 +17,7 @@ from infamous_audio.ui.settings import (
     DEFAULT_PROJECTS_ROOT,
     AppSettings,
     SettingsStore,
+    validate_export_roots,
     validate_normalize_target,
     validate_peak_ceiling,
     validate_playback_quality,
@@ -428,3 +429,34 @@ def test_shortcut_save_keeps_normalize_settings(client: TestClient, tmp_path: Pa
     )
     client.post("/settings/shortcuts", data={"reset": "all"})
     assert ui_module._settings.load().normalize_target_lufs == -16.0
+
+
+def test_export_roots_roundtrip(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "s.json")
+    roots = (tmp_path / "a", tmp_path / "b")
+    store.save(AppSettings(projects_root=tmp_path / "p", export_roots=roots))
+    assert store.load().export_roots == roots
+
+
+def test_export_roots_missing_key_is_empty(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"projects_root": str(tmp_path / "p")}))
+    assert SettingsStore(path).load().export_roots == ()
+
+
+def test_export_roots_invalid_entries_dropped(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    doc = {
+        "projects_root": str(tmp_path / "p"),
+        "export_roots": ["rel/dir", 5, "/ok/one", "/bad\u0000nul", "/ok/one"],
+    }
+    path.write_text(json.dumps(doc))
+    assert SettingsStore(path).load().export_roots == (Path("/ok/one"),)
+
+
+def test_validate_export_roots() -> None:
+    assert validate_export_roots("") == ()
+    assert validate_export_roots(" /a/b \n\n/a/b\n/c ") == (Path("/a/b"), Path("/c"))
+    for bad in ("relative", "/a\x00b", "\n".join(f"/d{i}" for i in range(51))):
+        with pytest.raises(ValueError):
+            validate_export_roots(bad)

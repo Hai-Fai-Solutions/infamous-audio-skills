@@ -30,10 +30,8 @@
     <form hx-post="/projects/{{ project.name }}/outputs/export"
           hx-target="#export-result">
 
-      <div class="form-control mb-4">
-        <label class="label"><span class="label-text">Destination folder</span></label>
-        <input type="text" name="destination" class="input input-bordered font-mono"
-               placeholder="/path/to/my-daw-session" required/>
+      <div id="export-destination-field" class="mb-4">
+        {% with value="", error="" %}{% include "_export_destination_field.html" %}{% endwith %}
       </div>
 
       <div class="mb-4">

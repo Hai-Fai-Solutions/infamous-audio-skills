@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import platform
+import shutil
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -18,7 +19,9 @@ from pydantic import BaseModel
 from starlette.responses import Response
 
 from infamous_audio.ui import container as ui_container
+from infamous_audio.ui.export_roots import allowed_export_roots
 from infamous_audio.ui.folder_picker import PickerUnavailable, pick_folder
+from infamous_audio.ui.guard import HostOriginGuard
 from infamous_audio.ui.projects import (
     Project,
     ProjectStore,
@@ -27,6 +30,7 @@ from infamous_audio.ui.projects import (
 )
 from infamous_audio.ui.settings import (
     SettingsStore,
+    validate_export_roots,
     validate_normalize_target,
     validate_peak_ceiling,
     validate_playback_quality,
@@ -48,6 +52,13 @@ _STATIC = Path(__file__).parent / "static"
 _STATIC.mkdir(exist_ok=True)
 
 app = FastAPI(title="infamous-audio")
+app.add_middleware(HostOriginGuard)
+app.state.allowed_hosts = {
+    h.strip().lower()
+    for h in os.environ.get("INFAMOUS_AUDIO_ALLOWED_HOSTS", "").split(",")
+    if h.strip()
+}
+app.state.picked_export_roots = set()
 app.include_router(waveform_router)
 app.include_router(zip_router)
 app.mount("/static", StaticFiles(directory=_STATIC), name="static")
@@ -74,8 +85,21 @@ def _redirect(path: str, status_code: int = 303) -> RedirectResponse:
     return RedirectResponse("/" if unsafe else target, status_code=status_code)
 
 
-def _project_path(name: str, suffix: str = "") -> str:
-    return f"/projects/{quote(name, safe='')}{suffix}"
+_PAGE_ROUTES = {
+    "overview": "project_overview",
+    "files": "project_files",
+    "tempo": "project_tempo",
+    "drums": "project_drums",
+    "bass": "project_bass",
+    "outputs": "project_outputs",
+    "waveforms": "project_waveforms",
+}
+
+
+def _route_path(request: Request, route: str, **params: str) -> str:
+    """Path of a named route from the app's own route table (path params percent-encoded)."""
+    quoted = {key: quote(value, safe="") for key, value in params.items()}
+    return str(request.app.url_path_for(route, **quoted))
 
 
 def _render(request: Request, template: str, **ctx: object) -> HTMLResponse:
@@ -139,7 +163,7 @@ def _parse_float(text: str, default: float | None = None) -> float | None:
 # ---------------------------------------------------------------------------
 
 
-@app.get("/", response_class=HTMLResponse)
+@app.get("/", response_class=HTMLResponse, name="home")
 def home(request: Request) -> Response:
     return _render(request, "index.html", projects=_store.list_all())
 
@@ -184,6 +208,7 @@ def save_settings(
     playback_quality: Annotated[str, Form()] = "",
     normalize_target_lufs: Annotated[str, Form()] = "",
     normalize_peak_ceiling_db: Annotated[str, Form()] = "",
+    export_roots: Annotated[str | None, Form()] = None,
 ) -> Response:
     current = _settings.load()
     try:
@@ -197,9 +222,13 @@ def save_settings(
         ceiling = current.normalize_peak_ceiling_db
         if normalize_peak_ceiling_db.strip():
             ceiling = validate_peak_ceiling(normalize_peak_ceiling_db)
+        extra_roots = current.export_roots
+        if export_roots is not None:
+            extra_roots = validate_export_roots(export_roots)
         _settings.save(
             replace(
                 current,
+                export_roots=extra_roots,
                 projects_root=root,
                 playback_quality=quality,
                 normalize_target_lufs=target,
@@ -216,6 +245,7 @@ def save_settings(
         playback_quality=quality,
         normalize_target_lufs=target,
         normalize_peak_ceiling_db=ceiling,
+        export_roots=extra_roots,
         project_count=len(_store.list_all()),
     )
 
@@ -308,57 +338,58 @@ def save_shortcuts(
 
 
 @app.post("/projects/new")
-def create_project(name: Annotated[str, Form()]) -> RedirectResponse:
+def create_project(request: Request, name: Annotated[str, Form()]) -> RedirectResponse:
     name = name.strip()
     if not is_valid_project_name(name):
-        return _redirect("/?error=invalid-name")
+        return _redirect(_route_path(request, "home") + "?error=invalid-name")
     _store.create(name)
-    return _redirect(_project_path(name))
+    return _redirect(_route_path(request, "project_overview", name=name))
 
 
-@app.get("/projects/{name}", response_class=HTMLResponse)
+@app.get("/projects/{name}", response_class=HTMLResponse, name="project_overview")
 def project_overview(request: Request, name: str) -> Response:
     return _render_page(request, name, "project_overview.html", "overview")
 
 
-@app.get("/projects/{name}/files", response_class=HTMLResponse)
+@app.get("/projects/{name}/files", response_class=HTMLResponse, name="project_files")
 def project_files(request: Request, name: str) -> Response:
     return _render_page(request, name, "project_files.html", "files")
 
 
-@app.get("/projects/{name}/tempo", response_class=HTMLResponse)
+@app.get("/projects/{name}/tempo", response_class=HTMLResponse, name="project_tempo")
 def project_tempo(request: Request, name: str) -> Response:
     return _render_page(request, name, "project_tempo.html", "tempo")
 
 
-@app.get("/projects/{name}/transcribe/drums", response_class=HTMLResponse)
+@app.get("/projects/{name}/transcribe/drums", response_class=HTMLResponse, name="project_drums")
 def project_drums(request: Request, name: str) -> Response:
     return _render_page(request, name, "project_drums.html", "drums")
 
 
-@app.get("/projects/{name}/transcribe/bass", response_class=HTMLResponse)
+@app.get("/projects/{name}/transcribe/bass", response_class=HTMLResponse, name="project_bass")
 def project_bass(request: Request, name: str) -> Response:
     return _render_page(request, name, "project_bass.html", "bass")
 
 
-@app.get("/projects/{name}/outputs", response_class=HTMLResponse)
+@app.get("/projects/{name}/outputs", response_class=HTMLResponse, name="project_outputs")
 def project_outputs(request: Request, name: str) -> Response:
     return _render_page(request, name, "project_outputs.html", "outputs")
 
 
 @app.get("/projects/{name}/export")
-def export_redirect(name: str) -> RedirectResponse:
-    return _redirect(_project_path(name, "/outputs"))
+def export_redirect(request: Request, name: str) -> RedirectResponse:
+    return _redirect(_route_path(request, "project_outputs", name=name))
 
 
 @app.post("/projects/{name}/upload")
 async def upload_stems(
+    request: Request,
     name: str,
     files: Annotated[list[UploadFile], File()],
 ) -> RedirectResponse:
     project = _store.get(name)
     if project is None:
-        return _redirect("/")
+        return _redirect(_route_path(request, "home"))
     project.stems_dir.mkdir(parents=True, exist_ok=True)
     for upload in files:
         fname = Path((upload.filename or "upload").replace("\\", "/")).name
@@ -366,24 +397,24 @@ async def upload_stems(
         if dest is None:
             continue
         dest.write_bytes(await upload.read())
-    return _redirect(_project_path(name, "/files"))
+    return _redirect(_route_path(request, "project_files", name=name))
 
 
 @app.post("/projects/{name}/stems/{filename}/delete")
-def delete_stem(name: str, filename: str) -> RedirectResponse:
+def delete_stem(request: Request, name: str, filename: str) -> RedirectResponse:
     project = _store.get(name)
     if project is not None:
         for stem in project.stems():
             if stem.name == filename and stem.is_file():
                 stem.unlink()
                 break
-    return _redirect(_project_path(name, "/files"))
+    return _redirect(_route_path(request, "project_files", name=name))
 
 
 @app.post("/projects/{name}/delete")
-def delete_project(name: str) -> RedirectResponse:
+def delete_project(request: Request, name: str) -> RedirectResponse:
     _store.delete(name)
-    return _redirect("/")
+    return _redirect(_route_path(request, "home"))
 
 
 # ---------------------------------------------------------------------------
@@ -539,39 +570,79 @@ def do_export(
     include_midi: Annotated[str, Form()] = "",
     include_regions: Annotated[str, Form()] = "",
 ) -> Response:
-    import shutil
-
     project = _store.get(name)
     if project is None:
         return _render(request, "_error.html", message=f"Project '{name}' not found.")
     if not destination.strip():
         return _render(request, "_error.html", message="Destination path is required.")
-    dest_s = os.path.normpath(os.path.expanduser(destination.strip()))
-    if "\x00" in dest_s or not os.path.isabs(dest_s):
+    if "\x00" in destination:
         return _render(request, "_error.html", message="Destination must be an absolute path.")
-    dest = Path(dest_s)
+    expanded = os.path.expanduser(destination.strip())
+    real = os.path.realpath(expanded)
+    if not os.path.isabs(expanded) or not os.path.isabs(real):
+        return _render(request, "_error.html", message="Destination must be an absolute path.")
+    allowed_roots = allowed_export_roots(
+        _settings.load(), _store.root, request.app.state.picked_export_roots
+    )
+    if not any(real == root or real.startswith(root + os.sep) for root in allowed_roots):
+        return _render(
+            request,
+            "_error.html",
+            message=(
+                "Destination is outside the allowed export folders "
+                f"({', '.join(allowed_roots)}). "
+                "Pick it with the Choose button or add it in Settings."
+            ),
+        )
     try:
-        dest.mkdir(parents=True, exist_ok=True)
+        os.makedirs(real, exist_ok=True)
         copied: list[str] = []
         if include_warped.lower() in ("1", "true", "on", "yes"):
             for stem in project.warped_stems():
-                shutil.copy2(stem, dest / stem.name)
+                shutil.copy2(stem, os.path.join(real, stem.name))
                 copied.append(stem.name)
         if include_midi.lower() in ("1", "true", "on", "yes"):
             for midi in project.midi_files():
-                shutil.copy2(midi, dest / midi.name)
+                shutil.copy2(midi, os.path.join(real, midi.name))
                 copied.append(midi.name)
         if include_regions.lower() in ("1", "true", "on", "yes"):
             for artifact in project.artifacts("regions"):
-                shutil.copy2(artifact.path, dest / artifact.name)
+                shutil.copy2(artifact.path, os.path.join(real, artifact.name))
                 copied.append(artifact.name)
                 sidecar = artifact.path.with_suffix(".json")
                 if sidecar.is_file():
-                    shutil.copy2(sidecar, dest / sidecar.name)
+                    shutil.copy2(sidecar, os.path.join(real, sidecar.name))
                     copied.append(sidecar.name)
     except OSError as exc:
         return _render(request, "_error.html", message=str(exc))
-    return _render(request, "_export_result.html", copied=copied, destination=dest)
+    return _render(request, "_export_result.html", copied=copied, destination=real)
+
+
+@app.post("/projects/{name}/outputs/pick-destination", response_class=HTMLResponse)
+def pick_export_destination(
+    request: Request, name: str, destination: Annotated[str, Form()] = ""
+) -> Response:
+    start = _store.root
+    candidate = os.path.normpath(os.path.expanduser(destination.strip()))
+    if destination.strip() and "\x00" not in candidate and os.path.isabs(candidate):
+        start = Path(candidate)
+    error = ""
+    try:
+        chosen = pick_folder(start)
+    except PickerUnavailable as exc:
+        chosen = None
+        error = f"Folder picker unavailable: {exc} Type the path instead."
+    value = destination
+    if chosen is not None:
+        value = str(chosen)
+        request.app.state.picked_export_roots.add(os.path.realpath(chosen))
+    return _render(
+        request,
+        "_export_destination_field.html",
+        project=_store.get(name),
+        value=value,
+        error=error,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -603,6 +674,7 @@ def download_warped(name: str, filename: str) -> FileResponse:
 
 @app.post("/projects/{name}/artifacts/{group}/{filename}/delete")
 def delete_artifact(
+    request: Request,
     name: str,
     group: str,
     filename: str,
@@ -610,7 +682,7 @@ def delete_artifact(
 ) -> RedirectResponse:
     project = _store.get(name)
     if project is None:
-        return _redirect("/")
+        return _redirect(_route_path(request, "home"))
     for artifact in project.artifacts():
         if artifact.group == group and artifact.name == filename and artifact.path.is_file():
             artifact.path.unlink()
@@ -618,7 +690,7 @@ def delete_artifact(
                 artifact.path.with_suffix(".json").unlink(missing_ok=True)
             break
     page = return_to if return_to in _PAGES else "outputs"
-    return _redirect(project.page_url(page))
+    return _redirect(_route_path(request, _PAGE_ROUTES[page], name=name))
 
 
 # ---------------------------------------------------------------------------
@@ -627,9 +699,9 @@ def delete_artifact(
 
 
 @app.post("/projects/{name}/open-folder")
-def open_folder(name: str) -> RedirectResponse:
+def open_folder(request: Request, name: str) -> RedirectResponse:
     project = _store.get(name)
     if project is not None:
         cmd = "open" if platform.system() == "Darwin" else "xdg-open"
         subprocess.Popen([cmd, str(project.path)])
-    return _redirect(_project_path(name))
+    return _redirect(_route_path(request, "project_overview", name=name))

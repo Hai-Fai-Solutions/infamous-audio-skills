@@ -28,6 +28,7 @@ class AppSettings:
     shortcuts: tuple[ShortcutBinding, ...] = ()
     normalize_target_lufs: float = DEFAULT_NORMALIZE_TARGET_LUFS
     normalize_peak_ceiling_db: float = DEFAULT_NORMALIZE_PEAK_CEILING_DB
+    export_roots: tuple[Path, ...] = ()
 
 
 def validate_projects_root(text: str) -> Path:
@@ -47,6 +48,42 @@ def validate_projects_root(text: str) -> Path:
     if not os.access(path, os.W_OK):
         raise ValueError(f"{path} is not writable.")
     return path
+
+
+MAX_EXPORT_ROOTS = 50
+
+
+def validate_export_roots(text: str) -> tuple[Path, ...]:
+    """Parse one absolute folder per line (blank lines ignored) or raise ValueError."""
+    roots: list[Path] = []
+    for line in text.splitlines():
+        entry = line.strip()
+        if not entry:
+            continue
+        if "\x00" in entry:
+            raise ValueError("Export folders must not contain NUL characters.")
+        path = Path(entry).expanduser()
+        if not path.is_absolute():
+            raise ValueError(f"Export folder must be an absolute path: {entry}")
+        if path not in roots:
+            roots.append(path)
+    if len(roots) > MAX_EXPORT_ROOTS:
+        raise ValueError(f"At most {MAX_EXPORT_ROOTS} extra export folders are allowed.")
+    return tuple(roots)
+
+
+def _parse_export_roots(raw: object) -> tuple[Path, ...]:
+    """Lenient parse of persisted roots: non-string, relative and NUL entries are dropped."""
+    if not isinstance(raw, list):
+        return ()
+    roots: list[Path] = []
+    for item in raw[:MAX_EXPORT_ROOTS]:
+        if not isinstance(item, str) or "\x00" in item:
+            continue
+        path = Path(item)
+        if path.is_absolute() and path not in roots:
+            roots.append(path)
+    return tuple(roots)
 
 
 def validate_playback_quality(text: str) -> PlaybackQuality:
@@ -134,6 +171,7 @@ class SettingsStore:
                 *PEAK_CEILING_RANGE,
                 DEFAULT_NORMALIZE_PEAK_CEILING_DB,
             ),
+            export_roots=_parse_export_roots(doc.get("export_roots")),
         )
 
     def save(self, settings: AppSettings) -> None:
@@ -144,5 +182,6 @@ class SettingsStore:
             "shortcuts": [{"action": b.action, "key": b.key} for b in settings.shortcuts],
             "normalize_target_lufs": settings.normalize_target_lufs,
             "normalize_peak_ceiling_db": settings.normalize_peak_ceiling_db,
+            "export_roots": [str(p) for p in settings.export_roots],
         }
         self._path.write_text(json.dumps(data, indent=2))

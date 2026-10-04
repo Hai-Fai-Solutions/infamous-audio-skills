@@ -648,3 +648,32 @@ def test_settings_choose_button_reports_unavailable(
         page.click("#pick-folder")
         expect(page.locator("#pick-error")).to_contain_text("Type the path instead")
     expect(page.locator("input[name=projects_root]")).to_have_value(str(projects_root))
+
+
+def test_export_choose_button_fills_and_registers_destination(
+    page: Page, e2e_server: tuple[str, Path], tmp_path: Path
+) -> None:
+    from unittest.mock import patch
+
+    from infamous_audio.ui import app as ui_app
+
+    base_url, projects_root = e2e_server
+    _seed_full_project(projects_root, "export-pick")
+    page.goto(f"{base_url}/projects/export-pick/outputs")
+    chosen = tmp_path / "picked-export"
+    chosen.mkdir()
+    with patch.object(ui_app, "pick_folder", return_value=chosen):
+        page.click("#pick-export-folder")
+        expect(page.locator("input[name=destination]")).to_have_value(str(chosen))
+    assert os.path.realpath(chosen) in ui_app.app.state.picked_export_roots
+
+
+def test_export_rejects_destination_outside_allowed_roots(
+    page: Page, e2e_server: tuple[str, Path]
+) -> None:
+    base_url, projects_root = e2e_server
+    _seed_full_project(projects_root, "export-reject")
+    page.goto(f"{base_url}/projects/export-reject/outputs")
+    page.fill("input[name=destination]", "/etc/infamous-audio-test")
+    page.click("form[hx-post$='/outputs/export'] button[type=submit]")
+    expect(page.locator("#export-result")).to_contain_text("outside the allowed export folders")

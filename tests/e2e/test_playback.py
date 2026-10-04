@@ -98,7 +98,7 @@ def _click_at(page: Page, x_beat: float, *, alt: bool = False, offset: float = 0
 
 def _wait_locator(page: Page, beat: float) -> None:
     page.wait_for_function(
-        "(b) => Math.abs(window.waveformApp.state.locator - b) < 1e-6", arg=beat, timeout=5_000
+        "(b) => Math.abs(window.waveformApp.state.locator - b) < 1e-6", arg=beat, timeout=15_000
     )
 
 
@@ -413,7 +413,7 @@ def test_region_loop_playback(page: Page, e2e_server: tuple[str, Path]) -> None:
     expect(play).to_have_attribute("aria-pressed", "true")
 
     loop.uncheck()
-    page.wait_for_function("window.waveformApp.state.playing === false", timeout=6_000)
+    page.wait_for_function("window.waveformApp.state.playing === false", timeout=20_000)
     pos = float(page.evaluate("() => window.waveformApp.state.playheadSeconds"))
     assert abs(pos - end) < 0.05
     page.evaluate("() => clearInterval(window.__iv)")

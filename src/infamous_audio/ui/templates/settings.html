@@ -16,6 +16,16 @@
       <div id="projects-root-field" class="mb-3">
         {% with value=projects_root, error="" %}{% include "_projects_root_field.html" %}{% endwith %}
       </div>
+      <div class="form-control mb-3">
+        <label class="label" for="export-roots"><span class="label-text">Extra allowed export folders</span></label>
+        <textarea id="export-roots" name="export_roots" rows="3"
+                  class="textarea textarea-bordered font-mono"
+                  placeholder="/absolute/path, one per line">{{ settings.export_roots|join("\n") }}</textarea>
+        <p class="text-xs text-base-content/50 mt-2">
+          Exports may write to your home folder, the projects folder and mounted drives.
+          List any other absolute folders here, one per line.
+        </p>
+      </div>
       <button type="submit" class="btn btn-primary">
         <span id="settings-spinner" class="loading loading-spinner loading-sm htmx-indicator"></span>
         Save

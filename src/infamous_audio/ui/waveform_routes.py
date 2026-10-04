@@ -471,7 +471,7 @@ def _audio_url(project: Project, source: str, stem: str) -> str:
     return f"/projects/{project.name}/waveforms/audio?{urlencode({'source': source, 'stem': stem})}"
 
 
-@router.get("/projects/{name}/waveforms", response_class=HTMLResponse)
+@router.get("/projects/{name}/waveforms", response_class=HTMLResponse, name="project_waveforms")
 def waveforms_page(request: Request, name: str) -> Response:
     from infamous_audio.ui import app as ui_app
 

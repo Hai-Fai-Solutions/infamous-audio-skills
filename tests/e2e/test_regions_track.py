@@ -78,6 +78,18 @@ def _box(page: Page, selector: str) -> Box:
     return Box(x=box["x"], y=box["y"], width=box["width"], height=box["height"])
 
 
+def _settle_layout(page: Page) -> None:
+    """Wait until the lane, the track and its header stop moving (two equal measurements)."""
+    previous: list[Box] = []
+    for _ in range(100):
+        page.wait_for_timeout(50)
+        current = [_box(page, sel) for sel in (BASS, TRACK, ".wf-header-regions")]
+        if current == previous:
+            return
+        previous = current
+    raise AssertionError("layout did not settle")
+
+
 def _rect(page: Page, region_id: str) -> Rect:
     rect: Rect = page.evaluate("(id) => window.waveformApp.regionTrackRect(id)", region_id)
     assert rect is not None
@@ -132,6 +144,7 @@ def test_track_below_last_lane_with_aligned_header(
     page: Page, e2e_server: tuple[str, Path], errors: list[str]
 ) -> None:
     _setup(page, e2e_server, "rtrk-layout", OVERLAP)
+    _settle_layout(page)
     lane = _box(page, BASS)
     track = _box(page, TRACK)
     header = _box(page, ".wf-header-regions")

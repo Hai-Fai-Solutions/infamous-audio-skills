@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import ipaddress
+import os
 import socket
 import threading
 import time
@@ -34,9 +36,25 @@ def open_browser_when_ready(host: str, port: int, timeout: float = 15.0) -> thre
     return thread
 
 
+ALLOWED_HOSTS_ENV = "INFAMOUS_AUDIO_ALLOWED_HOSTS"
+
+
+def _extra_host(host: str) -> str | None:
+    """The --host value when it is a hostname the Host guard must accept (not an IP literal)."""
+    name = host.strip().strip("[]").lower()
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return name or None
+    return None
+
+
 def serve(
     host: str = "127.0.0.1", port: int = 8000, *, reload: bool = False, open_browser: bool = True
 ) -> None:
+    extra = _extra_host(host)
+    if extra:
+        os.environ[ALLOWED_HOSTS_ENV] = extra
     # Started here, in the parent process, so --reload restarts never reopen the browser.
     if open_browser:
         open_browser_when_ready(host, port)
@@ -46,6 +64,8 @@ def serve(
     # Passing the app object (not an import string) keeps this working in frozen binaries.
     from infamous_audio.ui.app import app
 
+    if extra:
+        app.state.allowed_hosts.add(extra)
     uvicorn.run(app, host=host, port=port)
 
 
