@@ -6,8 +6,9 @@
   const project = root.dataset.project;
   const base = "/projects/" + encodeURIComponent(project);
   const LANE_H = 100;
-  const RULER_H = 44;
-  const STRIP_Y = 28; // region label strip on the ruler starts here
+  const RULER_H = 58;
+  const STRIP_Y = 42; // region label strip on the ruler starts here
+  const TIME_ROW_H = 14; // height of the clock-time axis at the top of the ruler
   const BAR_H = 22;
   const BAR_GAP = 2;
   const ROW_H = BAR_H + BAR_GAP;
@@ -227,6 +228,20 @@
     const m = Math.floor(ms / 60000);
     const s = Math.floor((ms % 60000) / 1000);
     return m + ":" + String(s).padStart(2, "0") + "." + String(ms % 1000).padStart(3, "0");
+  }
+
+  function fmtRulerTime(sec, step) {
+    const t = Math.max(0, Math.round(sec / step) * step);
+    const m = Math.floor(t / 60);
+    const s = t % 60;
+    const dec = step < 0.01 ? 3 : step < 0.1 ? 2 : step < 1 ? 1 : 0;
+    if (dec === 0) {
+      if (m === 0) return String(Math.round(s));
+      return m + ":" + String(Math.round(s)).padStart(2, "0");
+    }
+    const sStr = s.toFixed(dec);
+    if (m === 0) return sStr;
+    return m + ":" + (s < 10 ? "0" : "") + sStr;
   }
 
   function clamp(v, lo, hi) {
@@ -608,6 +623,69 @@
     setStatus("Trims reset");
   }
 
+  const bounceListEl = $("wf-bounce-list");
+  const bounceEmptyEl = $("wf-bounce-empty");
+
+  function buildBounceCard(r) {
+    const bpmText = (r.bpm != null && isFinite(r.bpm))
+      ? (Math.round(r.bpm * 100) / 100).toFixed(2) + " BPM"
+      : "— BPM";
+    const ver = r.version ? "#" + String(r.version).padStart(3, "0") : r.name;
+    const src = r.source_label || "—";
+    return h("li", {
+      class: "card card-compact bg-base-100 border border-base-300 shadow-sm min-w-0",
+    }, [
+      h("div", { class: "card-body gap-1" }, [
+        h("div", { class: "flex items-center justify-between gap-1 min-w-0" }, [
+          h("span", { class: "badge badge-sm badge-outline font-mono shrink-0", text: ver }),
+          h("span", { class: "text-xs text-base-content/60 truncate", text: src }),
+        ]),
+        h("div", { class: "text-xl font-bold tabular-nums py-1", text: bpmText }),
+        h("a", {
+          href: r.url, download: r.name, class: "btn btn-xs btn-outline w-full",
+          title: r.name, text: "↓ Download",
+        }),
+      ]),
+    ]);
+  }
+
+  async function loadMixdowns() {
+    try {
+      const items = await api(base + "/mixdowns");
+      if (Array.isArray(items) && items.length) {
+        if (bounceEmptyEl) bounceEmptyEl.style.display = "none";
+        items.forEach((r) => { if (bounceListEl) bounceListEl.appendChild(buildBounceCard(r)); });
+      }
+    } catch (_) { /* non-fatal */ }
+  }
+
+  function addBounceItem(result) {
+    if (!bounceListEl) return;
+    if (bounceEmptyEl) bounceEmptyEl.style.display = "none";
+    bounceListEl.insertBefore(buildBounceCard(result), bounceListEl.firstChild);
+  }
+
+  async function bounceMix() {
+    const btn = $("wf-bounce");
+    if (btn) btn.disabled = true;
+    setStatus("Bouncing mix…");
+    try {
+      const mix = state.lanes
+        .filter((lane) => isAudible(lane.stem))
+        .map((lane) => ({ stem: lane.stem, gain: effectiveGain(lane.stem) }));
+      if (!mix.length) { setStatus("Nothing audible to bounce.", true); return; }
+      const result = await api(
+        base + "/waveforms/bounce", jsonOpts("POST", { source: state.source, mix: mix }),
+      );
+      addBounceItem(result);
+      setStatus("Bounced: " + result.name);
+    } catch (e) {
+      setStatus(e.message, true);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+
   function toggleStem(kind, stem) {
     const list = state[kind];
     const i = list.indexOf(stem);
@@ -761,9 +839,10 @@
     if (canvas.width !== bw || canvas.height !== bh) {
       canvas.width = bw;
       canvas.height = bh;
-      canvas.style.width = cw + "px";
-      canvas.style.height = hgt + "px";
     }
+    // Always restore CSS size — layout() sets it to the full content width on every zoom change.
+    canvas.style.width = cw + "px";
+    canvas.style.height = hgt + "px";
     const ctx = canvas.getContext("2d");
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cw, hgt);
@@ -779,6 +858,13 @@
     let label = BPB;
     while (pxBeat * label < 40 && label < 65536) label *= 2;
     return { step: step, label: label, pxBeat: pxBeat };
+  }
+
+  function timeStep() {
+    const NICE = [0.001, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5,
+                  1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 3600];
+    const target = 100 / state.zoom;
+    return NICE.find((ts) => ts >= target) || 3600;
   }
 
   function visibleBeats(sl, vw, fn) {
@@ -1035,7 +1121,7 @@
       if (r.loop) {
         ctx.font = "13px sans-serif";
         ctx.textAlign = "right";
-        ctx.fillText("↻", x + b.w - 5, cy + 0.5);
+        ctx.fillText("↻", Math.min(x + b.w, vw) - 5, cy + 0.5);
       }
       ctx.restore();
     });
@@ -1089,18 +1175,39 @@
   }
 
   function drawRuler(ctx, sl, vw) {
-    const s = lineSteps();
+    const z = state.zoom;
+    // -- time row (y = 0 .. TIME_ROW_H) ----------------------------------
+    const ts = timeStep();
+    const endSec = (sl + vw) / z;
+    let t = Math.ceil(sl / z / ts - 1e-9) * ts;
     ctx.fillStyle = colors.fg;
+    ctx.font = "10px sans-serif";
+    ctx.textBaseline = "alphabetic";
+    while (t <= endSec + ts * 1e-6) {
+      const x = Math.round(t * z - sl);
+      if (x >= 0 && x <= vw) {
+        ctx.globalAlpha = 0.7;
+        ctx.fillRect(x, TIME_ROW_H - 5, 1, 5);
+        ctx.globalAlpha = 0.9;
+        if (x + 3 < vw) ctx.fillText(fmtRulerTime(t, ts), x + 3, TIME_ROW_H - 2);
+      }
+      t = Math.round((t + ts) / ts) * ts;
+    }
+    ctx.globalAlpha = 0.15;
+    ctx.fillRect(0, TIME_ROW_H, vw, 1);
+    // -- beat row (y = TIME_ROW_H .. STRIP_Y) ----------------------------
+    const s = lineSteps();
     ctx.font = "11px sans-serif";
     ctx.textBaseline = "alphabetic";
     visibleBeats(sl, vw, (i, x) => {
       const heavy = i % BPB === 0;
       if (i % s.step !== 0 && !(heavy && i % s.label === 0)) return;
       ctx.globalAlpha = heavy ? 0.85 : 0.55;
-      ctx.fillRect(Math.round(x), heavy ? 17 : 22, 1, STRIP_Y - (heavy ? 17 : 22));
+      const tickTop = heavy ? TIME_ROW_H + 14 : TIME_ROW_H + 21;
+      ctx.fillRect(Math.round(x), tickTop, 1, STRIP_Y - tickTop);
       if (i % s.label === 0) {
         ctx.globalAlpha = 0.9;
-        ctx.fillText(String(i / BPB + 1), Math.round(x) + 3, 14);
+        ctx.fillText(String(i / BPB + 1), Math.round(x) + 3, TIME_ROW_H + 12);
       }
     });
     ctx.globalAlpha = 0.25;
@@ -1686,13 +1793,114 @@
     if (li) fillMeta(li, r);
   }
 
+  // Singleton download dialog — rebuilt each time it's opened for a region.
+  function showDownloadDialog(r, filesEl) {
+    let dlg = document.getElementById("wf-dl-dialog");
+    if (!dlg) {
+      dlg = document.createElement("dialog");
+      dlg.id = "wf-dl-dialog";
+      dlg.className = "modal";
+      document.body.appendChild(dlg);
+    }
+    dlg.textContent = "";
+
+    const typeStems = h("input", { type: "radio", name: "wf-dl-type", value: "stems", class: "radio radio-xs" });
+    const typeMix   = h("input", { type: "radio", name: "wf-dl-type", value: "mix",   class: "radio radio-xs" });
+    typeStems.checked = true;
+
+    const srcSel = h("select", { class: "select select-bordered select-sm w-full" });
+    fillSourceSelect(srcSel, state.source);
+
+    const repsInput = h("input", {
+      type: "number", class: "input input-bordered input-sm w-20",
+      min: "1", max: "32", step: "1", value: "4",
+    });
+    const repsRow = h("div", { class: "flex items-center gap-3", style: r.loop ? "" : "display:none" }, [
+      h("span", { class: "text-sm font-medium", text: "Repetitions" }),
+      repsInput,
+      h("span", { class: "text-sm opacity-60", text: "×" }),
+    ]);
+
+    const embedCb = h("input", { type: "checkbox", class: "checkbox checkbox-sm", checked: savedEmbed() });
+
+    const cancelBtn = h("button", { type: "button", class: "btn", text: "Cancel" });
+    cancelBtn.addEventListener("click", () => dlg.close());
+
+    const dlBtn = h("button", { type: "button", class: "btn btn-primary", text: "Download" });
+    dlBtn.addEventListener("click", async () => {
+      dlBtn.disabled = true;
+      cancelBtn.disabled = true;
+      const loopCount = r.loop ? Math.max(1, Math.min(32, parseInt(repsInput.value, 10) || 1)) : 1;
+      const embedMarkers = embedCb.checked;
+      rememberEmbed(embedMarkers);
+      filesEl.textContent = "";
+      try {
+        if (typeStems.checked) {
+          state.exports[r.id] = await api(
+            base + "/regions/" + r.id + "/export",
+            jsonOpts("POST", { source: srcSel.value, stems: r.stems || [], embed_markers: embedMarkers, loop_count: loopCount }),
+          );
+          setStatus("Exported " + state.exports[r.id].files.length + " file(s).");
+        } else {
+          const mix = state.lanes
+            .filter((lane) => isAudible(lane.stem))
+            .map((lane) => ({ stem: lane.stem, gain: effectiveGain(lane.stem) }));
+          if (!mix.length) { setStatus("Nothing audible to mix down.", true); dlBtn.disabled = false; cancelBtn.disabled = false; return; }
+          state.exports[r.id] = await api(
+            base + "/regions/" + r.id + "/mixdown",
+            jsonOpts("POST", { source: srcSel.value, mix, embed_markers: embedMarkers, loop_count: loopCount }),
+          );
+          setStatus("Mixdown exported.");
+        }
+        renderFiles(filesEl, r.id);
+        dlg.close();
+      } catch (e) {
+        filesEl.appendChild(h("div", { class: "text-error text-xs", text: e.message }));
+        setStatus(e.message, true);
+        dlg.close();
+      } finally {
+        dlBtn.disabled = false;
+        cancelBtn.disabled = false;
+      }
+    });
+
+    const box = h("div", { class: "modal-box flex flex-col gap-4" }, [
+      h("h3", { class: "font-bold text-base", text: "Download · " + (r.name || "Region") }),
+      h("div", { class: "flex flex-col gap-1" }, [
+        h("span", { class: "text-sm font-medium", text: "Type" }),
+        h("div", { class: "flex gap-4 mt-1" }, [
+          h("label", { class: "flex items-center gap-2 cursor-pointer text-sm" }, [typeStems, h("span", { text: "Stems" })]),
+          h("label", { class: "flex items-center gap-2 cursor-pointer text-sm" }, [typeMix,   h("span", { text: "Mixdown" })]),
+        ]),
+      ]),
+      h("div", { class: "flex flex-col gap-1" }, [
+        h("span", { class: "text-sm font-medium", text: "Source" }),
+        srcSel,
+      ]),
+      repsRow,
+      h("label", { class: "flex items-center gap-2 cursor-pointer text-sm" }, [
+        embedCb, h("span", { text: "Embed markers" }),
+      ]),
+      h("div", { class: "modal-action mt-0" }, [cancelBtn, dlBtn]),
+    ]);
+    const backdrop = document.createElement("form");
+    backdrop.method = "dialog";
+    backdrop.className = "modal-backdrop";
+    backdrop.appendChild(h("button", { text: "close" }));
+    dlg.appendChild(box);
+    dlg.appendChild(backdrop);
+    dlg.showModal();
+  }
+
   function buildItem(r) {
     const li = h("li", {
-      class: "rounded-box border border-base-300 bg-base-100 p-2 flex flex-col gap-2",
+      class: "rounded-box border border-base-300 bg-base-100 flex flex-col overflow-hidden",
       "data-region-id": r.id,
     });
+
+    // ── header ────────────────────────────────────────────────────────────
     const color = h("input", {
-      type: "color", class: "region-color w-8 h-8 p-0 border-0 bg-transparent cursor-pointer",
+      type: "color", class: "region-color w-7 h-7 shrink-0 p-0 border-0 bg-transparent cursor-pointer rounded",
       value: /^#[0-9a-fA-F]{6}$/.test(r.color) ? r.color : "#888888", "aria-label": "Region colour",
     });
     color.addEventListener("input", () => { r.color = color.value; schedule(); });
@@ -1702,31 +1910,30 @@
       class: "region-name input input-bordered input-sm flex-1 min-w-0",
     });
     name.addEventListener("change", () => { r.name = name.value; saveRegion(r); });
+    const playRegionBtn = h("button", {
+      type: "button", class: "region-play btn btn-sm btn-ghost", "data-region-id": r.id,
+      "aria-label": "Play region", title: "Play region", text: "▶",
+    });
+    playRegionBtn.addEventListener("click", () => playRegion(r.id));
     const del = h("button", {
-      type: "button", class: "region-delete btn btn-ghost btn-xs text-error",
+      type: "button", class: "region-delete btn btn-sm btn-ghost text-error",
       "aria-label": "Delete region", title: "Delete region", text: "✕",
     });
     del.addEventListener("click", () => deleteRegion(r));
-    li.appendChild(h("div", { class: "flex items-center gap-2" }, [color, name, del]));
+    li.appendChild(h("div", {
+      class: "flex items-center gap-2 px-3 py-2 border-b border-base-300 bg-base-200/40",
+    }, [color, name, playRegionBtn, del]));
 
-    const range = h("span", { class: "region-range badge badge-sm font-mono", text: fmtSpanLabel(r) });
+    // ── body ──────────────────────────────────────────────────────────────
+    const range = h("span", { class: "region-range badge badge-sm font-mono shrink-0", text: fmtSpanLabel(r) });
     const loop = h("input", { type: "checkbox", class: "region-loop checkbox checkbox-xs", checked: !!r.loop });
     loop.addEventListener("change", () => {
       r.loop = loop.checked;
       saveRegion(r);
       if (state.regionPlay && state.regionPlay.id === r.id && state.playing) restartRegion(r);
     });
-    const playRegionBtn = h("button", {
-      type: "button", class: "region-play btn btn-xs btn-outline", "data-region-id": r.id,
-      "aria-label": "Play region", text: "▶ Play",
-    });
-    playRegionBtn.addEventListener("click", () => playRegion(r.id));
-    li.appendChild(h("div", { class: "flex flex-wrap items-center gap-3 text-sm" }, [
-      range, h("label", { class: "flex items-center gap-1 cursor-pointer" }, [loop, h("span", { text: "Loop" })]),
-      playRegionBtn,
-    ]));
 
-    const stemBox = h("div", { class: "flex flex-wrap gap-x-3 gap-y-1", title: "None checked = all stems" });
+    const stemBox = h("div", { class: "flex flex-wrap gap-x-3 gap-y-1", title: "None checked = all stems exported" });
     state.stems.forEach((stem) => {
       const cb = h("input", {
         type: "checkbox", class: "region-stem checkbox checkbox-xs", value: stem,
@@ -1741,36 +1948,29 @@
         cb, h("span", { text: stem }),
       ]));
     });
-    li.appendChild(h("div", { class: "region-meta flex flex-col gap-1 text-xs font-mono min-w-0" }));
-    fillMeta(li, r);
-    li.appendChild(stemBox);
 
-    const sel = h("select", { class: "region-export-source select select-bordered select-xs" });
-    fillSourceSelect(sel, state.source);
-    const exp = h("button", { type: "button", class: "region-export btn btn-xs btn-primary", text: "Export" });
-    const embed = h("input", { type: "checkbox", class: "region-embed checkbox checkbox-xs", checked: savedEmbed() });
-    embed.addEventListener("change", () => rememberEmbed(embed.checked));
-    const files = h("div", { class: "region-files" });
-    exp.addEventListener("click", async () => {
-      exp.disabled = true;
-      files.textContent = "";
-      try {
-        state.exports[r.id] = await api(
-          base + "/regions/" + r.id + "/export", jsonOpts("POST", { source: sel.value, stems: r.stems || [], embed_markers: embed.checked }),
-        );
-        renderFiles(files, r.id);
-        setStatus("Exported " + state.exports[r.id].files.length + " file(s).");
-      } catch (e) {
-        files.appendChild(h("div", { class: "text-error text-xs", text: e.message }));
-        setStatus(e.message, true);
-      } finally {
-        exp.disabled = false;
-      }
-    });
-    li.appendChild(h("div", { class: "flex flex-wrap items-center gap-2" }, [
-      sel, h("label", { class: "flex items-center gap-1 text-xs cursor-pointer" }, [embed, h("span", { text: "Embed markers" })]), exp,
+    const meta = h("div", { class: "region-meta flex flex-col gap-1 text-xs font-mono min-w-0 text-base-content/70" });
+    li.appendChild(h("div", { class: "flex flex-col gap-2 px-3 py-2 flex-1" }, [
+      h("div", { class: "flex flex-wrap items-center gap-x-3 gap-y-1" }, [
+        range,
+        h("label", { class: "flex items-center gap-1 text-xs cursor-pointer" }, [loop, h("span", { text: "Loop" })]),
+      ]),
+      meta,
+      stemBox,
     ]));
-    li.appendChild(files);
+    fillMeta(li, r);
+
+    // ── footer ────────────────────────────────────────────────────────────
+    const files = h("div", { class: "region-files flex flex-col gap-1" });
+    const dlBtn = h("button", {
+      type: "button", class: "btn btn-sm btn-primary w-full",
+      text: "Download…", title: "Configure and download this region",
+    });
+    dlBtn.addEventListener("click", () => showDownloadDialog(r, files));
+    li.appendChild(h("div", { class: "flex flex-col gap-2 px-3 py-2 border-t border-base-300 bg-base-200/30" }, [
+      dlBtn,
+      files,
+    ]));
     renderFiles(files, r.id);
 
     li.addEventListener("click", (e) => {
@@ -2178,6 +2378,7 @@
   $("wf-region-tool").addEventListener("click", () => setRegionTool(!state.regionTool));
   $("wf-normalize-all").addEventListener("click", () => { normalizeAll(); });
   $("wf-trim-reset-all").addEventListener("click", resetTrims);
+  $("wf-bounce").addEventListener("click", bounceMix);
   try {
     state.tint = window.localStorage.getItem(TINT_KEY) !== "0";
   } catch (_) { /* storage unavailable */ }
@@ -2239,7 +2440,7 @@
   readColors();
   setStatus("Loading waveforms…");
   setRegionTool(false);
-  loadRegions()
+  Promise.all([loadRegions(), loadMixdowns()])
     .then(async () => {
       const first = savedSource();
       const ok = await load(first);

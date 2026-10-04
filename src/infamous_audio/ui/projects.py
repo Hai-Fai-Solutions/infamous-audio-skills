@@ -59,7 +59,7 @@ def _safe_child(base: Path, filename: str) -> Path | None:
 
 
 StepState = Literal["done", "ready", "locked", "stale"]
-ArtifactGroup = Literal["tempo", "drums", "bass", "regions"]
+ArtifactGroup = Literal["tempo", "drums", "bass", "regions", "mixdowns"]
 
 
 @dataclass(frozen=True)
@@ -74,6 +74,14 @@ class Artifact:
     def name(self) -> str:
         return self.path.name
 
+    @property
+    def is_mixdown(self) -> bool:
+        """Bounces and `<region>__mix__...` region exports are mixes, not single stems."""
+        if self.group == "mixdowns":
+            return True
+        parts = self.path.stem.split("__")
+        return self.group == "regions" and len(parts) > 1 and parts[1] == "mix"
+
 
 @dataclass(frozen=True)
 class TempoGroup:
@@ -87,6 +95,14 @@ class RegionSourceGroup:
     source_token: str
     label: str
     files: tuple[Artifact, ...]
+
+    @property
+    def mixdowns(self) -> tuple[Artifact, ...]:
+        return tuple(a for a in self.files if a.is_mixdown)
+
+    @property
+    def stems(self) -> tuple[Artifact, ...]:
+        return tuple(a for a in self.files if not a.is_mixdown)
 
 
 @dataclass(frozen=True)
@@ -161,6 +177,10 @@ class Project:
     @property
     def midi_dir(self) -> Path:
         return self.path / "midi"
+
+    @property
+    def mixdowns_dir(self) -> Path:
+        return self.path / "mixdowns"
 
     @property
     def regions_dir(self) -> Path:
@@ -239,6 +259,9 @@ class Project:
         elif group == "regions":
             url = f"/projects/{self.name}/regions-files/{path.name}"
             label = path.stem.split("__", 1)[0]
+        elif group == "mixdowns":
+            url = f"/projects/{self.name}/mixdowns/{path.name}"
+            return Artifact(path=path, group=group, label="", stale=False, url=url)
         else:
             url = f"/projects/{self.name}/midi/{path.name}"
             if group == "drums" and path.stem.startswith("drums_"):
@@ -247,7 +270,7 @@ class Project:
 
     def artifacts(self, group: ArtifactGroup | None = None) -> list[Artifact]:
         groups: tuple[ArtifactGroup, ...] = (
-            ("tempo", "drums", "bass", "regions") if group is None else (group,)
+            ("tempo", "drums", "bass", "regions", "mixdowns") if group is None else (group,)
         )
         result: list[Artifact] = []
         for g in groups:
@@ -257,6 +280,10 @@ class Project:
                 paths = self.drums_midi_files()
             elif g == "regions":
                 paths = sorted(self.regions_dir.glob("*.wav")) if self.regions_dir.exists() else []
+            elif g == "mixdowns":
+                paths = (
+                    sorted(self.mixdowns_dir.glob("*.wav")) if self.mixdowns_dir.exists() else []
+                )
             else:
                 paths = sorted(self.midi_dir.glob("bass*.mid")) if self.midi_dir.exists() else []
             result.extend(self._make_artifact(p, g) for p in sorted(paths, key=lambda p: p.name))
@@ -283,7 +310,14 @@ class Project:
                 for a in self.artifacts("regions")
                 if a.path.suffix.lower() == ".wav"
             ),
-            key=lambda t: (t[0] == "other", t[0], _source_sort_key(t[1]), t[1], t[2].name),
+            key=lambda t: (
+                t[0] == "other",
+                t[0],
+                _source_sort_key(t[1]),
+                t[1],
+                not t[2].is_mixdown,
+                t[2].name,
+            ),
         )
         result: list[RegionExportGroup] = []
         for region, region_items in groupby(parsed, key=lambda t: t[0]):

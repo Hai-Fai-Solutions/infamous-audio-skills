@@ -146,6 +146,33 @@ class ExportRequest(BaseModel):
     source: str = "original"
     stems: list[str] = Field(default_factory=list)
     embed_markers: bool = True
+    loop_count: int = Field(1, ge=1, le=32)
+
+
+class StemMix(BaseModel):
+    stem: str
+    gain: float = 1.0
+
+
+class RegionMixRequest(BaseModel):
+    source: str = "original"
+    mix: list[StemMix] = Field(default_factory=list)
+    embed_markers: bool = True
+    loop_count: int = Field(1, ge=1, le=32)
+
+
+class BounceRequest(BaseModel):
+    source: str = "original"
+    mix: list[StemMix] = Field(default_factory=list)
+
+
+class BounceResult(BaseModel):
+    name: str
+    url: str
+    directory: str
+    version: int = 0
+    source_label: str = ""
+    bpm: float | None = None
 
 
 class ExportedFile(BaseModel):
@@ -217,6 +244,7 @@ class RegionManifest(BaseModel):
     markers_embedded: bool = False
     markers: list[ManifestMarker] = Field(default_factory=list)
     time_reference_samples: int = 0
+    loop_count: int = 1
 
 
 class _PeaksCache(BaseModel):
@@ -381,6 +409,38 @@ def _cache_path(project: Project, kind: str, token: str, file: Path) -> Path:
 def _write_cache(path: Path, payload: BaseModel) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(payload.model_dump_json())
+
+
+class OutputPeaks(BaseModel):
+    duration: float
+    peaks: list[float]  # flat [min, max] pairs
+
+
+OUTPUT_PEAK_BINS = 1000
+
+
+@router.get("/projects/{name}/artifacts/{group}/{filename}/peaks", response_model=OutputPeaks)
+def output_peaks(name: str, group: str, filename: str) -> OutputPeaks:
+    """Condensed peaks of an output wav, for the read-only viewer under each output row."""
+    project = _project(name)
+    for artifact in project.artifacts():
+        if artifact.group == group and artifact.name == filename and artifact.path.is_file():
+            if artifact.path.suffix.lower() != ".wav":
+                break
+            cached = _peaks_for(project, f"output-{group}", artifact.path)
+            pairs: np.ndarray = np.asarray(cached.peaks, dtype=np.float64).reshape(-1, 2)
+            if len(pairs) > OUTPUT_PEAK_BINS:
+                edges = np.linspace(0, len(pairs), OUTPUT_PEAK_BINS + 1).astype(np.int64)
+                pairs = np.array(
+                    [
+                        [pairs[a:b, 0].min(), pairs[a:b, 1].max()]
+                        for a, b in zip(edges[:-1], edges[1:], strict=True)
+                        if b > a
+                    ]
+                )
+            flat: list[float] = np.round(pairs, 3).reshape(-1).tolist()
+            return OutputPeaks(duration=cached.duration, peaks=flat)
+    raise HTTPException(status_code=404, detail="Output not found.")
 
 
 def _peaks_for(project: Project, token: str, file: Path) -> _PeaksCache:
@@ -773,6 +833,16 @@ def _bar_token(position: float) -> str:
     return bar_beat_label(position).replace("+", "p")
 
 
+def _tile_wav(target: Path, count: int) -> None:
+    """Repeat the audio in *target* *count* times in-place, preserving the original subtype."""
+    import soundfile
+
+    info = soundfile.info(str(target))
+    data, rate = soundfile.read(str(target), dtype="float32", always_2d=True)
+    tiled: np.ndarray = np.tile(data, (count, 1))
+    soundfile.write(str(target), tiled, rate, format="WAV", subtype=info.subtype)
+
+
 def _embed_markers(
     target: Path,
     region: Region,
@@ -784,11 +854,22 @@ def _embed_markers(
     first: int,
     warped_bpm: float | None,
     created: datetime,
+    loop_count: int = 1,
 ) -> tuple[list[Marker], str | None]:
     import soundfile
 
     frames = soundfile.info(str(target)).frames
-    markers = region_markers(source_beats, region.start_beat, region.end_beat, rate)
+    base = list(region_markers(source_beats, region.start_beat, region.end_beat, rate))
+    if loop_count > 1 and base:
+        frames_per_loop = frames // loop_count
+        MarkerCls = type(base[0])
+        all_markers: list[Marker] = [
+            MarkerCls(offset=m.offset + k * frames_per_loop, label=m.label, kind=m.kind)
+            for k in range(loop_count)
+            for m in base
+        ]
+    else:
+        all_markers = base
     description = _ascii(
         f"{slug} | {stem} | {plan.source_token} | bars {plan.bar_a}-{plan.bar_b} | {plan.tc}"
     )[:250]
@@ -800,8 +881,8 @@ def _embed_markers(
                 description=description,
                 created=created,
                 time_reference_samples=first,
-                markers=tuple(markers),
-                loop=region.loop,
+                markers=tuple(all_markers),
+                loop=region.loop and loop_count == 1,
                 tempo_bpm=warped_bpm,
                 beats=None,
             ),
@@ -810,7 +891,7 @@ def _embed_markers(
             raise ValueError("Embedding changed the frame count.")
     except Exception as exc:
         return [], f"{target.name}: markers not embedded ({exc})"
-    return markers, None
+    return all_markers, None
 
 
 @router.post("/projects/{name}/regions/{region_id}/export", response_model=ExportResult)
@@ -852,7 +933,11 @@ def export_region(name: str, region_id: str, body: ExportRequest) -> ExportResul
             _export_target(project, _export_name(plan, slug, stem, rate, a, b))
             for stem, rate, (a, b) in zip(stems, rates, samples, strict=True)
         ]
+        loop_count = max(1, body.loop_count)
         ui_container.extract_region().execute([c.file for c in chosen], start, end, targets)
+        if loop_count > 1:
+            for target in targets:
+                _tile_wav(target, loop_count)
         created = datetime.now(UTC).replace(microsecond=0)
         exported_at = created.isoformat()
         fingerprint = beats_fingerprint(beats)
@@ -862,7 +947,17 @@ def export_region(name: str, region_id: str, body: ExportRequest) -> ExportResul
             markers: list[Marker] = []
             if body.embed_markers:
                 markers, warning = _embed_markers(
-                    target, region, plan, slug, stem, source_beats, rate, first, group_bpm, created
+                    target,
+                    region,
+                    plan,
+                    slug,
+                    stem,
+                    source_beats,
+                    rate,
+                    first,
+                    group_bpm,
+                    created,
+                    loop_count,
                 )
                 if warning:
                     warnings.append(warning)
@@ -883,7 +978,7 @@ def export_region(name: str, region_id: str, body: ExportRequest) -> ExportResul
                 end_bar_beat=bar_beat_label(region.end_beat),
                 start_seconds=start,
                 end_seconds=end,
-                duration_seconds=end - start,
+                duration_seconds=(end - start) * loop_count,
                 start_sample=first,
                 end_sample=last,
                 start_timecode=format_timecode(start),
@@ -895,6 +990,7 @@ def export_region(name: str, region_id: str, body: ExportRequest) -> ExportResul
                     ManifestMarker(offset=m.offset, label=m.label, kind=m.kind) for m in markers
                 ],
                 time_reference_samples=first,
+                loop_count=loop_count,
             )
             target.with_suffix(".json").write_text(manifest.model_dump_json(indent=2))
     except HTTPException:
@@ -915,6 +1011,159 @@ def export_region(name: str, region_id: str, body: ExportRequest) -> ExportResul
     )
 
 
+@router.post("/projects/{name}/regions/{region_id}/mixdown", response_model=ExportResult)
+def mixdown_region(name: str, region_id: str, body: RegionMixRequest) -> ExportResult:
+    """Mix audible stems with their gains, trimmed to the region span, as a single WAV."""
+    import soundfile
+
+    project = _project(name)
+    region = _store(project).get(region_id)
+    if region is None:
+        raise HTTPException(status_code=404, detail="Region not found.")
+    beats = _beats(project)
+    parsed, files = _resolve_source(project, body.source)
+
+    gain_map = {m.stem: m.gain for m in body.mix if m.gain != 0.0}
+    chosen = [f for f in files if f.stem.name in gain_map]
+    if not chosen:
+        raise HTTPException(status_code=400, detail="No audible stems in mix.")
+
+    source_beats = _source_beats(beats, files)
+    start_s, end_s = beat_span_seconds(source_beats, region.start_beat, region.end_beat)
+    rates = [_peaks_for(project, parsed.token, item.file).sample_rate for item in chosen]
+    if len(set(rates)) > 1:
+        raise HTTPException(status_code=400, detail="Sample-rate mismatch between stems.")
+    rate = rates[0]
+    first = seconds_to_sample(start_s, rate)
+    last = seconds_to_sample(end_s, rate)
+    n_frames = last - first
+
+    arrays: list[np.ndarray] = []
+    for item in chosen:
+        try:
+            data = np.asarray(
+                soundfile.read(
+                    str(item.file), dtype="float32", always_2d=True, start=first, stop=last
+                )[0],
+                dtype=np.float32,
+            )
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400, detail=f"Cannot read {item.file.name}: {exc}"
+            ) from exc
+        if data.shape[0] < n_frames:
+            data = np.vstack(
+                [data, np.zeros((n_frames - data.shape[0], data.shape[1]), dtype=np.float32)]
+            )
+        arrays.append(data * np.float32(gain_map[item.stem.name]))
+
+    out_ch = max(a.shape[1] for a in arrays)
+    mixed: np.ndarray = arrays[0].copy()
+    if mixed.shape[1] < out_ch:
+        mixed = np.repeat(mixed, out_ch, axis=1)
+    for a in arrays[1:]:
+        if a.shape[1] < out_ch:
+            a = np.repeat(a, out_ch, axis=1)
+        mixed = mixed + a
+
+    peak = float(np.max(np.abs(mixed)))
+    if peak > 1.0:
+        mixed = mixed * np.float32(0.9999 / peak)
+
+    loop_count = max(1, body.loop_count)
+    if loop_count > 1:
+        mixed = np.tile(mixed, (loop_count, 1))
+        peak2 = float(np.max(np.abs(mixed)))
+        if peak2 > 1.0:
+            mixed = mixed * np.float32(0.9999 / peak2)
+
+    warnings: list[str] = []
+    slug = _single_underscore(slugify(region.name))
+    group_bpm = chosen[0].bpm
+    tempo_bpm = group_bpm if group_bpm is not None else _median_bpm(project)
+    plan = _ExportPlan(
+        source_token=parsed.token,
+        tempo="nobpm" if tempo_bpm is None else f"{tempo_bpm:.2f}bpm",
+        bar_a=_bar_token(region.start_beat),
+        bar_b=_bar_token(region.end_beat),
+        tc=f"{timecode_token(start_s)}-{timecode_token(end_s)}",
+        span=f"b{region.start_beat:.3f}-{region.end_beat:.3f}",
+    )
+    try:
+        target_name = _export_name(plan, slug, "mix", rate, first, last)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    target = _export_target(project, target_name)
+    if target is None:
+        raise HTTPException(status_code=400, detail="Unsafe export file name.")
+    project.regions_dir.mkdir(parents=True, exist_ok=True)
+    soundfile.write(str(target), mixed, rate, format="WAV", subtype="PCM_24")
+
+    created = datetime.now(UTC).replace(microsecond=0)
+    fingerprint = beats_fingerprint(beats)
+    markers: list[Marker] = []
+    if body.embed_markers:
+        markers, warning = _embed_markers(
+            target,
+            region,
+            plan,
+            slug,
+            "mix",
+            source_beats,
+            rate,
+            first,
+            group_bpm,
+            created,
+            loop_count,
+        )
+        if warning:
+            warnings.append(warning)
+
+    manifest = RegionManifest(
+        region_id=region.id,
+        region_name=region.name,
+        color=region.color,
+        source=parsed.id,
+        source_token=parsed.token,
+        stem="mix",
+        file=target.name,
+        filename=target.name,
+        bpm=tempo_bpm,
+        sample_rate=rate,
+        start_beat=region.start_beat,
+        end_beat=region.end_beat,
+        start_bar_beat=bar_beat_label(region.start_beat),
+        end_bar_beat=bar_beat_label(region.end_beat),
+        start_seconds=start_s,
+        end_seconds=end_s,
+        duration_seconds=(end_s - start_s) * loop_count,
+        start_sample=first,
+        end_sample=last,
+        start_timecode=format_timecode(start_s),
+        end_timecode=format_timecode(end_s),
+        beats_fingerprint=fingerprint,
+        exported_at=created.isoformat(),
+        markers_embedded=bool(markers),
+        markers=[ManifestMarker(offset=m.offset, label=m.label, kind=m.kind) for m in markers],
+        time_reference_samples=first,
+        loop_count=loop_count,
+    )
+    target.with_suffix(".json").write_text(manifest.model_dump_json(indent=2))
+
+    url_base = f"/projects/{project.name}/regions-files"
+    return ExportResult(
+        files=[ExportedFile(name=target.name, url=f"{url_base}/{target.name}")],
+        manifests=[
+            ExportedFile(
+                name=target.with_suffix(".json").name,
+                url=f"{url_base}/{target.with_suffix('.json').name}",
+            )
+        ],
+        directory=str(project.regions_dir),
+        warnings=warnings,
+    )
+
+
 def _single_underscore(text: str) -> str:
     return re.sub(r"_{2,}", "_", text)
 
@@ -925,6 +1174,169 @@ def _median_bpm(project: Project) -> float | None:
     except (OSError, ValueError, AttributeError):
         return None
     return float(value) if isinstance(value, int | float) else None
+
+
+_BOUNCE_RE = re.compile(r"^(?:.+__)?bounce_(\d+)\.wav$")
+
+
+def _next_bounce_version(mixdowns_dir: Path) -> int:
+    nums: list[int] = []
+    if mixdowns_dir.exists():
+        for p in mixdowns_dir.iterdir():
+            m = _BOUNCE_RE.match(p.name)
+            if m:
+                nums.append(int(m.group(1)))
+    return max(nums, default=0) + 1
+
+
+_BOUNCE_SOURCE_RE = re.compile(r"^warped-(\d+(?:\.\d+)?)bpm$")
+
+
+def _source_label_from_token(token: str) -> str:
+    if token == "original":
+        return "Original"
+    m = _BOUNCE_SOURCE_RE.match(token)
+    if m:
+        return f"Warped · {float(m.group(1)):g} BPM"
+    return token
+
+
+def _bounce_filename(
+    project_slug: str, source_token: str, tempo_bpm: float | None, version: int
+) -> str:
+    tempo = "nobpm" if tempo_bpm is None else f"{tempo_bpm:.2f}bpm"
+    return f"{project_slug}__{source_token}__{tempo}__bounce_{version:03d}.wav"
+
+
+# new format: {slug}__{source}__{tempo}__bounce_{NNN}.wav
+_BOUNCE_META_RE = re.compile(r"^.+__(.+?)__(?:nobpm|(\d+(?:\.\d+)?)bpm)__bounce_(\d+)\.wav$")
+
+
+def _bounce_meta(name: str) -> tuple[int, str, float | None]:
+    """Return (version, source_label, bpm) from a bounce filename."""
+    m = _BOUNCE_META_RE.match(name)
+    if m:
+        token, bpm_str, ver_str = m.group(1), m.group(2), m.group(3)
+        bpm = float(bpm_str) if bpm_str else None
+        return int(ver_str), _source_label_from_token(token), bpm
+    old = re.match(r"^bounce_(\d+)\.wav$", name)
+    if old:
+        return int(old.group(1)), "Original", None
+    return 0, "", None
+
+
+@router.post("/projects/{name}/waveforms/bounce", response_model=BounceResult)
+def bounce_mix(name: str, body: BounceRequest) -> BounceResult:
+    """Mix audible stems with their gains, save to mixdowns/, and return the file info."""
+    import soundfile
+
+    project = _project(name)
+    parsed, files = _resolve_source(project, body.source)
+
+    gain_map = {m.stem: m.gain for m in body.mix if m.gain != 0.0}
+    if not gain_map:
+        raise HTTPException(status_code=400, detail="No audible stems in mix.")
+
+    arrays: list[np.ndarray] = []
+    rate: int | None = None
+
+    for item in files:
+        gain = gain_map.get(item.stem.name)
+        if gain is None:
+            continue
+        src = item.file
+        try:
+            read_result = soundfile.read(str(src), dtype="float32", always_2d=True)
+        except Exception as exc:
+            raise HTTPException(
+                status_code=400, detail=f"Cannot read {item.file.name}: {exc}"
+            ) from exc
+        data: np.ndarray = np.asarray(read_result[0], dtype=np.float32)
+        sr = int(read_result[1])
+        if rate is None:
+            rate = sr
+        elif sr != rate:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Sample rate mismatch: {item.file.name} is {sr} Hz, expected {rate} Hz.",
+            )
+        arrays.append(data * np.float32(gain))
+
+    if not arrays or rate is None:
+        raise HTTPException(status_code=400, detail="No audio loaded for bounce.")
+
+    out_ch = max(a.shape[1] for a in arrays)
+    max_len = max(a.shape[0] for a in arrays)
+    padded: list[np.ndarray] = []
+    for a in arrays:
+        if a.shape[1] < out_ch:
+            a = np.repeat(a, out_ch, axis=1)
+        if a.shape[0] < max_len:
+            a = np.vstack([a, np.zeros((max_len - a.shape[0], out_ch), dtype=np.float32)])
+        padded.append(a)
+
+    mixed: np.ndarray = padded[0].copy()
+    for a in padded[1:]:
+        mixed = mixed + a
+
+    peak = float(np.max(np.abs(mixed)))
+    if peak > 1.0:
+        mixed = mixed * np.float32(0.9999 / peak)
+
+    project.mixdowns_dir.mkdir(parents=True, exist_ok=True)
+    version = _next_bounce_version(project.mixdowns_dir)
+    bpm = files[0].bpm if files else None
+    if bpm is None:
+        bpm = _median_bpm(project)
+    project_slug = _single_underscore(slugify(project.name))
+    filename = _bounce_filename(project_slug, parsed.token, bpm, version)
+    target = project.mixdowns_dir / filename
+    soundfile.write(str(target), mixed, rate, format="WAV", subtype="PCM_24")
+
+    return BounceResult(
+        name=filename,
+        url=f"/projects/{project.name}/mixdowns/{filename}",
+        directory=str(project.mixdowns_dir),
+        version=version,
+        source_label=_source_label_from_token(parsed.token),
+        bpm=bpm,
+    )
+
+
+@router.get("/projects/{name}/mixdowns", response_model=list[BounceResult])
+def list_mixdowns(name: str) -> list[BounceResult]:
+    project = _project(name)
+    d = project.mixdowns_dir
+    if not d.exists():
+        return []
+    files = sorted(
+        (p for p in d.iterdir() if p.is_file() and _BOUNCE_RE.match(p.name)),
+        key=lambda p: p.name,
+        reverse=True,
+    )
+    results: list[BounceResult] = []
+    for p in files:
+        ver, src_label, bpm = _bounce_meta(p.name)
+        results.append(
+            BounceResult(
+                name=p.name,
+                url=f"/projects/{project.name}/mixdowns/{p.name}",
+                directory=str(d),
+                version=ver,
+                source_label=src_label,
+                bpm=bpm,
+            )
+        )
+    return results
+
+
+@router.get("/projects/{name}/mixdowns/{filename}")
+def download_mixdown(name: str, filename: str) -> FileResponse:
+    project = _project(name)
+    target = _safe_child(project.mixdowns_dir, filename)
+    if target is None or not target.is_file():
+        raise HTTPException(status_code=404, detail="File not found.")
+    return FileResponse(str(target), media_type="audio/wav", filename=filename)
 
 
 @router.get("/projects/{name}/regions-files/{filename}")

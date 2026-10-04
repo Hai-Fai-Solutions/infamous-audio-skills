@@ -4,11 +4,12 @@
 {% set drums_files = project.artifacts('drums') %}
 {% set bass_files = project.artifacts('bass') %}
 {% set regions_files = project.artifacts('regions') %}
+{% set mixdown_files = project.artifacts('mixdowns') %}
 {% set midi_count = drums_files|length + bass_files|length %}
 <div class="card bg-base-100 shadow mb-6">
   <div class="card-body">
     <h2 class="card-title mb-3">Outputs</h2>
-    {% if tempo_files or drums_files or bass_files or regions_files %}
+    {% if tempo_files or drums_files or bass_files or regions_files or mixdown_files %}
     <div class="mb-4">
       <a id="download-zip" href="/projects/{{ project.name }}/outputs/zip" class="btn btn-sm btn-outline">Download all as zip</a>
     </div>
@@ -21,6 +22,8 @@
     {% with group='bass', return_to='outputs' %}{% include "_artifacts.html" %}{% endwith %}
     <h3 class="font-semibold text-sm mt-4 mb-2">Region exports</h3>
     {% with group='regions', return_to='outputs' %}{% include "_artifacts.html" %}{% endwith %}
+    <h3 class="font-semibold text-sm mt-4 mb-2">Mixdowns</h3>
+    {% with group='mixdowns', return_to='outputs' %}{% include "_artifacts.html" %}{% endwith %}
   </div>
 </div>
 

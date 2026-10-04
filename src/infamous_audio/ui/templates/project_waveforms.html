@@ -43,6 +43,8 @@
           <a id="wf-normalize-settings" href="/settings" class="link text-xs"
              title="Change the normalize targets in Settings">Targets</a>
         </div>
+        <button type="button" id="wf-bounce" class="btn btn-sm btn-outline"
+                title="Bounce the current mix (volumes, trims, mute/solo) to a downloadable WAV file">Bounce mix</button>
       </div>
 
       <div id="wf-transport" class="flex flex-wrap items-center gap-x-4 gap-y-2 mb-2">
@@ -80,6 +82,12 @@
         <h3 class="font-semibold text-sm mb-2">Regions</h3>
         <p id="region-empty" class="text-sm text-base-content/50">No regions yet.</p>
         <ul id="region-list" class="grid gap-3 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3"></ul>
+      </div>
+
+      <div id="bounce-panel" class="mt-4 min-w-0">
+        <h3 class="font-semibold text-sm mb-2">Mixdowns</h3>
+        <p id="wf-bounce-empty" class="text-sm text-base-content/50">No mixdowns yet.</p>
+        <ul id="wf-bounce-list" class="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-4"></ul>
       </div>
     </div>
     <script src="/static/player.js" defer></script>
