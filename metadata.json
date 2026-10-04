@@ -1,0 +1,44 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M43R68G87M9VKCHJREGG7R66",
+  "strategy": "manual-commit",
+  "branch": "feat/web-ui",
+  "checkpoints_count": 10,
+  "files_touched": [
+    "src/infamous_audio/application/waveform.py",
+    "src/infamous_audio/ui/app.py",
+    "src/infamous_audio/ui/settings.py",
+    "src/infamous_audio/ui/static/player.js",
+    "src/infamous_audio/ui/static/waveform.js",
+    "src/infamous_audio/ui/templates/_settings_result.html",
+    "src/infamous_audio/ui/templates/project_waveforms.html",
+    "src/infamous_audio/ui/templates/settings.html",
+    "src/infamous_audio/ui/waveform_routes.py",
+    "tests/test_application_waveform.py",
+    "tests/test_settings.py",
+    "tests/test_waveform_routes.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 461,
+    "cache_creation_tokens": 788744,
+    "cache_read_tokens": 43692051,
+    "output_tokens": 314548,
+    "api_call_count": 227,
+    "subagent_tokens": {
+      "input_tokens": 216,
+      "cache_creation_tokens": 297292,
+      "cache_read_tokens": 7265753,
+      "output_tokens": 3172,
+      "api_call_count": 104
+    }
+  }
+}
