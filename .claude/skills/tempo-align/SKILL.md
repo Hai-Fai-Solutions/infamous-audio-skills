@@ -5,30 +5,28 @@ description: Measure and fix tempo drift in multitrack band recordings - detect 
 
 # Tempo alignment for multitrack recordings
 
-Rehearsal and live takes are played without a click, so the tempo wanders and nothing lines up with a DAW grid. This skill measures that drift and removes it one of two ways. Everything is done by `scripts/tempo_align.py` in this skill's folder; originals are never modified.
+Rehearsal and live takes are played without a click, so the tempo wanders and nothing lines up with a DAW grid. This skill measures that drift and removes it one of two ways. Everything is done by the `infamous-audio tempo` commands; originals are never modified.
 
 Which files belong to a take, which instrument each one is, and which two form a stereo pair are facts about the recording, not about this skill. Work them out from the file names and the analysis output, ask the user where it is unclear, and keep the answers in project memory.
 
 ## Setup (once per machine)
 
-```sh
-sh <skill-dir>/scripts/setup.sh
-```
-
-`<skill-dir>` is the folder this file is in. The script creates `.venv` there (numpy, scipy, soundfile, librosa) and checks for `rubberband-r3` (`brew install rubberband` on macOS, `apt install rubberband-cli` on Debian/Ubuntu). Then run the tool as:
+The work is done by the `infamous-audio` command line tool. Check it with `infamous-audio --help`; if it is missing:
 
 ```sh
-<skill-dir>/.venv/bin/python <skill-dir>/scripts/tempo_align.py <subcommand> ...
+uv tool install git+https://github.com/Hai-Fai-Solutions/infamous-audio-skills
 ```
 
-The examples below shorten that to `tempo_align.py`.
+uv puts the command in `~/.local/bin`; if that is not on the PATH, call `~/.local/bin/infamous-audio` directly or have the user run `uv tool update-shell`.
+
+Stretching also needs Rubber Band: `brew install rubberband` on macOS, `apt install rubberband-cli` on Debian/Ubuntu. Every subcommand has `--help`.
 
 ## Workflow
 
 ### 1. Analyze the take
 
 ```sh
-tempo_align.py analyze take/bass.wav take/guitar.wav take/vocals.wav take/drums_L.wav take/drums_R.wav --out beats.json
+infamous-audio tempo analyze take/bass.wav take/guitar.wav take/vocals.wav take/drums_L.wav take/drums_R.wav --out beats.json
 ```
 
 Pass every track of one take; they are summed for beat detection (the full band tracks more reliably than drums alone). Keep `beats.json` in a scratch location unless the user wants it. Read the output before doing anything else:
@@ -41,7 +39,7 @@ Pass every track of one take; they are summed for beat detection (the full band 
 ### 2. Check the playback speed before trusting any tempo number
 
 ```sh
-tempo_align.py compare mixdown.mp3 take/*.wav
+infamous-audio tempo compare mixdown.mp3 take/*.wav
 ```
 
 If the user quotes a tempo from a mixdown or from what they hear in the DAW and it disagrees with the analysis, suspect a sample-rate mismatch: 48 kHz files in a 44.1 kHz project play 8% slow and about 1.5 semitones flat (a 180 BPM take sounds like 165). `compare` correlates the onset patterns at true speed and at the common wrong speeds; a correlation above ~0.5 on one line identifies it. Tell the user plainly and have them fix the project sample rate - otherwise every aligned file will play slow too.
@@ -60,7 +58,7 @@ Recommend the tempo map unless they need a rigid grid. For a warp, default the t
 ### 4a. Constant-tempo warp
 
 ```sh
-tempo_align.py warp beats.json take/*.wav \
+infamous-audio tempo warp beats.json take/*.wav \
   --stereo take/drums_L.wav,take/drums_R.wav \
   --outdir take_125bpm --bpm 125
 ```
@@ -73,7 +71,7 @@ tempo_align.py warp beats.json take/*.wav \
 ### 4b. Tempo map for the DAW
 
 ```sh
-tempo_align.py midi beats.json --out tempo_map.mid
+infamous-audio tempo midi beats.json --out tempo_map.mid
 ```
 
 Produces a standard MIDI file with one tempo change per bar and a side-stick click on every detected beat. DAW project files themselves are closed formats and should not be generated or patched; importing this MIDI file is the supported route. In Cubase:
@@ -90,7 +88,7 @@ The first detected beat is placed on bar 1 beat 2 (`--pickup 1`). The real downb
 
 ### 5. Verify and report
 
-`tempo_align.py verify <files> --bpm N` re-checks any set of files against a grid. When reporting:
+`infamous-audio tempo verify <files> --bpm N` re-checks any set of files against a grid. When reporting:
 
 - Give the before/after tempo range and where the output is.
 - State the DAW settings they need: tempo, sample rate, and where the first beat sits.

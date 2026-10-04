@@ -10,17 +10,16 @@ Turns a mono bass track into a one-note-at-a-time MIDI line at sounding pitch (l
 ## Before running
 
 - **The audio has to be at a constant tempo** - use files produced by the `tempo-align` skill.
-- **Python environment** is shared with `tempo-align`, which sits next to this skill: `<skills-dir>/tempo-align/.venv/bin/python`, where `<skills-dir>` is the folder containing this skill's folder. Run `tempo-align/scripts/setup.sh` if it is missing.
-- **Use the drum grid.** If drum MIDI exists or is being made, pass the beat anchor that `drums2midi.py` prints ("beat anchor ...s") as `--first-beat`, so quantized bass and drums land on the same grid and need the same audio offset. Without drums, use the first-beat time from the tempo-align output.
+- **The `infamous-audio` command line tool** does the work. If `infamous-audio --help` fails, install it: `uv tool install git+https://github.com/Hai-Fai-Solutions/infamous-audio-skills`.
+- **Use the drum grid.** If drum MIDI exists or is being made, pass the beat anchor that `infamous-audio drums to-midi` prints ("beat anchor ...s") as `--first-beat`, so quantized bass and drums land on the same grid and need the same audio offset. Without drums, use the first-beat time from the tempo-align output.
 
 ## Run
 
 ```sh
-PY=<skills-dir>/tempo-align/.venv/bin/python
-$PY <skills-dir>/bass-to-midi/scripts/bass2midi.py take_125bpm/bass.wav \
+infamous-audio bass to-midi take_125bpm/bass.wav \
   --bpm 125 --first-beat 0.35 --out take_125bpm/bass_125bpm.mid
 # second file snapped to 16ths:
-$PY <skills-dir>/bass-to-midi/scripts/bass2midi.py take_125bpm/bass.wav \
+infamous-audio bass to-midi take_125bpm/bass.wav \
   --bpm 125 --first-beat 0.35 --quantize --out take_125bpm/bass_125bpm_quantized16.mid
 ```
 

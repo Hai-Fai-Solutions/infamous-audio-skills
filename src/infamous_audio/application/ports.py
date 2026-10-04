@@ -1,0 +1,78 @@
+"""What the use cases need from the outside world. Infrastructure implements these."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+import numpy as np
+
+from infamous_audio.domain.bass import PitchTrack
+from infamous_audio.domain.beats import DetectedBeats
+from infamous_audio.domain.midi import Song
+from infamous_audio.domain.signal import AudioClip, AudioInfo, MonoSignal
+from infamous_audio.domain.spectrum import Spectrogram
+from infamous_audio.domain.time_map import TimeMap
+
+
+@dataclass(frozen=True)
+class TrackedBeats:
+    times: np.ndarray
+    tempo_estimate: float
+
+
+class AudioFiles(Protocol):
+    def info(self, path: Path) -> AudioInfo: ...
+
+    def read_mono(self, path: Path, sample_rate: int | None = None) -> MonoSignal:
+        """All channels folded to one, optionally resampled."""
+
+    def read_clip(self, path: Path) -> AudioClip: ...
+
+    def write_clip(self, path: Path, clip: AudioClip) -> None: ...
+
+
+class BeatTracker(Protocol):
+    def track(
+        self, signal: MonoSignal, bpm_hint: float | None, tightness: float
+    ) -> TrackedBeats: ...
+
+
+class SignalAnalyzer(Protocol):
+    def spectrogram(self, signal: MonoSignal, fft_size: int, hop: int) -> Spectrogram: ...
+
+    def loudness(self, signal: MonoSignal, frame_length: int, hop: int) -> np.ndarray:
+        """RMS level per frame."""
+
+    def onset_profile(
+        self, samples: np.ndarray, assumed_sample_rate: int, frames_per_second: int
+    ) -> np.ndarray:
+        """Onset strength over time, reading the samples as if recorded at `assumed_sample_rate`."""
+
+
+class PitchTracker(Protocol):
+    def track(
+        self, signal: MonoSignal, lowest_hz: float, highest_hz: float, hop: int
+    ) -> PitchTrack: ...
+
+
+class AttackDetector(Protocol):
+    def attacks(
+        self, signal: MonoSignal, hop: int, sensitivity: float, min_gap_seconds: float
+    ) -> np.ndarray:
+        """Frames where a new note is struck, including repeats of the same pitch."""
+
+
+class TimeStretcher(Protocol):
+    def stretch(self, clip: AudioClip, time_map: TimeMap, linked_stereo: bool) -> AudioClip: ...
+
+
+class MidiFiles(Protocol):
+    def write(self, song: Song, path: Path) -> None: ...
+
+
+class BeatsRepository(Protocol):
+    def save(self, beats: DetectedBeats, path: Path) -> None: ...
+
+    def load(self, path: Path) -> DetectedBeats: ...

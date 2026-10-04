@@ -1,0 +1,17 @@
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+
+# Audio sessions that happen to share a folder with this repo
+*.wav
+*.WAV
+*.mp3
+*.mid
+*.peak
+*.cpr
+*.bak
+.DS_Store
