@@ -42,19 +42,17 @@ addopts = "--cov --cov-report=term-missing --cov-report=xml"
 [tool.coverage.run]
 source = ["infamous_audio"]
 branch = true
-# cli/ and adapters/ are I/O glue tested at the integration level, not here
-omit = ["*/cli/*", "*/adapters/*"]
 
 [tool.coverage.report]
-# Current coverage (domain + application, branch): ~58%.
-# Raise fail_under as you add tests — path to 95%:
-#   application/tempo.py         0%   (use cases — highest value)
-#   application/transcription.py 0%   (use cases — highest value)
-#   domain/speed.py               0%
-#   domain/drums/cymbals.py      42%
-#   domain/drums/hits.py         49%
-#   domain/spectrum.py           54%
-fail_under = 55
+# Current overall coverage (branch): ~45%.
+# Raise fail_under as you add tests — highest-value targets:
+#   cli/              0%   add CliRunner end-to-end tests (typer.testing.CliRunner)
+#   adapters/         0%   add integration tests against small real fixture files
+#   application/      0%   use cases (tempo.py, transcription.py)
+#   domain/speed.py   0%
+#   domain/drums/cymbals.py  42%
+#   domain/drums/hits.py     49%
+fail_under = 40
 show_missing = true
 exclude_lines = [
     "pragma: no cover",
