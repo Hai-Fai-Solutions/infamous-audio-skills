@@ -1,3 +1,9 @@
+## v0.3.2 (2026-10-04)
+
+### Fix
+
+- **ci**: only bootstrap baseline tag when no release tag exists
+
 ## v0.3.1 (2026-10-04)
 
 ### Fix
