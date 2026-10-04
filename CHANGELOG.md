@@ -1,3 +1,9 @@
+## v0.3.1 (2026-10-04)
+
+### Fix
+
+- **ci**: backfill missing tags and push annotated release tags
+
 ## v0.3.0 (2026-10-04)
 
 ### Feat
