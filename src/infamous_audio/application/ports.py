@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Protocol
 
@@ -11,6 +12,7 @@ import numpy as np
 from infamous_audio.domain.bass import PitchTrack
 from infamous_audio.domain.beats import DetectedBeats
 from infamous_audio.domain.drums.kit import DrumPiece
+from infamous_audio.domain.markers import Marker
 from infamous_audio.domain.midi import Song
 from infamous_audio.domain.signal import AudioClip, AudioInfo, MonoSignal
 from infamous_audio.domain.skill import Skill
@@ -66,6 +68,11 @@ class AttackDetector(Protocol):
         """Frames where a new note is struck, including repeats of the same pitch."""
 
 
+class OnsetDetector(Protocol):
+    def onsets(self, signal: MonoSignal, hop: int, sensitivity: float) -> np.ndarray:
+        """Onset times in seconds (float64, ascending), full-band."""
+
+
 class TimeStretcher(Protocol):
     def stretch(self, clip: AudioClip, time_map: TimeMap, linked_stereo: bool) -> AudioClip: ...
 
@@ -102,3 +109,21 @@ class SkillInstaller(Protocol):
     def harness(self) -> str: ...
 
     def install(self, skill: Skill, base_dir: Path) -> Path: ...
+
+
+@dataclass(frozen=True)
+class WavMetadata:
+    title: str
+    description: str
+    created: datetime
+    time_reference_samples: int
+    markers: tuple[Marker, ...]
+    loop: bool = False
+    tempo_bpm: float | None = None
+    beats: int | None = None
+    originator: str = "infamous-audio"
+    software: str = "infamous-audio"
+
+
+class WavMetadataWriter(Protocol):
+    def embed(self, path: Path, metadata: WavMetadata) -> None: ...

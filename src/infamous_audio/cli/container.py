@@ -5,7 +5,12 @@ Adapters are imported inside the factory functions, so `--help` does not pay for
 
 from __future__ import annotations
 
-from infamous_audio.application.ports import DrumMapper, SkillInstaller, SkillSource
+from infamous_audio.application.ports import (
+    DrumMapper,
+    SkillInstaller,
+    SkillSource,
+    WavMetadataWriter,
+)
 from infamous_audio.application.tempo import (
     AnalyzeTake,
     CompareSpeed,
@@ -14,6 +19,12 @@ from infamous_audio.application.tempo import (
     WarpTake,
 )
 from infamous_audio.application.transcription import TranscribeBass, TranscribeDrums
+from infamous_audio.application.waveform import (
+    ComputeWaveform,
+    DetectOnsets,
+    ExtractRegion,
+    RenderPreview,
+)
 
 
 def analyze_take() -> AnalyzeTake:
@@ -118,3 +129,34 @@ def transcribe_bass() -> TranscribeBass:
         LibrosaAttackDetector(),
         StandardMidiFiles(),
     )
+
+
+def compute_waveform() -> ComputeWaveform:
+    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
+
+    return ComputeWaveform(SoundfileAudioFiles())
+
+
+def detect_onsets() -> DetectOnsets:
+    from infamous_audio.adapters.analysis.librosa_analysis import LibrosaOnsetDetector
+    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
+
+    return DetectOnsets(SoundfileAudioFiles(), LibrosaOnsetDetector())
+
+
+def extract_region() -> ExtractRegion:
+    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
+
+    return ExtractRegion(SoundfileAudioFiles())
+
+
+def render_preview() -> RenderPreview:
+    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
+
+    return RenderPreview(SoundfileAudioFiles())
+
+
+def wav_metadata_writer() -> WavMetadataWriter:
+    from infamous_audio.adapters.audio.wav_chunks import RiffWavMetadataWriter
+
+    return RiffWavMetadataWriter()

@@ -1,0 +1,19 @@
+<div class="alert alert-success">
+  <div>
+    <p class="font-semibold">Stretch complete — {{ result.outputs|length }} file(s) written</p>
+    <p class="mt-1 text-sm">
+      Target <span class="badge badge-success badge-sm">{{ "%.2f"|format(result.target_bpm) }} BPM</span>
+      &nbsp;·&nbsp; ratio {{ "%.3f"|format(result.time_map.slowest_ratio) }}..{{ "%.3f"|format(result.time_map.fastest_ratio) }}
+    </p>
+    <ul class="mt-2 text-sm font-mono space-y-0.5">
+      {% for path in result.outputs %}
+      <li class="opacity-80">{{ path }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+</div>
+{% if oob %}
+{% include "_sidebar.html" %}
+{% include "_project_beats.html" %}
+{% with group='tempo', return_to='tempo' %}{% include "_artifacts.html" %}{% endwith %}
+{% endif %}

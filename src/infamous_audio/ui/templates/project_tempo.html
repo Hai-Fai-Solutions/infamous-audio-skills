@@ -1,0 +1,109 @@
+{% extends "project_base.html" %}
+{% block page %}
+<!-- ── Tempo Analyze ─────────────────────────────────────────────── -->
+<div class="card bg-base-100 shadow mb-6">
+  <div class="card-body">
+    <div class="flex items-center gap-2 mb-3">
+      <h2 class="card-title flex-1">Tempo Analyze</h2>
+    </div>
+
+    <form id="analyze-form" hx-post="/projects/{{ project.name }}/tempo/analyze"
+          hx-target="#analyze-result"
+          hx-indicator="#analyze-spinner">
+      {% if not stems %}
+      <div class="text-base-content/50 text-sm mb-3">
+        <a href="{{ project.page_url('files') }}" class="link link-primary">Upload project files</a> to analyze tempo.
+      </div>
+      {% else %}
+      <div class="form-control mb-3">
+        <label class="label"><span class="label-text">Audio files</span></label>
+        <div class="flex flex-col gap-1 p-3 bg-base-200 rounded-lg max-h-44 overflow-y-auto">
+          {% for stem in stems %}
+          <label class="flex items-center gap-2 cursor-pointer hover:bg-base-300 px-2 py-1 rounded">
+            <input type="checkbox" name="files" value="{{ stem }}" class="checkbox checkbox-sm" checked/>
+            <span class="font-mono text-sm">{{ stem.name }}</span>
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="flex gap-3 items-end">
+        <div class="form-control flex-1">
+          <label class="label"><span class="label-text">BPM hint (optional)</span></label>
+          <input type="number" step="0.1" name="bpm_hint" class="input input-bordered"
+                 placeholder="e.g. 120"/>
+        </div>
+        <button type="submit" class="btn btn-primary">
+          <span id="analyze-spinner" class="loading loading-spinner loading-sm htmx-indicator"></span>
+          Analyze
+        </button>
+      </div>
+      {% endif %}
+    </form>
+
+    <div id="analyze-result" class="mt-4">
+      {% if beats %}
+      <div class="alert alert-success" id="analyze-saved">
+        <span>Saved analysis: median
+          <span class="badge badge-success badge-sm">{{ "%.2f"|format(beats.bpm) }} BPM</span>
+          &nbsp;·&nbsp; first beat at
+          <span class="badge badge-success badge-sm">{{ "%.3f"|format(beats.first_beat) }}s</span></span>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<!-- ── Tempo Stretch ─────────────────────────────────────────────── -->
+<div class="card bg-base-100 shadow mb-6">
+  <div class="card-body">
+    <div class="flex items-center gap-2 mb-3">
+      <h2 class="card-title flex-1">Tempo Stretch</h2>
+    </div>
+
+    {% if not project.analyze_done %}
+    <div class="text-base-content/50 text-sm">Run Tempo Analyze first.</div>
+    {% else %}
+    <form hx-post="/projects/{{ project.name }}/tempo/stretch"
+          hx-target="#stretch-result"
+          hx-indicator="#stretch-spinner">
+      {% if not stems %}
+      <div class="text-base-content/50 text-sm">
+        <a href="{{ project.page_url('files') }}" class="link link-primary">Upload project files</a> to stretch stems.
+      </div>
+      {% else %}
+      <div class="form-control mb-3">
+        <label class="label"><span class="label-text">Audio files to warp</span></label>
+        <div class="flex flex-col gap-1 p-3 bg-base-200 rounded-lg max-h-44 overflow-y-auto">
+          {% for stem in stems %}
+          <label class="flex items-center gap-2 cursor-pointer hover:bg-base-300 px-2 py-1 rounded">
+            <input type="checkbox" name="files" value="{{ stem }}" class="checkbox checkbox-sm" checked/>
+            <span class="font-mono text-sm">{{ stem.name }}</span>
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+      <div class="flex gap-3 items-end">
+        <div class="form-control flex-1">
+          <label class="label"><span class="label-text">Target BPM (optional — defaults to rounded median)</span></label>
+          <input type="number" step="0.1" name="bpm" class="input input-bordered"
+                 placeholder="{{ "%.0f"|format(beats.bpm) if beats else '' }}"/>
+        </div>
+        <button type="submit" class="btn btn-primary">
+          <span id="stretch-spinner" class="loading loading-spinner loading-sm htmx-indicator"></span>
+          Stretch
+        </button>
+      </div>
+      {% endif %}
+    </form>
+    {% endif %}
+
+    <div id="stretch-result" class="mt-4"></div>
+
+    <div class="mt-4">
+      <h3 class="font-semibold text-sm mb-2">Warped stems</h3>
+      {% with group='tempo', return_to='tempo' %}{% include "_artifacts.html" %}{% endwith %}
+    </div>
+  </div>
+</div>
+
+{% endblock %}

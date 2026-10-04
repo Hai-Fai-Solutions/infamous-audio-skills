@@ -1,0 +1,22 @@
+<div class="form-control">
+  <label class="label" for="projects-root"><span class="label-text">Projects folder</span></label>
+  <div class="join w-full">
+    <input id="projects-root" type="text" name="projects_root" value="{{ value }}"
+           class="input input-bordered join-item font-mono flex-1" required/>
+    <button type="button" id="pick-folder" class="btn join-item"
+            hx-post="/settings/pick-folder" hx-include="#projects-root"
+            hx-target="#projects-root-field" hx-swap="innerHTML"
+            hx-indicator="#pick-spinner">
+      <span id="pick-spinner" class="loading loading-spinner loading-xs htmx-indicator"></span>
+      Choose…
+    </button>
+  </div>
+  {% if error %}
+  <p class="text-xs text-error mt-2" id="pick-error">{{ error }}</p>
+  {% else %}
+  <p class="text-xs text-base-content/50 mt-2">
+    Pick a folder or type its full path. Changing it does not move existing projects; they stay
+    where they are and can be moved by hand.
+  </p>
+  {% endif %}
+</div>

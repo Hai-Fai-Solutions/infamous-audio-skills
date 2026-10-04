@@ -21,6 +21,17 @@ is not on your PATH.
 Time-stretching needs the Rubber Band command line tool: `brew install rubberband` (macOS) or
 `apt install rubberband-cli` (Debian/Ubuntu).
 
+### Web UI
+
+A local browser UI for the same workflow (upload stems, analyze tempo, transcribe, export).
+It opens in your default browser when started and keeps projects in `~/.infamous-audio/projects`.
+
+- **No terminal needed:** download `infamous-audio-ui-<os>-<arch>` from the
+  [latest release](https://github.com/Hai-Fai-Solutions/infamous-audio-skills/releases/latest)
+  and run it.
+- **With the CLI:** `infamous-audio ui` (options: `--port`, `--no-browser`).
+- **From source:** `mise run ui`.
+
 ### Development setup
 
 The project uses [mise](https://mise.jdx.dev) for task running and Python version management,

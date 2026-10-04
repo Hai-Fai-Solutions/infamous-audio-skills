@@ -15,6 +15,10 @@ dependencies = [
     "scipy>=1.10",
     "librosa>=0.10",
     "soundfile>=0.12",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.34",
+    "jinja2>=3.1",
+    "python-multipart>=0.0.20",
 ]
 
 [dependency-groups]
@@ -27,17 +31,23 @@ dev = [
     "commitizen>=4.0",
     "pip-licenses>=5.0",
     "pytest-cov>=7.1.0",
+    "httpx2>=0.28",
+    "pytest-playwright>=0.6",
 ]
 
 [project.scripts]
 infamous-audio = "infamous_audio.cli.app:app"
+infamous-audio-ui = "infamous_audio.ui.server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/infamous_audio"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "--cov --cov-report=term-missing --cov-report=xml"
+addopts = "--cov --cov-report=term-missing --cov-report=xml --ignore=tests/e2e"
+markers = [
+    "e2e: Playwright browser tests (require: uv run playwright install --with-deps chromium)",
+]
 
 [tool.coverage.run]
 source = ["infamous_audio"]
@@ -75,7 +85,7 @@ strict = true
 
 # Third-party libraries without stubs
 [[tool.mypy.overrides]]
-module = ["librosa.*", "soundfile.*"]
+module = ["librosa.*", "soundfile.*", "multipart.*"]
 ignore_missing_imports = true
 
 [tool.ruff]
