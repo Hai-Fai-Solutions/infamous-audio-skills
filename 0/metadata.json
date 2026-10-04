@@ -1,0 +1,59 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M43RRM0397F9PVD3ZX7083T0",
+  "session_id": "437e84be-1a8c-4e8d-88c5-eeffa748cbd8",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-04T15:33:20.290234Z",
+  "branch": "feat/web-ui",
+  "checkpoints_count": 2,
+  "files_touched": [],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-4-6",
+  "turn_id": "d9b11fbd74cd",
+  "checkpoint_transcript_start": 2092,
+  "transcript_lines_at_start": 2092,
+  "compact_transcript_start": 347,
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 5416,
+    "cache_read_tokens": 900721,
+    "output_tokens": 4761,
+    "api_call_count": 2,
+    "subagent_tokens": {
+      "input_tokens": 76,
+      "cache_creation_tokens": 99087,
+      "cache_read_tokens": 2820083,
+      "output_tokens": 698,
+      "api_call_count": 38
+    }
+  },
+  "session_metrics": {
+    "turn_count": 77
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 612,
+      "user_lines_removed": 29,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/static/waveform.js": 18,
+        "src/infamous_audio/ui/waveform_routes.py": 127,
+        "tests/e2e/test_export_markers.py": 279,
+        "tests/e2e/test_multi_tempo.py": 10,
+        "tests/e2e/test_regions_v2.py": 3,
+        "tests/e2e/test_waveforms.py": 30,
+        "tests/test_artifact_tree.py": 19,
+        "tests/test_waveform_routes.py": 126
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/static/waveform.js": 2,
+        "src/infamous_audio/ui/waveform_routes.py": 11,
+        "tests/e2e/test_multi_tempo.py": 2,
+        "tests/e2e/test_waveforms.py": 5,
+        "tests/test_waveform_routes.py": 9
+      }
+    }
+  ]
+}
