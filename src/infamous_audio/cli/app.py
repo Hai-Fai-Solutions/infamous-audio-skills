@@ -17,9 +17,11 @@ app = typer.Typer(
 tempo = typer.Typer(no_args_is_help=True, help="Measure tempo drift and remove it.")
 drums = typer.Typer(no_args_is_help=True, help="Drum recordings.")
 bass = typer.Typer(no_args_is_help=True, help="Bass recordings.")
+skills = typer.Typer(no_args_is_help=True, help="Install skills into AI agent harnesses.")
 app.add_typer(tempo, name="tempo")
 app.add_typer(drums, name="drums")
 app.add_typer(bass, name="bass")
+app.add_typer(skills, name="skills")
 
 AudioFilesArg = Annotated[
     list[Path], typer.Argument(exists=True, dir_okay=False, help="Audio files of one take.")
@@ -187,6 +189,29 @@ def bass_to_midi(
             bpm,
         )
     )
+
+
+@skills.command("install")
+def skills_install(
+    harness: Annotated[str, typer.Option(help="Target harness: claude (default).")] = "claude",
+    global_: Annotated[
+        bool,
+        typer.Option(
+            "--global",
+            help="Install to home directory (~/.claude/skills/) instead of current project.",
+        ),
+    ] = False,
+) -> None:
+    """Install infamous-audio skills into an AI agent harness."""
+    base_dir = Path.home() if global_ else Path.cwd()
+    from infamous_audio.application.skill_install import InstallSkills
+
+    source = container.skill_source()
+    installer = container.skill_installer(harness)
+    result = InstallSkills().execute(source, installer, base_dir)
+    for path in result.paths:
+        typer.echo(f"  installed {path}")
+    typer.echo(f"installed {len(result.paths)} skill(s) for {result.harness}")
 
 
 if __name__ == "__main__":

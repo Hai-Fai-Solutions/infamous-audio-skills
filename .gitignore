@@ -19,6 +19,7 @@ dist/
 *.bak
 .DS_Store
 
-# Claude Code local settings and session logs (project settings and skills are committed)
+# Claude Code local settings and session logs (project settings are committed; skills are generated)
 .claude/settings.local.json
+.claude/skills/
 .entire/logs/

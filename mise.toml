@@ -7,7 +7,7 @@ PYTHONDONTWRITEBYTECODE = "1"
 
 [tasks.install]
 description = "Install all dependencies (including dev)"
-run = "uv sync"
+run = ["uv sync", "uv run infamous-audio skills install"]
 
 [tasks.test]
 description = "Run the test suite"

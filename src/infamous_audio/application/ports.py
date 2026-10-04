@@ -13,6 +13,7 @@ from infamous_audio.domain.beats import DetectedBeats
 from infamous_audio.domain.drums.kit import DrumPiece
 from infamous_audio.domain.midi import Song
 from infamous_audio.domain.signal import AudioClip, AudioInfo, MonoSignal
+from infamous_audio.domain.skill import Skill
 from infamous_audio.domain.spectrum import Spectrogram
 from infamous_audio.domain.time_map import TimeMap
 
@@ -90,3 +91,14 @@ class DrumMapper(Protocol):
     def note(self, piece: DrumPiece) -> int:
         """Return the MIDI note number for the given drum piece."""
         ...
+
+
+class SkillSource(Protocol):
+    def skills(self) -> list[Skill]: ...
+
+
+class SkillInstaller(Protocol):
+    @property
+    def harness(self) -> str: ...
+
+    def install(self, skill: Skill, base_dir: Path) -> Path: ...
