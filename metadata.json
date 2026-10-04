@@ -1,0 +1,29 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M43KBJFCGFC6V6WF0E8YVVA7",
+  "strategy": "manual-commit",
+  "branch": "feat/web-ui",
+  "checkpoints_count": 22,
+  "files_touched": [
+    ".github/workflows/release.yml",
+    "README.md",
+    "scripts/pyinstaller_ui_entry.py",
+    "src/infamous_audio/cli/app.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 195,
+    "cache_creation_tokens": 493302,
+    "cache_read_tokens": 12185186,
+    "output_tokens": 140015,
+    "api_call_count": 120
+  }
+}
