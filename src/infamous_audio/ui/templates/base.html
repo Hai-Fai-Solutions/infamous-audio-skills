@@ -8,6 +8,12 @@
   <link href="https://cdn.jsdelivr.net/npm/daisyui@5/themes.css" rel="stylesheet"/>
   <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
   <script src="https://unpkg.com/htmx.org@2.0.4/dist/htmx.min.js"></script>
+  <style type="text/tailwindcss">
+    @theme {
+      /* Warm counterpoint to the violet primary; marks mixdowns. Usable as bg-/text-/border-mixdown. */
+      --color-mixdown: oklch(0.72 0.18 55);
+    }
+  </style>
   <style>
     .htmx-indicator { display: none; }
     .htmx-request .htmx-indicator, .htmx-request.htmx-indicator { display: inline-block; }
