@@ -66,6 +66,7 @@ templates = Jinja2Templates(directory=str(_TEMPLATES))
 _settings = SettingsStore()
 _store = ProjectStore(root=_settings.load().projects_root)
 
+_TRUTHY = ("1", "true", "on", "yes")
 _DRUM_KITS = frozenset({"gm", "bfd3", "sd3", "ez"})
 _PAGES = frozenset({"overview", "files", "tempo", "drums", "bass", "outputs", "waveforms"})
 
@@ -584,38 +585,54 @@ def do_export(
     allowed_roots = allowed_export_roots(
         _settings.load(), _store.root, request.app.state.picked_export_roots
     )
-    if not any(real == root or real.startswith(root + os.sep) for root in allowed_roots):
-        return _render(
-            request,
-            "_error.html",
-            message=(
-                "Destination is outside the allowed export folders "
-                f"({', '.join(allowed_roots)}). "
-                "Pick it with the Choose button or add it in Settings."
-            ),
-        )
+    flags = (
+        include_warped.lower() in _TRUTHY,
+        include_midi.lower() in _TRUTHY,
+        include_regions.lower() in _TRUTHY,
+    )
+    for root in allowed_roots:
+        if real.startswith(root + os.sep):
+            return _export_into(request, project, real, flags)
+        if real == root:
+            return _export_into(request, project, root, flags)
+    return _render(
+        request,
+        "_error.html",
+        message=(
+            "Destination is outside the allowed export folders "
+            f"({', '.join(allowed_roots)}). "
+            "Pick it with the Choose button or add it in Settings."
+        ),
+    )
+
+
+def _export_into(
+    request: Request, project: Project, dest: str, flags: tuple[bool, bool, bool]
+) -> Response:
+    """Copy outputs into `dest`, which the caller has already checked against the allow-list."""
+    include_warped, include_midi, include_regions = flags
     try:
-        os.makedirs(real, exist_ok=True)
+        os.makedirs(dest, exist_ok=True)
         copied: list[str] = []
-        if include_warped.lower() in ("1", "true", "on", "yes"):
+        if include_warped:
             for stem in project.warped_stems():
-                shutil.copy2(stem, os.path.join(real, stem.name))
+                shutil.copy2(stem, os.path.join(dest, stem.name))
                 copied.append(stem.name)
-        if include_midi.lower() in ("1", "true", "on", "yes"):
+        if include_midi:
             for midi in project.midi_files():
-                shutil.copy2(midi, os.path.join(real, midi.name))
+                shutil.copy2(midi, os.path.join(dest, midi.name))
                 copied.append(midi.name)
-        if include_regions.lower() in ("1", "true", "on", "yes"):
+        if include_regions:
             for artifact in project.artifacts("regions"):
-                shutil.copy2(artifact.path, os.path.join(real, artifact.name))
+                shutil.copy2(artifact.path, os.path.join(dest, artifact.name))
                 copied.append(artifact.name)
                 sidecar = artifact.path.with_suffix(".json")
                 if sidecar.is_file():
-                    shutil.copy2(sidecar, os.path.join(real, sidecar.name))
+                    shutil.copy2(sidecar, os.path.join(dest, sidecar.name))
                     copied.append(sidecar.name)
     except OSError as exc:
         return _render(request, "_error.html", message=str(exc))
-    return _render(request, "_export_result.html", copied=copied, destination=real)
+    return _render(request, "_export_result.html", copied=copied, destination=dest)
 
 
 @app.post("/projects/{name}/outputs/pick-destination", response_class=HTMLResponse)
