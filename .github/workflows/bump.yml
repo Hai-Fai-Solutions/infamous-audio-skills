@@ -33,6 +33,19 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
+      - name: Bootstrap baseline tag
+        # commitizen needs the previous release tag to build an incremental changelog.
+        # If none exists (first run, or tags were never pushed), tag the last bump commit.
+        run: |
+          if [ -z "$(git tag --list 'v*')" ]; then
+            base=$(git log -1 --grep='^bump:' --format=%H)
+            if [ -n "$base" ]; then
+              ver=$(git log -1 --format=%s "$base" | sed -E 's/.*(→|->) *//')
+              git tag -a "v$ver" "$base" -m "v$ver"
+              echo "Bootstrapped baseline tag v$ver at $base"
+            fi
+          fi
+
       - name: Bump version and update CHANGELOG
         id: bump
         run: |
