@@ -76,6 +76,9 @@ infamous-audio skills install --global   # user-level:    ~/.claude/skills/
 
 Or copy the folders from `src/infamous_audio/skills/` by hand.
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow and commit conventions, and
+[ARCHITECTURE.md](ARCHITECTURE.md) for a detailed breakdown of each layer.
+
 ## Architecture
 
 The code follows the onion model; dependencies point inwards only.
