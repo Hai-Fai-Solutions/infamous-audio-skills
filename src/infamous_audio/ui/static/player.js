@@ -294,7 +294,7 @@
     setSolo(stem, solo) { this._mixOf(stem).solo = !!solo; this._applyGains(); }
 
     setGain(stem, value) {
-      this._mixOf(stem).vol = Math.min(1.5, Math.max(0, Number(value) || 0));
+      this._mixOf(stem).vol = Math.min(16, Math.max(0, Number(value) || 0));
       this._applyGains();
     }
 

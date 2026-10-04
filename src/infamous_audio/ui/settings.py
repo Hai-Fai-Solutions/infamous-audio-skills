@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,10 @@ SETTINGS_PATH = Path.home() / ".infamous-audio" / "settings.json"
 DEFAULT_PROJECTS_ROOT = Path.home() / ".infamous-audio" / "projects"
 
 PlaybackQuality = Literal["preview", "full"]
+DEFAULT_NORMALIZE_TARGET_LUFS = -23.0
+DEFAULT_NORMALIZE_PEAK_CEILING_DB = -1.0
+NORMALIZE_TARGET_RANGE = (-40.0, -6.0)
+PEAK_CEILING_RANGE = (-12.0, 0.0)
 
 
 @dataclass(frozen=True)
@@ -21,6 +26,8 @@ class AppSettings:
     projects_root: Path = DEFAULT_PROJECTS_ROOT
     playback_quality: PlaybackQuality = "preview"
     shortcuts: tuple[ShortcutBinding, ...] = ()
+    normalize_target_lufs: float = DEFAULT_NORMALIZE_TARGET_LUFS
+    normalize_peak_ceiling_db: float = DEFAULT_NORMALIZE_PEAK_CEILING_DB
 
 
 def validate_projects_root(text: str) -> Path:
@@ -47,6 +54,36 @@ def validate_playback_quality(text: str) -> PlaybackQuality:
     if text in ("preview", "full"):
         return text  # type: ignore
     raise ValueError(f"Invalid playback quality: {text}")
+
+
+def _validate_number(text: str, label: str, low: float, high: float, unit: str) -> float:
+    try:
+        value = float(text.strip())
+    except ValueError:
+        raise ValueError(f"{label} must be a number between {low:g} and {high:g} {unit}.") from None
+    if not math.isfinite(value) or not low <= value <= high:
+        raise ValueError(f"{label} must be between {low:g} and {high:g} {unit}.")
+    return value
+
+
+def validate_normalize_target(text: str) -> float:
+    """Return a target loudness in LUFS (-40..-6) or raise ValueError."""
+    low, high = NORMALIZE_TARGET_RANGE
+    return _validate_number(text, "Normalize target", low, high, "LUFS")
+
+
+def validate_peak_ceiling(text: str) -> float:
+    """Return a peak ceiling in dBFS (-12..0) or raise ValueError."""
+    low, high = PEAK_CEILING_RANGE
+    return _validate_number(text, "Peak ceiling", low, high, "dBFS")
+
+
+def _stored_number(doc: object, key: str, low: float, high: float, default: float) -> float:
+    raw = doc.get(key) if isinstance(doc, dict) else None
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
+        return default
+    value = float(raw)
+    return value if math.isfinite(value) and low <= value <= high else default
 
 
 def _parse_shortcuts(raw: object) -> tuple[ShortcutBinding, ...]:
@@ -84,7 +121,20 @@ class SettingsStore:
             return AppSettings()
         if not root.is_absolute():
             return AppSettings()
-        return AppSettings(projects_root=root, playback_quality=quality, shortcuts=shortcuts)
+        return AppSettings(
+            projects_root=root,
+            playback_quality=quality,
+            shortcuts=shortcuts,
+            normalize_target_lufs=_stored_number(
+                doc, "normalize_target_lufs", *NORMALIZE_TARGET_RANGE, DEFAULT_NORMALIZE_TARGET_LUFS
+            ),
+            normalize_peak_ceiling_db=_stored_number(
+                doc,
+                "normalize_peak_ceiling_db",
+                *PEAK_CEILING_RANGE,
+                DEFAULT_NORMALIZE_PEAK_CEILING_DB,
+            ),
+        )
 
     def save(self, settings: AppSettings) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,5 +142,7 @@ class SettingsStore:
             "projects_root": str(settings.projects_root),
             "playback_quality": settings.playback_quality,
             "shortcuts": [{"action": b.action, "key": b.key} for b in settings.shortcuts],
+            "normalize_target_lufs": settings.normalize_target_lufs,
+            "normalize_peak_ceiling_db": settings.normalize_peak_ceiling_db,
         }
         self._path.write_text(json.dumps(data, indent=2))

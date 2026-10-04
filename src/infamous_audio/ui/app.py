@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import platform
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
 
@@ -18,8 +19,9 @@ from infamous_audio.ui import container as ui_container
 from infamous_audio.ui.folder_picker import PickerUnavailable, pick_folder
 from infamous_audio.ui.projects import Project, ProjectStore
 from infamous_audio.ui.settings import (
-    AppSettings,
     SettingsStore,
+    validate_normalize_target,
+    validate_peak_ceiling,
     validate_playback_quality,
     validate_projects_root,
 )
@@ -152,6 +154,8 @@ def save_settings(
     request: Request,
     projects_root: Annotated[str, Form()] = "",
     playback_quality: Annotated[str, Form()] = "",
+    normalize_target_lufs: Annotated[str, Form()] = "",
+    normalize_peak_ceiling_db: Annotated[str, Form()] = "",
 ) -> Response:
     current = _settings.load()
     try:
@@ -159,8 +163,20 @@ def save_settings(
         quality = current.playback_quality
         if playback_quality.strip():
             quality = validate_playback_quality(playback_quality.strip())
+        target = current.normalize_target_lufs
+        if normalize_target_lufs.strip():
+            target = validate_normalize_target(normalize_target_lufs)
+        ceiling = current.normalize_peak_ceiling_db
+        if normalize_peak_ceiling_db.strip():
+            ceiling = validate_peak_ceiling(normalize_peak_ceiling_db)
         _settings.save(
-            AppSettings(projects_root=root, playback_quality=quality, shortcuts=current.shortcuts)
+            replace(
+                current,
+                projects_root=root,
+                playback_quality=quality,
+                normalize_target_lufs=target,
+                normalize_peak_ceiling_db=ceiling,
+            )
         )
     except (ValueError, OSError) as exc:
         return _render(request, "_error.html", message=str(exc))
@@ -170,6 +186,8 @@ def save_settings(
         "_settings_result.html",
         projects_root=root,
         playback_quality=quality,
+        normalize_target_lufs=target,
+        normalize_peak_ceiling_db=ceiling,
         project_count=len(_store.list_all()),
     )
 
@@ -251,13 +269,7 @@ def save_shortcuts(
                 ),
             )
         overrides = tuple(b for b in merged if b.key != _ACTION_LABELS[b.action].default)
-    _settings.save(
-        AppSettings(
-            projects_root=current.projects_root,
-            playback_quality=current.playback_quality,
-            shortcuts=overrides,
-        )
-    )
+    _settings.save(replace(current, shortcuts=overrides))
     message = "Shortcuts reset to defaults." if reset == "all" else "Shortcuts saved."
     return _render(request, "_shortcuts_result.html", message=message)
 

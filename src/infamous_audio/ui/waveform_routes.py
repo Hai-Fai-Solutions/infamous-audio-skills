@@ -19,6 +19,11 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field, ValidationError
 from starlette.responses import Response
 
+from infamous_audio.domain.loudness import (
+    LoudnessStats,
+    NormalizeMethod,
+    normalization_gain,
+)
 from infamous_audio.domain.regions import (
     BEATS_PER_BAR,
     bar_beat_label,
@@ -42,6 +47,7 @@ router = APIRouter()
 SourceKind = Literal["original", "warped"]
 Quality = Literal["preview", "full"]
 PEAKS_PER_SECOND = 100
+LOUDNESS_VERSION = 1  # bump (or a cache file lacking it) forces peaks + loudness to recompute
 _UNDECODABLE = frozenset({".aif", ".aiff"})
 _WARPED_NAME = re.compile(r"^(?P<stem>.+)_(?P<bpm>\d+(?:\.\d+)?)bpm$")
 _SOURCE_TEXT = re.compile(
@@ -91,6 +97,11 @@ class Lane(BaseModel):
     peaks: list[float]
     audio_url: str
     audio_quality: Quality
+    peak_db: float | None
+    lufs: float | None
+    normalize_gain_db: float
+    normalize_method: NormalizeMethod
+    normalize_limited: bool
 
 
 class SourceOption(BaseModel):
@@ -111,6 +122,8 @@ class WaveformData(BaseModel):
     beats_per_bar: int = BEATS_PER_BAR
     suspects: list[tuple[int, int]]
     lanes: list[Lane]
+    normalize_target_lufs: float = -23.0
+    normalize_peak_ceiling_db: float = -1.0
 
 
 class LocatorBody(BaseModel):
@@ -199,6 +212,10 @@ class _PeaksCache(BaseModel):
     sample_rate: int
     peaks_per_second: int
     peaks: list[float]
+    loudness_version: int = 0
+    peak_db: float | None = None
+    rms_db: float | None = None
+    lufs: float | None = None
 
 
 class _OnsetsCache(BaseModel):
@@ -358,12 +375,16 @@ def _peaks_for(project: Project, token: str, file: Path) -> _PeaksCache:
     if cache_file.exists():
         try:
             cached = _PeaksCache.model_validate_json(cache_file.read_text())
-            if (cached.mtime_ns, cached.size) == (mtime_ns, size):
+            if (cached.mtime_ns, cached.size) == (
+                mtime_ns,
+                size,
+            ) and cached.loudness_version >= LOUDNESS_VERSION:
                 return cached
         except (ValidationError, OSError):
             pass
     wave = ui_container.compute_waveform().execute(file, PEAKS_PER_SECOND)
     flat: list[float] = np.round(np.asarray(wave.peaks, dtype=np.float64), 3).reshape(-1).tolist()
+    loudness = wave.loudness
     fresh = _PeaksCache(
         mtime_ns=mtime_ns,
         size=size,
@@ -371,6 +392,10 @@ def _peaks_for(project: Project, token: str, file: Path) -> _PeaksCache:
         sample_rate=int(wave.sample_rate),
         peaks_per_second=int(wave.peaks_per_second),
         peaks=flat,
+        loudness_version=LOUDNESS_VERSION,
+        peak_db=loudness.peak_db if loudness else None,
+        rms_db=loudness.rms_db if loudness else None,
+        lufs=loudness.lufs if loudness else None,
     )
     _write_cache(cache_file, fresh)
     return fresh
@@ -397,6 +422,22 @@ def _playback_quality() -> Quality:
 
     quality: Quality = ui_app._settings.load().playback_quality
     return quality
+
+
+def _normalize_for(peaks: _PeaksCache) -> tuple[float | None, float, NormalizeMethod, bool]:
+    """(peak_db, gain_db, method, limited) from cached stats and the current settings."""
+    from infamous_audio.ui import app as ui_app
+
+    if peaks.peak_db is None:
+        return None, 0.0, "none", False
+    current = ui_app._settings.load()
+    stats = LoudnessStats(peaks.peak_db, peaks.rms_db or peaks.peak_db, peaks.lufs)
+    result = normalization_gain(
+        stats,
+        target_lufs=current.normalize_target_lufs,
+        peak_ceiling_db=current.normalize_peak_ceiling_db,
+    )
+    return peaks.peak_db, result.gain_db, result.method, result.limited_by_peak
 
 
 def _media_type(file: Path) -> str:
@@ -430,10 +471,14 @@ def waveform_data(name: str, source: str = "original") -> WaveformData:
     parsed, files = _resolve_source(project, source)
     lanes: list[Lane] = []
     setting = _playback_quality()
+    from infamous_audio.ui import app as ui_app
+
+    _current_settings = ui_app._settings.load()
     duration = 0.0
     for item in files:
         peaks = _peaks_for(project, parsed.token, item.file)
         duration = max(duration, peaks.duration)
+        peak_db, gain_db, method, limited = _normalize_for(peaks)
         lanes.append(
             Lane(
                 stem=item.stem.name,
@@ -442,6 +487,11 @@ def waveform_data(name: str, source: str = "original") -> WaveformData:
                 peaks=peaks.peaks,
                 audio_url=_audio_url(project, parsed.id, item.stem.name),
                 audio_quality=_lane_quality(setting, item.file),
+                peak_db=peak_db,
+                lufs=peaks.lufs,
+                normalize_gain_db=gain_db,
+                normalize_method=method,
+                normalize_limited=limited,
             )
         )
     timeline = _source_beats(beats, files)
@@ -455,6 +505,8 @@ def waveform_data(name: str, source: str = "original") -> WaveformData:
         beats=[float(b) for b in timeline],
         suspects=suspect_intervals(timeline),
         lanes=lanes,
+        normalize_target_lufs=_current_settings.normalize_target_lufs,
+        normalize_peak_ceiling_db=_current_settings.normalize_peak_ceiling_db,
     )
 
 

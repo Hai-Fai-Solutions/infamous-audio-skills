@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import infamous_audio.ui.app as ui_module
+from infamous_audio.domain.loudness import LoudnessStats
 from infamous_audio.ui import container as ui_container
 from infamous_audio.ui.projects import Project, ProjectStore
 from infamous_audio.ui.waveform_routes import (
@@ -41,7 +42,11 @@ class FakeCompute:
         self.calls.append(path)
         peaks = np.tile(np.array([[-0.5, 0.5]], dtype=np.float32), (10, 1))
         return SimpleNamespace(
-            duration=8.0, sample_rate=44100, peaks_per_second=peaks_per_second, peaks=peaks
+            duration=8.0,
+            sample_rate=44100,
+            peaks_per_second=peaks_per_second,
+            peaks=peaks,
+            loudness=LoudnessStats(peak_db=-6.0, rms_db=-20.0, lufs=-30.0),
         )
 
 
@@ -77,9 +82,15 @@ class FakePreview:
 class _Quality:
     def __init__(self, value: str) -> None:
         self.value = value
+        self.target = -23.0
+        self.ceiling = -1.0
 
     def load(self) -> SimpleNamespace:
-        return SimpleNamespace(playback_quality=self.value)
+        return SimpleNamespace(
+            playback_quality=self.value,
+            normalize_target_lufs=self.target,
+            normalize_peak_ceiling_db=self.ceiling,
+        )
 
 
 @pytest.fixture
@@ -613,7 +624,11 @@ def test_export_manifest_and_frames(analyzed: Project, client: TestClient) -> No
     ).json()
     fake = SimpleNamespace(
         execute=lambda *a, **k: SimpleNamespace(
-            duration=8.0, sample_rate=rate, peaks_per_second=100, peaks=np.zeros((10, 2))
+            duration=8.0,
+            sample_rate=rate,
+            peaks_per_second=100,
+            peaks=np.zeros((10, 2)),
+            loudness=None,
         )
     )
     with patch.object(ui_container, "compute_waveform", return_value=fake):
@@ -912,3 +927,54 @@ def test_export_unknown_tempo(analyzed: Project, client: TestClient) -> None:
     url = f"/projects/song/regions/{region['id']}/export"
     assert client.post(url, json={"source": "warped@90"}).status_code == 400
     assert client.post(url, json={"source": "nope"}).status_code == 422
+
+
+def test_data_lane_normalize_fields_follow_settings(
+    analyzed: Project, client: TestClient, quality: _Quality
+) -> None:
+    lane = _lanes(client)[0]
+    assert lane["peak_db"] == -6.0
+    assert lane["lufs"] == -30.0
+    assert lane["normalize_method"] == "loudness"
+    assert lane["normalize_gain_db"] == pytest.approx(5.0)  # limited: -6 + 5 = -1 ceiling
+    assert lane["normalize_limited"] is True
+    quality.target, quality.ceiling = -33.0, 0.0
+    lane = _lanes(client)[0]
+    assert lane["normalize_gain_db"] == pytest.approx(-3.0)
+    assert lane["normalize_limited"] is False
+    quality.target = -28.0
+    assert _lanes(client)[0]["normalize_gain_db"] == pytest.approx(2.0)
+
+
+def test_data_lane_without_loudness_has_no_normalization(
+    analyzed: Project, client: TestClient
+) -> None:
+    class _NoLoudness(FakeCompute):
+        def execute(self, path: Path, peaks_per_second: int = 100) -> SimpleNamespace:
+            result = super().execute(path, peaks_per_second)
+            result.loudness = None
+            return result
+
+    with patch.object(ui_container, "compute_waveform", return_value=_NoLoudness()):
+        lane = client.get("/projects/song/waveforms/data").json()["lanes"][0]
+    assert lane["peak_db"] is None and lane["lufs"] is None
+    assert (lane["normalize_gain_db"], lane["normalize_method"]) == (0.0, "none")
+
+
+def test_old_cache_without_loudness_is_recomputed(
+    analyzed: Project, client: TestClient, fake_compute: FakeCompute
+) -> None:
+    client.get("/projects/song/waveforms/data")
+    assert len(fake_compute.calls) == 2
+    cache = analyzed.path / "cache" / "waveforms" / "original__drums.wav.json"
+    doc = json.loads(cache.read_text())
+    for key in ("loudness_version", "peak_db", "rms_db", "lufs"):
+        doc.pop(key)
+    cache.write_text(json.dumps(doc))
+    lanes = client.get("/projects/song/waveforms/data").json()["lanes"]
+    assert len(fake_compute.calls) == 3
+    assert fake_compute.calls[-1].name == "drums.wav"
+    assert lanes[1]["lufs"] == -30.0
+    assert json.loads(cache.read_text())["loudness_version"] == 1
+    client.get("/projects/song/waveforms/data")
+    assert len(fake_compute.calls) == 3

@@ -5,9 +5,13 @@
 
   const project = root.dataset.project;
   const base = "/projects/" + encodeURIComponent(project);
-  const LANE_H = 84;
+  const LANE_H = 100;
   const RULER_H = 44;
   const STRIP_Y = 28; // region label strip on the ruler starts here
+  const BAR_H = 22;
+  const BAR_GAP = 2;
+  const ROW_H = BAR_H + BAR_GAP;
+  const TRACK_PAD = 3;
   const BPB = 4;
   const MAX_ZOOM = 3000;
   const MAX_CANVAS = 16000;
@@ -16,9 +20,17 @@
   const DRAG_PX = 3;
   const FOLLOW_PAUSE_MS = 2000;
   const LOCATOR_DEBOUNCE_MS = 300;
+  const DBLCLICK_MS = 350;
 
   const $ = (id) => document.getElementById(id);
   const scroller = $("wf-lanes");
+  const headersEl = $("wf-headers");
+  const MIX_KEY = "ia-wf-mix:" + project;
+  const TINT_KEY = "ia-wf-tint:" + project;
+  const tintEl = $("wf-region-tint");
+  const VOL_MAX = 150;
+  const TRIM_MIN = -60;
+  const TRIM_MAX = 24;
   const statusEl = $("wf-status");
   const sourceSel = $("wf-source");
   const listEl = $("region-list");
@@ -54,15 +66,27 @@
     playheadShown: false,
     regionTool: false,
     regionPlay: null,
+    regionRows: [],
+    tint: true,
     muted: [],
     solo: [],
+    // Per-stem volume in percent (100 = unity, max 150) as a list of {stem, value}; a stem
+    // that is absent is at 100.
+    volume: [],
+    // Per-stem trim in dB as a list of {stem, db}; an absent stem is at 0 dB.
+    trim: [],
     audioKey: "",
   };
 
   let colors = { fg: "#ccc", bg: "#222", primary: "#6cf", accent: "#f6c", warn: "#fb3", play: "#3c6" };
+  let targets = { lufs: -23, ceiling: -1 };
   let content = null;
   let rulerCanvas = null;
   let overlay = null;
+  let trackCanvas = null;
+  let trackHeader = null;
+  let trackRow = null;
+  let trackH = ROW_H + TRACK_PAD * 2 - BAR_GAP;
   let loadSeq = 0;
   let scheduled = false;
   let lastGoodSource = "original";
@@ -76,6 +100,7 @@
   let locTimer = null;
   let locWaiters = [];
   let suppressClick = false;
+  let revealTimer = null;
 
   // ---------------------------------------------------------------- helpers
 
@@ -354,6 +379,11 @@
     if (labelEl) labelEl.textContent = sourceLabel(state.source);
 
     scroller.textContent = "";
+    headersEl.textContent = "";
+    headersEl.appendChild(h("div", {
+      class: "wf-header-spacer text-xs text-base-content/60 px-2 flex items-end pb-1",
+      style: "height:" + RULER_H + "px;box-sizing:border-box", text: "Tracks",
+    }));
     rulerCanvas = h("canvas", { id: "wf-ruler", style: "display:block;position:sticky;left:0;cursor:pointer" });
     overlay = h("canvas", {
       id: "wf-overlay", style: "position:absolute;left:0;top:0;pointer-events:none",
@@ -364,6 +394,8 @@
     content = h("div", { class: "wf-content", style: "position:relative" }, [overlayWrap, rulerCanvas]);
     scroller.appendChild(content);
 
+    if (isFinite(Number(d.normalize_target_lufs))) targets.lufs = Number(d.normalize_target_lufs);
+    if (isFinite(Number(d.normalize_peak_ceiling_db))) targets.ceiling = Number(d.normalize_peak_ceiling_db);
     state.lanes = d.lanes.map((l) => {
       const canvas = h("canvas", {
         class: "wf-lane",
@@ -374,24 +406,62 @@
       const solo = laneButton("wf-solo", "S", "Solo " + l.stem, l.stem);
       mute.addEventListener("click", () => toggleStem("muted", l.stem));
       solo.addEventListener("click", () => toggleStem("solo", l.stem));
-      const label = h("div", { style: "position:sticky;left:0;width:0;height:0;z-index:2" }, [
-        h("div", {
-          style: "position:absolute;top:2px;left:6px;display:flex;align-items:center;gap:4px;pointer-events:none",
-        }, [
-          h("span", {
-            class: "text-xs font-mono px-1 rounded bg-base-100/70", style: "pointer-events:none", text: l.stem,
-          }),
+      const vol = h("input", {
+        type: "range", class: "wf-volume range range-xs flex-1 min-w-0", "data-stem": l.stem,
+        min: "0", max: String(VOL_MAX), step: "1", value: String(volumeOf(l.stem)),
+        "aria-label": "Volume " + l.stem, title: "Volume (double-click to reset)",
+      });
+      const volLabel = h("span", {
+        class: "wf-volume-label text-xs font-mono tabular-nums text-right", "data-stem": l.stem,
+        style: "min-width:2.8em", title: "Double-click to reset", text: volumeOf(l.stem) + "%",
+      });
+      vol.addEventListener("input", () => setVolume(l.stem, Number(vol.value)));
+      vol.addEventListener("dblclick", () => setVolume(l.stem, 100));
+      const norm = h("button", {
+        type: "button", class: "wf-normalize btn btn-xs", "data-stem": l.stem,
+        "aria-label": "Normalize " + l.stem, style: "padding:0 6px", text: "Norm",
+        title: normalizeTitle(l),
+      });
+      norm.addEventListener("click", () => { normalize(l.stem); });
+      const trimEl = h("span", {
+        class: "wf-trim text-xs font-mono tabular-nums flex-1 min-w-0 text-right cursor-pointer truncate",
+        "data-stem": l.stem, title: "Reset trim", text: trimText(l.stem),
+      });
+      trimEl.addEventListener("click", () => setTrim(l.stem, 0));
+      trimEl.addEventListener("dblclick", () => setTrim(l.stem, 0));
+      volLabel.addEventListener("dblclick", () => setVolume(l.stem, 100));
+      headersEl.appendChild(h("div", {
+        class: "wf-header flex flex-col justify-center gap-1 px-2 border-t border-base-300 bg-base-100",
+        "data-stem": l.stem, style: "height:" + LANE_H + "px;margin-top:2px;box-sizing:border-box",
+      }, [
+        h("div", { class: "flex items-center gap-1 min-w-0" }, [
+          h("span", { class: "wf-name text-xs font-mono flex-1 min-w-0 truncate", title: l.stem, text: l.stem }),
           mute,
           solo,
         ]),
-      ]);
-      content.appendChild(h("div", { class: "wf-row", style: "margin-top:2px" }, [label, canvas]));
+        h("div", { class: "flex items-center gap-1 min-w-0" }, [vol, volLabel]),
+        h("div", { class: "flex items-center gap-1 min-w-0" }, [norm, trimEl]),
+      ]));
+      content.appendChild(h("div", { class: "wf-row", style: "margin-top:2px" }, [canvas]));
       return {
         stem: l.stem, file: l.file, pps: l.peaks_per_second, levels: buildLevels(l.peaks), canvas: canvas,
         audioUrl: l.audio_url || "", quality: l.audio_quality || state.playbackQuality,
-        muteBtn: mute, soloBtn: solo,
+        muteBtn: mute, soloBtn: solo, volInput: vol, volLabel: volLabel,
+        normBtn: norm, trimEl: trimEl, suggestion: suggestionOf(l),
       };
     });
+    trackCanvas = h("canvas", {
+      id: "wf-regions-track",
+      style: "display:block;position:sticky;left:0;cursor:" + (state.regionTool ? "crosshair" : "pointer"),
+    });
+    trackHeader = h("div", {
+      class: "wf-header-regions flex items-center px-2 text-xs font-semibold border-t border-base-300 bg-base-100",
+      style: "margin-top:2px;box-sizing:border-box", text: "Regions",
+    });
+    trackRow = h("div", { class: "wf-row wf-row-regions", style: "margin-top:2px;overflow:hidden" }, [trackCanvas]);
+    headersEl.appendChild(trackHeader);
+    content.appendChild(trackRow);
+    updateTrackLayout();
     syncStemButtons();
 
     if (!state.loaded) {
@@ -412,7 +482,7 @@
     return h("button", {
       type: "button", class: cls + " btn btn-xs", "data-stem": stem, "aria-pressed": "false",
       "aria-label": label, title: label, text: text,
-      style: "pointer-events:auto;min-width:1.5rem;padding:0 6px",
+      style: "min-width:1.5rem;padding:0 6px",
     });
   }
 
@@ -430,7 +500,103 @@
       lane.soloBtn.setAttribute("aria-pressed", s ? "true" : "false");
       lane.muteBtn.classList.toggle("btn-warning", m);
       lane.soloBtn.classList.toggle("btn-success", s);
+      const vol = volumeOf(lane.stem);
+      lane.volInput.value = String(vol);
+      lane.volLabel.textContent = vol + "%";
+      lane.trimEl.textContent = trimText(lane.stem);
     });
+  }
+
+  function fmtDb(db) {
+    const r = Math.round(db * 10) / 10;
+    if (r === 0) return "0 dB";
+    return (r > 0 ? "+" : "") + r.toFixed(1) + " dB";
+  }
+
+  function trimOf(stem) {
+    const e = state.trim.find((t) => t.stem === stem);
+    return e ? e.db : 0;
+  }
+
+  function trimText(stem) {
+    return fmtDb(trimOf(stem));
+  }
+
+  function effectiveGain(stem) {
+    return (volumeOf(stem) / 100) * Math.pow(10, trimOf(stem) / 20);
+  }
+
+  function suggestionOf(l) {
+    const method = l.normalize_method === "loudness" || l.normalize_method === "peak" ? l.normalize_method : "none";
+    const gain = Number(l.normalize_gain_db);
+    return {
+      method: method, gain: isFinite(gain) ? gain : 0, limited: !!l.normalize_limited,
+      lufs: l.lufs, peak: l.peak_db,
+      target: Number(targets.lufs), ceiling: Number(targets.ceiling),
+    };
+  }
+
+  function normalizeTitle(l) {
+    const s = suggestionOf(l);
+    if (s.method === "none") return "Silent — nothing to normalize";
+    const lim = s.limited ? ", limited by the " + fmtNum(s.ceiling) + " dBFS peak ceiling" : "";
+    if (s.method === "peak") {
+      return "Peak-normalize to " + fmtNum(s.ceiling) + " dBFS (too short/sparse to measure loudness): " +
+        fmtDb(s.gain) + lim;
+    }
+    const measured = typeof s.lufs === "number" ? " (measured " + fmtNum(s.lufs) + " LUFS)" : "";
+    return "Normalize to " + fmtNum(s.target) + " LUFS: " + fmtDb(s.gain) + measured + lim;
+  }
+
+  function fmtNum(v) {
+    return isFinite(v) ? String(Math.round(v * 10) / 10) : "?";
+  }
+
+  function setTrim(stem, db) {
+    let v = Number(db);
+    if (!isFinite(v)) v = 0;
+    v = clamp(v, TRIM_MIN, TRIM_MAX);
+    const e = state.trim.find((t) => t.stem === stem);
+    if (v === 0) state.trim = state.trim.filter((t) => t.stem !== stem);
+    else if (e) e.db = v;
+    else state.trim.push({ stem: stem, db: v });
+    if (player) player.setGain(stem, effectiveGain(stem));
+    syncStemButtons();
+    saveMix();
+  }
+
+  async function normalize(stem, quiet) {
+    const lane = state.lanes.find((l) => l.stem === stem);
+    if (!lane) return null;
+    const s = lane.suggestion;
+    if (s.method === "none") {
+      if (!quiet) setStatus(stem + " is silent — nothing to normalize");
+      return null;
+    }
+    setTrim(stem, s.gain);
+    const applied = trimOf(stem);
+    if (!quiet) {
+      setStatus("Normalized " + stem + ": " + fmtDb(applied) + " (" + s.method +
+        (s.limited ? ", limited by peak" : "") + ")");
+    }
+    return applied;
+  }
+
+  async function normalizeAll() {
+    let n = 0;
+    for (const lane of state.lanes) {
+      if ((await normalize(lane.stem, true)) !== null) n++;
+    }
+    setStatus(n ? "Normalized " + n + " stem" + (n === 1 ? "" : "s") : "Nothing to normalize");
+    return n;
+  }
+
+  function resetTrims() {
+    state.trim = [];
+    if (player) state.stems.forEach((stem) => player.setGain(stem, effectiveGain(stem)));
+    syncStemButtons();
+    saveMix();
+    setStatus("Trims reset");
   }
 
   function toggleStem(kind, stem) {
@@ -443,7 +609,56 @@
       else player.setSolo(stem, i < 0);
     }
     syncStemButtons();
+    saveMix();
     schedule();
+  }
+
+  function volumeOf(stem) {
+    const e = state.volume.find((v) => v.stem === stem);
+    return e ? e.value : 100;
+  }
+
+  function setVolume(stem, percent) {
+    const v = clamp(Math.round(Number(percent)), 0, VOL_MAX);
+    const val = isFinite(v) ? v : 100;
+    const e = state.volume.find((x) => x.stem === stem);
+    if (e) e.value = val;
+    else state.volume.push({ stem: stem, value: val });
+    if (player) player.setGain(stem, effectiveGain(stem));
+    syncStemButtons();
+    saveMix();
+  }
+
+  function getMix() {
+    return {
+      muted: state.muted.slice(), solo: state.solo.slice(),
+      volume: state.volume.map((v) => ({ stem: v.stem, value: v.value })),
+      trim: state.trim.map((t) => ({ stem: t.stem, db: t.db })),
+    };
+  }
+
+  function saveMix() {
+    try {
+      window.localStorage.setItem(MIX_KEY, JSON.stringify(getMix()));
+    } catch (_) { /* storage unavailable */ }
+  }
+
+  function restoreMix() {
+    try {
+      const raw = window.localStorage.getItem(MIX_KEY);
+      if (!raw) return;
+      const m = JSON.parse(raw);
+      if (!m || typeof m !== "object") return;
+      const strs = (a) => (Array.isArray(a) ? a.filter((x) => typeof x === "string") : []);
+      state.muted = strs(m.muted);
+      state.solo = strs(m.solo);
+      state.volume = (Array.isArray(m.volume) ? m.volume : [])
+        .filter((v) => v && typeof v.stem === "string" && isFinite(Number(v.value)))
+        .map((v) => ({ stem: v.stem, value: clamp(Math.round(Number(v.value)), 0, VOL_MAX) }));
+      state.trim = (Array.isArray(m.trim) ? m.trim : [])
+        .filter((t) => t && typeof t.stem === "string" && isFinite(Number(t.db)) && Number(t.db) !== 0)
+        .map((t) => ({ stem: t.stem, db: clamp(Number(t.db), TRIM_MIN, TRIM_MAX) }));
+    } catch (_) { /* storage unavailable or corrupt */ }
   }
 
   async function load(source) {
@@ -634,8 +849,9 @@
       if (x1 < 0 || x0 > vw) return;
       const sel = r.id === state.selectedId;
       ctx.fillStyle = r.color || colors.primary;
-      ctx.globalAlpha = sel ? 0.4 : 0.22;
-      ctx.fillRect(x0, top, x1 - x0, hgt);
+      if (ruler) ctx.globalAlpha = sel ? 0.4 : 0.22;
+      else ctx.globalAlpha = state.tint ? (sel ? 0.14 : 0.07) : 0;
+      if (ctx.globalAlpha > 0) ctx.fillRect(x0, top, x1 - x0, hgt);
       ctx.globalAlpha = sel ? 1 : 0.7;
       ctx.fillRect(x0, top, 2, hgt);
       ctx.fillRect(x1 - 2, top, 2, hgt);
@@ -664,6 +880,157 @@
         ctx.restore();
       }
     });
+  }
+
+  // ----------------------------------------------------------- regions track
+
+  // Greedy interval packing by start beat: overlapping regions land in stacked rows.
+  function packRegions() {
+    const order = state.regions.slice().sort((a, b) => a.start_beat - b.start_beat || a.end_beat - b.end_beat);
+    const ends = [];
+    const rows = [];
+    order.forEach((r) => {
+      let row = ends.findIndex((e) => e <= r.start_beat + 1e-9);
+      if (row < 0) {
+        row = ends.length;
+        ends.push(0);
+      }
+      ends[row] = r.end_beat;
+      rows.push({ id: r.id, row: row });
+    });
+    return rows;
+  }
+
+  function updateTrackLayout() {
+    state.regionRows = packRegions();
+    const n = Math.max(1, state.regionRows.reduce((m, q) => Math.max(m, q.row + 1), 0));
+    trackH = n * ROW_H + TRACK_PAD * 2;
+    if (!trackCanvas) return;
+    const px = trackH + "px";
+    if (trackHeader.style.height !== px) trackHeader.style.height = px;
+    if (trackRow.style.height !== px) trackRow.style.height = px;
+  }
+
+  function rowOf(id) {
+    const q = state.regionRows.find((x) => x.id === id);
+    return q ? q.row : 0;
+  }
+
+  // Bar rectangle in content (x) / track (y) coordinates.
+  function barBox(r) {
+    const sp = spanOf(r);
+    const x0 = beatToX(sp.a);
+    const x1 = beatToX(sp.b);
+    return { x: x0, y: TRACK_PAD + rowOf(r.id) * ROW_H, w: Math.max(3, x1 - x0), h: BAR_H };
+  }
+
+  function trackHit(x, y) {
+    for (let i = state.regions.length - 1; i >= 0; i--) {
+      const r = state.regions[i];
+      const b = barBox(r);
+      if (y < b.y || y > b.y + b.h) continue;
+      const ds = Math.abs(x - b.x);
+      const de = Math.abs(x - (b.x + b.w));
+      if (Math.min(ds, de) <= BEAT_TOL) return { r: r, zone: ds <= de ? "start" : "end" };
+      if (x > b.x && x < b.x + b.w) return { r: r, zone: "body" };
+    }
+    return null;
+  }
+
+  function regionTrackRect(id) {
+    const r = state.regions.find((x) => x.id === id);
+    if (!r || !trackCanvas) return null;
+    const b = barBox(r);
+    const c = trackCanvas.getBoundingClientRect();
+    return { x: c.left + b.x - scroller.scrollLeft, y: c.top + b.y, w: b.w, h: b.h };
+  }
+
+  function labelColor(hex) {
+    const m = /^#([0-9a-f]{6})$/i.exec(hex || "");
+    if (!m) return "#000";
+    const v = parseInt(m[1], 16);
+    const lin = (c) => {
+      const s = c / 255;
+      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+    };
+    const lum = 0.2126 * lin((v >> 16) & 255) + 0.7152 * lin((v >> 8) & 255) + 0.0722 * lin(v & 255);
+    return lum > 0.4 ? "#000" : "#fff";
+  }
+
+  function barPath(ctx, x, y, w, hgt, rad) {
+    const r = Math.min(rad, w / 2, hgt / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + w - r, y);
+    ctx.arcTo(x + w, y, x + w, y + r, r);
+    ctx.lineTo(x + w, y + hgt - r);
+    ctx.arcTo(x + w, y + hgt, x + w - r, y + hgt, r);
+    ctx.lineTo(x + r, y + hgt);
+    ctx.arcTo(x, y + hgt, x, y + hgt - r, r);
+    ctx.lineTo(x, y + r);
+    ctx.arcTo(x, y, x + r, y, r);
+    ctx.closePath();
+  }
+
+  function drawTrack(ctx, sl, vw) {
+    ctx.globalAlpha = 0.1;
+    ctx.fillStyle = colors.fg;
+    const s = lineSteps();
+    visibleBeats(sl, vw, (i, x) => {
+      if (i % s.step === 0 && i % BPB === 0) ctx.fillRect(Math.round(x), 0, 1, trackH);
+    });
+    ctx.globalAlpha = 1;
+    const rp = state.regionPlay;
+    state.regions.forEach((r) => {
+      const b = barBox(r);
+      const x = b.x - sl;
+      if (x + b.w < 0 || x > vw) return;
+      const sel = r.id === state.selectedId;
+      const col = r.color || colors.primary;
+      barPath(ctx, x, b.y, b.w, b.h, 5);
+      ctx.fillStyle = col;
+      ctx.globalAlpha = sel ? 1 : 0.82;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      const txt = labelColor(col);
+      if (sel) {
+        ctx.save();
+        barPath(ctx, x, b.y, b.w, b.h, 5);
+        ctx.strokeStyle = colors.fg;
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (r.analysis_changed) {
+        ctx.save();
+        barPath(ctx, x + 1.5, b.y + 1.5, Math.max(1, b.w - 3), b.h - 3, 4);
+        ctx.strokeStyle = txt;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.restore();
+      }
+      ctx.save();
+      barPath(ctx, x, b.y, b.w, b.h, 5);
+      ctx.clip();
+      ctx.fillStyle = txt;
+      ctx.font = "11px sans-serif";
+      ctx.textBaseline = "middle";
+      const cy = b.y + b.h / 2;
+      let tx = Math.max(x, 0) + 6;
+      if (rp && rp.id === r.id && state.playing) {
+        ctx.fillRect(tx, cy - 4, 8, 8);
+        tx += 13;
+      }
+      ctx.fillText(r.name || "", tx, cy + 0.5);
+      if (r.loop) {
+        ctx.font = "13px sans-serif";
+        ctx.textAlign = "right";
+        ctx.fillText("↻", x + b.w - 5, cy + 0.5);
+      }
+      ctx.restore();
+    });
+    drawPreview(ctx, sl, 0, trackH);
   }
 
   function previewRange() {
@@ -750,6 +1117,8 @@
       drawOnsets(ctx, lane, sl, vw);
       drawPreview(ctx, sl, 0, LANE_H);
     });
+    updateTrackLayout();
+    drawTrack(prepCanvas(trackCanvas, vw, trackH), sl, vw);
     drawOverlay();
   }
 
@@ -758,7 +1127,7 @@
     const dpr = window.devicePixelRatio || 1;
     const sl = scroller.scrollLeft;
     const vw = Math.min(viewWidth(), Math.floor(MAX_CANVAS / dpr));
-    const hgt = RULER_H + state.lanes.length * (LANE_H + 2);
+    const hgt = RULER_H + state.lanes.length * (LANE_H + 2) + trackH + 2;
     const bw = Math.round(vw * dpr);
     const bh = Math.round(hgt * dpr);
     if (overlay.width !== bw || overlay.height !== bh) {
@@ -893,6 +1262,7 @@
     });
     player.setMetronome($("wf-metronome").checked);
     player.setBeats(state.beats, BPB);
+    syncPlayerMix();
     return player;
   }
 
@@ -940,6 +1310,7 @@
     state.stems.forEach((stem) => {
       player.setMuted(stem, state.muted.indexOf(stem) >= 0);
       player.setSolo(stem, state.solo.indexOf(stem) >= 0);
+      player.setGain(stem, effectiveGain(stem));
     });
   }
 
@@ -1077,6 +1448,7 @@
     root.dataset.regionTool = on ? "on" : "off";
     if (!on) cancelPending();
     state.lanes.forEach((l) => { l.canvas.style.cursor = on ? "crosshair" : "pointer"; });
+    if (trackCanvas) trackCanvas.style.cursor = on ? "crosshair" : "pointer";
   }
 
   // -------------------------------------------------------------------- zoom
@@ -1116,9 +1488,9 @@
     return null;
   }
 
-  function selectRegion(id) {
+  function selectRegion(id, noScroll) {
     state.selectedId = id;
-    updateSelectionUI(true);
+    updateSelectionUI(!noScroll);
     schedule();
   }
 
@@ -1399,6 +1771,7 @@
   function renderRegionList() {
     listEl.textContent = "";
     state.regions.forEach((r) => listEl.appendChild(buildItem(r)));
+    updateTrackLayout();
     emptyEl.style.display = state.regions.length ? "none" : "";
     updateSelectionUI(false);
     updateTransportUI();
@@ -1418,9 +1791,9 @@
     return free ? xToPosition(x) : xToBeat(x);
   }
 
-  function onLaneClick(x, free) {
+  function onLaneClick(x, free, onTrack) {
     const b = pickPosition(x, free);
-    const hit = regionAt(x);
+    const hit = onTrack ? null : regionAt(x);
     if (state.pendingStart !== null) {
       completePending(b);
       return;
@@ -1466,14 +1839,37 @@
     return round3(Math.max(v, limit));
   }
 
+  // Whole-body move: keeps the length; the start snaps to a whole beat unless free.
+  function constrainBody(r, d, x, free) {
+    const max = Math.max(0, state.beats.length - 1);
+    const len = r.end_beat - r.start_beat;
+    const want = secondsToBeat(x / state.zoom) - d.grab;
+    const start = clamp(free ? want : Math.round(want), 0, Math.max(0, max - len));
+    return { a: round3(start), b: round3(start + len) };
+  }
+
+  function dragSpan(r, d, x, free) {
+    if (d.edge === "body") return constrainBody(r, d, x, free);
+    const v = constrainEdge(r, d.edge, pickPosition(x, free), free);
+    return d.edge === "start" ? { a: v, b: r.end_beat } : { a: r.start_beat, b: v };
+  }
+
   function previewEdge(d, x, free) {
     const r = state.regions.find((q) => q.id === d.id);
     if (!r) return;
-    const v = constrainEdge(r, d.edge, pickPosition(x, free), free);
-    if (d.edge === "start") d.start = v;
-    else d.end = v;
+    const sp = dragSpan(r, d, x, free);
+    d.start = sp.a;
+    d.end = sp.b;
     if (Math.abs(x - d.startX) > DRAG_PX) d.moved = true;
     if (d.moved) setStatus("Region " + fmtBeat(d.start) + " – " + fmtBeat(d.end));
+  }
+
+  function isTrack(t) {
+    return !!trackCanvas && t === trackCanvas;
+  }
+
+  function trackY(e) {
+    return e.clientY - trackCanvas.getBoundingClientRect().top;
   }
 
   scroller.addEventListener("click", (e) => {
@@ -1481,14 +1877,39 @@
       suppressClick = false;
       return;
     }
-    if (e.target.classList && e.target.classList.contains("wf-lane")) {
-      onLaneClick(contentX(e, e.target), e.altKey);
+    if (isTrack(e.target)) {
+      if (state.pendingStart === null) {
+        const hit = trackHit(contentX(e, trackCanvas), trackY(e));
+        if (hit) {
+          // Reveal the list card after the double-click window so the page does not jump
+          // between the two clicks of a double-click.
+          clearTimeout(revealTimer);
+          const id = hit.r.id;
+          revealTimer = setTimeout(() => {
+            if (state.selectedId === id) updateSelectionUI(true);
+          }, DBLCLICK_MS);
+          return;
+        }
+      }
+      onLaneClick(contentX(e, trackCanvas), e.altKey, true);
+    } else if (e.target.classList && e.target.classList.contains("wf-lane")) {
+      onLaneClick(contentX(e, e.target), e.altKey, false);
+    }
+  });
+
+  scroller.addEventListener("dblclick", (e) => {
+    if (!isTrack(e.target) || state.pendingStart !== null) return;
+    const hit = trackHit(contentX(e, trackCanvas), trackY(e));
+    if (hit) {
+      clearTimeout(revealTimer);
+      selectRegion(hit.r.id, true);
+      playRegion(hit.r.id);
     }
   });
 
   scroller.addEventListener("pointermove", (e) => {
     const t = e.target;
-    if (!t.classList || !(t.classList.contains("wf-lane") || t === rulerCanvas)) return;
+    if (!t.classList || !(t.classList.contains("wf-lane") || t === rulerCanvas || isTrack(t))) return;
     const x = contentX(e, t);
     if (state.edgeDrag) {
       previewEdge(state.edgeDrag, x, e.altKey);
@@ -1500,6 +1921,9 @@
     } else if (state.pendingStart !== null) {
       state.hoverBeat = pickPosition(x, e.altKey);
       schedule();
+    } else if (isTrack(t)) {
+      const hit = trackHit(x, trackY(e));
+      t.style.cursor = !hit ? baseCursor(t) : hit.zone === "body" ? "grab" : "ew-resize";
     } else {
       const y = e.clientY - t.getBoundingClientRect().top;
       const near = t !== rulerCanvas || y >= STRIP_Y ? edgeAt(x) : null;
@@ -1511,9 +1935,24 @@
     const t = e.target;
     if (e.button !== 0 || !t.classList) return;
     const isLane = t.classList.contains("wf-lane");
-    if (!isLane && t !== rulerCanvas) return;
+    const onTrack = isTrack(t);
+    if (!isLane && !onTrack && t !== rulerCanvas) return;
     const x = contentX(e, t);
     const y = e.clientY - t.getBoundingClientRect().top;
+    if (onTrack) {
+      const hit = state.pendingStart === null ? trackHit(x, y) : null;
+      if (hit) {
+        const r = hit.r;
+        state.edgeDrag = {
+          id: r.id, edge: hit.zone, startX: x, moved: false, start: r.start_beat, end: r.end_beat,
+          grab: secondsToBeat(x / state.zoom) - r.start_beat, track: true,
+        };
+        if (hit.zone === "body") t.style.cursor = "grabbing";
+        selectRegion(r.id, true);
+        try { t.setPointerCapture(e.pointerId); } catch (_) { /* synthetic pointer */ }
+      }
+      return;
+    }
     if (state.pendingStart === null && (isLane || y >= STRIP_Y)) {
       const near = edgeAt(x);
       if (near) {
@@ -1549,15 +1988,17 @@
     suppressClick = true;
     setTimeout(() => { suppressClick = false; }, 0);
     const x = contentX(e, e.target);
-    const v = constrainEdge(r, d.edge, pickPosition(x, e.altKey), e.altKey);
-    const same = d.edge === "start" ? Math.abs(v - r.start_beat) < 1e-9 : Math.abs(v - r.end_beat) < 1e-9;
+    const sp = dragSpan(r, d, x, e.altKey);
+    const same = Math.abs(sp.a - r.start_beat) < 1e-9 && Math.abs(sp.b - r.end_beat) < 1e-9;
     schedule();
     if (same) {
       setStatus("");
       return;
     }
-    selectRegion(r.id);
-    updateRegion(r.id, d.edge === "start" ? { start_beat: v } : { end_beat: v });
+    selectRegion(r.id, d.track);
+    if (d.edge === "start") updateRegion(r.id, { start_beat: sp.a });
+    else if (d.edge === "end") updateRegion(r.id, { end_beat: sp.b });
+    else updateRegion(r.id, { start_beat: sp.a, end_beat: sp.b });
   }
 
   scroller.addEventListener("pointerup", (e) => {
@@ -1719,6 +2160,17 @@
     if (player) player.setMetronome($("wf-metronome").checked);
   });
   $("wf-region-tool").addEventListener("click", () => setRegionTool(!state.regionTool));
+  $("wf-normalize-all").addEventListener("click", () => { normalizeAll(); });
+  $("wf-trim-reset-all").addEventListener("click", resetTrims);
+  try {
+    state.tint = window.localStorage.getItem(TINT_KEY) !== "0";
+  } catch (_) { /* storage unavailable */ }
+  tintEl.checked = state.tint;
+  tintEl.addEventListener("change", () => {
+    state.tint = tintEl.checked;
+    try { window.localStorage.setItem(TINT_KEY, state.tint ? "1" : "0"); } catch (_) { /* storage unavailable */ }
+    schedule();
+  });
 
   if (window.ResizeObserver) {
     let lastW = 0;
@@ -1752,8 +2204,14 @@
     updateRegion: updateRegion,
     reload: () => load(state.source),
     setSource: setSource,
+    setVolume: setVolume,
+    setTrim: setTrim,
+    normalize: normalize,
+    normalizeAll: normalizeAll,
+    getMix: getMix,
     createRegion: createRegion,
     draw: draw,
+    regionTrackRect: regionTrackRect,
     setLocator: setLocator,
     locatorToX: locatorToX,
     playRegion: playRegion,
@@ -1761,6 +2219,7 @@
     get shortcuts() { return shortcutsInfo; },
   };
 
+  restoreMix();
   readColors();
   setStatus("Loading waveforms…");
   setRegionTool(false);

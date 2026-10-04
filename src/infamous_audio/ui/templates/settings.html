@@ -47,6 +47,24 @@
           </span>
         </label>
       </div>
+      <div class="divider my-1"></div>
+      <h3 class="font-medium">Normalize</h3>
+      <p class="text-sm text-base-content/60">The Normalize button raises or lowers a stem
+        toward the target loudness, but never past the peak ceiling.</p>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <label class="form-control">
+          <span class="label-text mb-1">Normalize target (LUFS)</span>
+          <input type="number" name="normalize_target_lufs" step="0.5" min="-40" max="-6"
+                 value="{{ settings.normalize_target_lufs }}"
+                 class="input input-bordered w-full" />
+        </label>
+        <label class="form-control">
+          <span class="label-text mb-1">Peak ceiling (dBFS)</span>
+          <input type="number" name="normalize_peak_ceiling_db" step="0.5" min="-12" max="0"
+                 value="{{ settings.normalize_peak_ceiling_db }}"
+                 class="input input-bordered w-full" />
+        </label>
+      </div>
     </div>
   </div>
 

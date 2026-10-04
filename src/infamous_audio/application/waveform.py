@@ -10,6 +10,7 @@ import numpy as np
 
 from infamous_audio.application.ports import AudioFiles, OnsetDetector
 from infamous_audio.domain.errors import AudioWorkflowError
+from infamous_audio.domain.loudness import LoudnessStats, measure_loudness
 from infamous_audio.domain.signal import AudioClip
 from infamous_audio.domain.waveform import compute_peaks
 
@@ -20,6 +21,7 @@ class Waveform:
     sample_rate: int
     peaks_per_second: int
     peaks: np.ndarray
+    loudness: LoudnessStats | None = None
 
 
 class ComputeWaveform:
@@ -29,7 +31,8 @@ class ComputeWaveform:
     def execute(self, path: Path, peaks_per_second: int = 100) -> Waveform:
         signal = self._audio.read_mono(path)
         peaks = compute_peaks(signal.samples, signal.sample_rate, peaks_per_second)
-        return Waveform(signal.duration, signal.sample_rate, peaks_per_second, peaks)
+        loudness = measure_loudness(signal.samples, signal.sample_rate)
+        return Waveform(signal.duration, signal.sample_rate, peaks_per_second, peaks, loudness)
 
 
 class DetectOnsets:

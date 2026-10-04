@@ -30,8 +30,19 @@
         <label class="flex items-center gap-2 text-sm cursor-pointer">
           <input type="checkbox" id="wf-suspects-toggle" class="checkbox checkbox-sm"/> Highlight drift
         </label>
+        <label class="flex items-center gap-2 text-sm cursor-pointer" title="Faintly tint the lanes where regions are">
+          <input type="checkbox" id="wf-region-tint" class="checkbox checkbox-sm" checked/> Tint lanes
+        </label>
         <button type="button" id="wf-region-tool" class="btn btn-sm btn-outline" aria-pressed="false"
                 title="While on, click one beat then another on the lanes to create a region">Region tool</button>
+        <div class="flex items-center gap-2">
+          <button type="button" id="wf-normalize-all" class="btn btn-sm btn-outline"
+                  title="Normalize every stem to the suggested level. Affects playback only, not exports.">Normalize all</button>
+          <button type="button" id="wf-trim-reset-all" class="btn btn-sm btn-ghost"
+                  title="Set every stem's trim back to 0 dB">Reset trims</button>
+          <a id="wf-normalize-settings" href="/settings" class="link text-xs"
+             title="Change the normalize targets in Settings">Targets</a>
+        </div>
       </div>
 
       <div id="wf-transport" class="flex flex-wrap items-center gap-x-4 gap-y-2 mb-2">
@@ -55,21 +66,20 @@
       <p class="text-xs text-base-content/60 mb-1">
         Click the ruler or a lane to set the locator (Alt = free position), the play shortcut (Space by default) plays from it and Home returns to the start; see <a href="/settings/shortcuts" class="link">Shortcuts</a>.
         Drag on the ruler to create a region, or switch on the Region tool and click a start and an end beat (Esc cancels).
-        Region edges snap to whole beats; hold Alt for a free position. Drag a region's left or right edge to resize it.
+        Region edges snap to whole beats; hold Alt for a free position. Drag a region's left or right edge to resize it, or drag its bar in the Regions track to move it; double-click a bar to play it.
         Ctrl/&#8984;+wheel zooms.
       </p>
       <div id="wf-status" class="text-sm min-h-6 mb-2" role="status" aria-live="polite"></div>
 
-      <div class="flex flex-col xl:flex-row gap-4 min-w-0">
-        <div class="min-w-0 flex-1">
-          <div id="wf-lanes" class="rounded-box border border-base-300 bg-base-200"
-               style="overflow-x:auto;overflow-y:hidden;max-width:100%"></div>
-        </div>
-        <div class="xl:w-80 shrink-0 min-w-0">
-          <h3 class="font-semibold text-sm mb-2">Regions</h3>
-          <p id="region-empty" class="text-sm text-base-content/50">No regions yet.</p>
-          <ul id="region-list" class="flex flex-col gap-2"></ul>
-        </div>
+      <div class="wf-lanes-wrap flex rounded-box border border-base-300 bg-base-200 overflow-hidden min-w-0">
+        <div id="wf-headers" class="shrink-0 w-32 sm:w-48 bg-base-100 border-r border-base-300"></div>
+        <div id="wf-lanes" class="flex-1 min-w-0" style="overflow-x:auto;overflow-y:hidden"></div>
+      </div>
+
+      <div id="region-panel" class="mt-4 min-w-0">
+        <h3 class="font-semibold text-sm mb-2">Regions</h3>
+        <p id="region-empty" class="text-sm text-base-content/50">No regions yet.</p>
+        <ul id="region-list" class="grid gap-3 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3"></ul>
       </div>
     </div>
     <script src="/static/player.js" defer></script>

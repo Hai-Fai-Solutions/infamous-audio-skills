@@ -177,3 +177,17 @@ def test_render_preview_real_round_trip(tmp_path: Path) -> None:
     assert clip.sample_rate == 22050
     assert clip.encoding == "PCM_16"
     assert np.abs(clip.samples).max() <= 1.0
+
+
+def test_compute_waveform_fills_loudness() -> None:
+    audio = FakeAudio(np.full(RATE * 2, 0.5, dtype=np.float32))
+    waveform = ComputeWaveform(audio).execute(Path("a.wav"), peaks_per_second=10)
+    assert waveform.loudness is not None
+    assert waveform.loudness.peak_db == pytest.approx(-6.02, abs=0.01)
+    assert waveform.loudness.rms_db == pytest.approx(-6.02, abs=0.01)
+
+
+def test_waveform_loudness_defaults_to_none() -> None:
+    from infamous_audio.application.waveform import Waveform
+
+    assert Waveform(1.0, RATE, 10, np.zeros((0, 2))).loudness is None

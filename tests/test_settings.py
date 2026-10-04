@@ -17,6 +17,8 @@ from infamous_audio.ui.settings import (
     DEFAULT_PROJECTS_ROOT,
     AppSettings,
     SettingsStore,
+    validate_normalize_target,
+    validate_peak_ceiling,
     validate_playback_quality,
     validate_projects_root,
 )
@@ -325,3 +327,104 @@ def test_general_save_preserves_shortcuts(client: TestClient, tmp_path: Path) ->
     )
     client.post("/settings", data={"projects_root": str(tmp_path / "projects")})
     assert store.load().shortcuts == (ShortcutBinding("follow", "G"),)
+
+
+def test_normalize_defaults() -> None:
+    assert AppSettings().normalize_target_lufs == -23.0
+    assert AppSettings().normalize_peak_ceiling_db == -1.0
+
+
+def test_normalize_roundtrip_and_backward_compat(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "s.json")
+    store.save(
+        AppSettings(
+            projects_root=tmp_path, normalize_target_lufs=-18.5, normalize_peak_ceiling_db=-2.0
+        )
+    )
+    loaded = store.load()
+    assert (loaded.normalize_target_lufs, loaded.normalize_peak_ceiling_db) == (-18.5, -2.0)
+    (tmp_path / "old.json").write_text(json.dumps({"projects_root": str(tmp_path)}))
+    old = SettingsStore(tmp_path / "old.json").load()
+    assert (old.normalize_target_lufs, old.normalize_peak_ceiling_db) == (-23.0, -1.0)
+
+
+@pytest.mark.parametrize("bad", ["x", None, True, 5.0, -90, "nan"])
+def test_normalize_invalid_stored_values_fall_back(tmp_path: Path, bad: object) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(
+        json.dumps(
+            {
+                "projects_root": str(tmp_path),
+                "normalize_target_lufs": bad,
+                "normalize_peak_ceiling_db": bad,
+            }
+        )
+    )
+    loaded = SettingsStore(path).load()
+    assert (loaded.normalize_target_lufs, loaded.normalize_peak_ceiling_db) == (-23.0, -1.0)
+
+
+def test_validate_normalize_target() -> None:
+    assert validate_normalize_target(" -18 ") == -18.0
+    assert validate_normalize_target("-40") == -40.0
+    assert validate_normalize_target("-6") == -6.0
+    for bad in ("-41", "-5.9", "loud", "nan", ""):
+        with pytest.raises(ValueError, match="Normalize target"):
+            validate_normalize_target(bad)
+
+
+def test_validate_peak_ceiling() -> None:
+    assert validate_peak_ceiling("-12") == -12.0
+    assert validate_peak_ceiling("0") == 0.0
+    for bad in ("-13", "0.5", "inf", "x"):
+        with pytest.raises(ValueError, match="Peak ceiling"):
+            validate_peak_ceiling(bad)
+
+
+def test_settings_page_has_normalize_inputs(client: TestClient) -> None:
+    html = client.get("/settings").text
+    assert 'name="normalize_target_lufs"' in html
+    assert 'name="normalize_peak_ceiling_db"' in html
+    assert "Normalize target (LUFS)" in html
+    assert "Peak ceiling (dBFS)" in html
+
+
+def test_save_settings_route_saves_normalize(client: TestClient, tmp_path: Path) -> None:
+    resp = client.post(
+        "/settings",
+        data={
+            "projects_root": str(tmp_path / "proj"),
+            "normalize_target_lufs": "-18",
+            "normalize_peak_ceiling_db": "-2.5",
+        },
+    )
+    assert "alert-success" in resp.text
+    assert "-18.0 LUFS" in resp.text
+    saved = ui_module._settings.load()
+    assert (saved.normalize_target_lufs, saved.normalize_peak_ceiling_db) == (-18.0, -2.5)
+    client.post("/settings", data={"projects_root": str(tmp_path / "proj")})
+    kept = ui_module._settings.load()
+    assert (kept.normalize_target_lufs, kept.normalize_peak_ceiling_db) == (-18.0, -2.5)
+
+
+def test_save_settings_route_rejects_bad_normalize(client: TestClient, tmp_path: Path) -> None:
+    root = str(tmp_path / "proj")
+    client.post("/settings", data={"projects_root": root, "normalize_target_lufs": "-20"})
+    resp = client.post(
+        "/settings",
+        data={"projects_root": str(tmp_path / "other"), "normalize_target_lufs": "5"},
+    )
+    assert "alert-error" in resp.text
+    resp = client.post("/settings", data={"projects_root": root, "normalize_peak_ceiling_db": "3"})
+    assert "alert-error" in resp.text
+    assert ui_module._settings.load().normalize_target_lufs == -20.0
+    assert ui_module._settings.load().projects_root == Path(root)
+
+
+def test_shortcut_save_keeps_normalize_settings(client: TestClient, tmp_path: Path) -> None:
+    client.post(
+        "/settings",
+        data={"projects_root": str(tmp_path / "proj"), "normalize_target_lufs": "-16"},
+    )
+    client.post("/settings/shortcuts", data={"reset": "all"})
+    assert ui_module._settings.load().normalize_target_lufs == -16.0
