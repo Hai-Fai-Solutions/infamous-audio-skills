@@ -1,0 +1,25 @@
+please gitignore generated test and coverage reports?
+
+---
+
+back to our coverage missing?
+
+---
+
+what is our overall coverage now?
+
+---
+
+nice
+
+---
+
+comit push, open pr
+
+---
+
+are mrs configured in out gh projecvt? protected main etc?
+
+---
+
+yes, make it public, configure main branch protection and me as needed approver please

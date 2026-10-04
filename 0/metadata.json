@@ -1,0 +1,34 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M43AYARWBZWG1JV9Z6QB6BPE",
+  "session_id": "8e9748ef-8522-4d80-ac54-c818d9c2f4c5",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-04T11:31:46.811899Z",
+  "branch": "docs/uv-install-instructions",
+  "checkpoints_count": 5,
+  "save_step_count": 1,
+  "files_touched": [],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-4-6",
+  "turn_id": "24a2bd9b7d26",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 152,
+    "cache_creation_tokens": 133794,
+    "cache_read_tokens": 12290119,
+    "output_tokens": 64809,
+    "api_call_count": 122
+  },
+  "session_metrics": {
+    "turn_count": 14
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 2,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0
+    }
+  ]
+}
