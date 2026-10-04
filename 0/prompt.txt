@@ -1,0 +1,1 @@
+then lets think about ci. we want clear pull request gates to main, on mr all linting and tests have to be checked as of now. on main branch we want to autobump with commitizen(include writing a changelog.md), on tag trigger release a github release, containing our cli as a binary, souzrce code, docs
