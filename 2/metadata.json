@@ -1,0 +1,115 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M44EWMX95FVB009MQZE6DBQB",
+  "session_id": "a2c0a43e-1374-46b7-a4d8-5efa22c24467",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-04T22:00:01.315648Z",
+  "branch": "feat/web-ui",
+  "checkpoints_count": 7,
+  "save_step_count": 7,
+  "files_touched": [
+    "src/infamous_audio/ui/projects.py",
+    "src/infamous_audio/ui/static/waveform.js",
+    "src/infamous_audio/ui/templates/project_waveforms.html",
+    "src/infamous_audio/ui/waveform_routes.py"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-4-6",
+  "turn_id": "716eed5b7570",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 55,
+    "cache_creation_tokens": 135137,
+    "cache_read_tokens": 4909977,
+    "output_tokens": 72079,
+    "api_call_count": 40
+  },
+  "session_metrics": {
+    "turn_count": 7
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-10-04T22:00:01.272696Z",
+    "agent_lines": 275,
+    "agent_removed": 0,
+    "human_added": 204,
+    "human_modified": 73,
+    "human_removed": 0,
+    "total_committed": 550,
+    "total_lines_changed": 555,
+    "agent_percentage": 49.549549549549546,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 261,
+      "user_lines_removed": 1,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/projects.py": 4,
+        "src/infamous_audio/ui/static/waveform.js": 65,
+        "src/infamous_audio/ui/templates/project_waveforms.html": 8,
+        "src/infamous_audio/ui/waveform_routes.py": 184
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/static/waveform.js": 1
+      }
+    },
+    {
+      "checkpoint_number": 2,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 309,
+      "agent_lines_removed": 6
+    },
+    {
+      "checkpoint_number": 3,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 310,
+      "agent_lines_removed": 7
+    },
+    {
+      "checkpoint_number": 4,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 313,
+      "agent_lines_removed": 9
+    },
+    {
+      "checkpoint_number": 5,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 364,
+      "agent_lines_removed": 17
+    },
+    {
+      "checkpoint_number": 6,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 533,
+      "agent_lines_removed": 17
+    },
+    {
+      "checkpoint_number": 7,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 570,
+      "agent_lines_removed": 38
+    },
+    {
+      "checkpoint_number": 8,
+      "user_lines_added": 107,
+      "user_lines_removed": 70,
+      "agent_lines_added": 569,
+      "agent_lines_removed": 38,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/static/waveform.js": 107
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/static/waveform.js": 70
+      }
+    }
+  ]
+}

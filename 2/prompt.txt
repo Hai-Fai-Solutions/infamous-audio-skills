@@ -1,0 +1,29 @@
+our waveform view. we have a discrepancy when zooming in wafveforms: the top time/tempo row is not syncing well. can we render it dynamically
+
+---
+
+almost  fine. loop editing does not show on track when zoomed in?
+
+---
+
+that top row is still showing blurry? is it not dynamically rendered?
+
+---
+
+that top row is still showing blurry? is it not dynamically rendered?[Image #1]
+
+---
+
+please add an export feature on regions (if loop enabled ask for number of loop repetitions?)
+
+---
+
+we need also mixdown region exports?
+
+---
+
+the region griod cards need better structure. header center footer with those export buttons?
+
+---
+
+ok, then we need in the footer two rows. settings and buttons?
