@@ -1,5 +1,6 @@
 [tools]
 python = "3.11.17"
+uv = "latest"
 
 [env]
 _.file = ".env"
