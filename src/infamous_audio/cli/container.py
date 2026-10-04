@@ -5,7 +5,7 @@ Adapters are imported inside the factory functions, so `--help` does not pay for
 
 from __future__ import annotations
 
-from infamous_audio.application.ports import DrumMapper
+from infamous_audio.application.ports import DrumMapper, SkillInstaller, SkillSource
 from infamous_audio.application.tempo import (
     AnalyzeTake,
     CompareSpeed,
@@ -84,6 +84,22 @@ def transcribe_drums() -> TranscribeDrums:
     from infamous_audio.adapters.midi.standard_midi import StandardMidiFiles
 
     return TranscribeDrums(SoundfileAudioFiles(), LibrosaSignalAnalyzer(), StandardMidiFiles())
+
+
+def skill_source() -> SkillSource:
+    from infamous_audio.adapters.skills.package_source import PackageSkillSource
+
+    return PackageSkillSource()
+
+
+def skill_installer(harness: str) -> SkillInstaller:
+    if harness == "claude":
+        from infamous_audio.adapters.skills.claude_code import ClaudeCodeInstaller
+
+        return ClaudeCodeInstaller()
+    from infamous_audio.domain.errors import AudioWorkflowError
+
+    raise AudioWorkflowError(f"unknown harness '{harness}'; supported: claude")
 
 
 def transcribe_bass() -> TranscribeBass:
