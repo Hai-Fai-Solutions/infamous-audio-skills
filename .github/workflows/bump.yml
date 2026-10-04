@@ -33,17 +33,19 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-      - name: Backfill missing release tags
+      - name: Bootstrap baseline tag
         # commitizen needs the previous release tag to build an incremental changelog.
-        # Tag every `bump: ... -> X` commit that lacks its vX tag (annotated, so --follow-tags pushes it).
+        # Only when no release tag exists at all, tag the latest `bump: ... -> X` commit
+        # (annotated, so --follow-tags pushes it).
         run: |
-          git log --grep='^bump:' --format='%H %s' | while read -r sha subject; do
-            ver=$(echo "$subject" | sed -E 's/.*(→|->) *//')
-            if ! git rev-parse -q --verify "refs/tags/v$ver" >/dev/null; then
+          if [ -z "$(git tag --list 'v*')" ]; then
+            read -r sha subject < <(git log -1 --grep='^bump:' --format='%H %s')
+            if [ -n "$sha" ]; then
+              ver=$(echo "$subject" | sed -E 's/.*(→|->) *//')
               git tag -a "v$ver" "$sha" -m "v$ver"
-              echo "Backfilled tag v$ver at $sha"
+              echo "Bootstrapped baseline tag v$ver at $sha"
             fi
-          done
+          fi
 
       - name: Bump version and update CHANGELOG
         id: bump
