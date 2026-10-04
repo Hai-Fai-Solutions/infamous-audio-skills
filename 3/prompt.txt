@@ -1,0 +1,51 @@
+int he outputs overview, mixdowns should show differently in the list. badges ? xtre heading?
+
+---
+
+yes as a subcatergoy?
+
+---
+
+we need to handle output data catergorized. regions can have categories of output?
+
+---
+
+can our output wave files als be played? add a lay button
+
+---
+
+render the wav below the data ? non editor wave viewer?
+
+---
+
+on the region based exports , wthe waves are missing?
+
+---
+
+now the waveforms are missing everywhere?
+
+---
+
+<task-notification>
+<task-id>b5qgohz2x</task-id>
+<tool-use-id>REDACTED</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-chris-development-repos-infamous-audio-skills/cc2d7696-4120-472c-9850-6a8789fb641d/tasks/b5qgohz2x.output</output-file>
+<status>completed</status>
+<summary>Background command "uv run pytest tests/e2e -q --no-cov -x 2&gt;&amp;1 | grep -E "Error|error|assert" | head -8; git stash -q; uv run pytest tests/e2e -q --no-cov -x 2&gt;&amp;1 | tail -2; git stash pop -q" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+mixdowns should be colors oppposite of the default?
+
+---
+
+no. only the mixdown waveforms/list entries
+
+---
+
+whot base color do our stems grids/waveforms have?
+
+---
+
+lets have mixdown more orange? what is the complementary color to our color primary?

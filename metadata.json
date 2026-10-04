@@ -3,10 +3,15 @@
   "checkpoint_id": "01M44EWMX95FVB009MQZE6DBQB",
   "strategy": "manual-commit",
   "branch": "feat/web-ui",
-  "checkpoints_count": 14,
+  "checkpoints_count": 23,
   "files_touched": [
     "src/infamous_audio/ui/projects.py",
+    "src/infamous_audio/ui/static/artifact-player.js",
     "src/infamous_audio/ui/static/waveform.js",
+    "src/infamous_audio/ui/templates/_artifact_row.html",
+    "src/infamous_audio/ui/templates/_artifact_tree.html",
+    "src/infamous_audio/ui/templates/project_base.html",
+    "src/infamous_audio/ui/templates/project_outputs.html",
     "src/infamous_audio/ui/templates/project_waveforms.html",
     "src/infamous_audio/ui/waveform_routes.py"
   ],
@@ -31,13 +36,20 @@
       "compact_transcript": "/2/transcript.jsonl",
       "content_hash": "/2/content_hash.txt",
       "prompt": "/2/prompt.txt"
+    },
+    {
+      "metadata": "/3/metadata.json",
+      "transcript": "/3/full.jsonl",
+      "compact_transcript": "/3/transcript.jsonl",
+      "content_hash": "/3/content_hash.txt",
+      "prompt": "/3/prompt.txt"
     }
   ],
   "token_usage": {
-    "input_tokens": 701,
-    "cache_creation_tokens": 1594536,
-    "cache_read_tokens": 79912375,
-    "output_tokens": 457632,
-    "api_call_count": 376
+    "input_tokens": 791,
+    "cache_creation_tokens": 1655110,
+    "cache_read_tokens": 82809532,
+    "output_tokens": 476950,
+    "api_call_count": 421
   }
 }

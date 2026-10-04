@@ -1,0 +1,168 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M44EWMX95FVB009MQZE6DBQB",
+  "session_id": "cc2d7696-4120-472c-9850-6a8789fb641d",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-04T22:00:02.079034Z",
+  "branch": "feat/web-ui",
+  "checkpoints_count": 9,
+  "save_step_count": 9,
+  "files_touched": [
+    "src/infamous_audio/ui/projects.py",
+    "src/infamous_audio/ui/static/artifact-player.js",
+    "src/infamous_audio/ui/static/waveform.js",
+    "src/infamous_audio/ui/templates/_artifact_row.html",
+    "src/infamous_audio/ui/templates/_artifact_tree.html",
+    "src/infamous_audio/ui/templates/project_base.html",
+    "src/infamous_audio/ui/templates/project_outputs.html",
+    "src/infamous_audio/ui/templates/project_waveforms.html",
+    "src/infamous_audio/ui/waveform_routes.py"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "a149bcd10ab3",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 90,
+    "cache_creation_tokens": 60574,
+    "cache_read_tokens": 2897157,
+    "output_tokens": 19318,
+    "api_call_count": 45
+  },
+  "session_metrics": {
+    "turn_count": 9
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-10-04T22:00:02.0599Z",
+    "agent_lines": 0,
+    "agent_removed": 0,
+    "human_added": 719,
+    "human_modified": 185,
+    "human_removed": 0,
+    "total_committed": 719,
+    "total_lines_changed": 904,
+    "agent_percentage": 0,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 624,
+      "user_lines_removed": 56,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/projects.py": 4,
+        "src/infamous_audio/ui/static/waveform.js": 251,
+        "src/infamous_audio/ui/templates/project_waveforms.html": 8,
+        "src/infamous_audio/ui/waveform_routes.py": 361
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/static/waveform.js": 50,
+        "src/infamous_audio/ui/waveform_routes.py": 6
+      }
+    },
+    {
+      "checkpoint_number": 2,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 633,
+      "agent_lines_removed": 58
+    },
+    {
+      "checkpoint_number": 3,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 644,
+      "agent_lines_removed": 61
+    },
+    {
+      "checkpoint_number": 4,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 696,
+      "agent_lines_removed": 62
+    },
+    {
+      "checkpoint_number": 5,
+      "user_lines_added": 164,
+      "user_lines_removed": 19,
+      "agent_lines_added": 735,
+      "agent_lines_removed": 62,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/static/artifact-player.js": 123,
+        "src/infamous_audio/ui/templates/_artifact_row.html": 9,
+        "src/infamous_audio/ui/waveform_routes.py": 32
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/static/artifact-player.js": 18,
+        "src/infamous_audio/ui/templates/_artifact_row.html": 1
+      }
+    },
+    {
+      "checkpoint_number": 6,
+      "user_lines_added": 123,
+      "user_lines_removed": 18,
+      "agent_lines_added": 775,
+      "agent_lines_removed": 62,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/static/artifact-player.js": 123
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/static/artifact-player.js": 18
+      }
+    },
+    {
+      "checkpoint_number": 7,
+      "user_lines_added": 123,
+      "user_lines_removed": 18,
+      "agent_lines_added": 775,
+      "agent_lines_removed": 62,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/static/artifact-player.js": 123
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/static/artifact-player.js": 18
+      }
+    },
+    {
+      "checkpoint_number": 8,
+      "user_lines_added": 123,
+      "user_lines_removed": 18,
+      "agent_lines_added": 777,
+      "agent_lines_removed": 62,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/static/artifact-player.js": 123
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/static/artifact-player.js": 18
+      }
+    },
+    {
+      "checkpoint_number": 9,
+      "user_lines_added": 123,
+      "user_lines_removed": 18,
+      "agent_lines_added": 777,
+      "agent_lines_removed": 62,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/static/artifact-player.js": 123
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/static/artifact-player.js": 18
+      }
+    },
+    {
+      "checkpoint_number": 10,
+      "user_lines_added": 123,
+      "user_lines_removed": 18,
+      "agent_lines_added": 777,
+      "agent_lines_removed": 62,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/static/artifact-player.js": 123
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/static/artifact-player.js": 18
+      }
+    }
+  ]
+}
