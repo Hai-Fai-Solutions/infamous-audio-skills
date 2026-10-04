@@ -47,18 +47,6 @@ def _parse_stereo_pair(text: str) -> tuple[Path, Path]:
     return Path(parts[0]), Path(parts[1])
 
 
-def _parse_note_map(text: str) -> dict[int, int]:
-    try:
-        return {
-            int(source): int(target)
-            for source, target in (item.split("=") for item in text.split(",") if item)
-        }
-    except ValueError as error:
-        raise typer.BadParameter(
-            f"expected pairs like 47=48,50=48 but got '{text}'", param_hint="--map"
-        ) from error
-
-
 @tempo.command("analyze")
 def tempo_analyze(
     files: AudioFilesArg,
@@ -151,20 +139,19 @@ def drums_to_midi(
     quantize: Annotated[
         bool, typer.Option(help="Snap to 16ths, with the first beat on bar 1 beat 2.")
     ] = False,
-    note_map: Annotated[
+    kit: Annotated[
         str,
         typer.Option(
-            "--map", help="GM note remaps for the sampler, e.g. 47=48,50=48 or 42=51,46=51."
+            help="Target drum sampler note layout: gm (default), bfd3, sd3, or ez (EZDrummer)."
         ),
-    ] = "",
+    ] = "gm",
 ) -> None:
-    """Transcribe a kit recording to a GM drum track. The audio must be at a constant tempo."""
-    mapping = _parse_note_map(note_map)
+    """Transcribe a kit recording to a MIDI drum track. The audio must be at a constant tempo."""
+    mapper = container.drum_mapper(kit)
     _run(
         lambda: reports.drum_midi(
-            container.transcribe_drums().execute(files, bpm, first_beat, out, quantize, mapping),
+            container.transcribe_drums().execute(files, bpm, first_beat, out, quantize, mapper),
             out,
-            mapping,
         )
     )
 

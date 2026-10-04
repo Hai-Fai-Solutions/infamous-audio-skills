@@ -5,6 +5,7 @@ Adapters are imported inside the factory functions, so `--help` does not pay for
 
 from __future__ import annotations
 
+from infamous_audio.application.ports import DrumMapper
 from infamous_audio.application.tempo import (
     AnalyzeTake,
     CompareSpeed,
@@ -16,12 +17,12 @@ from infamous_audio.application.transcription import TranscribeBass, TranscribeD
 
 
 def analyze_take() -> AnalyzeTake:
-    from infamous_audio.infrastructure.audio_files import SoundfileAudioFiles
-    from infamous_audio.infrastructure.beats_json import JsonBeatsRepository
-    from infamous_audio.infrastructure.librosa_analysis import (
+    from infamous_audio.adapters.analysis.librosa_analysis import (
         LibrosaBeatTracker,
         LibrosaSignalAnalyzer,
     )
+    from infamous_audio.adapters.audio.beats_json import JsonBeatsRepository
+    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
 
     return AnalyzeTake(
         SoundfileAudioFiles(), LibrosaSignalAnalyzer(), LibrosaBeatTracker(), JsonBeatsRepository()
@@ -29,23 +30,23 @@ def analyze_take() -> AnalyzeTake:
 
 
 def compare_speed() -> CompareSpeed:
-    from infamous_audio.infrastructure.audio_files import SoundfileAudioFiles
-    from infamous_audio.infrastructure.librosa_analysis import LibrosaSignalAnalyzer
+    from infamous_audio.adapters.analysis.librosa_analysis import LibrosaSignalAnalyzer
+    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
 
     return CompareSpeed(SoundfileAudioFiles(), LibrosaSignalAnalyzer())
 
 
 def verify_grid() -> VerifyGrid:
-    from infamous_audio.infrastructure.audio_files import SoundfileAudioFiles
-    from infamous_audio.infrastructure.librosa_analysis import LibrosaBeatTracker
+    from infamous_audio.adapters.analysis.librosa_analysis import LibrosaBeatTracker
+    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
 
     return VerifyGrid(SoundfileAudioFiles(), LibrosaBeatTracker())
 
 
 def warp_take() -> WarpTake:
-    from infamous_audio.infrastructure.audio_files import SoundfileAudioFiles
-    from infamous_audio.infrastructure.beats_json import JsonBeatsRepository
-    from infamous_audio.infrastructure.rubberband_stretcher import RubberbandStretcher
+    from infamous_audio.adapters.audio.beats_json import JsonBeatsRepository
+    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
+    from infamous_audio.adapters.stretching.rubberband import RubberbandStretcher
 
     return WarpTake(
         SoundfileAudioFiles(), RubberbandStretcher(), JsonBeatsRepository(), verify_grid()
@@ -53,28 +54,46 @@ def warp_take() -> WarpTake:
 
 
 def export_tempo_map() -> ExportTempoMap:
-    from infamous_audio.infrastructure.beats_json import JsonBeatsRepository
-    from infamous_audio.infrastructure.midi_files import StandardMidiFiles
+    from infamous_audio.adapters.audio.beats_json import JsonBeatsRepository
+    from infamous_audio.adapters.midi.standard_midi import StandardMidiFiles
 
     return ExportTempoMap(JsonBeatsRepository(), StandardMidiFiles())
 
 
+def drum_mapper(kit: str) -> DrumMapper:
+    if kit == "bfd3":
+        from infamous_audio.adapters.midi.drum_maps.bfd3 import Bfd3DrumMapper
+
+        return Bfd3DrumMapper()
+    if kit == "sd3":
+        from infamous_audio.adapters.midi.drum_maps.sd3 import Sd3DrumMapper
+
+        return Sd3DrumMapper()
+    if kit == "ez":
+        from infamous_audio.adapters.midi.drum_maps.ez import EzDrummerMapper
+
+        return EzDrummerMapper()
+    from infamous_audio.adapters.midi.drum_maps.gm import GmDrumMapper
+
+    return GmDrumMapper()
+
+
 def transcribe_drums() -> TranscribeDrums:
-    from infamous_audio.infrastructure.audio_files import SoundfileAudioFiles
-    from infamous_audio.infrastructure.librosa_analysis import LibrosaSignalAnalyzer
-    from infamous_audio.infrastructure.midi_files import StandardMidiFiles
+    from infamous_audio.adapters.analysis.librosa_analysis import LibrosaSignalAnalyzer
+    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
+    from infamous_audio.adapters.midi.standard_midi import StandardMidiFiles
 
     return TranscribeDrums(SoundfileAudioFiles(), LibrosaSignalAnalyzer(), StandardMidiFiles())
 
 
 def transcribe_bass() -> TranscribeBass:
-    from infamous_audio.infrastructure.audio_files import SoundfileAudioFiles
-    from infamous_audio.infrastructure.librosa_analysis import (
+    from infamous_audio.adapters.analysis.librosa_analysis import (
         LibrosaAttackDetector,
         LibrosaPitchTracker,
         LibrosaSignalAnalyzer,
     )
-    from infamous_audio.infrastructure.midi_files import StandardMidiFiles
+    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
+    from infamous_audio.adapters.midi.standard_midi import StandardMidiFiles
 
     return TranscribeBass(
         SoundfileAudioFiles(),
