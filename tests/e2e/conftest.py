@@ -22,10 +22,11 @@ _PORT = 18_765
 
 @pytest.fixture(scope="session")
 def browser_type_launch_args(browser_type_launch_args: Any) -> Any:
-    """Let headless Chromium start an AudioContext without a user gesture."""
+    """Start AudioContexts without a gesture, on a null sink so tests need no sound device."""
     flags = [
         *browser_type_launch_args.get("args", []),
         "--autoplay-policy=no-user-gesture-required",
+        "--disable-audio-output",
     ]
     return {**browser_type_launch_args, "args": flags}
 

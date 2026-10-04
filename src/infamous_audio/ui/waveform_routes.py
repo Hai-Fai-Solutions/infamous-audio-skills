@@ -41,7 +41,7 @@ from infamous_audio.domain.regions import (
 )
 from infamous_audio.ui import container as ui_container
 from infamous_audio.ui.locator import LocatorStore
-from infamous_audio.ui.projects import Project
+from infamous_audio.ui.projects import Project, _safe_child
 from infamous_audio.ui.regions import Anchor, Region, RegionInput, RegionStore, slugify
 
 router = APIRouter()
@@ -758,6 +758,13 @@ def _export_name(plan: _ExportPlan, slug: str, stem: str, rate: int, start: int,
     raise ValueError("Export file name too long.")
 
 
+def _export_target(project: Project, file_name: str) -> Path:
+    target = _safe_child(project.regions_dir, file_name)
+    if target is None:
+        raise ValueError("Unsafe export file name.")
+    return target
+
+
 def _ascii(text: str) -> str:
     return text.encode("ascii", "replace").decode("ascii").replace("?", "_")
 
@@ -842,7 +849,7 @@ def export_region(name: str, region_id: str, body: ExportRequest) -> ExportResul
         samples = [(seconds_to_sample(start, r), seconds_to_sample(end, r)) for r in rates]
         stems = [_single_underscore(item.stem.stem) for item in chosen]
         targets = [
-            project.regions_dir / _export_name(plan, slug, stem, rate, a, b)
+            _export_target(project, _export_name(plan, slug, stem, rate, a, b))
             for stem, rate, (a, b) in zip(stems, rates, samples, strict=True)
         ]
         ui_container.extract_region().execute([c.file for c in chosen], start, end, targets)
@@ -923,6 +930,8 @@ def _median_bpm(project: Project) -> float | None:
 @router.get("/projects/{name}/regions-files/{filename}")
 def download_region_file(name: str, filename: str) -> FileResponse:
     project = _project(name)
+    if _safe_child(project.regions_dir, filename) is None:
+        raise HTTPException(status_code=404, detail="File not found.")
     sidecar = filename.endswith(".json")
     for artifact in project.artifacts("regions"):
         target = artifact.path.with_suffix(".json") if sidecar else artifact.path

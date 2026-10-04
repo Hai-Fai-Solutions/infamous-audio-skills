@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -15,6 +16,47 @@ _AUDIO_EXTS = frozenset({".wav", ".mp3", ".flac", ".aiff", ".aif", ".ogg", ".m4a
 
 _WARPED_STEM_RE = re.compile(r"^.+_(?P<bpm>\d+(?:\.\d+)?)bpm$")
 _WARPED_TOKEN_RE = re.compile(r"^warped-(?P<bpm>\d+(?:\.\d+)?)bpm$")
+
+VALID_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_ ")
+MAX_NAME_LENGTH = 100
+
+
+def is_valid_project_name(name: str) -> bool:
+    """Strict whitelist: safe characters only, no leading/trailing space or dot, 1-100 chars."""
+    return (
+        0 < len(name) <= MAX_NAME_LENGTH
+        and all(c in VALID_NAME_CHARS for c in name)
+        and name == name.strip(" ")
+        and name not in (".", "..")
+    )
+
+
+def _direct_child(base: Path, name: str) -> Path | None:
+    base_s = os.path.abspath(os.path.normpath(str(base)))
+    candidate = os.path.normpath(os.path.join(base_s, name))
+    # Must stay strictly inside base and be exactly one level below it.
+    if not candidate.startswith(base_s.rstrip(os.sep) + os.sep):
+        return None
+    if os.path.dirname(candidate) != base_s:
+        return None
+    return Path(candidate)
+
+
+def _project_dir(root: Path, name: str) -> Path | None:
+    """Resolve a project directory under root, or None for any unsafe name."""
+    if not is_valid_project_name(name):
+        return None
+    return _direct_child(root, name)
+
+
+def _safe_child(base: Path, filename: str) -> Path | None:
+    """Resolve a plain file name directly inside base, or None if it could escape."""
+    if not filename or "\x00" in filename or "/" in filename or "\\" in filename:
+        return None
+    if filename in (".", ".."):
+        return None
+    return _direct_child(base, filename)
+
 
 StepState = Literal["done", "ready", "locked", "stale"]
 ArtifactGroup = Literal["tempo", "drums", "bass", "regions"]
@@ -371,22 +413,28 @@ class ProjectStore:
         if not self._root.exists():
             return []
         return sorted(
-            [Project(name=d.name, path=d) for d in self._root.iterdir() if d.is_dir()],
+            [
+                Project(name=d.name, path=d)
+                for d in self._root.iterdir()
+                if d.is_dir() and is_valid_project_name(d.name)
+            ],
             key=lambda p: p.name,
         )
 
     def get(self, name: str) -> Project | None:
-        path = self._root / name
-        if not path.is_dir():
+        path = _project_dir(self._root, name)
+        if path is None or not path.is_dir():
             return None
         return Project(name=name, path=path)
 
     def create(self, name: str) -> Project:
-        path = self._root / name
+        path = _project_dir(self._root, name)
+        if path is None:
+            raise ValueError(f"Invalid project name: {name!r}")
         path.mkdir(parents=True, exist_ok=True)
         return Project(name=name, path=path)
 
     def delete(self, name: str) -> None:
-        path = self._root / name
-        if path.is_dir():
+        path = _project_dir(self._root, name)
+        if path is not None and path.is_dir() and not path.is_symlink():
             shutil.rmtree(path)

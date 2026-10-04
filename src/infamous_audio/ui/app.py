@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import platform
 import subprocess
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
@@ -17,7 +19,12 @@ from starlette.responses import Response
 
 from infamous_audio.ui import container as ui_container
 from infamous_audio.ui.folder_picker import PickerUnavailable, pick_folder
-from infamous_audio.ui.projects import Project, ProjectStore
+from infamous_audio.ui.projects import (
+    Project,
+    ProjectStore,
+    _safe_child,
+    is_valid_project_name,
+)
 from infamous_audio.ui.settings import (
     SettingsStore,
     validate_normalize_target,
@@ -50,7 +57,21 @@ _store = ProjectStore(root=_settings.load().projects_root)
 
 _DRUM_KITS = frozenset({"gm", "bfd3", "sd3", "ez"})
 _PAGES = frozenset({"overview", "files", "tempo", "drums", "bass", "outputs", "waveforms"})
-_VALID_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_ ")
+
+
+def _redirect(path: str, status_code: int = 303) -> RedirectResponse:
+    """Redirect only to same-site absolute paths; anything else falls back to home."""
+    unsafe = (
+        not path.startswith("/")
+        or path.startswith("//")
+        or any(c in path for c in "\\\r\n\x00")
+        or "://" in path.split("?", 1)[0]
+    )
+    return RedirectResponse("/" if unsafe else path, status_code=status_code)
+
+
+def _project_path(name: str, suffix: str = "") -> str:
+    return f"/projects/{quote(name, safe='')}{suffix}"
 
 
 def _render(request: Request, template: str, **ctx: object) -> HTMLResponse:
@@ -138,7 +159,10 @@ def settings_page(request: Request) -> Response:
 
 @app.post("/settings/pick-folder", response_class=HTMLResponse)
 def pick_projects_folder(request: Request, projects_root: Annotated[str, Form()] = "") -> Response:
-    current = Path(projects_root.strip()).expanduser() if projects_root.strip() else _store.root
+    current = _store.root
+    candidate = os.path.normpath(os.path.expanduser(projects_root.strip()))
+    if projects_root.strip() and "\x00" not in candidate and os.path.isabs(candidate):
+        current = Path(candidate)
     error = ""
     try:
         chosen = pick_folder(current)
@@ -282,10 +306,10 @@ def save_shortcuts(
 @app.post("/projects/new")
 def create_project(name: Annotated[str, Form()]) -> RedirectResponse:
     name = name.strip()
-    if not name or not all(c in _VALID_NAME_CHARS for c in name):
-        return RedirectResponse("/?error=invalid-name", status_code=303)
+    if not is_valid_project_name(name):
+        return _redirect("/?error=invalid-name")
     _store.create(name)
-    return RedirectResponse(f"/projects/{name}", status_code=303)
+    return _redirect(_project_path(name))
 
 
 @app.get("/projects/{name}", response_class=HTMLResponse)
@@ -320,7 +344,7 @@ def project_outputs(request: Request, name: str) -> Response:
 
 @app.get("/projects/{name}/export")
 def export_redirect(name: str) -> RedirectResponse:
-    return RedirectResponse(f"/projects/{name}/outputs", status_code=303)
+    return _redirect(_project_path(name, "/outputs"))
 
 
 @app.post("/projects/{name}/upload")
@@ -330,13 +354,15 @@ async def upload_stems(
 ) -> RedirectResponse:
     project = _store.get(name)
     if project is None:
-        return RedirectResponse("/", status_code=303)
+        return _redirect("/")
     project.stems_dir.mkdir(parents=True, exist_ok=True)
     for upload in files:
-        fname = Path(upload.filename or "upload").name
-        dest = project.stems_dir / fname
+        fname = Path((upload.filename or "upload").replace("\\", "/")).name
+        dest = _safe_child(project.stems_dir, fname)
+        if dest is None:
+            continue
         dest.write_bytes(await upload.read())
-    return RedirectResponse(f"/projects/{name}/files", status_code=303)
+    return _redirect(_project_path(name, "/files"))
 
 
 @app.post("/projects/{name}/stems/{filename}/delete")
@@ -347,13 +373,13 @@ def delete_stem(name: str, filename: str) -> RedirectResponse:
             if stem.name == filename and stem.is_file():
                 stem.unlink()
                 break
-    return RedirectResponse(f"/projects/{name}/files", status_code=303)
+    return _redirect(_project_path(name, "/files"))
 
 
 @app.post("/projects/{name}/delete")
 def delete_project(name: str) -> RedirectResponse:
     _store.delete(name)
-    return RedirectResponse("/", status_code=303)
+    return _redirect("/")
 
 
 # ---------------------------------------------------------------------------
@@ -516,7 +542,10 @@ def do_export(
         return _render(request, "_error.html", message=f"Project '{name}' not found.")
     if not destination.strip():
         return _render(request, "_error.html", message="Destination path is required.")
-    dest = Path(destination.strip())
+    dest_s = os.path.normpath(os.path.expanduser(destination.strip()))
+    if "\x00" in dest_s or not os.path.isabs(dest_s):
+        return _render(request, "_error.html", message="Destination must be an absolute path.")
+    dest = Path(dest_s)
     try:
         dest.mkdir(parents=True, exist_ok=True)
         copied: list[str] = []
@@ -551,10 +580,10 @@ def download_midi(name: str, filename: str) -> FileResponse:
     project = _store.get(name)
     if project is None or not filename.endswith(".mid"):
         raise HTTPException(status_code=404)
-    path = project.midi_dir / filename
-    if not path.exists():
+    path = _safe_child(project.midi_dir, filename)
+    if path is None or not path.is_file():
         raise HTTPException(status_code=404)
-    return FileResponse(str(path), media_type="audio/midi", filename=filename)
+    return FileResponse(str(path), media_type="audio/midi", filename=path.name)
 
 
 @app.get("/projects/{name}/warped/{filename}")
@@ -577,7 +606,7 @@ def delete_artifact(
 ) -> RedirectResponse:
     project = _store.get(name)
     if project is None:
-        return RedirectResponse("/", status_code=303)
+        return _redirect("/")
     for artifact in project.artifacts():
         if artifact.group == group and artifact.name == filename and artifact.path.is_file():
             artifact.path.unlink()
@@ -585,7 +614,7 @@ def delete_artifact(
                 artifact.path.with_suffix(".json").unlink(missing_ok=True)
             break
     page = return_to if return_to in _PAGES else "outputs"
-    return RedirectResponse(project.page_url(page), status_code=303)
+    return _redirect(project.page_url(page))
 
 
 # ---------------------------------------------------------------------------
@@ -599,4 +628,4 @@ def open_folder(name: str) -> RedirectResponse:
     if project is not None:
         cmd = "open" if platform.system() == "Darwin" else "xdg-open"
         subprocess.Popen([cmd, str(project.path)])
-    return RedirectResponse(f"/projects/{name}", status_code=303)
+    return _redirect(_project_path(name))
