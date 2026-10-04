@@ -3,11 +3,12 @@
   "checkpoint_id": "01M44EWMX95FVB009MQZE6DBQB",
   "strategy": "manual-commit",
   "branch": "feat/web-ui",
-  "checkpoints_count": 2,
+  "checkpoints_count": 7,
   "files_touched": [
     "src/infamous_audio/ui/projects.py",
     "src/infamous_audio/ui/static/waveform.js",
-    "src/infamous_audio/ui/templates/project_waveforms.html"
+    "src/infamous_audio/ui/templates/project_waveforms.html",
+    "src/infamous_audio/ui/waveform_routes.py"
   ],
   "sessions": [
     {
@@ -16,13 +17,20 @@
       "compact_transcript": "/0/transcript.jsonl",
       "content_hash": "/0/content_hash.txt",
       "prompt": "/0/prompt.txt"
+    },
+    {
+      "metadata": "/1/metadata.json",
+      "transcript": "/1/full.jsonl",
+      "compact_transcript": "/1/transcript.jsonl",
+      "content_hash": "/1/content_hash.txt",
+      "prompt": "/1/prompt.txt"
     }
   ],
   "token_usage": {
-    "input_tokens": 581,
-    "cache_creation_tokens": 1356696,
-    "cache_read_tokens": 69304363,
-    "output_tokens": 357710,
-    "api_call_count": 281
+    "input_tokens": 646,
+    "cache_creation_tokens": 1459399,
+    "cache_read_tokens": 75002398,
+    "output_tokens": 385553,
+    "api_call_count": 336
   }
 }

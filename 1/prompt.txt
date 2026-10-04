@@ -1,0 +1,17 @@
+we have the wafeform editoor/mixer. can we have a downmix bounce the mix to a downloadable file??
+
+---
+
+please keep the bounced wav in the project dir at "mixdowns/", offer a download button. and version them
+
+---
+
+our former mixdown was saved to ~/Downloads can we restore it the  project dir?
+
+---
+
+the bounced wav file needs project metadata in its name
+
+---
+
+i need a grid card type of presentation for those bounces. showing bpm
