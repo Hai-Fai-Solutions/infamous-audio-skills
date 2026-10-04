@@ -8,7 +8,7 @@ import subprocess
 from dataclasses import replace
 from pathlib import Path
 from typing import Annotated
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
@@ -61,13 +61,17 @@ _PAGES = frozenset({"overview", "files", "tempo", "drums", "bass", "outputs", "w
 
 def _redirect(path: str, status_code: int = 303) -> RedirectResponse:
     """Redirect only to same-site absolute paths; anything else falls back to home."""
+    target = path.replace("\\", "")
+    parts = urlparse(target)
     unsafe = (
-        not path.startswith("/")
-        or path.startswith("//")
-        or any(c in path for c in "\\\r\n\x00")
-        or "://" in path.split("?", 1)[0]
+        target != path
+        or not target.startswith("/")
+        or target.startswith("//")
+        or any(c in target for c in "\r\n\x00")
+        or bool(parts.netloc)
+        or bool(parts.scheme)
     )
-    return RedirectResponse("/" if unsafe else path, status_code=status_code)
+    return RedirectResponse("/" if unsafe else target, status_code=status_code)
 
 
 def _project_path(name: str, suffix: str = "") -> str:
