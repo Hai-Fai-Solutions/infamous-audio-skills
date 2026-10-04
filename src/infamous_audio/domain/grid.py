@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -61,7 +62,9 @@ class QuantizeReport:
     audio_shift_ms: float
 
 
-def quantize_report(grid: BeatGrid, start_times, note_count: int) -> QuantizeReport:
+def quantize_report(
+    grid: BeatGrid, start_times: Sequence[float], note_count: int
+) -> QuantizeReport:
     moves = np.abs(np.array([grid.distance_to_sixteenth_ms(time) for time in start_times]))
     return QuantizeReport(
         notes=note_count,

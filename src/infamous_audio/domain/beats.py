@@ -50,7 +50,8 @@ def median_bpm(times: np.ndarray) -> float:
 def smooth_beats(times: np.ndarray, jitter: float = TRACKER_JITTER_SECONDS) -> np.ndarray:
     """A smooth curve through the beats: keeps slow tempo drift, drops per-beat tracker jitter."""
     index = np.arange(len(times))
-    return UnivariateSpline(index, times, k=3, s=len(times) * jitter**2)(index)
+    result: np.ndarray = UnivariateSpline(index, times, k=3, s=len(times) * jitter**2)(index)
+    return result
 
 
 def window_tempos(times: np.ndarray, beats_per_window: int = 16) -> list[tuple[float, float]]:
@@ -80,7 +81,8 @@ def max_drift_ms(times: np.ndarray) -> float:
 def grid_offsets_ms(times: np.ndarray, bpm: float) -> np.ndarray:
     """Signed distance of each beat to a grid anchored on the first beat."""
     period = 60.0 / bpm
-    return ((times - times[0] + period / 2) % period - period / 2) * 1e3
+    result: np.ndarray = ((times - times[0] + period / 2) % period - period / 2) * 1e3
+    return result
 
 
 def fit_to_grid(times: np.ndarray, bpm: float) -> GridFit:

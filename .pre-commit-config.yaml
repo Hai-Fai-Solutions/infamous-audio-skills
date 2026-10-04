@@ -1,0 +1,58 @@
+default_install_hook_types: [pre-commit, commit-msg]
+
+repos:
+  # --- Hygiene ---
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-merge-conflict
+      - id: no-commit-to-branch
+        args: [--branch, main]
+      - id: check-added-large-files
+        args: [--maxkb=500]
+        exclude: '^(uv\.lock|poetry\.lock|Pipfile\.lock|package-lock\.json|yarn\.lock)$'
+        # Anything larger belongs in Git LFS. Audio/binary files are already
+        # gitignored; this catches accidental additions of other large assets.
+        # Lock files are excluded — they are legitimately large text files.
+
+  # --- Ruff (format then lint so fixes land before the lint pass) ---
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.10
+    hooks:
+      - id: ruff-format
+      - id: ruff
+        args: [--fix]
+
+  # --- Mypy (needs the project venv, so runs via uv) ---
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy --strict
+        entry: uv run mypy src
+        language: system
+        pass_filenames: false
+        types: [python]
+
+  # --- Conventional commits (commit-msg stage) ---
+  - repo: https://github.com/commitizen-tools/commitizen
+    rev: v4.19.1
+    hooks:
+      - id: commitizen
+        stages: [commit-msg]
+
+  # --- Preserve the Entire CLI commit-msg hook (non-blocking pass-through) ---
+  - repo: local
+    hooks:
+      - id: entire-commit-msg
+        name: Entire CLI (commit-msg)
+        entry: >-
+          sh -c
+          'if command -v entire >/dev/null 2>&1;
+           then entire hooks git commit-msg "$1" || true;
+          fi' --
+        language: system
+        stages: [commit-msg]
+        always_run: true
+        pass_filenames: true

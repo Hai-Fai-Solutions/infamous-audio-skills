@@ -37,6 +37,7 @@ def detect_hits(spectrogram: Spectrogram) -> np.ndarray:
     flux = spectrogram.flux(35, 16000)
     median = np.median(flux)
     spread = np.median(np.abs(flux - median))
+    frames: np.ndarray
     frames, _ = find_peaks(
         flux,
         height=median + 5 * spread,

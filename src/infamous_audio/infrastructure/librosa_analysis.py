@@ -56,7 +56,10 @@ class LibrosaSignalAnalyzer:
         return Spectrogram(magnitude, frequencies, signal.sample_rate, hop)
 
     def loudness(self, signal: MonoSignal, frame_length: int, hop: int) -> np.ndarray:
-        return librosa.feature.rms(y=signal.samples, frame_length=frame_length, hop_length=hop)[0]
+        result: np.ndarray = librosa.feature.rms(
+            y=signal.samples, frame_length=frame_length, hop_length=hop
+        )[0]
+        return result
 
     def onset_profile(
         self, samples: np.ndarray, assumed_sample_rate: int, frames_per_second: int

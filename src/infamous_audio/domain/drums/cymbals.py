@@ -45,7 +45,7 @@ def find_crashes(spectrogram: Spectrogram, hit_times: np.ndarray) -> list[Stroke
     loud_enough = np.percentile(level, 50) + 2
     crashes = []
     for peak in (p for p in peaks if after[p] >= loud_enough):
-        time = peak / spectrogram.frames_per_second
+        time: float = float(peak) / spectrogram.frames_per_second
         nearby = hit_times[(hit_times > time - 0.15) & (hit_times < time + 0.15)]
         if len(nearby):
             time = float(nearby[np.argmin(np.abs(nearby - time))])
@@ -95,7 +95,14 @@ def find_hat_strokes(
     return HatPart(strokes, on_beat, len(slots) - on_beat, np.array(decays))
 
 
-def _slots_with_onset(spectrogram, grid, duration, flux, threshold, drum_strokes):
+def _slots_with_onset(
+    spectrogram: Spectrogram,
+    grid: BeatGrid,
+    duration: float,
+    flux: np.ndarray,
+    threshold: np.float64,
+    drum_strokes: Sequence[Stroke],
+) -> list[tuple[int, float, float]]:
     """(slot index, onset time, onset strength) for each eighth-note slot with a cymbal onset."""
     fps = spectrogram.frames_per_second
     reach = spectrogram.frames(0.035)
@@ -112,7 +119,7 @@ def _slots_with_onset(spectrogram, grid, duration, flux, threshold, drum_strokes
         is_off_beat = slot % 2 == 1
         if is_off_beat and _pitched_drum_at(time, drum_strokes):
             continue
-        slots.append((slot, time, window.max()))
+        slots.append((slot, time, float(window.max())))
     return slots
 
 

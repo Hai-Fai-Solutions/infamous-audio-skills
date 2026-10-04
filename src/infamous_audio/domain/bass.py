@@ -61,7 +61,7 @@ class BassTranscription:
     voiced_share: float
     notes_from_reattacks: int
 
-    def pitch_counts(self) -> Counter:
+    def pitch_counts(self) -> Counter[int]:
         return Counter(note.pitch for note in self.notes)
 
     @property
@@ -119,7 +119,7 @@ def _held_pitches(labels: np.ndarray, track: PitchTrack) -> list[tuple[int, int,
 
 
 def _split_at_attacks(
-    run, attack_frames: np.ndarray, track: PitchTrack
+    run: tuple[int, int, int], attack_frames: np.ndarray, track: PitchTrack
 ) -> list[tuple[int, int, int]]:
     start, end, pitch = run
     earliest, latest = start + track.frames(0.06), end - track.frames(0.05)
@@ -127,14 +127,19 @@ def _split_at_attacks(
     return [(a, b, pitch) for a, b in zip(cuts[:-1], cuts[1:], strict=True)]
 
 
-def _velocities(spans, loudness: np.ndarray, track: PitchTrack) -> np.ndarray:
+def _velocities(
+    spans: list[tuple[int, int, int]], loudness: np.ndarray, track: PitchTrack
+) -> np.ndarray:
     """Velocity follows the level in the first 50 ms of each note."""
     attack = max(1, track.frames(0.05))
     level = to_db(
         np.array([float(loudness[start : start + attack].max()) for start, _, _ in spans])
     )
     quiet, loud = np.percentile(level, 5), np.percentile(level, 95)
-    return np.clip(50 + (level - quiet) / (loud - quiet + 1e-9) * 65, 35, 127).astype(int)
+    result: np.ndarray = np.clip(50 + (level - quiet) / (loud - quiet + 1e-9) * 65, 35, 127).astype(
+        int
+    )
+    return result
 
 
 def render_bass_song(
@@ -171,11 +176,11 @@ def _snap_to_sixteenths(notes: list[BassNote], grid: BeatGrid) -> list[Note]:
     starts = sorted(by_start)
     snapped = []
     for position, start in enumerate(starts):
-        note = by_start[start]
+        placed = by_start[start]
         end = (
-            min(note.end_tick, starts[position + 1])
+            min(placed.end_tick, starts[position + 1])
             if position + 1 < len(starts)
-            else note.end_tick
+            else placed.end_tick
         )
-        snapped.append(Note(start, end, note.pitch, note.velocity))
+        snapped.append(Note(start, end, placed.pitch, placed.velocity))
     return snapped

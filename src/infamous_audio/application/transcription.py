@@ -101,7 +101,7 @@ class TranscribeBass:
         )
         loudness = self._analyzer.loudness(bass, BASS_LOUDNESS_FRAME, BASS_HOP)
         transcription = transcribe_bass(pitch_track, attacks, loudness)
-        grid = BeatGrid(bpm, first_beat) if quantize else None
+        grid = BeatGrid(bpm, first_beat) if (quantize and first_beat is not None) else None
         song, report = render_bass_song(transcription, bpm, grid)
         self._midi.write(song, output)
         return BassMidiResult(transcription, report)
