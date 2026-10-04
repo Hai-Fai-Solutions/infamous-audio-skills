@@ -52,7 +52,7 @@ branch = true
 #   domain/speed.py   0%
 #   domain/drums/cymbals.py  42%
 #   domain/drums/hits.py     49%
-fail_under = 40
+fail_under = 80
 show_missing = true
 exclude_lines = [
     "pragma: no cover",
