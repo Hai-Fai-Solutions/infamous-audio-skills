@@ -1,0 +1,901 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M43PYF1SEYXF3F9SDSXXGVR6",
+  "session_id": "437e84be-1a8c-4e8d-88c5-eeffa748cbd8",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-04T15:01:38.49212Z",
+  "branch": "feat/web-ui",
+  "checkpoints_count": 43,
+  "save_step_count": 42,
+  "files_touched": [
+    "src/infamous_audio/adapters/analysis/librosa_analysis.py",
+    "src/infamous_audio/adapters/audio/wav_chunks.py",
+    "src/infamous_audio/application/ports.py",
+    "src/infamous_audio/application/waveform.py",
+    "src/infamous_audio/cli/container.py",
+    "src/infamous_audio/domain/regions.py",
+    "src/infamous_audio/domain/waveform.py",
+    "src/infamous_audio/ui/app.py",
+    "src/infamous_audio/ui/container.py",
+    "src/infamous_audio/ui/folder_picker.py",
+    "src/infamous_audio/ui/locator.py",
+    "src/infamous_audio/ui/projects.py",
+    "src/infamous_audio/ui/regions.py",
+    "src/infamous_audio/ui/settings.py",
+    "src/infamous_audio/ui/shortcuts.py",
+    "src/infamous_audio/ui/static/keys.js",
+    "src/infamous_audio/ui/static/player.js",
+    "src/infamous_audio/ui/static/shortcuts.js",
+    "src/infamous_audio/ui/static/waveform.js",
+    "src/infamous_audio/ui/templates/_artifact_row.html",
+    "src/infamous_audio/ui/templates/_artifact_tree.html",
+    "src/infamous_audio/ui/templates/_artifacts.html",
+    "src/infamous_audio/ui/templates/_projects_root_field.html",
+    "src/infamous_audio/ui/templates/_settings_result.html",
+    "src/infamous_audio/ui/templates/_settings_tabs.html",
+    "src/infamous_audio/ui/templates/_shortcuts_result.html",
+    "src/infamous_audio/ui/templates/_sidebar.html",
+    "src/infamous_audio/ui/templates/base.html",
+    "src/infamous_audio/ui/templates/project_outputs.html",
+    "src/infamous_audio/ui/templates/project_waveforms.html",
+    "src/infamous_audio/ui/templates/settings.html",
+    "src/infamous_audio/ui/templates/shortcuts.html",
+    "src/infamous_audio/ui/waveform_routes.py",
+    "src/infamous_audio/ui/zip_routes.py",
+    "tests/e2e/conftest.py",
+    "tests/e2e/test_multi_tempo.py",
+    "tests/e2e/test_pages.py",
+    "tests/e2e/test_playback.py",
+    "tests/e2e/test_regions_v2.py",
+    "tests/e2e/test_shortcuts_e2e.py",
+    "tests/e2e/test_waveforms.py",
+    "tests/test_application_waveform.py",
+    "tests/test_artifact_tree.py",
+    "tests/test_domain_regions.py",
+    "tests/test_domain_waveform.py",
+    "tests/test_folder_picker.py",
+    "tests/test_locator.py",
+    "tests/test_project_model.py",
+    "tests/test_regions_store.py",
+    "tests/test_settings.py",
+    "tests/test_shortcuts.py",
+    "tests/test_waveform_routes.py",
+    "tests/test_zip_routes.py"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-4-6",
+  "turn_id": "f8e87f0f7df9",
+  "checkpoint_transcript_start": 965,
+  "transcript_lines_at_start": 965,
+  "compact_transcript_start": 163,
+  "token_usage": {
+    "input_tokens": 224,
+    "cache_creation_tokens": 249559,
+    "cache_read_tokens": 24726336,
+    "output_tokens": 149704,
+    "api_call_count": 89,
+    "subagent_tokens": {
+      "input_tokens": 1758,
+      "cache_creation_tokens": 1577976,
+      "cache_read_tokens": 22344179,
+      "output_tokens": 17835,
+      "api_call_count": 397
+    }
+  },
+  "session_metrics": {
+    "turn_count": 65
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-10-04T15:01:38.177995Z",
+    "agent_lines": 0,
+    "agent_removed": 0,
+    "human_added": 40669,
+    "human_modified": 948,
+    "human_removed": 0,
+    "total_committed": 40669,
+    "total_lines_changed": 41617,
+    "agent_percentage": 0,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 273,
+      "user_lines_removed": 1,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 32,
+        "src/infamous_audio/ui/projects.py": 8,
+        "src/infamous_audio/ui/settings.py": 52,
+        "src/infamous_audio/ui/templates/_settings_result.html": 5,
+        "src/infamous_audio/ui/templates/base.html": 8,
+        "src/infamous_audio/ui/templates/settings.html": 32,
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_pages.py": 37,
+        "tests/test_settings.py": 95
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 2,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0
+    },
+    {
+      "checkpoint_number": 3,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 524,
+      "agent_lines_removed": 1
+    },
+    {
+      "checkpoint_number": 4,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 524,
+      "agent_lines_removed": 1
+    },
+    {
+      "checkpoint_number": 5,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 524,
+      "agent_lines_removed": 1
+    },
+    {
+      "checkpoint_number": 6,
+      "user_lines_added": 590,
+      "user_lines_removed": 3,
+      "agent_lines_added": 524,
+      "agent_lines_removed": 1,
+      "user_added_per_file": {
+        "src/infamous_audio/adapters/analysis/librosa_analysis.py": 16,
+        "src/infamous_audio/application/ports.py": 5,
+        "src/infamous_audio/application/waveform.py": 71,
+        "src/infamous_audio/cli/container.py": 20,
+        "src/infamous_audio/domain/regions.py": 62,
+        "src/infamous_audio/domain/waveform.py": 54,
+        "src/infamous_audio/ui/app.py": 14,
+        "src/infamous_audio/ui/container.py": 6,
+        "src/infamous_audio/ui/projects.py": 17,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/templates/_sidebar.html": 9,
+        "src/infamous_audio/ui/templates/project_outputs.html": 8,
+        "tests/test_application_waveform.py": 113,
+        "tests/test_domain_waveform.py": 85
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 1,
+        "src/infamous_audio/ui/projects.py": 2
+      }
+    },
+    {
+      "checkpoint_number": 7,
+      "user_lines_added": 1053,
+      "user_lines_removed": 4,
+      "agent_lines_added": 820,
+      "agent_lines_removed": 4,
+      "user_added_per_file": {
+        "src/infamous_audio/application/waveform.py": 71,
+        "src/infamous_audio/domain/regions.py": 2,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/templates/project_outputs.html": 10,
+        "src/infamous_audio/ui/waveform_routes.py": 366,
+        "src/infamous_audio/ui/zip_routes.py": 73,
+        "tests/test_application_waveform.py": 113,
+        "tests/test_domain_regions.py": 196,
+        "tests/test_zip_routes.py": 112
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/domain/regions.py": 2,
+        "src/infamous_audio/domain/waveform.py": 1,
+        "src/infamous_audio/ui/templates/project_outputs.html": 1
+      }
+    },
+    {
+      "checkpoint_number": 8,
+      "user_lines_added": 674,
+      "user_lines_removed": 19,
+      "agent_lines_added": 1569,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/application/waveform.py": 71,
+        "src/infamous_audio/domain/regions.py": 2,
+        "src/infamous_audio/domain/waveform.py": 1,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/waveform_routes.py": 368,
+        "tests/test_application_waveform.py": 113,
+        "tests/test_domain_regions.py": 1,
+        "tests/test_domain_waveform.py": 7,
+        "tests/test_waveform_routes.py": 1
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/domain/regions.py": 5,
+        "src/infamous_audio/domain/waveform.py": 3,
+        "tests/test_domain_regions.py": 3,
+        "tests/test_domain_waveform.py": 7,
+        "tests/test_waveform_routes.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 9,
+      "user_lines_added": 669,
+      "user_lines_removed": 6,
+      "agent_lines_added": 1562,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/application/waveform.py": 71,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/waveform_routes.py": 368,
+        "tests/test_application_waveform.py": 113,
+        "tests/test_domain_regions.py": 1,
+        "tests/test_domain_waveform.py": 5,
+        "tests/test_waveform_routes.py": 1
+      },
+      "user_removed_per_file": {
+        "tests/test_domain_regions.py": 1,
+        "tests/test_domain_waveform.py": 4,
+        "tests/test_waveform_routes.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 10,
+      "user_lines_added": 719,
+      "user_lines_removed": 1,
+      "agent_lines_added": 1563,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/application/waveform.py": 71,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/templates/project_waveforms.html": 56,
+        "src/infamous_audio/ui/waveform_routes.py": 368,
+        "tests/test_application_waveform.py": 113,
+        "tests/test_waveform_routes.py": 1
+      },
+      "user_removed_per_file": {
+        "tests/test_waveform_routes.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 11,
+      "user_lines_added": 1571,
+      "user_lines_removed": 1,
+      "agent_lines_added": 1619,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/application/waveform.py": 71,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/static/waveform.js": 908,
+        "src/infamous_audio/ui/waveform_routes.py": 368,
+        "tests/test_application_waveform.py": 113,
+        "tests/test_waveform_routes.py": 1
+      },
+      "user_removed_per_file": {
+        "tests/test_waveform_routes.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 12,
+      "user_lines_added": 663,
+      "user_lines_removed": 1,
+      "agent_lines_added": 2527,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/application/waveform.py": 71,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/waveform_routes.py": 368,
+        "tests/test_application_waveform.py": 113,
+        "tests/test_waveform_routes.py": 1
+      },
+      "user_removed_per_file": {
+        "tests/test_waveform_routes.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 13,
+      "user_lines_added": 1287,
+      "user_lines_removed": 1,
+      "agent_lines_added": 2527,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/application/waveform.py": 71,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/waveform_routes.py": 368,
+        "tests/e2e/test_waveforms.py": 624,
+        "tests/test_application_waveform.py": 113,
+        "tests/test_waveform_routes.py": 1
+      },
+      "user_removed_per_file": {
+        "tests/test_waveform_routes.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 14,
+      "user_lines_added": 1287,
+      "user_lines_removed": 1,
+      "agent_lines_added": 2527,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/application/waveform.py": 71,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/waveform_routes.py": 368,
+        "tests/e2e/test_waveforms.py": 624,
+        "tests/test_application_waveform.py": 113,
+        "tests/test_waveform_routes.py": 1
+      },
+      "user_removed_per_file": {
+        "tests/test_waveform_routes.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 15,
+      "user_lines_added": 2281,
+      "user_lines_removed": 24,
+      "agent_lines_added": 2527,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/application/waveform.py": 87,
+        "src/infamous_audio/cli/container.py": 12,
+        "src/infamous_audio/ui/app.py": 24,
+        "src/infamous_audio/ui/container.py": 2,
+        "src/infamous_audio/ui/locator.py": 32,
+        "src/infamous_audio/ui/projects.py": 4,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/settings.py": 23,
+        "src/infamous_audio/ui/static/player.js": 402,
+        "src/infamous_audio/ui/templates/_settings_result.html": 6,
+        "src/infamous_audio/ui/templates/settings.html": 39,
+        "src/infamous_audio/ui/waveform_routes.py": 454,
+        "tests/e2e/test_waveforms.py": 624,
+        "tests/test_application_waveform.py": 179,
+        "tests/test_locator.py": 30,
+        "tests/test_settings.py": 78,
+        "tests/test_waveform_routes.py": 175
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/cli/container.py": 1,
+        "src/infamous_audio/ui/app.py": 6,
+        "src/infamous_audio/ui/settings.py": 2,
+        "src/infamous_audio/ui/templates/_settings_result.html": 2,
+        "src/infamous_audio/ui/templates/settings.html": 11,
+        "tests/test_waveform_routes.py": 2
+      }
+    },
+    {
+      "checkpoint_number": 16,
+      "user_lines_added": 1428,
+      "user_lines_removed": 5,
+      "agent_lines_added": 3361,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/locator.py": 32,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/settings.py": 3,
+        "src/infamous_audio/ui/waveform_routes.py": 454,
+        "tests/e2e/test_waveforms.py": 624,
+        "tests/test_locator.py": 30,
+        "tests/test_waveform_routes.py": 175
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/settings.py": 3,
+        "tests/test_waveform_routes.py": 2
+      }
+    },
+    {
+      "checkpoint_number": 17,
+      "user_lines_added": 1445,
+      "user_lines_removed": 22,
+      "agent_lines_added": 3361,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 1,
+        "src/infamous_audio/ui/locator.py": 32,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/waveform_routes.py": 454,
+        "tests/e2e/test_waveforms.py": 624,
+        "tests/test_locator.py": 30,
+        "tests/test_settings.py": 19,
+        "tests/test_waveform_routes.py": 175
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 1,
+        "tests/test_settings.py": 19,
+        "tests/test_waveform_routes.py": 2
+      }
+    },
+    {
+      "checkpoint_number": 18,
+      "user_lines_added": 1674,
+      "user_lines_removed": 31,
+      "agent_lines_added": 3361,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/locator.py": 32,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/static/waveform.js": 245,
+        "src/infamous_audio/ui/templates/settings.html": 4,
+        "src/infamous_audio/ui/waveform_routes.py": 454,
+        "tests/e2e/test_waveforms.py": 624,
+        "tests/test_locator.py": 30,
+        "tests/test_waveform_routes.py": 175
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/static/waveform.js": 25,
+        "src/infamous_audio/ui/templates/settings.html": 4,
+        "tests/test_waveform_routes.py": 2
+      }
+    },
+    {
+      "checkpoint_number": 19,
+      "user_lines_added": 1745,
+      "user_lines_removed": 5,
+      "agent_lines_added": 3581,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/locator.py": 32,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/static/waveform.js": 289,
+        "src/infamous_audio/ui/templates/project_waveforms.html": 22,
+        "src/infamous_audio/ui/waveform_routes.py": 454,
+        "tests/e2e/test_waveforms.py": 633,
+        "tests/test_locator.py": 30,
+        "tests/test_waveform_routes.py": 175
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/static/waveform.js": 2,
+        "src/infamous_audio/ui/templates/project_waveforms.html": 1,
+        "tests/test_waveform_routes.py": 2
+      }
+    },
+    {
+      "checkpoint_number": 20,
+      "user_lines_added": 1733,
+      "user_lines_removed": 4,
+      "agent_lines_added": 3889,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 101,
+        "src/infamous_audio/ui/locator.py": 32,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/settings.py": 24,
+        "src/infamous_audio/ui/shortcuts.py": 121,
+        "src/infamous_audio/ui/static/player.js": 42,
+        "src/infamous_audio/ui/templates/_settings_tabs.html": 6,
+        "src/infamous_audio/ui/templates/_shortcuts_result.html": 3,
+        "src/infamous_audio/ui/templates/settings.html": 2,
+        "src/infamous_audio/ui/waveform_routes.py": 454,
+        "tests/e2e/test_waveforms.py": 633,
+        "tests/test_locator.py": 30,
+        "tests/test_waveform_routes.py": 175
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 1,
+        "src/infamous_audio/ui/settings.py": 1,
+        "tests/test_waveform_routes.py": 2
+      }
+    },
+    {
+      "checkpoint_number": 21,
+      "user_lines_added": 1564,
+      "user_lines_removed": 2,
+      "agent_lines_added": 4544,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/locator.py": 32,
+        "src/infamous_audio/ui/regions.py": 110,
+        "src/infamous_audio/ui/shortcuts.py": 121,
+        "src/infamous_audio/ui/templates/_settings_tabs.html": 6,
+        "src/infamous_audio/ui/templates/_shortcuts_result.html": 3,
+        "src/infamous_audio/ui/waveform_routes.py": 454,
+        "tests/e2e/test_waveforms.py": 633,
+        "tests/test_locator.py": 30,
+        "tests/test_waveform_routes.py": 175
+      },
+      "user_removed_per_file": {
+        "tests/test_waveform_routes.py": 2
+      }
+    },
+    {
+      "checkpoint_number": 22,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0
+    },
+    {
+      "checkpoint_number": 23,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 6205,
+      "agent_lines_removed": 5
+    },
+    {
+      "checkpoint_number": 24,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 6205,
+      "agent_lines_removed": 5
+    },
+    {
+      "checkpoint_number": 25,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 6205,
+      "agent_lines_removed": 5
+    },
+    {
+      "checkpoint_number": 26,
+      "user_lines_added": 591,
+      "user_lines_removed": 1,
+      "agent_lines_added": 6212,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_playback.py": 587
+      },
+      "user_removed_per_file": {
+        "tests/e2e/conftest.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 27,
+      "user_lines_added": 774,
+      "user_lines_removed": 0,
+      "agent_lines_added": 6215,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "tests/e2e/test_playback.py": 584,
+        "tests/e2e/test_shortcuts_e2e.py": 190
+      }
+    },
+    {
+      "checkpoint_number": 28,
+      "user_lines_added": 2045,
+      "user_lines_removed": 70,
+      "agent_lines_added": 6215,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/domain/regions.py": 112,
+        "src/infamous_audio/ui/app.py": 6,
+        "src/infamous_audio/ui/regions.py": 57,
+        "src/infamous_audio/ui/static/waveform.js": 267,
+        "src/infamous_audio/ui/templates/project_waveforms.html": 1,
+        "src/infamous_audio/ui/waveform_routes.py": 222,
+        "src/infamous_audio/ui/zip_routes.py": 3,
+        "tests/e2e/test_playback.py": 584,
+        "tests/e2e/test_shortcuts_e2e.py": 190,
+        "tests/test_domain_regions.py": 331,
+        "tests/test_regions_store.py": 41,
+        "tests/test_waveform_routes.py": 214,
+        "tests/test_zip_routes.py": 17
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/domain/regions.py": 4,
+        "src/infamous_audio/ui/regions.py": 7,
+        "src/infamous_audio/ui/static/waveform.js": 38,
+        "src/infamous_audio/ui/waveform_routes.py": 20,
+        "tests/test_regions_store.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 29,
+      "user_lines_added": 1308,
+      "user_lines_removed": 28,
+      "agent_lines_added": 6910,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/regions.py": 57,
+        "src/infamous_audio/ui/waveform_routes.py": 222,
+        "tests/e2e/test_playback.py": 584,
+        "tests/e2e/test_shortcuts_e2e.py": 190,
+        "tests/test_regions_store.py": 41,
+        "tests/test_waveform_routes.py": 214
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/regions.py": 7,
+        "src/infamous_audio/ui/waveform_routes.py": 20,
+        "tests/test_regions_store.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 30,
+      "user_lines_added": 1308,
+      "user_lines_removed": 28,
+      "agent_lines_added": 6910,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/regions.py": 57,
+        "src/infamous_audio/ui/waveform_routes.py": 222,
+        "tests/e2e/test_playback.py": 584,
+        "tests/e2e/test_shortcuts_e2e.py": 190,
+        "tests/test_regions_store.py": 41,
+        "tests/test_waveform_routes.py": 214
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/regions.py": 7,
+        "src/infamous_audio/ui/waveform_routes.py": 20,
+        "tests/test_regions_store.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 31,
+      "user_lines_added": 2128,
+      "user_lines_removed": 33,
+      "agent_lines_added": 6910,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/domain/regions.py": 4,
+        "src/infamous_audio/ui/regions.py": 57,
+        "src/infamous_audio/ui/waveform_routes.py": 222,
+        "tests/e2e/test_playback.py": 584,
+        "tests/e2e/test_regions_v2.py": 803,
+        "tests/e2e/test_shortcuts_e2e.py": 190,
+        "tests/e2e/test_waveforms.py": 7,
+        "tests/test_domain_regions.py": 6,
+        "tests/test_regions_store.py": 41,
+        "tests/test_waveform_routes.py": 214
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/domain/regions.py": 4,
+        "src/infamous_audio/ui/regions.py": 7,
+        "src/infamous_audio/ui/waveform_routes.py": 20,
+        "tests/e2e/test_waveforms.py": 1,
+        "tests/test_regions_store.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 32,
+      "user_lines_added": 1315,
+      "user_lines_removed": 29,
+      "agent_lines_added": 7719,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/regions.py": 57,
+        "src/infamous_audio/ui/waveform_routes.py": 222,
+        "tests/e2e/test_playback.py": 584,
+        "tests/e2e/test_shortcuts_e2e.py": 190,
+        "tests/e2e/test_waveforms.py": 7,
+        "tests/test_regions_store.py": 41,
+        "tests/test_waveform_routes.py": 214
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/regions.py": 7,
+        "src/infamous_audio/ui/waveform_routes.py": 20,
+        "tests/e2e/test_waveforms.py": 1,
+        "tests/test_regions_store.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 33,
+      "user_lines_added": 1765,
+      "user_lines_removed": 109,
+      "agent_lines_added": 7719,
+      "agent_lines_removed": 5,
+      "user_added_per_file": {
+        "src/infamous_audio/domain/regions.py": 17,
+        "src/infamous_audio/ui/projects.py": 95,
+        "src/infamous_audio/ui/regions.py": 57,
+        "src/infamous_audio/ui/static/waveform.js": 60,
+        "src/infamous_audio/ui/templates/_artifact_row.html": 12,
+        "src/infamous_audio/ui/templates/_artifact_tree.html": 36,
+        "src/infamous_audio/ui/templates/_artifacts.html": 5,
+        "src/infamous_audio/ui/templates/project_waveforms.html": 2,
+        "src/infamous_audio/ui/waveform_routes.py": 383,
+        "tests/e2e/test_playback.py": 584,
+        "tests/e2e/test_shortcuts_e2e.py": 190,
+        "tests/e2e/test_waveforms.py": 9,
+        "tests/test_domain_regions.py": 60,
+        "tests/test_regions_store.py": 41,
+        "tests/test_waveform_routes.py": 214
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/regions.py": 7,
+        "src/infamous_audio/ui/static/waveform.js": 10,
+        "src/infamous_audio/ui/templates/_artifacts.html": 14,
+        "src/infamous_audio/ui/templates/project_waveforms.html": 1,
+        "src/infamous_audio/ui/waveform_routes.py": 73,
+        "tests/e2e/test_waveforms.py": 3,
+        "tests/test_regions_store.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 34,
+      "user_lines_added": 1534,
+      "user_lines_removed": 91,
+      "agent_lines_added": 7947,
+      "agent_lines_removed": 19,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/regions.py": 57,
+        "src/infamous_audio/ui/templates/_artifact_row.html": 12,
+        "src/infamous_audio/ui/templates/_artifact_tree.html": 36,
+        "src/infamous_audio/ui/waveform_routes.py": 383,
+        "tests/e2e/test_playback.py": 584,
+        "tests/e2e/test_shortcuts_e2e.py": 190,
+        "tests/e2e/test_waveforms.py": 9,
+        "tests/test_regions_store.py": 41,
+        "tests/test_waveform_routes.py": 222
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/regions.py": 7,
+        "src/infamous_audio/ui/waveform_routes.py": 73,
+        "tests/e2e/test_waveforms.py": 3,
+        "tests/test_regions_store.py": 1,
+        "tests/test_waveform_routes.py": 7
+      }
+    },
+    {
+      "checkpoint_number": 35,
+      "user_lines_added": 1539,
+      "user_lines_removed": 92,
+      "agent_lines_added": 8131,
+      "agent_lines_removed": 19,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/projects.py": 1,
+        "src/infamous_audio/ui/regions.py": 57,
+        "src/infamous_audio/ui/templates/_artifact_row.html": 12,
+        "src/infamous_audio/ui/templates/_artifact_tree.html": 36,
+        "src/infamous_audio/ui/waveform_routes.py": 383,
+        "tests/e2e/test_playback.py": 584,
+        "tests/e2e/test_shortcuts_e2e.py": 190,
+        "tests/e2e/test_waveforms.py": 9,
+        "tests/test_regions_store.py": 41,
+        "tests/test_waveform_routes.py": 226
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/projects.py": 1,
+        "src/infamous_audio/ui/regions.py": 7,
+        "src/infamous_audio/ui/waveform_routes.py": 73,
+        "tests/e2e/test_waveforms.py": 3,
+        "tests/test_regions_store.py": 1,
+        "tests/test_waveform_routes.py": 7
+      }
+    },
+    {
+      "checkpoint_number": 36,
+      "user_lines_added": 1767,
+      "user_lines_removed": 92,
+      "agent_lines_added": 8131,
+      "agent_lines_removed": 19,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/regions.py": 57,
+        "src/infamous_audio/ui/templates/_artifact_row.html": 12,
+        "src/infamous_audio/ui/templates/_artifact_tree.html": 36,
+        "src/infamous_audio/ui/waveform_routes.py": 383,
+        "tests/e2e/test_playback.py": 584,
+        "tests/e2e/test_shortcuts_e2e.py": 190,
+        "tests/e2e/test_waveforms.py": 9,
+        "tests/test_regions_store.py": 41,
+        "tests/test_waveform_routes.py": 455
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/regions.py": 7,
+        "src/infamous_audio/ui/waveform_routes.py": 73,
+        "tests/e2e/test_waveforms.py": 3,
+        "tests/test_regions_store.py": 1,
+        "tests/test_waveform_routes.py": 8
+      }
+    },
+    {
+      "checkpoint_number": 37,
+      "user_lines_added": 1783,
+      "user_lines_removed": 105,
+      "agent_lines_added": 8131,
+      "agent_lines_removed": 19,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/regions.py": 57,
+        "src/infamous_audio/ui/templates/_artifact_row.html": 12,
+        "src/infamous_audio/ui/templates/_artifact_tree.html": 36,
+        "src/infamous_audio/ui/waveform_routes.py": 383,
+        "tests/e2e/test_playback.py": 584,
+        "tests/e2e/test_regions_v2.py": 13,
+        "tests/e2e/test_shortcuts_e2e.py": 190,
+        "tests/e2e/test_waveforms.py": 12,
+        "tests/test_regions_store.py": 41,
+        "tests/test_waveform_routes.py": 455
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/regions.py": 7,
+        "src/infamous_audio/ui/waveform_routes.py": 73,
+        "tests/e2e/test_regions_v2.py": 10,
+        "tests/e2e/test_waveforms.py": 6,
+        "tests/test_regions_store.py": 1,
+        "tests/test_waveform_routes.py": 8
+      }
+    },
+    {
+      "checkpoint_number": 38,
+      "user_lines_added": 2404,
+      "user_lines_removed": 102,
+      "agent_lines_added": 8134,
+      "agent_lines_removed": 19,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/regions.py": 57,
+        "src/infamous_audio/ui/templates/_artifact_row.html": 12,
+        "src/infamous_audio/ui/templates/_artifact_tree.html": 36,
+        "src/infamous_audio/ui/waveform_routes.py": 383,
+        "tests/e2e/test_multi_tempo.py": 592,
+        "tests/e2e/test_playback.py": 584,
+        "tests/e2e/test_regions_v2.py": 11,
+        "tests/e2e/test_shortcuts_e2e.py": 190,
+        "tests/e2e/test_waveforms.py": 43,
+        "tests/test_regions_store.py": 41,
+        "tests/test_waveform_routes.py": 455
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/regions.py": 7,
+        "src/infamous_audio/ui/waveform_routes.py": 73,
+        "tests/e2e/test_regions_v2.py": 4,
+        "tests/e2e/test_waveforms.py": 9,
+        "tests/test_regions_store.py": 1,
+        "tests/test_waveform_routes.py": 8
+      }
+    },
+    {
+      "checkpoint_number": 39,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0
+    },
+    {
+      "checkpoint_number": 40,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 10436,
+      "agent_lines_removed": 19
+    },
+    {
+      "checkpoint_number": 41,
+      "user_lines_added": 101,
+      "user_lines_removed": 1,
+      "agent_lines_added": 10445,
+      "agent_lines_removed": 19,
+      "user_added_per_file": {
+        "src/infamous_audio/application/ports.py": 20,
+        "src/infamous_audio/cli/container.py": 12,
+        "src/infamous_audio/domain/markers.py": 67,
+        "src/infamous_audio/ui/container.py": 2
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/cli/container.py": 1
+      }
+    },
+    {
+      "checkpoint_number": 42,
+      "user_lines_added": 431,
+      "user_lines_removed": 12,
+      "agent_lines_added": 10674,
+      "agent_lines_removed": 20,
+      "user_added_per_file": {
+        "src/infamous_audio/adapters/audio/wav_chunks.py": 8,
+        "src/infamous_audio/domain/markers.py": 71,
+        "tests/test_domain_markers.py": 103,
+        "tests/test_wav_chunks.py": 249
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/adapters/audio/wav_chunks.py": 12
+      }
+    },
+    {
+      "checkpoint_number": 43,
+      "user_lines_added": 433,
+      "user_lines_removed": 12,
+      "agent_lines_added": 10674,
+      "agent_lines_removed": 20,
+      "user_added_per_file": {
+        "src/infamous_audio/adapters/audio/wav_chunks.py": 8,
+        "src/infamous_audio/domain/markers.py": 71,
+        "tests/test_domain_markers.py": 104,
+        "tests/test_wav_chunks.py": 250
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/adapters/audio/wav_chunks.py": 12
+      }
+    }
+  ]
+}

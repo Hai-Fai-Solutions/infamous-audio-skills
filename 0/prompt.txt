@@ -1,0 +1,1489 @@
+on top i want to have more application wide settings: configure projects location.
+
+---
+
+setting shall aper in the top bar menu please
+
+---
+
+the storage view in the settings should open a picker, or users can put the pathstring
+
+---
+
+finally lets brainstorm about a new feature: in webui,. after haveing analyzsed the tracks. can we get an even more deailed view on those analyszed tracks? i would love to have a view showing all analyzed tracks in a wave view stacked, showing the warp markers if possible? user should be able to click those markers to configure a loop or extract only that region. having multiple region markers would be perfect. and exporting of those regions as well
+
+---
+
+1: no audio is needed. especially for the looping. 2 lets make users choose. 3 yes
+
+---
+
+just like before fan out subagents. haiku where opossible, sonnet if not.
+
+---
+
+just like before fan out subagents. haiku where opossible, sonnet if not. in the current branch
+
+---
+
+<agent-message from="a60fa589ecb1b3ca0">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  The application and adapter layer for waveforms is in place and matches the contract, with no deviations. All checks pass.
+  
+  **Verification**
+  - `ruff check` reports "All checks passed" and `ruff format` left the 6 files unchanged.
+  - `mypy --strict` over the four paths you listed reports no issues in 10 source files.
+  - `pytest tests/test_application_waveform.py tests/test_architecture.py --no-cov -q` passes 12 tests. The domain agent's `domain/waveform.py` already existed, so `compute_peaks` was used for real.
+  
+  **Public signatures**
+  - **Port:** `OnsetDetector.onsets(self, signal: MonoSignal, hop: int, sensitivity: float) -> np.ndarray`, in `application/ports.py`.
+  - **Adapter:** `LibrosaOnsetDetector.onsets(...)`, in `adapters/analysis/librosa_analysis.py`. It uses `onset_strength` and `onset_detect` with `units="time"`, `delta=sensitivity`, `backtrack=False`, and returns float64.
+  - **Use cases**, in `application/waveform.py`:
+    - `Waveform(duration: float, sample_rate: int, peaks_per_second: int, peaks: np.ndarray)`, a frozen dataclass.
+    - `ComputeWaveform(audio).execute(path, peaks_per_second=100) -> Waveform`
+    - `DetectOnsets(audio, detector).execute(path, sensitivity=0.07, hop=512) -> np.ndarray`
+    - `ExtractRegion(audio).execute(sources, start_seconds, end_seconds, targets) -> list[Path]`
+  - **Factories:** `compute_waveform()`, `detect_onsets()` and `extract_region()` are in `cli/container.py`, with adapters imported inside each function. `ui/container.py` re-exports all three and lists them in `__all__`.
+  
+  **ExtractRegion behaviour**
+  - It raises `AudioWorkflowError` when the source and target counts differ, when `end <= start`, or when the clamped slice is empty.
+  - Slice bounds are `max(0, round(start*sr))` to `min(len, round(end*sr))`.
+  - The output keeps the source's sample rate and encoding and handles `(frames, channels)` arrays.
+  - One addition beyond the contract: it creates each target's parent directory before writing. That is harmless, and it means `regions_dir` does not have to exist first.
+  
+  **Tests**
+  `tests/test_application_waveform.py` uses fakes for `AudioFiles` and `OnsetDetector`. It covers waveform peaks and duration, onset pass-through and float64 dtype, slicing with format retention, clamping, the error cases, and mismatched lengths. It also has one test that writes a real wav in `tmp_path` through `SoundfileAudioFiles` and checks the extracted frame count, encoding and sample values.
+</agent-message>
+
+---
+
+<agent-message from="ac859301c268133a4">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ZIP agent complete. Implemented per contract section "ZIP":
+  
+  ## Files Created
+  
+  1. **src/infamous_audio/ui/zip_routes.py** (74 lines)
+     - APIRouter with route: `GET /projects/{name}/outputs/zip?groups=tempo&groups=drums...`
+     - Valid group values: tempo, drums, bass, regions
+     - Default: all groups if none specified
+     - Returns in-memory ZIP with entries: `warped/<name>`, `drums/<name>`, `bass/<name>`, `regions/<name>`
+     - Error handling:
+       - Unknown project → 404
+       - Unknown group value → 422
+       - No files → 404 with detail "No outputs to download."
+     - Lazy import of ui_app (inside handler) to avoid circular dependency
+     - Graceful handling of regions when not yet implemented by backend
+  
+  2. **tests/test_zip_routes.py** (113 lines)
+     - 6 passing tests:
+       - test_download_zip_default_all_groups
+       - test_download_zip_specific_groups
+       - test_download_zip_unknown_project
+       - test_download_zip_unknown_group
+       - test_download_zip_no_files
+       - test_download_zip_regions (skips assertions if regions not implemented)
+     - Uses TestClient with patched _store
+     - Verifies zip content via zipfile.ZipFile
+  
+  ## Verification Results
+  
+  ```
+  ✓ uv run ruff check src/infamous_audio/ui/zip_routes.py tests/test_zip_routes.py
+    All checks passed!
+  
+  ✓ uv run ruff format src/infamous_audio/ui/zip_routes.py tests/test_zip_routes.py
+    1 file reformatted
+  
+  ✓ uv run mypy --strict src/infamous_audio/ui/zip_routes.py
+    Success: no issues found in 1 source file
+  
+  ✓ uv run pytest tests/test_zip_routes.py --no-cov -q
+    6 passed in 0.74s
+  ```
+  
+  ## Route Specification
+  
+  Final route:
+  ```
+  GET /projects/{name}/outputs/zip
+    ?groups=tempo&groups=drums&groups=bass&groups=regions
+  ```
+  
+  Response: 200 with `application/zip` content and `Content-Disposition: attachment; filename="<project>-outputs.zip"`
+  
+  Ready for integration. The BACKEND agent will include this router in app.py with:
+  ```python
+  from infamous_audio.ui.zip_routes import router as zip_router
+  app.include_router(zip_router)
+  ```
+  
+</agent-message>
+
+---
+
+<agent-message from="ae1f3487a7022cc94">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  The BACKEND section is implemented and verified. ruff check and format are clean on my files, and `mypy --strict` on the four src files reports no issues. `uv run pytest tests/test_waveform_routes.py tests/test_regions_store.py tests/test_ui.py tests/test_project_model.py --no-cov -q` gives 103 passed. No existing tests needed changes.
+  
+  **Route table** (all paths under `/projects/{name}`, JSON errors as `{detail}`)
+  
+  | Method | Path | Response model |
+  |---|---|---|
+  | GET | `/waveforms` | HTML. Calls `ui_app._render_page(request, name, "project_waveforms.html", "waveforms")`. |
+  | GET | `/waveforms/data?source=original\|warped` | `WaveformData`. 404 unknown project, 409 no analysis, 400 source unavailable. |
+  | GET | `/waveforms/onsets?stem=&source=` | `OnsetsData {stem, onsets}`. 404 unknown stem, 400 source unavailable. |
+  | GET | `/regions` | `list[Region]` |
+  | POST | `/regions` | `Region`. Body `RegionInput`; 422 for bad beats or unknown stems, 409 if not analyzed. |
+  | PUT | `/regions/{id}` | `Region`. Same validation; 404 if the region is missing. |
+  | DELETE | `/regions/{id}` | `OkResponse {ok: true}`. 404 if the region is missing. |
+  | POST | `/regions/{id}/export` | `ExportResult {files: [{name, url}], directory}`. Body `ExportRequest {source, stems}`; 400 on any failure, 404 if the region is missing. |
+  | GET | `/regions-files/{filename}` | `FileResponse` as `audio/wav`. Only names in `project.artifacts("regions")`, otherwise 404. |
+  
+  Files changed:
+  - `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/ui/regions.py` (new): `RegionInput`, `Region`, `RegionStore`, `slugify`, `PALETTE`.
+  - `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/ui/waveform_routes.py` (new): the router, plus the pure helpers `parse_warped_name`, `warped_file_for`, `source_files` and `available_sources`.
+  - `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/ui/projects.py`: `regions_dir`, `regions_path`, the "regions" artifact group, and `page_url("waveforms")`.
+  - `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/ui/app.py`:
+    - includes the waveform and zip routers and mounts `/static`;
+    - creates `src/infamous_audio/ui/static/` if it is missing;
+    - adds "waveforms" to `_PAGES`;
+    - adds `include_regions` to `do_export`.
+  - `/Users/chris/development/repos/infamous-audio-skills/tests/test_regions_store.py` and `/Users/chris/development/repos/infamous-audio-skills/tests/test_waveform_routes.py` (new).
+  
+  **Deviations and notes**
+  - Warped source with mixed bpms: lanes are filtered to the most common bpm, ties go to the newest file.
+  - `bpm` is `None` for the original source and set only for warped.
+  - A beats file with fewer than 2 beats returns 409 on the data and region routes.
+  - `/waveforms/data` returns 400 for either source if no audio is available. `source` is typed `Literal`, so any other value gives 422.
+  - `RegionStore.update` keeps the existing name or color when the incoming one is empty.
+  - `RegionStore.list` returns `[]` for a corrupt `regions.json`.
+  - I did not add a test for the HTML page route with a real template, because `project_waveforms.html` may not exist yet. I only tested the not-found rendering of that route.
+  
+  **Missing from other agents**
+  - None blocking. `domain/regions.py`, `ui_container.compute_waveform`, `ui_container.detect_onsets` and `zip_routes.py` were all present when I verified.
+  - I did not check whether `extract_region` is exported by `ui/container.py` or whether `project_waveforms.html` exists. My tests patch `extract_region` with `patch.object`, and they passed.
+</agent-message>
+
+---
+
+<agent-message from="a292215ec73d03ee2">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ## TEMPLATES Implementation Complete
+  
+  ### Files Modified
+  
+  **1. src/infamous_audio/ui/templates/_sidebar.html**
+  - Added "Waveforms" menu entry (lines 25-33) between "Tempo" and "Transcribe" group
+  - Entry: `<li><a href="{{ project.page_url('waveforms') }}" data-page="waveforms"...>`
+  - State logic: shows `data-state="ready"` when analyze is done, `data-state="locked"` otherwise
+  - Includes `menu-active` class when `active == 'waveforms'`
+  - All existing ids, classes, text, and functionality preserved
+  
+  **2. src/infamous_audio/ui/templates/project_outputs.html**
+  - Line 6: Added `{% set regions_files = project.artifacts('regions') %}`
+  - Lines 11-15: Added "Download all as zip" link with `id="download-zip"` and href `/projects/{{ project.name }}/outputs/zip` (shows only when artifacts exist)
+  - Lines 22-23: Added "Region exports" section with `{% with group='regions', return_to='outputs' %}{% include "_artifacts.html" %}{% endwith %}`
+  - Lines 60-67: Added `include_regions` checkbox showing "Region exports (N file(s))", default checked when regions exist
+  - All existing ids, classes, and styling preserved
+  
+  **3. src/infamous_audio/ui/templates/_artifacts.html**
+  - No changes needed
+  - Existing code (line 8) already correctly displays artifact labels as badges
+  - Works for regions group: shows region slug as badge via `{% if artifact.label %}<span class="badge badge-ghost badge-sm">{{ artifact.label }}</span>{% endif %}`
+  
+  ### Validation Results
+  ✓ All templates parse successfully with Jinja2
+  ✓ Waveforms sidebar entry renders with correct state (ready/locked) based on analyze step
+  ✓ Waveforms entry shows menu-active class when active page
+  ✓ Download-zip link present with id and correct href format
+  ✓ Region exports section properly placed after Bass MIDI
+  ✓ Include_regions checkbox displays with correct file count when regions exist
+  ✓ All output sections (Warped stems, Drums MIDI, Bass MIDI, Region exports) in correct order
+  ✓ Existing test-relied-upon ids/classes/data attributes preserved
+</agent-message>
+
+---
+
+<agent-message from="a04b3c2647993864c">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  DOMAIN implementation complete. All files created, verified, and tests passing.
+  
+  ## Final Signatures
+  
+  ### src/infamous_audio/domain/waveform.py
+  ```python
+  def compute_peaks(samples: np.ndarray, sample_rate: int, peaks_per_second: int) -> np.ndarray
+  ```
+  Returns (n, 2) float32 array of [min, max] per window. Handles 1-D mono or (frames, channels) input, folded to mono by mean. Uses np.linspace edges for uniform window distribution. Empty input returns shape (0, 2). Values clipped to [-1, 1].
+  
+  ### src/infamous_audio/domain/regions.py
+  ```python
+  BEATS_PER_BAR = 4
+  
+  def warped_beat_times(beat_times: np.ndarray, bpm: float) -> np.ndarray
+  # Returns: smooth[0] + np.arange(len(smooth)) * 60.0 / bpm
+  
+  def beat_span_seconds(beat_times: np.ndarray, start_beat: int, end_beat: int) -> tuple[float, float]
+  # Returns: (beat_times[start_beat], beat_times[end_beat])
+  # Raises ValueError if start_beat < 0, start_beat >= end_beat, or end_beat >= len(beat_times)
+  
+  def suspect_intervals(beat_times: np.ndarray, tolerance: float = 0.15) -> list[tuple[int, int]]
+  # Returns list of (i, i+1) pairs where interval deviation > tolerance * median_interval
+  # Returns [] if fewer than 2 beats
+  ```
+  
+  ## Verification Results
+  
+  ✓ **Ruff lint check**: All checks passed
+  ✓ **Mypy --strict**: No issues found in 2 source files
+  ✓ **Pytest**: 36 passed (test_domain_waveform.py, test_domain_regions.py, test_architecture.py)
+  
+  ## Files Created
+  
+  1. `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/domain/waveform.py` (52 lines)
+     - Pure numpy implementation
+     - Handles mono/stereo folding
+     - Uniform window distribution with np.linspace edges
+     - Empty window handling (repeat previous edge)
+  
+  2. `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/domain/regions.py` (60 lines)
+     - BEATS_PER_BAR constant
+     - warped_beat_times: integrates with smooth_beats from domain.beats
+     - beat_span_seconds: returns beat times with strict range validation
+     - suspect_intervals: detects tempo deviations with configurable tolerance
+  
+  3. `/Users/chris/development/repos/infamous-audio-skills/tests/test_domain_waveform.py` (82 lines)
+     - Tests: empty input, mono/stereo processing, shape validation, clipping, dtype
+     - 8 test cases covering peaks behavior
+  
+  4. `/Users/chris/development/repos/infamous-audio-skills/tests/test_domain_regions.py` (193 lines)
+     - Tests: beat constant, warped timeline spacing, span validation, suspect detection
+     - 19 test cases with boundary conditions and error cases
+  
+  All code follows project conventions: mypy --strict compliant, 100-char line length, no dict[str, ...], intermediate typed variables for numpy results, minimal comments.
+  
+</agent-message>
+
+---
+
+<agent-message from="aea01a05e867cc501">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  The frontend is written, and it ran against a mock `fetch` in headless Chromium at 375px width with no JS errors. It has not run against the real backend. I touched only the two files below, ran no git or e2e commands, and left throwaway files in the scratchpad `h/` directory.
+  
+  **Files**
+  - `src/infamous_audio/ui/static/waveform.js` — one IIFE, vanilla ES2017, no libraries. It is about 908 lines, over the ~700 target; I left it rather than trim it.
+  - `src/infamous_audio/ui/templates/project_waveforms.html` — extends `project_base.html`.
+  
+  **Template ids and classes**
+  - If `not project.analyze_done`: `#locked-notice` ("Run Tempo Analyze first." plus a link to the Tempo page) and no editor. The script tag is not emitted in that case.
+  - Otherwise `#waveform-app[data-project]`. Inside it:
+    - `#wf-source`
+    - `#wf-zoom-out`, `#wf-fit`, `#wf-zoom-in`
+    - `#wf-onsets-toggle`, `#wf-suspects-toggle`
+    - `#wf-status` (`role=status`)
+    - `#wf-lanes` — the horizontal scroll container, `overflow-x:auto`
+    - `#region-empty`, `ul#region-list`
+  - `<script src="/static/waveform.js" defer>` is at the end of the card.
+  - The template parses with Jinja.
+  
+  **Elements and data attributes emitted by the JS**
+  - `canvas#wf-ruler`.
+  - One `div.wf-row` per lane, containing a label span (the stem name) and `canvas.wf-lane[data-stem="<stem file name>"]`.
+  - `div.wf-content` wraps the ruler and rows.
+  - Region list items are `li[data-region-id]`, with `data-selected="true"` or `"false"`, plus `ring-2 ring-primary` classes when selected.
+  - Each item contains:
+    - `input.region-color`
+    - `input.region-name`
+    - `button.region-delete`
+    - `span.region-range` (e.g. `3.1 – 5.1`)
+    - `input.region-loop`
+    - `input.region-stem[data-stem][value]`
+    - `select.region-export-source`
+    - `button.region-export`
+    - `div.region-files`, holding `<a href=url>name</a>` links and a "View in Outputs" link to `/projects/<name>/outputs`.
+  - `#waveform-app[data-pending="<beatIndex>"]` is set while a start flag is pending.
+  
+  **`window.waveformApp`**
+  - `state`: `source`, `available`, `beats`, `suspects`, `duration`, `bpm`, `lanes`, `stems`, `regions`, `exports`, `onsets`, `zoom` (px/s), `selectedId`, `pendingStart`, `hoverBeat`, `drag`, `loaded`.
+  - `beatToX(i)`: CSS px in the scroll content, `beats[i]*zoom`.
+  - `xToBeat(px)`: nearest beat index.
+  - `reload()`.
+  - `createRegion(a, b)`: returns a Promise resolving to the Region, or `null` on error with the message shown in `#wf-status`. It orders the two beats and POSTs only `{start_beat, end_beat}`.
+  - `draw()` (extra).
+  
+  **Interaction**
+  - **Canvas coordinates.** The lane canvases and the ruler are viewport-sized and sticky at left 0. Only the visible slice is drawn, redrawn via rAF on scroll, zoom, resize and theme change. A beat's viewport position is `canvasRect.left + beatToX(i) - #wf-lanes.scrollLeft`.
+  - **Creating a region on a lane.**
+    - With nothing pending, a click within 6px of a beat sets the start flag. The flag shows on the canvases and in the status, and a hover preview follows the cursor.
+    - The next lane or ruler click snaps to the nearest beat and creates the region. Clicking the same beat again keeps the flag pending.
+    - Escape cancels.
+  - **Creating a region on the ruler.** A drag between two beats creates the region. A plain click works like a lane beat click but never selects a band.
+  - **Selecting a region.** A lane click inside an existing band selects it, unless the click is within 6px of a band edge (that starts creation instead). Because of this, clicking exactly on a beat that sits in the interior of a band selects the band instead of starting a region. If the test needs to start a region at such a beat, use the ruler or call `createRegion` directly. Clicking the ruler's lower region strip also selects. Clicking a list item selects it and scrolls the canvas to it. Selecting highlights the band and the list item and scrolls the list.
+  - **Editing.** Each control sends a PUT with the full body `{name, color, start_beat, end_beat, loop, stems}`. The name, colour (on `change`), loop and stem checkboxes trigger it. The colour input previews live on `input`. Delete sends DELETE.
+  - **Export.** The button POSTs `{source: select value, stems: region.stems}` to `/regions/<id>/export`. It then shows the file links and the Outputs link under the item. Errors show in the item and in `#wf-status`.
+  - **Zoom.** The buttons zoom 1.5× around the viewport centre. Ctrl or ⌘ plus wheel zooms around the cursor. Fit sets zoom to `(viewWidth-1)/duration`. Zoom is clamped between the fit zoom and 3000 px/s.
+  - **Switching `#wf-source`** reloads the data. Regions and zoom are kept.
+  - **API errors.** The `detail` string (or the joined `msg` values of a 422) goes to `#wf-status` in the error colour.
+  - **Drawing.** A mip pyramid of min/max is built once per lane on load. Each frame picks the level by peaks per pixel and takes min/max per pixel column. Beat lines thin out by 1/4/8/16… depending on spacing, and bar numbers appear on the ruler.
+  - **Overlays.** Suspect intervals are tinted when the toggle is on. Onsets are fetched lazily and cached per `source|stem`.
+  - **Theme.** Colours come from the CSS variables `--color-base-content`, `--color-base-200`, `--color-primary`, `--color-accent` and `--color-warning`, read through a computed-style probe. A MutationObserver on `<html data-theme>` re-reads them and redraws.
+  - **Navigation.** Document-level listeners clean themselves up when the root element is detached, which matters for hx-boost page navigation.
+  
+  **Validated**
+  - `node --check` passes.
+  - The Jinja template parses.
+  - The harness in `h/` is `index.html` with a mock `fetch` (2 lanes × 15,100 peaks, 300 beats) plus `t.py`, driven by Playwright Chromium at 375px and DPR 2:
+    - No page-level horizontal scroll (document scrollWidth is 375).
+    - Fit zoom works.
+    - A beat click sets the pending start and Escape cancels it.
+    - Two beat clicks POST exactly `{"start_beat":4,"end_beat":8}` and the list item appears with range `2.1 – 3.1`.
+    - Name and loop edits send PUTs with the expected body.
+    - Export POSTs `{"source":"original","stems":[]}` and the file links render.
+    - A ruler drag from beat 12 to 16 creates a region.
+    - Zoomed, suspect and onset rendering looks correct in a screenshot, and the theme switch to light redraws.
+    - No console or page errors.
+  
+  **Not verified**
+  - It has not run against the real backend or real data, and I did not check how a 409 or 400 response looks in the page.
+  - I did not test the DaisyUI/Tailwind styling. The CDN CSS was not loaded in the harness, so I checked the layout classes only by inspection. The "View in Outputs" link assumes `/projects/<name>/outputs`.
+  - I did not test warped-source switching beyond the mock, and the ruler-drag edge case where the pointer leaves the canvas is untested.
+</agent-message>
+
+---
+
+opur waveform view lists beats on top? i would ike to be able to use it to just set a play locator and beeing able to play from that marker? region loops shall also become playable?
+
+---
+
+<agent-message from="a29c3e004ee967610">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  I added `tests/e2e/test_waveforms.py` with 17 Playwright tests and they all pass against the real backend. Full e2e suite: 74 passed. `mise run check` is green (279 unit tests, ruff, mypy). `ruff check` and `ruff format` are clean on `tests/e2e`.
+  
+  **Application bugs found: none.** I changed no application code, and `tests/e2e/conftest.py` is untouched. The helpers live in the new test file.
+  
+  **What the tests use**
+  - Real soundfile wavs at 22050 Hz, 21 s long: `stems/drums.wav` and `stems/bass.wav` with decaying-sine bursts on every beat.
+  - Warped wavs `warped/{drums,bass}_120bpm.wav` with bursts on `smooth_beats(beats)[0] + i*0.5`.
+  - 41 beats at `0.25 + 0.5*i`, but beat 8 is shifted +0.1 s. This makes the original 4→8 span 2.1 s and the warped span 2.0 s, so the export tests can tell the two timelines apart. The brief assumed 2.0 s for original, so the original assertion is 2.1 s (46305 frames, ±1).
+  - No mocking of waveform, onset or extract.
+  
+  **Coverage against your list (17 tests)**
+  1. Sidebar locked then ready, navigation, `#locked-notice`, and no `#waveform-app` when unanalysed.
+  2. Page load: lanes per stem, 41 beats, and `#wf-source` showing original only, then both once warped files exist.
+  3. Pixel check on a lane canvas, still drawn after switching to the light theme.
+  4. Zoom in/out/fit; separate 375x800 test for no page-level horizontal scroll.
+  5. Onsets: toggle triggers `/waveforms/onsets`, and the API onsets fall within 50 ms of the seeded beats 0, 4, 10, 20, 30 and 40.
+  6. Two-click creation (with the `.region-range` text "2.1 – 3.1"), Escape cancel, and ruler drag from beat 12 to 16.
+  7. A 3 px off-beat click snaps to the beat.
+  8. Rename, loop and stems persist via the API and across a reload; delete removes the item and the API entry.
+  9. Export original: file names, frame counts, sample rate, download returns 200 `audio/wav`.
+  10. Export warped: `__warped.wav` names, frame count follows the warped timeline, and the click lands at the start of the file.
+  11. Outputs page: lists the exports under "Region exports", zip contains `regions/<file>`, delete from Outputs removes the file, and the `include_regions` export form copies the wavs.
+  12. Regions survive a source switch (warped and back), compared via `state.regions`.
+  13. Error paths:
+      - API codes: 409 for an unanalysed project, 400 for warped source, 404 for an unknown stem or project, 422 for bad beats or an unknown stem.
+      - Page error: deleting the warped files and calling `reload()` shows `#wf-status` in the error state.
+  
+  **Behaviour that looked odd and I left alone**
+  - In `waveform.js`, `reload()` after an unavailable source leaves `state.source` set to the missing source. The status error is shown and the select is reset, but state and select disagree until the next successful load.
+  - The sidebar marker for Waveforms is hand-written rather than going through the `entry` macro. This is harmless, just a divergence.
+  - `waveform_routes.py` caches peaks and onsets keyed on mtime and size, and I did not test the cache.
+  
+  **Not verified:** nothing was tested on retina or touch devices, and nothing on browsers other than Chromium.
+</agent-message>
+
+---
+
+1 both i would say. default to preview, but make it configurable for now 2: yes mute and solo 3. yes for the metronome.m default off 4. locators rememberd per project.
+
+---
+
+<agent-message from="a84ae3d3e603e0464">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Backend routes from the contract are implemented and verified. ruff format and check are clean on my 5 files, `mypy --strict` reports no issues on the 3 source files, and 122 tests pass.
+  
+  Verification:
+  - Command: `pytest tests/test_waveform_routes.py tests/test_locator.py tests/test_ui.py tests/test_project_model.py --no-cov -q`.
+  - Architecture test: tests/test_architecture.py also passed in an earlier run, before the final ruff fix.
+  - Dependencies: SETTINGS (`playback_quality` in settings.py) and APPLICATION (`render_preview` re-export in ui/container.py) had both landed by the end of my run.
+  - Isolation: my tests patch `ui_module._settings` and `ui_container.render_preview`, so they do not depend on those pieces being present.
+  - Not exercised: nothing runs against the real `render_preview` or the real `SettingsStore`.
+  
+  Route table (new or changed):
+  
+  | Route | Response |
+  |---|---|
+  | `GET /projects/{name}/waveforms/data?source=` | `WaveformData`, now with `playback_quality: "preview"\|"full"`; each `Lane` has `audio_url` (`/projects/<name>/waveforms/audio?source=<source>&stem=<stem file name>`) and `audio_quality` |
+  | `GET /projects/{name}/waveforms/audio?stem=&source=original\|warped` | `FileResponse` (sync handler) |
+  | `GET /projects/{name}/locator` | `LocatorBody` `{beat: float\|null}` |
+  | `PUT /projects/{name}/locator` | `LocatorBody`, same shape |
+  
+  Audio route behaviour:
+  - 404 for an unknown project or stem, 400 when the source is unavailable.
+  - `full`: serves the original file with its real media type (wav, mp3, flac, ogg, m4a, otherwise `mimetypes`).
+  - `preview`: serves `<project>/cache/preview/<source>__<file name>.wav` as `audio/wav`. It calls `ui_container.render_preview().execute(file, target)` only when the target is missing or older than the source.
+  - `.aif` and `.aiff` lanes always fall back to preview, even when the setting is `full`.
+  - Every response carries `Cache-Control: no-cache` and `X-Audio-Quality: preview|full`.
+  
+  Locator behaviour:
+  - Persisted in `<project>/locator.json`.
+  - 404 for an unknown project; 422 for a negative, non-finite or non-numeric beat.
+  - Values above `len(beats)-1` are clamped.
+  - A `null` beat clears it.
+  
+  Deviations and decisions beyond the contract:
+  - If a project has not been analyzed, the PUT does not clamp. The contract only said to clamp "when beats exist".
+  - If `render_preview` raises, the audio route returns 500 with the detail "Preview failed: …".
+  - Settings are read in a new helper `_playback_quality()` in waveform_routes.py, via lazy `ui_app._settings.load().playback_quality`.
+  
+  Files changed:
+  - `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/ui/waveform_routes.py`
+  - `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/ui/locator.py` (new: `LocatorStore`, `LocatorState`)
+  - `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/ui/projects.py` (added `Project.locator_path`)
+  - `/Users/chris/development/repos/infamous-audio-skills/tests/test_waveform_routes.py`
+    - Added `FakePreview` and a `quality` fixture. The `project` fixture now depends on `quality`, so existing data tests are isolated from the real settings file.
+    - New tests for lane fields in both settings, the .aif fallback, audio full and preview, caching, re-render after touching the source, warped, errors, and the locator routes.
+  - `/Users/chris/development/repos/infamous-audio-skills/tests/test_locator.py` (new: roundtrip, missing file, corrupt files)
+</agent-message>
+
+---
+
+<agent-message from="a6e7c47892cd4608a">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ## APPLICATION Agent - Preview Rendering Implementation Complete
+  
+  Successfully implemented the "Preview rendering" section from contract_playback.md. All files follow mypy --strict, ruff conventions (line length 100), and clean architecture rules.
+  
+  ### Implementation Summary
+  
+  **1. RenderPreview class** (`src/infamous_audio/application/waveform.py`, lines 74-87)
+  ```python
+  class RenderPreview:
+      def __init__(self, audio: AudioFiles) -> None:
+          self._audio = audio
+  
+      def execute(self, source: Path, target: Path, sample_rate: int = 22050) -> Path:
+          # Reads mono audio (resamples if needed), clips to [-1, 1], reshapes to (frames, 1)
+          # Writes as mono 16-bit PCM WAV, creates parent dirs, returns target
+          # Raises AudioWorkflowError for empty audio
+  ```
+  
+  **2. Factory** (`src/infamous_audio/cli/container.py`, lines 148-151)
+  - `render_preview() -> RenderPreview` factory with SoundfileAudioFiles adapter imported inside
+  
+  **3. Re-export** (`src/infamous_audio/ui/container.py`)
+  - `render_preview` added to imports and `__all__` list for UI routes access
+  
+  **4. Test Suite** (`tests/test_application_waveform.py`, lines 121-179)
+  - `test_render_preview_clips_samples_and_reshapes_to_mono()` - clipping and mono reshape verification
+  - `test_render_preview_creates_parent_directory()` - directory creation
+  - `test_render_preview_raises_for_empty_audio()` - empty audio error handling
+  - `test_render_preview_respects_sample_rate()` - sample rate parameter handling
+  - `test_render_preview_real_round_trip()` - real round-trip with SoundfileAudioFiles:
+    - Input: 1s stereo 44100 Hz sine wave
+    - Output: mono 22050 Hz PCM_16 WAV (~22050 frames)
+    - Verifies clipping and format preservation
+  
+  ### Verification Results
+  ✓ `uv run ruff format` - 4 files left unchanged
+  ✓ `uv run ruff check` - All checks passed!
+  ✓ `uv run mypy --strict src/infamous_audio/application src/infamous_audio/cli/container.py src/infamous_audio/ui/container.py` - Success: no issues found in 8 source files
+  ✓ `uv run pytest tests/test_application_waveform.py tests/test_architecture.py --no-cov -q` - 17 passed in 0.68s
+  
+  **Files modified:**
+  - `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/application/waveform.py`
+  - `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/cli/container.py`
+  - `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/ui/container.py`
+  - `/Users/chris/development/repos/infamous-audio-skills/tests/test_application_waveform.py`
+  
+</agent-message>
+
+---
+
+<agent-message from="aacc54b19f1b80925">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  I wrote `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/ui/static/player.js` (402 lines, vanilla IIFE, defines `window.WaveformPlayer`). No other repo files were touched, and no git, e2e or server commands were run. `node --check` passes. In the headless Chromium harness 29 of 30 assertions pass; the one failure is a bug in my test, not the player.
+  
+  **API:** it follows the contract exactly (`load`, `play`, `pause`, `stop`, `seek`, `position`, `setMuted`, `setSolo`, `setGain`, `setMetronome`, `setBeats`, `dispose`, `state`, `duration`).
+  
+  **Choices the contract left open:**
+  - Sources start at `ctx.currentTime + 0.06` s, one shared time for all lanes.
+  - Mute, solo and gain settings are stored per stem, so they can be set before `load` and survive reloads.
+  - `load` does nothing when the lane list (stem and url, in order) is unchanged. A changed list stops playback and drops cached buffers whose urls are no longer used.
+  - Lane gain is set by assigning `gain.value` directly, which can click slightly on a switch while a lane is playing.
+  - Test hook: `player._debug()` returns `{ctxTime, t0, lanes: [{stem, gain, playing}], liveClicks, clicks: [{time, beat, index, accent}]}`. It is documented in a comment, and `window.__playerDebug` is not used.
+  - When non-looping playback reaches the end, the end is detected in the animation-frame tick. In a throttled background tab it could be noticed late.
+  
+  **Verified (headless Chromium, `--autoplay-policy=no-user-gesture-required`, two generated 3 s sine WAVs plus a 404 url):**
+  - **Loading:**
+    - States go `loading` then `ready`.
+    - `onProgress` runs `[0,3]`, `[1,3]`, `[2,3]`, `[3,3]`.
+    - The 404 lane is skipped, with `onError` reporting "Could not load c.wav: HTTP 404".
+    - Two lanes remain and the duration is 3 s.
+    - Reloading unchanged urls emits no state change.
+  - **Play and ticks:** `play(0.5)` advances `position()` (about 1.05 s after 0.6 s), `onTick` fires, and all lane sources are active.
+  - **Pause, stop, seek:**
+    - `pause` holds the position and disconnects the sources, and repeated `pause` or `stop` calls are harmless.
+    - `seek` while paused sets the position, `stop` returns to 0 and `ready`, and `seek` while playing resumes at the new spot.
+    - Playing to the natural end gives `paused` with position 3.0.
+  - **Loops:**
+    - With `play(0.2, {start:1, end:2})` the start is clamped to 1.0.
+    - Over 2.7 s of sampling, `position()` stayed within [1, 2) and the state stayed `playing`.
+    - Position wrapped at least twice.
+    - `seek` keeps the loop.
+  - **Mix:**
+    - Default gains are 1.
+    - Mute gives 0.
+    - Solo makes only the soloed, non-muted lane audible, so solo plus mute on the same lane silences everything.
+    - Un-solo restores 1.
+    - `setGain(3)` is clamped to 1.5.
+  - **Metronome:**
+    - Clicks scheduled at the audio time equal to `t0 + beat` (within 2 ms) for beats 0, 0.5 and 1.
+    - With a loop of 0.5 to 1.5 s and beats every 0.5 s, clicks repeat each iteration at `t0 + [0, .5, 1, 1.5, 2, 2.5]`.
+    - A `seek` reschedules clicks from the new position (beat 0.5 first).
+    - `setMetronome(false)` stops scheduling, `stop` leaves no live click nodes, and `dispose` closes and nulls the context.
+  
+  **Limits:**
+  - The one failing assertion (accent on the first 4 beats) was my harness slicing 4 clicks when only 3 had been scheduled in 1.4 s. The output shows beat 0 accented and beats 1 and 2 not. Accent on every `beatsPerBar`-th beat is just `index % beatsPerBar === 0` and was not tested beyond that.
+  - I checked gain values and scheduled click times through `_debug()`, not through an audio analyser, so actual audible output and click sound quality were not checked.
+  - Not tested: sample-accurate gaplessness at the loop point (the loop uses the buffer-source loop attributes), multiple concurrent `load` calls, `.aif` decoding, or a suspended-context `resume` in a real user gesture.
+  - `player.js` is copied into the scratchpad harness directory at `/private/tmp/claude-501/-Users-chris-development-repos-infamous-audio-skills/437e84be-1a8c-4e8d-88c5-eeffa748cbd8/scratchpad/player_h/`, which also holds `run.py`, the two WAVs and `index.html`.
+</agent-message>
+
+---
+
+<agent-message from="a15f656b111a039ed">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  SETTINGS AGENT - IMPLEMENTATION COMPLETE
+  
+  ✅ Successfully implemented the Settings (app-wide) section per contract_playback.md
+  
+  FILES MODIFIED:
+  
+  1. src/infamous_audio/ui/settings.py (70 lines)
+     • Added PlaybackQuality = Literal["preview", "full"] type alias
+     • Added playback_quality: PlaybackQuality = "preview" to AppSettings dataclass
+     • Added validate_playback_quality(text: str) -> PlaybackQuality function (raises ValueError on invalid)
+     • Updated SettingsStore.load() to handle playback_quality with backward compatibility:
+       - Missing key → loads as "preview"
+       - Invalid value → loads as "preview"
+     • Updated SettingsStore.save() to persist playback_quality to JSON
+  
+  2. src/infamous_audio/ui/app.py
+     • Added validate_playback_quality to imports
+     • Updated save_settings() route to:
+       - Accept playback_quality form parameter
+       - Keep current quality if parameter is empty/missing
+       - Validate and show error if invalid
+       - Pass quality to result template
+     • Updated settings_page() route to load and pass current settings
+  
+  3. src/infamous_audio/ui/templates/settings.html
+     • Restructured as single form wrapping both cards
+     • Storage card: projects_root field (unchanged)
+     • Playback card (#settings-playback): two radio buttons
+       - preview: "Light mono previews, fast to load (recommended)"
+       - full: "Full quality — plays your original stems; slower to load..."
+     • Submit button inside #settings-storage for e2e test compatibility
+     • Single hx-post="/settings" form handling both fields
+  
+  4. src/infamous_audio/ui/templates/_settings_result.html
+     • Updated success message to mention both settings
+     • Shows playback_quality value in alert
+  
+  5. tests/test_settings.py (9 new tests added)
+     • validate_playback_quality() tests (3): valid values, invalid raises ValueError
+     • Persistence tests (3): roundtrip, backward compat missing, backward compat invalid
+     • Route integration tests (3): saves quality, keeps current when empty, rejects invalid
+  
+  VERIFICATION RESULTS:
+  
+  ✓ uv run ruff check: All checks passed (0 issues)
+  ✓ uv run ruff format: Code properly formatted
+  ✓ uv run mypy --strict src/infamous_audio/ui/settings.py src/infamous_audio/ui/app.py: Success
+  ✓ uv run pytest tests/test_settings.py tests/test_ui.py --no-cov -q: 83 passed
+  
+  E2E TEST SELECTOR COMPATIBILITY VERIFIED:
+  
+  ✓ #settings-storage button[type=submit] — submit button inside Storage card
+  ✓ input[name=projects_root] — maintained as before
+  ✓ #settings-result .alert-success — maintained as before
+  ✓ #pick-folder, #pick-error — unchanged
+  
+  CODE QUALITY:
+  
+  ✓ mypy --strict: No type errors
+  ✓ No dict[str, ...] annotations (uses Literal, dataclasses)
+  ✓ All line lengths ≤100 chars
+  ✓ Minimal comments, full type hints
+  ✓ Backward compatible JSON deserialization
+  
+  SPECIFICATION COMPLIANCE:
+  
+  ✓ PlaybackQuality type alias implemented
+  ✓ AppSettings.playback_quality field with "preview" default
+  ✓ JSON persistence next to projects_root with backward compatibility
+  ✓ validate_playback_quality() validates or raises ValueError
+  ✓ Single combined form with Storage + Playback cards
+  ✓ Playback radios with contract-specified descriptions
+  ✓ POST /settings: empty quality keeps current, invalid shows error
+  ✓ Success partial mentions both settings
+  ✓ Comprehensive test coverage
+  
+  No other files touched. Ready for parallel work by APPLICATION, BACKEND, PLAYER, and FRONTEND agents.
+  
+</agent-message>
+
+---
+
+play locator should start playing pressing space and stop with space as well. shortcuts have to become configurable in settings (dedicated shortcuts page )
+
+---
+
+i have the player playing in the background. this has to be a singleton. space alwasays stops all played streams pleas. starteing a new one kills the already running one?
+
+---
+
+<agent-message from="a5df59e7a443d7df1">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Frontend integration is implemented in waveform.js and project_waveforms.html. It passes `node --check`, the Jinja parse check and my mock-fetch harness (run with the real `player.js`) at 375 px and 1280 px, with one expectation fixed (below). I did not run the e2e suite or the real backend.
+  
+  **Files changed**
+  - `src/infamous_audio/ui/static/waveform.js` is now 1415 lines, over the <1300 target; it is one IIFE, left as is.
+  - `src/infamous_audio/ui/templates/project_waveforms.html` loads `/static/player.js` (defer) before `/static/waveform.js`.
+  - `tests/e2e/test_waveforms.py` has a new `_region_tool_on(page)` helper. It is called in `_create` and at the start of `test_region_created_by_two_lane_clicks`, `test_escape_cancels_pending_start` and `test_click_off_beat_snaps_to_nearest_beat`. Nothing else in that file changed; it passes `ruff check` and `ruff format --check`.
+  
+  **Template ids**
+  - Transport bar `#wf-transport` contains `#wf-play`, `#wf-stop`, `#wf-time` (initial text "0:00.000 · 1.1"), `#wf-metronome` (unchecked), `#wf-follow` (checked) and `#wf-quality`.
+  - `#wf-quality` starts as "…"; JS sets it from `playback_quality`. Its tooltip is "Change in Settings".
+  - `#wf-region-tool` is a button with `aria-pressed`. It sits in the first toolbar row, not in the transport bar.
+  - The hint paragraph was reworded.
+  - All existing ids are unchanged.
+  
+  **Generated DOM**
+  - `canvas#wf-overlay` is the single overlay for locator and playhead. It is `pointer-events:none` and sits in `div.wf-overlay`, which is sticky and zero-width, as the first child of `.wf-content`.
+  - `.wf-lane[data-stem]` and `#wf-ruler` are unchanged.
+  - Each lane label holds `button.wf-mute[data-stem]` (M) and `button.wf-solo[data-stem]` (S). Both have `aria-pressed`, and mute gets `btn-warning` when on, solo gets `btn-success`.
+  - Each region item has `button.region-play[data-region-id]`. It shows "▶ Play" or "⏹", with `aria-pressed` and `aria-label` "Play region" or "Stop region". It sits in the Loop row; `.region-loop` is unchanged.
+  - `#waveform-app[data-region-tool=on|off]` follows the region tool. `data-pending` is unchanged.
+  
+  **`window.waveformApp`**
+  - Existing hooks are kept: `state`, `beatToX`, `xToBeat`, `reload`, `createRegion`, `draw`.
+  - New hooks:
+    - `setLocator(beat)`: returns a Promise that resolves after the debounced `PUT /locator` finishes, about 300 ms later.
+    - `locatorToX()`.
+    - `playRegion(id)`: returns a Promise.
+    - `get player()`: returns the `WaveformPlayer`, creating it lazily. It returns null and sets a status error if `window.WaveformPlayer` is missing.
+  - New state fields:
+    - `locator` (fractional beat)
+    - `playbackQuality`
+    - `playing`
+    - `playheadSeconds` (always numeric; it equals the locator's seconds when the playhead is hidden)
+    - `playheadShown`
+    - `regionTool`
+    - `regionPlay` (null or `{id, start, end, loop}`)
+    - `muted[]` and `solo[]` (stem names)
+    - `audioKey`
+  
+  **Interaction decisions**
+  - **Region tool off:**
+    - A lane click sets the locator, snapped to the nearest beat. Alt gives a free fractional position.
+    - A click inside a region band also selects the band.
+    - A ruler click without a drag sets the locator.
+    - A ruler drag between two different beats creates a region.
+    - A click in the ruler's region strip on an existing band only selects it, as before.
+  - **Region tool on:** lane and ruler clicks use the two-click flow, which needs a beat within 6 px for the start. Escape cancels, and clicks never move the locator. Turning the tool off cancels a pending start. The tool stays on after a region is created.
+  - **Locator:**
+    - It is clamped to 0 through the last beat, and the `PUT` response beat wins if the backend clamps differently.
+    - It is restored once from `GET /locator` after the first data load, 0 on error. It is held as a fractional beat, so source switches keep its beat position.
+    - While playing, `setLocator` calls `player.seek`. While stopped or paused, it hides the paused playhead.
+  - **Transport:**
+    - Play and Space start from the locator.
+    - Pressing again calls `player.pause()` and leaves the playhead where it stopped.
+    - Stop calls `player.stop()` and returns the playhead to the locator.
+    - Space is ignored in input, select, textarea and contentEditable, and also when focus is on a button or link (the native click handles it). It is ignored with Ctrl, Meta or Alt held.
+    - Home sets the locator to beat 0 and scrolls it into view if needed.
+  - **Audio loading:** it is lazy and happens on the first Play or region play. Loads are serialized: a later call waits for the in-flight load, then loads again only if the lane URLs changed. The player and its load are started synchronously inside the click, to stay in the user gesture. While loading, `#wf-play` is disabled and status shows "Loading audio… n/m". If the source changed during a load, playback is dropped. Load errors are not cleared from the status.
+  - **Region playback:**
+    - Playing a region starts at its start beat, using the current source's seconds. Looping regions pass `{start, end}` to the player.
+    - A non-loop region plays until the animation-frame tick reaches its end, then I call `pause()` and pin the playhead at the end.
+    - Changing `.region-loop` while that region plays restarts from the current position with the new mode.
+    - Deleting the region that is playing stops playback.
+    - A locator seek outside a non-loop region clears the region-play state.
+    - Region playback does not filter by the region's `stems`; mute/solo govern what is heard.
+  - **Mute/solo:** audible = (any solo ? soloed && !muted : !muted). Inaudible lanes draw their waveform at 30% alpha. State is kept by stem name, survives source switches, and is re-applied to the player after each load.
+  - **Overlay:** locator and playhead are drawn only on `#wf-overlay`, so animation-frame ticks never redraw lanes. Lanes and ruler redraw only on scroll, zoom, resize or a state change.
+  - **Auto-follow:**
+    - It runs while playing, if `#wf-follow` is on. It pages the view when the playhead leaves the view or passes 92% of its width, putting the playhead at 8% from the left.
+    - Our own scrolls are marked for 150 ms. Any other scroll event (wheel, touch, scrollbar drag, zoom) pauses following for 2 s.
+  - **Source switch:** it stops playback and cancels any pending region start. `state.source` and `#wf-source` revert to the last good source when a load fails. Audio for the new source loads lazily on the next Play.
+  - **Ruler ticks:** they already existed with thinning, so I only made them slightly more visible.
+  - **Metronome:** `player.setMetronome` and `player.setBeats(state.beats, 4)` are called when the player is created and after each audio load. `setBeats` is also called on every data load once the player exists. Beats per bar is the constant 4.
+  
+  **Verified in the harness**
+  Run against the real `player.js`, with fetch mocked and WAVs generated in the page, headless Chromium with the autoplay flag. All pass except the cache-count line below.
+  - **375 px layout:** no page-level horizontal scroll at 375 px.
+  - **Locator:**
+    - Lane, Alt and ruler clicks set the locator, `PUT /locator` is sent, `locatorToX` matches `beatToX`, and the time readout updates.
+    - The locator survives a source switch.
+  - **Transport:**
+    - Play starts from the locator and the playhead advances.
+    - A click while playing seeks and creates no region.
+    - Space pauses and the playhead holds; Stop returns it to the locator.
+    - Space is ignored in an input; Home goes to beat 0.
+    - The ▶/⏸ icon toggles.
+    - Only 2 audio fetches happened for the first play (one per lane).
+  - **Mute/solo:** the buttons toggle `aria-pressed`.
+  - **Metronome:** only the toggle is exercised (the player exists after it); I did not verify click scheduling.
+  - **Region tool:**
+    - Tool on gives pending, then Escape cancels.
+    - A two-click region is created without moving the locator.
+  - **Region playback:**
+    - The region button shows ⏹ while playing.
+    - Changing loop applies live, and the position stays inside the loop.
+    - Pressing again stops it.
+    - A play-once region stops at the region end with the playhead pinned there.
+  - **Follow:** follow scrolls the view, a manual scroll pauses it, and it resumes after about 2 s.
+  - **Source switch:**
+    - A failed switch reverts `state.source` and `#wf-source` and shows the error.
+    - A good switch keeps the locator beat.
+    - Warped audio loads lazily on the next play.
+  - No page or console errors.
+  - **Expectation fixed:** the harness expected cached audio to survive a source round trip, but `player.js` replaces buffers when URLs change, so switching back refetches. Fetches went 4 → 6, which matches the contract.
+  
+  **Not verified**
+  - The e2e suite and the real backend (real `audio_url`, `/locator`, `playback_quality`) were not run; I coded against the contract.
+  - Audible output, mute/solo effect on sound, metronome click timing and gapless loop quality are the player's concern, and I checked none of them.
+  - A real mouse drag on the ruler after my pointer changes was not re-run in the new harness; the code path is unchanged except for the click branch.
+  - Dark and light theme colours for the new locator and playhead were not checked. The playhead colour is `--color-success`; the locator uses the foreground colour.
+  - Touch and phone interaction was not tested beyond the 375 px layout and screenshot.
+  
+  **Pre-existing bug fixed along the way**
+  The sticky lane label wrapper was as wide as the content, so labels could not stick when scrolled. It is now zero-width, and the new overlay wrapper is too.
+</agent-message>
+
+---
+
+<agent-message from="a155a7d49edd6444e">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  The shortcuts settings page and the shared `IAKeys` helper are built and working. ruff check and format, `mypy --strict` on the three src files, and `pytest tests/test_shortcuts.py tests/test_settings.py tests/test_ui.py` (122 passed) are all clean. I also ran the real page in Chromium; details below.
+  
+  **Files**
+  - New: `src/infamous_audio/ui/shortcuts.py`, `static/keys.js`, `static/shortcuts.js`, `templates/shortcuts.html`, `templates/_settings_tabs.html`, `templates/_shortcuts_result.html`, `tests/test_shortcuts.py`.
+  - Edited: `ui/settings.py` (new `AppSettings.shortcuts` field and lenient load/save), `ui/app.py` (shortcut routes), `templates/settings.html` (tab bar added, no ids changed), `tests/test_settings.py`.
+  - I did not touch `waveform.js`, `project_waveforms.html`, `player.js`, `waveform_routes.py`, `regions.py` or `locator.py`.
+  - `POST /settings` now passes `current.shortcuts` through when it saves. Without that, saving the General tab would have wiped the overrides; a test covers it.
+  
+  **Default key table**
+  
+  | Action | Default |
+  |---|---|
+  | `play_pause` | Space |
+  | `stop` | Enter |
+  | `locator_start` | Home |
+  | `metronome` | M |
+  | `region_tool` | R |
+  | `follow` | F |
+  | `zoom_in` | = |
+  | `zoom_out` | - |
+  | `zoom_fit` | 0 |
+  
+  Labels and groups are as specified, in the order Transport, Regions, View.
+  
+  **Routes**
+  - `GET /settings/shortcuts` renders the page.
+  - `GET /settings/shortcuts.json` returns `list[{action, key, label, group}]` of the effective bindings, with `Cache-Control: no-store`.
+  - `POST /settings/shortcuts` takes the repeated `action` and `key` fields, validates with `normalize_key`, and rejects unknown actions, bad keys and conflicts.
+    - A conflict returns `_error.html` naming both actions by label, e.g. "Conflict: 'Toggle metronome' and 'Toggle follow playhead' both use Ctrl+Shift+K."
+    - Only entries that differ from the defaults are saved.
+    - On success it returns `.alert-success` with "Shortcuts saved."
+    - `reset=all` clears all overrides and returns "Shortcuts reset to defaults."
+  
+  **Python API in `shortcuts.py`**
+  - `ShortcutAction`, `ShortcutBinding`, `ACTIONS`, `normalize_key`, `effective_bindings`, `find_conflicts`.
+  - `normalize_key` also accepts aliases (control, option, cmd) and any modifier order.
+  - `find_conflicts` returns (first holder, later holder) pairs.
+  - I added a small helper, `is_known_action`.
+  
+  **`IAKeys` API (matches the spec exactly, no deviations)**
+  - `IAKeys.normalize(event)` returns the key string, or `null` for bare modifiers and unsupported keys. `"Escape"` and `"Tab"` are returned as-is so callers can treat them. Letters, digits and punctuation come from `event.code`, so `Shift+=` is stable.
+  - `IAKeys.display(key)` gives "Ctrl + Shift + K", glyphs on macOS, and "Unbound" for an empty key.
+  - `IAKeys.load()` returns a Promise of Bindings. It fetches the JSON once per page with `cache: "no-store"` and falls back to the embedded defaults table on failure.
+  - `Bindings.actionFor(event)` returns the action id, or `null` when the target is an input, select, textarea or contentEditable, or when nothing matches.
+  - `Bindings.keyFor(action)` returns the key, or `""`.
+  - `Bindings.all()` returns the `{action, key, label, group}` rows.
+  - `keys.js` has no handlers of its own. A test parses its embedded defaults and checks they equal `ACTIONS`, including labels and groups.
+  
+  **Browser validation** (Playwright against the real app on port 18777 with a temp HOME, server killed afterwards)
+  - Clicking `.shortcut-key` shows "Press keys…", and Escape cancels.
+  - Tab and a bare Shift are ignored during capture.
+  - Ctrl+Shift+K shows as "⌃ + ⇧ + K", and the hidden input holds `Ctrl+Shift+K`.
+  - Capturing Space did not retrigger capture, and Shift+Equal gave `Shift+=`.
+  - Giving two rows the same key marks both with `shortcut-conflict` and shows two visible badges. Saving then shows the error alert.
+  - Saving a bound key plus an unbound `zoom_in` writes exactly those two overrides to `settings.json`. They are still there after a reload, and `IAKeys.load()` reflects them.
+  - `actionFor` returns the right action for a real binding, and `null` when the target is an `<input>`.
+  - "Reset all" posts `reset=all`, `settings.json` ends up with `"shortcuts": []`, and the row UI returns to the default.
+  - `/settings` still works, with `#settings-storage button[type=submit]` and an active General tab.
+  - No page errors.
+  
+  **Not verified**
+  - No Playwright tests were added or run, as instructed.
+  - The macOS glyph path was exercised, but Windows and Linux display was not.
+  - Space capture was checked only in Chromium. Firefox clicks a button on Space keyup, so a stray capture restart is possible there.
+  - `waveform.js` is not wired to the helper yet; that is for the later agent.
+</agent-message>
+
+---
+
+https://github.com/ shortcut shouzld ba "+" by default "-" for zoom out
+
+---
+
+if i recalculate waveform stretches with different tempo. will the region markers follow the tempo?
+
+---
+
+<agent-message from="a4e846cacef2f9ce0">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  The Waveforms page now takes all its keyboard shortcuts from `IAKeys`. I checked it against the real `keys.js` in a throwaway mock-fetch harness. I did not run e2e, and I did not touch git, `keys.js` or `shortcuts.py`.
+  
+  **Files changed**
+  - `src/infamous_audio/ui/static/waveform.js`
+  - `src/infamous_audio/ui/templates/project_waveforms.html`
+  - I made no edits to `tests/e2e/test_waveforms.py`. A grep found only a `page.keyboard.press("Escape")` there, which still works, so I did not edit it.
+  
+  **Template**
+  - `keys.js` is added between `player.js` and `waveform.js`.
+  - New `a#wf-shortcuts-link` ("Shortcuts", href `/settings/shortcuts`, `target="_self"`) sits in the transport row.
+  - The `#wf-play` default title is now "Play from locator (Space)".
+  - The help paragraph no longer hard-codes Space and links to the Shortcuts page.
+  
+  **Dispatcher design (`waveform.js`)**
+  - The old hard-coded Space/Home handler is gone. One `keydown` listener replaces it, installed after `IAKeys.load()` resolves.
+  - If `IAKeys` is missing or `load()` rejects, a built-in `DEFAULT_KEYS` table with the same defaults (and a small `actionFor`/`keyFor`) is used instead.
+  - The zoom_in fallback default is now "+", as the lead asked.
+  - The listener removes itself when `root.isConnected` is false, as before.
+  - Escape stays hard-wired: it cancels a pending region start or drag.
+  - `e.repeat` and already-prevented events are ignored.
+  - If the target is a `button`, `a` or `[role=button]` and the key is Space or Enter, the native click happens and nothing is dispatched.
+  - Otherwise `b.actionFor(e)` picks the action, `preventDefault()` runs, and the handler comes from `ACTION_HANDLERS`.
+  - `play_pause`, `stop` and `locator_start` call the existing functions.
+  - `metronome`, `region_tool`, `follow`, `zoom_in`, `zoom_out` and `zoom_fit` call `.click()` on `#wf-metronome`, `#wf-region-tool`, `#wf-follow`, `#wf-zoom-in`, `#wf-zoom-out` and `#wf-fit`, so they share the button code path.
+  
+  **Singleton playback**
+  - `togglePlay` is shared by `#wf-play` and the play shortcut. If `WaveformPlayer.anyPlaying()` or `state.playing` is true, the new `stopEverything()` runs; it does not start a new playback.
+  - `stopEverything()` reads the position first, calls `WaveformPlayer.stopAll()`, and clears `state.playing` and `state.regionPlay`. The playhead stays where it stopped.
+  - Otherwise playback starts from the locator as before.
+  - The existing `onState` callback already clears playing and region state when another instance or tab stops this one.
+  
+  **Hints and hooks**
+  - `title` and `aria-keyshortcuts` are set from `b.keyFor` and `IAKeys.display` on `#wf-play`, `#wf-stop`, `#wf-metronome`, `#wf-follow`, `#wf-region-tool`, `#wf-zoom-in`, `#wf-zoom-out` and `#wf-fit`. The `zoom_fit` action maps to the existing `#wf-fit` id, not `#wf-zoom-fit`.
+  - `window.waveformApp.shortcuts` returns `{ready, all: [{action, key}]}`.
+  - New element id: `#wf-shortcuts-link`.
+  
+  **Verified**
+  - `node --check` passes, and the Jinja template parses.
+  - Space plays and a second Space stops.
+  - m, f and r toggle their controls, and `-` and `0` run without error.
+  - A second `WaveformPlayer` instance playing is stopped by Space, and the page does not start playing.
+  - Space while a region plays stops everything. The region state and the ▶ button are cleared.
+  - With play_pause remapped to "P", Space does nothing, p plays, and the title reads "(P)".
+  - Typing "m r f " into `.region-name` triggers none of the shortcuts.
+  - At 375 px, `scrollWidth` is 375, so there is no page-level horizontal scroll.
+  - No page errors in any run.
+  
+  **Could not verify**
+  - My harness press of "=" for zoom-in now fails because the default is "+". I did not re-test pressing "+" itself.
+  - Cross-tab stopping and the e2e suite were not run.
+  - The page itself was not loaded through the real app, only the mock harness.
+</agent-message>
+
+---
+
+if the warped content is warped onto the grid. our regions shout just persist of beat markers? store along samples start stop, range and timecode maybe so all data is preserved on regions?
+
+---
+
+1: json enough for now. 2 yes!
+
+---
+
+<agent-message from="aded66049d9e62ae7">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Final result: all 94 e2e tests pass (74 existing plus 20 new). `mise run check` is green (lint, typecheck, 359 unit tests, coverage 88%). `ruff check` and `ruff format` on `tests/e2e` are clean. I found no application bugs, so I changed no application code.
+  
+  **Tests added**
+  - `tests/e2e/test_playback.py` (14 tests) covers items 1–11 against real synthetic wavs and the real backend, with nothing mocked. There is one test per item, except that item 8 is split in two (cross-tab singleton and the stray second `WaveformPlayer`), and items 4, 6, 7 and 9 are each one test.
+    - **Transport:** lazy load ("Loading audio…" recorded by a MutationObserver), `#wf-time` advancing, all lanes playing, play/play stops, stop returns to the locator, and `player.state == "ready"`.
+    - **Keys:** Space, Enter and Home; Space is ignored while typing in `.region-name`.
+    - **Locator:**
+      - snap click, Alt+click fractional, ruler click, PUT persisted;
+      - restored after reload and confirmed through GET;
+      - the beat is kept across original/warped, including `playheadSeconds` on the warped timeline and `locatorToX`;
+      - two projects keep separate locators.
+    - **Play from beat 10:** position is checked on both original and warped sources against the audio clock, within 150 ms.
+    - **Mute/solo:** gains, `aria-pressed`, and state kept after a source switch and replay.
+    - **Metronome:** default off; click `beat` and `index` match the beat times, accents fall on `index % 4 == 0`, and `liveClicks` returns to 0 when unchecked.
+    - **Region loop:** the playhead stays inside the region span for 2.5 s, turning loop off stops at the region end, and pressing the button again stops.
+    - **Singleton:** a second tab stops the first via BroadcastChannel, and Space stops a stray second `WaveformPlayer`.
+    - **Navigation:** an hx-boost sidebar click disposes the player (`__keep._disposed` is true, state is "idle").
+    - **Quality:**
+      - preview serves a mono 22050 Hz WAV with `X-Audio-Quality: preview`;
+      - saving full through the Settings UI makes the data route report `playback_quality: "full"` and the badge show "full";
+      - the audio route then serves the original wav bytes, and the full-quality stems play in the browser;
+      - the `.aiff` stem falls back to preview, and the setting is restored to `preview` in a `finally`.
+    - **Errors:** no `pageerror` or console errors across a play/metronome/region-loop/stop/navigate session.
+  - `tests/e2e/test_shortcuts_e2e.py` (6 tests) covers items 12–17.
+    - **Defaults:** the tab lists all nine actions with the default keys.
+    - **Remap:** play_pause to P changes the `#wf-play` title to "(P)", Space no longer plays, P does, and reset-all restores Space.
+    - **Conflict:** both rows get `shortcut-conflict`, Save shows an error alert, and the JSON is unchanged.
+    - **Capture:** Escape cancels, Tab and a bare Shift are ignored, and Shift+= captures "+". On the Waveforms page Shift+=, numpad +, "-", numpad - and "0" zoom in, out and fit.
+    - **Unbound:** a cleared zoom_in does nothing, then is restored.
+    - **General save:** saving General keeps the shortcut override.
+    - An autouse fixture resets the shortcuts after every test.
+  - `tests/e2e/conftest.py`: added a session-scoped `browser_type_launch_args` override that adds `--autoplay-policy=no-user-gesture-required`; the existing fixtures are unchanged.
+  
+  **Looked wrong but left alone**
+  - `state.loaded` becomes true before `loadLocator()` finishes. A test that clicks right after load can race the restored locator. My `_open_pb` helper waits for the `GET /locator` response to avoid this, and it is not user-visible.
+  - `fallbackBindings` in `waveform.js` is only used if `IAKeys` fails to load, so it is not exercised.
+  - The metronome click log is capped at 500 entries (debug only).
+  
+  **Not verified**
+  - Audible output. Playback is checked through audio-clock and gain-node state, not by listening or analysing samples.
+  - Other browsers. I only ran Chromium, so Firefox and Safari behaviour (BroadcastChannel, WebAudio, the shortcut `isMac` glyph display) is untested.
+  - Real mixed-sample-rate or very long audio.
+  
+  Under the other setup (headless, autoplay flag), the "Loading audio…" status is transient and was observed with a MutationObserver, not a fixed sleep.
+</agent-message>
+
+---
+
+<agent-message from="a45cf60c0a7fe2d2e">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  BACKEND section is implemented and verified. ruff check and format are clean, `mypy --strict` passes on all 7 listed files, and the pytest run (your 7 files plus tests/test_architecture.py) gives 209 passed. I did not run e2e.
+  
+  **Route changes** (all under `/projects/{name}`, in `ui/waveform_routes.py`)
+  - `GET /regions` now returns `list[RegionView]`.
+  - `POST /regions` and `PUT /regions/{id}` return `RegionView`. Both validate `0 <= start < end <= len(beats)-1` (422), unknown stems (422) and a missing analysis (409). They set the anchor seconds from `beat_span_seconds` on the original beats and the current `beats_fingerprint` on every create and update.
+  - NEW `POST /regions/{id}/resolve`, body `ResolveRequest {mode: "resnap" | "keep"}`, returns `RegionView`.
+    - It returns 404 for an unknown region, 409 with no analysis, and 422 if the new span is under 0.01 beat or doesn't fit the current grid.
+    - `resnap` recomputes both positions from the stored anchor seconds with `seconds_to_beat_position` on the current beats. `keep` leaves the positions alone. Both then refresh the anchor and fingerprint.
+    - A legacy region without an anchor treats `resnap` as `keep`.
+  - `POST /regions/{id}/export` returns `ExportResult {files, manifests: list[ExportedFile{name,url}], directory}`. The cut uses `beat_span_seconds` plus the unchanged `ExtractRegion`. Each wav gets `<same name>.json`, a `RegionManifest` dumped with `model_dump_json(indent=2)`, with the contract's fields. `bpm` is the warped bpm, or the median bpm from beats.json for original.
+  - `GET /regions-files/{filename}` also serves `<artifact stem>.json` as `application/json`, only when the matching wav artifact exists. An orphan json returns 404.
+  - `RegionInput` now has float `start_beat` and `end_beat`.
+  - New models: `RegionTimeline`, `RegionView(Region)`, `ResolveRequest`, `RegionManifest`.
+  
+  **Stored vs computed**
+  - Stored in regions.json (`Region`): id, name, color, start_beat, end_beat, loop, stems, `anchor_start_seconds`, `anchor_end_seconds`, `beats_fingerprint`.
+  - Computed, never persisted, in API responses only (`RegionView`): `analysis_changed` and `timeline`.
+  - `analysis_changed` is true only when the stored fingerprint is non-empty and differs from the current one, so legacy regions are never flagged.
+  - Old int-only files load as floats with a null anchor and an empty fingerprint.
+  - `timeline` has one `RegionTimeline` per available source (original, and warped when matching files exist). Seconds come from `beat_position_seconds` on that source's beats, with positions clamped to the grid.
+  
+  **Deviations from the contract**
+  - Computed fields live on a `RegionView` subclass rather than on `Region` itself, so `Region` stays the stored shape. The JSON shape is the same.
+  - `RegionStore.create` and `update` take an optional `Anchor` (a new frozen dataclass), and there is a new `RegionStore.reanchor`.
+  - Sample rate comes from the peaks cache via `_peaks_for`; I added no container factory. In `GET /regions`, a source whose sample rate can't be read is silently left out of `timeline`.
+  - Export computes the sample rate the same way, so a failure there returns 400 as before.
+  - The existing export tests in `test_waveform_routes.py` broke because export now needs the sample rate. I added an autouse `fake_compute` fixture there, and tests that patch `compute_waveform` themselves still override it.
+  - I made no changes to `projects.py`, `ui/container.py` or `cli/container.py`.
+  
+  **Sidecars**
+  - `Project.artifacts("regions")` still lists only wavs.
+  - `delete_artifact` in `ui/app.py` removes the `.json` sidecar for regions.
+  - `do_export` copies sidecars next to the wavs.
+  - The zip route adds `regions/<name>.json`, only for sidecars whose wav exists.
+  
+  **Files changed**
+  - /Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/ui/regions.py
+  - /Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/ui/waveform_routes.py
+  - /Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/ui/app.py
+  - /Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/ui/zip_routes.py
+  - /Users/chris/development/repos/infamous-audio-skills/tests/test_regions_store.py
+  - /Users/chris/development/repos/infamous-audio-skills/tests/test_waveform_routes.py
+  - /Users/chris/development/repos/infamous-audio-skills/tests/test_zip_routes.py
+  
+  **Tests added**
+  - Float positions plus anchor and fingerprint, stored without computed fields.
+  - Legacy int file loading.
+  - Timeline entries for original and warped, with samples, timecode and bar.beat.
+  - `analysis_changed` flipping when beat 8 shifts by 0.1 s, then resnap (the end position keeps its anchor second) and keep.
+  - Resolve error cases (404, 422, 409).
+  - Export manifest content and frame count within ±1 on a real 8 kHz wav.
+  - Sidecar download (and orphan 404), delete, outputs copy and zip.
+</agent-message>
+
+---
+
+<agent-message from="adb3e62570977cec9">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ## DOMAIN Implementation Complete
+  
+  **File edited:** `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/domain/regions.py`
+  **Tests extended:** `/Users/chris/development/repos/infamous-audio-skills/tests/test_domain_regions.py`
+  
+  ### New Function Signatures
+  
+  ```python
+  def beat_position_seconds(beat_times: np.ndarray, position: float) -> float:
+      """Linear interpolation of the time of a fractional beat position.
+      ValueError if position < 0 or > len(beat_times) - 1 or fewer than 2 beats."""
+  
+  def seconds_to_beat_position(beat_times: np.ndarray, seconds: float) -> float:
+      """Inverse of beat_position_seconds; clamped to [0, len-1].
+      ValueError for fewer than 2 beats."""
+  
+  def beat_span_seconds(beat_times: np.ndarray, start_beat: float, 
+                        end_beat: float) -> tuple[float, float]:
+      """Seconds of beat start_beat and beat end_beat (fractional positions).
+      Widened from int to float; existing behavior unchanged for integers."""
+  
+  def beats_fingerprint(beat_times: np.ndarray) -> str:
+      """Stable short hex digest (sha1, first 16 chars) of beat times in ms + count."""
+  
+  def seconds_to_sample(seconds: float, sample_rate: int) -> int:
+      """Convert seconds to sample index: round(seconds * sample_rate), never negative."""
+  
+  def format_timecode(seconds: float) -> str:
+      """Format seconds as "H:MM:SS.mmm" e.g. 3725.5 -> "1:02:05.500".
+      Negatives clamp to 0."""
+  
+  def bar_beat_label(position: float, beats_per_bar: int = BEATS_PER_BAR) -> str:
+      """Format position as "bar.beat" or "bar.beat+frac".
+      0.0 -> "1.1", 4.0 -> "2.1", 6.5 -> "2.3+0.50"."""
+  ```
+  
+  ### Implementation Details
+  - All functions accept floats where fractional beat positions are needed
+  - Return plain Python floats/ints/str (not numpy types)
+  - Used intermediate typed variables for numpy results
+  - `beat_span_seconds` now uses `beat_position_seconds` for interpolation
+  - `beats_fingerprint` rounds to milliseconds, includes count, returns 16-char hex
+  - All existing integer-based tests still pass
+  - Line length enforced at 100 characters
+  - No `dict[str, ...]` annotations used
+  - No librosa/soundfile/json/subprocess/tempfile/typer imports
+  
+  ### Test Coverage
+  Added 7 new test classes with 44 new test methods covering:
+  - Integer and fractional beat positions
+  - Interpolation exactness and round-trip conversions
+  - Edge cases (clamping, boundary conditions)
+  - Error conditions with proper ValueError messages
+  - Fingerprint stability and sensitivity
+  - Timecode formatting with millisecond precision
+  - Bar/beat labels with fractional notations
+  - Type checking (returns plain Python types)
+  
+  ### Verification Results
+  ```
+  ✓ ruff check passed
+  ✓ ruff format passed  
+  ✓ mypy --strict passed
+  ✓ pytest: 77 passed in 0.29s
+  ✓ test_architecture.py: all dependency checks pass (domain layer clean)
+  ```
+</agent-message>
+
+---
+
+<agent-message from="a715c25a455e3e354">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  FRONTEND section of contract_regions2.md is implemented. `node --check` and the Jinja parse of `project_waveforms.html` pass. The mock-fetch harness passes at 375 px and 1280 px, with no page errors and no horizontal scroll. I did not run e2e or the real backend, and I made no edits to the e2e test files (none of their assertions broke by reading).
+  
+  **Files changed**
+  - `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/ui/static/waveform.js`
+  - `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/ui/templates/project_waveforms.html` (only one added help sentence in the `<p>`: "Region edges snap to whole beats; hold Alt for a free position. Drag a region's left or right edge to resize it.")
+  
+  **Fractional positions**
+  - `beatToX(pos)` now interpolates (it used to round to a whole beat); integer input gives the same result as before.
+  - `xToBeat(px)` still returns the nearest whole beat.
+  - `window.waveformApp` gains:
+    - `xToPosition(px)` (clamped, rounded to 1/1000 beat)
+    - `updateRegion(id, {start_beat?, end_beat?})`, returning a Promise of the Region or `null`
+    - `positionToX` and `positionToSeconds`, aliases of `beatToX` and the existing `beatToSeconds`
+  - `fmtBeat(pos)` is now the bar.beat label from the contract (`2.3+0.50` style, and an epsilon rounding to whole beats). It still gives `2.1` for integer beats.
+  - `createRegion(a, b)` accepts floats, rounds to 1/1000, swaps if reversed, and rejects spans under 0.01 beat with the old message "A region needs two different beats."
+  - Region playback, loops and `regionEnd` already used interpolated seconds. The harness confirmed a region at 6.25–7.75 plays from 3.625 s and stops at 4.375 s.
+  
+  **Creation**
+  - Alt = free position for the ruler drag and for both clicks of the region tool; snapped is the default. With Alt the region-tool start click skips the "within 6 px of a beat" check.
+  - The live preview and hover follow the same snap or free choice.
+  
+  **Edge dragging**
+  - Both edges of every region are handles with a ±6 px hit zone, on lanes and on the ruler strip (y >= `STRIP_Y`). The cursor becomes `ew-resize` on hover.
+  - A handle drag starts only when no region-tool start is pending.
+  - The handle wins over selecting or setting the locator at that spot, but a click without movement still falls through to the normal click behaviour.
+  - The live preview draws the band and shows the new range in `#wf-status`.
+  - On release the edge snaps to the nearest whole beat, or goes free with Alt, and sends `PUT /regions/<id>` with the full body (name, color, start_beat, end_beat, loop, stems).
+  - Snapped mode: if the snapped edge would cross the other one, it uses the whole beat just inside the other edge. Free mode clamps to the other edge ±0.01.
+  - Escape and `pointercancel` cancel the drag.
+  - A failed PUT leaves the region unchanged, because the model is only updated from the response, and puts the server message in `#wf-status`. Harness: "boom put" shown, values unchanged.
+  - `updateRegion` also restarts region playback when that region is playing. `restartRegion` now clamps the current position into the new span instead of stopping.
+  - A release after a drag no longer triggers the lane click handler (`suppressClick`, cleared on a 0 ms timeout).
+  
+  **Region list item**
+  - `.region-range` uses `timeline[source].start_bar_beat – end_bar_beat` for the current source, falling back to the local `fmtBeat` computation.
+  - New `div.region-meta` holds `span.region-timecode`, `span.region-samples`, and the analysis-changed block. The timecode text is `start – end · 2.000 s` and the samples text is `a – b @ 44100 Hz`. A missing timeline entry shows "—".
+  - If `analysis_changed` is set, the block shows `span.region-changed` ("Beat grid changed since this region was set") plus `button.region-resnap` ("Re-snap to original time") and `button.region-keep` ("Keep beat positions").
+    - They `POST /regions/<id>/resolve` with `{mode:"resnap"|"keep"}`.
+    - On success the list re-renders from the response; on error the message goes to `#wf-status`.
+    - Harness confirmed the body `{"mode":"resnap"}` and that the block disappears afterwards.
+  - The band is drawn with a dashed outline while `analysis_changed` is set (drawing only; the canvas was not inspected).
+  - `saveRegion` (name, colour, loop, stems) and `updateRegion` refresh the meta in place and do not rebuild the list item, so focus and the checkbox state that e2e relies on are untouched.
+  
+  **Export**
+  - Each wav link sits in a row with an `a.region-manifest` link labelled "manifest". The manifest is matched by name (`<stem>.json`), with the same-index entry as fallback.
+  - The manifest link deliberately does not have class `link-primary`, so the existing `.region-files a.link-primary` count assertions stay valid.
+  
+  **Harness (scratchpad `h/`)**
+  - `h/index.html` is extended with mock `timeline`, `analysis_changed`, `/resolve` and PUT-failure toggles.
+  - The test script is `h/t5.py`; run it with the repo `.venv/bin/python`.
+  - It covers snapped and Alt left/right drags and the PUT bodies, and revert on failure.
+  - It also covers crossing edges, ruler-strip handle drag, the `updateRegion` hook, Alt creation POST values, timeline text, the changed buttons, and fractional playback.
+  - Two screenshots were written (`regions375.png`, `regions1280.png`); I did not look at them.
+  
+  **Not verified**
+  - Anything against the real BACKEND (field names are taken from the contract) or the e2e suite.
+  - Alt state under real browsers: `e.altKey` is read from pointer events, and the harness used Playwright's `keyboard.down('Alt')`.
+  - Touch handle dragging on a real device: the 6 px zone is small on 375 px.
+  - The dashed outline's look and the `.region-range` e2e text `2.1 – 3.1`, which depends on the real backend `start_bar_beat` / `end_bar_beat` strings.
+</agent-message>
+
+---
+
+if we wapred to different tempos, we need to be able to chose from our warped tempos please. exported regions have to mention all the metadata in filenames for now.ui should also materialize those warps per tempo as structure where every wav files are listed
+
+---
+
+ok
+
+---
+
+<agent-message from="a2abb07d9e90b651e">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Final results: the full e2e suite passes (109 passed, Chromium, about 80 s). `mise run check` is green (lint, mypy --strict, 422 unit tests, coverage 89%). `ruff check` and `ruff format` on tests/e2e are clean.
+  
+  **Changed test**
+  - `tests/e2e/test_waveforms.py::test_outputs_lists_zips_deletes_and_exports_regions` now expects the manifests:
+    - 2 `a.region-manifest` links appear after export.
+    - The sidecar `.json` files exist on disk next to the wavs.
+    - The zip holds `regions/<wav>` and `regions/<json>`.
+    - The copy-to-folder form copies both the wavs and the jsons.
+    - Deleting a wav artifact removes its sidecar and leaves the other pair intact.
+  
+  **New tests** (`tests/e2e/test_regions_v2.py`, 15 tests, real audio and real backend, no mocks)
+  1. **Alt-drag on the ruler:** creates a region with fractional edges; a normal drag stays whole-beat snapped.
+  2. **Alt-clicks with the region tool on:** create a fractional region.
+  3. **Right-edge drag (parametrized, lane and ruler strip):** snaps to a whole beat, sends exactly one PUT, `GET /regions` and `state.regions` agree, and the timeline seconds match.
+  4. **Alt edge drag:** gives a fractional edge.
+  5. **Left edge dragged past the right edge:** cannot invert the region.
+  6. **Escape during an edge drag:** sends no PUT and leaves the region unchanged.
+  7. **`updateRegion` hook:** works, including the bar.beat label; an invalid update returns null, shows "Beats must satisfy" in `#wf-status`, and leaves the region unchanged.
+  8. **Readouts:** region 5.25 to 8.5 on both the original and warped sources. `.region-timecode`, `.region-samples` and `.region-range` match values I computed independently from the seeded beats and the warped grid. The API timeline also matches (samples within 1, bpm 120 for warped), and `2.2+0.25` appears in `.region-range`.
+  9. **Loop playback:** region 4.25 to 6.75 stays inside its interpolated seconds span across at least one loop wrap.
+  10. **Export at fractional positions:** original and warped.
+      - Checks the full manifest field set and values, the `bpm == 120` warped manifest, and wav frames against `end_sample - start_sample` (within 1).
+      - The `a.region-manifest` links return 200 `application/json`.
+      - The Outputs page lists only wavs, the zip has both under `regions/` with identical json bytes, and copy-to-folder copies both.
+      - Deleting a wav removes its sidecar.
+  11. **Analysis changed:** after beat 8 moves by 0.1 s, both regions show `.region-changed`, `.region-resnap` and `.region-keep`, and the API and state flags are true.
+      - Re-snap sends `{mode: "resnap"}`. `end_beat` equals the numerically interpolated position that preserves the old anchor seconds (tolerance 1e-3), the flag clears, and anchor and fingerprint refresh.
+      - Keep sends `{mode: "keep"}`. Positions are unchanged, the flag clears, and the anchor and fingerprint refresh.
+      - After a reload, nothing is flagged.
+  12. **Legacy `regions.json`:** integer beats with no anchor or fingerprint loads, shows no flag, and can be edited (via the hook and a rename). Editing writes an anchor and fingerprint.
+  13. **API validation:** start >= end, end beyond the last beat, start < 0 and a PUT with start == end all return 422; PUT and resolve on an unknown region return 404; a bad resolve mode returns 422.
+  14. **Full session:** Alt and normal drags, an edge drag and a source switch produce no console or page errors. Errors are also asserted in the create, edge-drag, readout, playback, export, changed and legacy tests; the deliberate-422 tests don't assert console errors.
+  
+  **Application bug found and fixed**
+  - `src/infamous_audio/domain/regions.py`, `format_timecode`: the milliseconds were rounded separately from the seconds. 2.9996 s produced `0:00:02.1000` and 59.9996 s produced `0:00:59.1000` (4-digit ms, wrong value). It now rounds to total milliseconds and uses `divmod`, so these give `0:00:03.000` and `0:01:00.000`. I added a regression test, `test_milliseconds_round_up_carry`, in `tests/test_domain_regions.py`. This is outside the files you listed for editing, but it is a domain defect that would also reach manifests and the UI.
+  
+  I found no other application bugs.
+  
+  **Left alone**
+  - At the default viewport a beat is only about 11 px wide, so the ±6 px edge hit zone covers more than half a beat. The tests use positions in beats rather than pixel offsets.
+  - The Outputs zip includes `warped/` files alongside `regions/`. This is existing behaviour; the tests filter to `regions/`.
+  
+  **Could not verify**
+  - The dashed band outline is not asserted, as agreed; only the `analysis_changed` state flag is.
+  - Only Chromium was run, at the default 1280x720 viewport.
+</agent-message>
+
+---
+
+we havea transcribe view in our project menu - what is it meant for?
+
+---
+
+<agent-message from="a5b6636828d6f9c32">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  DOMAIN IMPLEMENTATION COMPLETE
+  
+  Function Signature:
+  ```python
+  def timecode_token(seconds: float) -> str
+  ```
+  
+  Location: `/Users/chris/development/repos/infamous-audio-skills/src/infamous_audio/domain/regions.py` (lines 129-143)
+  
+  Implementation Details:
+  - Converts seconds to filename-safe timecode format: `<h>h<mm>m<ss>s<mmm>`
+  - Reuses `format_timecode` logic: rounds to milliseconds, divmod with 3,600,000 (hours), 60,000 (minutes), 1,000 (milliseconds) with proper carry behavior
+  - Handles negatives by clamping to 0
+  - All examples from contract verified:
+    - 2.0 → "0h00m02s000"
+    - 3725.5 → "1h02m05s500"
+    - 59.9996 → "0h01m00s000"
+  
+  Tests Added: 10 comprehensive tests in `tests/test_domain_regions.py` (class `TestTimecodeToken`) covering:
+  - Zero and positive seconds
+  - Millisecond rounding with carry propagation
+  - Minutes, hours combinations
+  - Millisecond precision and rounding edge cases
+  - Negative number clamping
+  - Filename-safe format verification (no dots, colons, or special characters)
+  
+  Verification Results:
+  ✓ `uv run ruff check` — All checks passed
+  ✓ `uv run ruff format` — Files already properly formatted
+  ✓ `uv run mypy --strict src/infamous_audio/domain/regions.py` — No issues found
+  ✓ All line lengths ≤ 100 characters
+  ✓ `uv run pytest tests/test_domain_regions.py tests/test_architecture.py --no-cov -q` — 88 tests passed (includes 10 new tests)
+  
+  No I/O, no dict annotations, mypy --strict compliant.
+</agent-message>
+
+---
+
+<agent-message from="af4180549f9f5f4e9">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  PROJECT / TEMPLATES section is implemented and verified. Ruff check and format, `mypy --strict` on projects.py, the Jinja parse of all templates, and the three pytest files you named (85 passed) are clean. A second run that also included tests/test_zip_routes.py gave 92 passed. I did not run e2e.
+  
+  **projects.py** (`src/infamous_audio/ui/projects.py`)
+  - New frozen dataclasses:
+    - `TempoGroup(bpm: float | None, label, files: tuple[Artifact, ...])`
+    - `RegionSourceGroup(source_token, label, files)`
+    - `RegionExportGroup(region, sources)`, plus a `file_count` property (total files across its sources).
+  - New methods:
+    - `Project.warped_tree() -> list[TempoGroup]` groups by the `_<bpm>bpm` stem suffix, ascending bpm, label `"{bpm:g} BPM"` (so `"97.5 BPM"`). Unmatched files go in a final group with `bpm=None, label="Other"`.
+    - `Project.region_tree() -> list[RegionExportGroup]` takes wavs only and groups by `parts[0]` of the `__`-split stem, then by `parts[2]` as the source token. It handles both the new pattern and legacy `slug__stem__source.wav`.
+    - Regions are ordered by slug with `"other"` last. Sources are ordered original, then ascending bpm.
+    - Source labels are `"Original"` and `"Warped · 120 BPM"`.
+    - A name with fewer than 3 parts, an empty slug or an unrecognised token goes to region `"other"` / source token `"other"` / label `"Other"`.
+    - Files inside a group stay sorted by name.
+  - `artifacts()` and its labels are unchanged.
+  - Region slugs are not matched against the known `warped-<bpm>bpm` tokens beyond the token regex, so a region literally named `other` would merge with the fallback group.
+  
+  **Templates** (`src/infamous_audio/ui/templates/`)
+  - `_artifact_row.html` (new) holds the single per-file `li[data-artifact]` markup: name, label and stale badges, Download link, delete form with `return_to`. It is unchanged from before.
+  - `_artifact_tree.html` (new) renders the tempo tree or the region tree depending on `group`. It has a `file_list` macro that includes the row partial.
+  - `_artifacts.html` keeps its root `<div id="artifacts-{{ group or 'all' }}">` and the `hx-swap-oob` behaviour. It uses the tree for `tempo` and `regions`, and the flat list for drums and bass. "No outputs yet." is kept.
+  - `project_tempo.html`, `project_outputs.html`, `_stretch_result.html` and the drums/bass result templates needed no edits. They all include `_artifacts.html`, so the stretch OOB refresh renders the tree too.
+  
+  **Tree markup**
+  - Tempo groups: `<details open class="artifact-group artifact-tempo mb-2" data-tempo="120 BPM">`.
+  - Region groups: `<details open class="artifact-group artifact-region mb-2" data-region="<slug>">`. Nested inside it, one per source: `<details open class="artifact-group artifact-source mb-2" data-source="<token>">`.
+  - Each `<summary class="cursor-pointer select-none ...">` holds `<span class="artifact-group-label">label</span>` and `<span class="badge badge-ghost badge-sm ml-2">N file(s)</span>`. The text is "1 file" or "N files". The region summary shows the total across its sources.
+  - Rows sit in a `<ul class="space-y-1">` inside each group.
+  
+  **E2E selectors**
+  - I read test_pages.py and test_waveforms.py. `#artifacts-tempo`, `#artifacts-regions`, `#artifacts-drums`, `#artifacts-bass`, `li[data-artifact]`, the delete-form submit buttons, `.badge-warning`, `a#download-zip` and the "Warped stems (N file(s))" and "Region exports (N file(s))" checkbox text are all kept.
+  - `.region-manifest` is a Waveforms-page element and not touched.
+  - All groups are `open` by default, so rows stay visible.
+  
+  **Tests**
+  - New `tests/test_artifact_tree.py` covers:
+    - tempo grouping with the 97.5 decimal, ordering and the unmatched "Other" group;
+    - region grouping for new and legacy names, ordering, labels and the "other" fallback;
+    - rendering on `/projects/p/tempo` and `/projects/p/outputs` (summaries "100 BPM" and "120 BPM", counts, every file listed once with its delete action and `return_to`, `#download-zip` and the export checkbox labels);
+    - the empty state;
+    - the OOB partial after a mocked stretch, which gets `id="artifacts-tempo" hx-swap-oob="true"` and the tree.
+  - One test was appended to `tests/test_project_model.py`. `tests/test_ui.py` needed no change.
+  
+  **Deviations**
+  - None from the contract. I made no `dict[...]` annotations; grouping uses `itertools.groupby`.
+</agent-message>
+
+---
+
+<agent-message from="a627004fe9dff38c8">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  The BACKEND section is implemented in `src/infamous_audio/ui/waveform_routes.py` and `tests/test_waveform_routes.py`. `ui/regions.py` and `tests/test_regions_store.py` needed no changes. All the checks you listed pass.
+  
+  **Route and model changes**
+  - **Source ids:** `Source` is now `str`, validated by `parse_source(text) -> ParsedSource`. `ParsedSource` is a frozen dataclass with `kind`, `bpm`, `legacy`, and `id` / `token` properties. Bad text gives 422.
+  - **Routes:** data, onsets, audio and the export body all take ids such as `warped@100`, with `warped@120.0` normalized to `warped@120`. An unknown tempo gives 400.
+  - **Legacy `warped`:** it resolves to the group with the newest mtime. Responses and manifests report the canonical id, e.g. `warped@120`.
+  - **Tempo groups:** `tempo_groups(project)` returns a frozen `TempoGroup(bpm, files, newest_mtime)` per tempo, ascending. It skips files whose stem matches no original stem. Within a group it keeps the newest file per stem, and compares bpm with 1e-6 tolerance. `source_files(project, id)` uses it.
+  - **`WaveformData`:** it adds `source_options: list[SourceOption]` with `{id, label, kind, bpm}`. `available_sources` now lists ids, e.g. `["original", "warped@100", "warped@120"]`. Labels are `Original` and `Warped · 100 BPM`.
+  - **Audio url:** `audio_url` is url-encoded, e.g. `source=warped%40100&stem=bass.wav`.
+  - **Caches:** caches and previews are named by source token: `cache/waveforms/warped-100bpm__drums_100bpm.wav.json`, the same pattern under `cache/onsets/`, and `cache/preview/warped-100bpm__drums_100bpm.wav.wav`.
+  - **Region timeline:** `RegionView.timeline` has one entry per source: `original`, then each tempo, with `source` as the id and `bpm` as the group bpm.
+  - **Manifest:** `RegionManifest.source` is the canonical id. `source_token` and `filename` are added as additive fields with defaults.
+  - **Download route:** `/regions-files/{filename}` still works for the new names.
+  
+  **Export name pattern**
+  `{slug}__{stem}__{source_token}__b{start:.3f}-{end:.3f}__{tc_start}-{tc_end}__{rate}hz.wav`, and the sidecar is the same name with `.json`. The timecode tokens use that source's own timeline. Any `__` inside the slug or stem collapses to `_`.
+  - Original: `intro__drums__original__b4.000-8.000__0h00m02s000-0h00m04s000__44100hz.wav`
+  - Warped at 100 BPM: `intro__bass__warped-100bpm__b4.000-8.000__0h00m02s400-0h00m04s800__44100hz.wav`
+  - Warped at 120 BPM: `intro__drums__warped-120bpm__b4.000-8.000__0h00m02s000-0h00m04s000__44100hz.wav`
+  
+  An identical name overwrites. A region changed before re-export gets different names, so new files are created.
+  
+  **Deviations from the contract**
+  - `RegionManifest.source_token` and `filename` default to `""` so the model still validates. Export always fills them.
+  - The sample rate for the filename comes from `_peaks_for(...)` for each exported file, before extraction, so the waveform cache is used or populated at export time.
+  - `source_options(project)` is a new public helper.
+  
+  **Tests**
+  - I updated the existing tests for the new file names and for `warped` becoming `warped@120` in the timeline and available sources.
+  - New tests cover:
+    - `parse_source` valid, legacy and invalid cases.
+    - Two-tempo group discovery, including a stem present in only one tempo and an unknown stem.
+    - `source_options` order and labels.
+    - Data, onsets and audio routes for `warped@100` and `warped@120`.
+    - Legacy `warped` resolving to the newest tempo, and caches separated per tempo.
+    - Region timelines per tempo.
+    - Export names for original and both tempos, plus sidecar and manifest fields.
+    - Re-export creating new files, `__` collapsing, and 400 / 422 for unknown or invalid sources.
+  
+  **Not run or still to fix**
+  - The e2e tests still use `select_option("warped")`, `"verse__bass__warped.wav"` and similar old names, and `wf-source` text `["original", "warped"]`. Those need the later agent. I did not run them.
+  - The tests the legacy id keeps working for are the API-level ones. A selector using the plain id `warped` against the UI would need the FRONTEND agent's changes.
+  
+  **Verification**
+  - `uv run ruff check` and `uv run ruff format` on `src/infamous_audio/ui/waveform_routes.py` and `tests/test_waveform_routes.py`: all checks passed.
+  - `uv run mypy --strict src/infamous_audio/ui/waveform_routes.py src/infamous_audio/ui/regions.py`: no issues found in 2 source files.
+  - `uv run pytest tests/test_waveform_routes.py tests/test_regions_store.py tests/test_zip_routes.py tests/test_ui.py tests/test_architecture.py --no-cov -q`: 140 passed.
+  - `timecode_token` was already present in `domain/regions.py`, so I did not need to wait for the DOMAIN agent.
+</agent-message>
+
+---
+
+<agent-message from="a7f83eda2351302b9">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  The FRONTEND section is implemented. `node --check` passes and the Jinja parse of `project_waveforms.html` is OK. The mock-fetch harness passes every contract case. I did not run tests/e2e or any real backend.
+  
+  **Files changed**
+  - `src/infamous_audio/ui/static/waveform.js`
+  - `src/infamous_audio/ui/templates/project_waveforms.html`
+  - e2e: `tests/e2e/test_waveforms.py`, `test_playback.py`, `test_regions_v2.py`
+  
+  **Added to the page**
+  - `span#wf-source-label` (badge, `aria-live=polite`) sits next to the Source select. It shows the label of the active source, "Original" or "Warped · 120 BPM". The static fallback option in the template now reads "Original".
+  - `window.waveformApp.setSource(id)` stops playback, cancels pending work and calls `load(id)`. It returns a Promise that resolves to true or false.
+  - `state.sourceOptions` holds `[{id, label, kind, bpm}]`.
+  - localStorage key `ia-wf-source:<project>`, read and written inside try/catch.
+  - JS helpers: `sourceOptionsOf`, `fillSourceSelect`, `sourceLabel`, `rememberSource`, `savedSource`, `setSource`.
+  - No existing id, class or hook was renamed or removed. `.region-export-source` keeps its class.
+  
+  **Behaviour**
+  - `#wf-source` and `.region-export-source` are both built from `data.source_options`, with value = id and text = label. If `source_options` is missing or empty, they fall back to the `available_sources` strings. `state.source` is the canonical id the server returns.
+  - `.region-export-source` is preselected to the current source. The export POST sends the chosen id, for example `{"source":"warped@100","stems":[]}`.
+  - The timeline lookup (`t.source === state.source`) is unchanged and already works with ids. Region meta text follows the selected source.
+  - A failed switch reverts `state.source` and the select to the last good source and shows the error.
+  - On initial load the saved source is tried only if it matches `^(original|warped@[0-9.]+)$`. The legacy `warped` value is therefore ignored and loads `original`. If the saved id fails (no longer available), it falls back to `original`. A successful load stores the canonical id.
+  - `load()` now returns a boolean.
+  - Beat positions, regions and the locator are untouched by a switch, as before.
+  
+  **Harness results** (mock with original, `warped@100`, `warped@120`; at 375 px; harness is `index3.html` and `t6.py` in the scratchpad `h/` directory)
+  - The options list has 3 entries with the right labels, and the label badge follows the selection.
+  - Switching keeps the region and locator (locator 6 stayed 6).
+  - The timeline text changed from `original@4` to `warped@100@4` to `warped@120@4`.
+  - A failed switch reverted to the previous source with the error message shown.
+  - `setSource` resolved `[true, 'warped@120']`.
+  - A reload restored `warped@120`.
+  - A stale saved id `warped@999` requested `warped@999` then `original`.
+  - A legacy saved `warped` loaded `original` only.
+  - With `source_options` absent, the select fell back to the plain id strings.
+  - There was no horizontal page overflow at 375 px, and no page errors.
+  
+  **e2e edits** (minimal, not run)
+  - `test_waveforms.py`: option texts now `["Original", "Warped · 120 BPM"]` and `"Original"`. `select_option("warped")` is now `"warped@120"`.
+  - `test_playback.py` and `test_regions_v2.py`: `#wf-source` selects and `state.source === 'warped@120'` waits use ids. In `test_regions_v2.py`, the timeline-entry keys and the export-source select also use `warped@120`.
+  - I ran `ruff format` on `test_regions_v2.py` to rewrap one line.
+  
+  **Left for the e2e agent**
+  - Export file names and manifest assertions in `test_regions_v2.py` (about lines 578 to 600) still expect the old `fraction__<stem>__warped.wav` names and the manifest `source="warped"`. They will break against the new naming and need a rewrite.
+  - `test_waveforms.py` lines 605 to 622 call the API directly with legacy `source=warped`. That should still work if the backend honours the legacy id, but I could not check it.
+  - `test_waveforms.py` line 636 sets `state.source = 'warped'` and then reloads. I left it as is. It exercises the legacy path, and the "No warped audio available" error text depends on the backend.
+  
+  **Could not verify**
+  - Real backend responses, in particular that `source_options` and the canonical `source` field arrive as the contract describes.
+  - The real e2e behaviour in a browser against the app.
+</agent-message>
+
+---
+
+please check: region exports also need to have all metadata in the filename
+
+---
+
+can we embedd region markers info onthe exported regions?
+
+---
+
+yes
+
+---
+
+comit all
+
+---
+
+<agent-message from="a1cb5fdbe3c563784">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Final e2e result: `uv run pytest tests/e2e --no-cov -q` gives 116 passed. `ruff check` and `ruff format --check` on tests/e2e are clean, and `mise run check` is green (460 unit tests).
+  
+  **Existing tests fixed** (they only asserted the old export names/source):
+  - tests/e2e/test_waveforms.py::test_export_original
+  - tests/e2e/test_waveforms.py::test_export_warped_follows_warped_timeline
+  - tests/e2e/test_regions_v2.py::test_export_fractional_region_manifests_and_outputs
+  
+  I added a helper `_export_name(slug, stem, token, start_beat, end_beat, times, rate=SR)` to tests/e2e/test_waveforms.py. It computes the expected name from the source timeline and `timecode_token`. The first two tests also assert one hand-checked literal each:
+  - `verse__drums__original__b4.000-8.000__0h00m02s250-0h00m04s350__22050hz.wav`. Original beats 4 and 8 are 2.25 and 4.35 (beat 8 is shifted).
+  - `verse__drums__warped-120bpm__b4.000-8.000__0h00m02s248-0h00m04s248__22050hz.wav`. The warped grid starts at 0.24828, so beats 4 and 8 are 2.248 and 4.248.
+  
+  `_check_manifest` in test_regions_v2.py now also checks `source_token` and `filename` and takes a `token` argument. The warped manifest is checked with source `warped@120`.
+  
+  **New file tests/e2e/test_multi_tempo.py (7 tests, real audio, real backend):**
+  - **Sources, lanes, grids:**
+    - `#wf-source` lists `original`, `warped@100`, `warped@120` with labels Original, Warped · 100 BPM, Warped · 120 BPM, and `#wf-source-label` follows.
+    - The `/waveforms/data` `source_options` and `available_sources` match.
+    - Lanes at 100 BPM are drums only, at 120 BPM drums and bass, and the stray `other_120bpm.wav` is ignored.
+    - Duration and `beats[i] == smooth0 + i*60/bpm` hold for both tempos.
+  - **Switching:**
+    - Regions and the locator (beat 5) survive, and playback stops. This is checked while playing, across 120, 100 and 120 again.
+    - `.region-timecode` and `.region-samples` are checked at each tempo, and the API timeline start/end seconds equal smooth0 + beat*60/bpm.
+    - `audio_url` carries `source=warped%40<bpm>` and serves that tempo's file (duration checked).
+    - 100 BPM onsets sit within 50 ms of the 100 BPM click grid and are far from the 120 BPM grid.
+    - Cache files `warped-100bpm__drums_100bpm.wav.json` and the two `warped-120bpm__*` files exist under `cache/` and don't cross.
+  - **localStorage:** `ia-wf-source:<project>` restores `warped@100` after reload. After the 100 file is deleted from disk, the page falls back to `original` with a clean status and 2 options.
+  - **Legacy id:** `?source=warped` resolves to the newest tempo group by mtime (flipped both ways) and reports the canonical id. `nonsense` and `warped@abc` give 422, `warped@999` gives 400.
+  - **Export per source** (original, 100, 120):
+    - Names are checked against the exact pattern and an independent regex, including the tc tokens and `22050hz`.
+    - Sidecar json fields `source`, `source_token`, `filename`, `bpm` and the seconds/samples are checked, and wav frames match the manifest.
+    - Re-exporting an unchanged region keeps the same file set.
+    - After `updateRegion` to 4.5–8, a new pair is written and the old files remain (7 wav and 7 json in total).
+  - **Tempo page tree:**
+    - Groups are "100 BPM" (1 file) and "120 BPM" (3 files). The stray file is deliberately asserted in 120, because grouping is by bpm suffix only.
+    - Every wav appears once with a Download link and a delete form.
+    - Deleting `bass_120bpm.wav` removes it from the tree and from disk, and the 120 BPM summary drops to "2 files".
+    - A real UI Stretch to 90 BPM, with `warp_take` patched to write a real wav, adds a "90 BPM" group out of band without a reload. The page reload marker survived.
+  - **Outputs page:**
+    - Tempo groups, the `verse` region group with 5 files, and the original / 100 / 120 source groups (2 / 1 / 2 files) with their labels.
+    - The headings read "Warped stems (4 file(s))" and "Region exports (5 file(s))".
+    - The zip contains `warped/...` and `regions/...` wav and json.
+    - Copy-to-folder copies every wav and json.
+  - Flows 1, 2, 5, 6 and 7 assert no console or page errors. The localStorage test allows the single "Failed to load resource" message that Chromium logs for the rejected `warped@100` data request (see below).
+  
+  **Application bugs found:** none, so I made no changes outside tests/e2e.
+  
+  **Left alone / notes:**
+  - The first full-suite run showed `tests/e2e/test_pages.py::test_home_shows_empty_state` failing. It assumes an empty projects root and only passed before because test_pages was the first module. test_multi_tempo.py now sorts ahead of it, so I added an autouse fixture there that deletes its `mt-*` projects after each test. That fixture is the fix; I did not edit test_pages.py. Any new e2e module sorting before `test_pages` must clean up the same way.
+  - When the remembered tempo is gone, the page does request `?source=warped@100`, gets a 400, and then loads `original`. Chromium logs that rejected request as a console error. The user sees no error, and the status is empty. The test tolerates only that one message. Filtering the saved source against the available options before the first load would avoid it. I did not change the JS.
+  
+  **Not verified:** Chromium only, and no real Stretch or audio processing at a new tempo (the warp use case is mocked, as the brief allowed).
+</agent-message>
