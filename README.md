@@ -9,22 +9,39 @@ drum and bass tracks into MIDI.
 
 ## Install
 
+### CLI tool
+
 ```sh
 uv tool install git+https://github.com/Hai-Fai-Solutions/infamous-audio-skills
-# or, from a checkout:
-uv venv && uv pip install -e ".[dev]"
 ```
 
-`uv tool install` puts the command in `~/.local/bin`; run `uv tool update-shell` once if that is not
-on your PATH.
+`uv tool install` puts the command in `~/.local/bin`; run `uv tool update-shell` once if that
+is not on your PATH.
 
 Time-stretching needs the Rubber Band command line tool: `brew install rubberband` (macOS) or
 `apt install rubberband-cli` (Debian/Ubuntu).
+
+### Development setup
+
+The project uses [mise](https://mise.jdx.dev) for task running and Python version management,
+and [uv](https://docs.astral.sh/uv/) for dependency management.
+
+```sh
+# install mise (https://mise.jdx.dev/getting-started.html)
+curl https://mise.run | sh   # macOS / Linux
+
+# clone and set up
+git clone https://github.com/Hai-Fai-Solutions/infamous-audio-skills
+cd infamous-audio-skills
+mise run install             # uv sync + skill install
+mise run precommit-install   # git hooks (once after clone)
+```
 
 ## Commands
 
 ```sh
 infamous-audio tempo analyze take/*.wav --out beats.json      # beats and tempo curve of a take
+                             [--no-report] [--md report.md]   #   suppress terminal / write Markdown
 infamous-audio tempo compare mixdown.mp3 take/*.wav           # same take at a wrong sample rate?
 infamous-audio tempo warp beats.json take/*.wav --outdir take_125bpm --bpm 125 \
     --stereo take/drums_L.wav,take/drums_R.wav                # stretch all tracks to one tempo
@@ -32,19 +49,29 @@ infamous-audio tempo midi beats.json --out tempo_map.mid      # or: tempo map so
 infamous-audio tempo verify take_125bpm/*.wav --bpm 125       # check a result against a grid
 
 infamous-audio drums to-midi take_125bpm/drums_L.wav take_125bpm/drums_R.wav \
-    --bpm 125 --first-beat 0.35 --out drums.mid [--quantize] [--map 47=48,50=48]
+    --bpm 125 --first-beat 0.35 --out drums.mid [--quantize] [--kit gm|bfd3|sd3|ez]
 infamous-audio bass to-midi take_125bpm/bass.wav \
     --bpm 125 --first-beat 0.35 --out bass.mid [--quantize]
+
+infamous-audio skills install [--global]                      # install skills into Claude Code
 ```
 
 Every command has `--help`. Originals are never modified; warped audio goes to a new folder.
 
 ## Skills
 
-`.claude/skills/` holds three Claude Code skills (`tempo-align`, `drums-to-midi`,
-`bass-to-midi`). They carry the judgment the tool cannot: what to check first, which fix to
-recommend, what to ask about the kit or the tuning, and which parts of a transcription are
-guesses. Copy the folders into a project's `.claude/skills/` or into `~/.claude/skills/`.
+Three Claude Code skills ship with the tool (`tempo-align`, `drums-to-midi`, `bass-to-midi`).
+They carry the judgment the tool cannot: what to check first, which fix to recommend, what to
+ask about the kit or the tuning, and which parts of a transcription are guesses.
+
+Install them automatically:
+
+```sh
+infamous-audio skills install            # project-level: .claude/skills/
+infamous-audio skills install --global   # user-level:    ~/.claude/skills/
+```
+
+Or copy the folders from `src/infamous_audio/skills/` by hand.
 
 ## Architecture
 
@@ -71,7 +98,11 @@ src/infamous_audio/
 ## Development
 
 ```sh
-uv pip install -e ".[dev]"
-pytest
-ruff check .
+mise run install       # uv sync + skill install
+mise run check         # lint, typecheck, test (parallel)
+mise run test          # tests only
+mise run typecheck     # mypy --strict
+mise run lint          # ruff check
+mise run format        # ruff format
+mise run precommit-install  # install git hooks (once after clone)
 ```
