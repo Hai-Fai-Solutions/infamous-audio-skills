@@ -1,0 +1,26 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M43AAF9X8CXA7F55DH8FYPRR",
+  "strategy": "manual-commit",
+  "branch": "docs/uv-install-instructions",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "pyproject.toml"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 3,
+    "cache_creation_tokens": 1757,
+    "cache_read_tokens": 279156,
+    "output_tokens": 1060,
+    "api_call_count": 3
+  }
+}
