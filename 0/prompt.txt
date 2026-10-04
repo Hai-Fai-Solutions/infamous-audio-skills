@@ -1,0 +1,1 @@
+please also add a contribuition and an architecture markdown file
