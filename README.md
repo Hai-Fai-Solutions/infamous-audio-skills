@@ -27,6 +27,9 @@ The project uses [mise](https://mise.jdx.dev) for task running and Python versio
 and [uv](https://docs.astral.sh/uv/) for dependency management.
 
 ```sh
+# install uv (https://docs.astral.sh/uv/getting-started/installation/)
+curl -LsSf https://astral.sh/uv/install.sh | sh   # macOS / Linux
+
 # install mise (https://mise.jdx.dev/getting-started.html)
 curl https://mise.run | sh   # macOS / Linux
 
