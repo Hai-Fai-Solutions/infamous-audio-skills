@@ -1,0 +1,270 @@
+"""Project store — named working directories under ~/.infamous-audio/projects/."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+PROJECTS_ROOT = Path.home() / ".infamous-audio" / "projects"
+_AUDIO_EXTS = frozenset({".wav", ".mp3", ".flac", ".aiff", ".aif", ".ogg", ".m4a"})
+
+StepState = Literal["done", "ready", "locked", "stale"]
+ArtifactGroup = Literal["tempo", "drums", "bass"]
+
+
+@dataclass(frozen=True)
+class Artifact:
+    path: Path
+    group: ArtifactGroup
+    label: str
+    stale: bool
+    url: str
+
+    @property
+    def name(self) -> str:
+        return self.path.name
+
+
+@dataclass(frozen=True)
+class StepStatus:
+    id: str
+    label: str
+    page: str
+    url: str
+    state: StepState
+    summary: str
+
+
+@dataclass(frozen=True)
+class BeatsInfo:
+    bpm: float
+    first_beat: float
+
+
+@dataclass(frozen=True)
+class Project:
+    name: str
+    path: Path
+
+    @property
+    def beats_path(self) -> Path:
+        return self.path / "beats.json"
+
+    @property
+    def warped_dir(self) -> Path:
+        return self.path / "warped"
+
+    @property
+    def midi_dir(self) -> Path:
+        return self.path / "midi"
+
+    @property
+    def analyze_done(self) -> bool:
+        return self.beats_path.exists()
+
+    @property
+    def stretch_done(self) -> bool:
+        return self.warped_dir.exists() and any(self.warped_dir.iterdir())
+
+    @property
+    def drums_done(self) -> bool:
+        return bool(self.drums_midi_files())
+
+    @property
+    def bass_done(self) -> bool:
+        return (self.midi_dir / "bass.mid").exists()
+
+    def beats_info(self) -> BeatsInfo | None:
+        if not self.beats_path.exists():
+            return None
+        try:
+            doc = json.loads(self.beats_path.read_text())
+            beats: list[float] = doc.get("beats", [])
+            first_beat = beats[0] if beats else 0.0
+            return BeatsInfo(bpm=float(doc["median_bpm"]), first_beat=float(first_beat))
+        except (KeyError, ValueError, IndexError):
+            return None
+
+    @property
+    def stems_dir(self) -> Path:
+        return self.path / "stems"
+
+    def stems(self) -> list[Path]:
+        if not self.stems_dir.exists():
+            return []
+        return sorted(
+            p for p in self.stems_dir.iterdir() if p.is_file() and p.suffix.lower() in _AUDIO_EXTS
+        )
+
+    def warped_stems(self) -> list[Path]:
+        if not self.warped_dir.exists():
+            return []
+        return sorted(p for p in self.warped_dir.iterdir() if p.is_file())
+
+    def drums_midi_files(self) -> list[Path]:
+        if not self.midi_dir.exists():
+            return []
+        return sorted(self.midi_dir.glob("drums*.mid"))
+
+    def midi_files(self) -> list[Path]:
+        if not self.midi_dir.exists():
+            return []
+        return sorted(self.midi_dir.glob("*.mid"))
+
+    def _is_stale(self, path: Path) -> bool:
+        if not self.beats_path.exists():
+            return False
+        return path.stat().st_mtime < self.beats_path.stat().st_mtime
+
+    def _make_artifact(self, path: Path, group: ArtifactGroup) -> Artifact:
+        label = ""
+        if group == "tempo":
+            url = f"/projects/{self.name}/warped/{path.name}"
+        else:
+            url = f"/projects/{self.name}/midi/{path.name}"
+            if group == "drums" and path.stem.startswith("drums_"):
+                label = path.stem[len("drums_") :]
+        return Artifact(path=path, group=group, label=label, stale=self._is_stale(path), url=url)
+
+    def artifacts(self, group: ArtifactGroup | None = None) -> list[Artifact]:
+        groups: tuple[ArtifactGroup, ...] = (
+            ("tempo", "drums", "bass") if group is None else (group,)
+        )
+        result: list[Artifact] = []
+        for g in groups:
+            if g == "tempo":
+                paths = self.warped_stems()
+            elif g == "drums":
+                paths = self.drums_midi_files()
+            else:
+                paths = sorted(self.midi_dir.glob("bass*.mid")) if self.midi_dir.exists() else []
+            result.extend(self._make_artifact(p, g) for p in sorted(paths, key=lambda p: p.name))
+        return result
+
+    def page_url(self, page: str) -> str:
+        base = f"/projects/{self.name}"
+        if page == "overview":
+            return base
+        if page == "files":
+            return f"{base}/files"
+        if page == "tempo":
+            return f"{base}/tempo"
+        if page == "drums":
+            return f"{base}/transcribe/drums"
+        if page == "bass":
+            return f"{base}/transcribe/bass"
+        if page == "outputs":
+            return f"{base}/outputs"
+        raise ValueError(f"Unknown page: {page}")
+
+    def _artifact_step(
+        self,
+        step_id: str,
+        label: str,
+        page: str,
+        group: ArtifactGroup,
+        analyzed: bool,
+    ) -> StepStatus:
+        items = self.artifacts(group)
+        state: StepState
+        if not analyzed:
+            state = "locked"
+        elif any(a.stale for a in items):
+            state = "stale"
+        elif items:
+            state = "done"
+        else:
+            state = "ready"
+        if step_id == "stretch":
+            n = len(items)
+            summary = f"{n} warped stem{'' if n == 1 else 's'}" if n else ""
+        elif step_id == "drums":
+            n = len(items)
+            names = ", ".join(a.label or a.name for a in items)
+            summary = f"{n} kit{'' if n == 1 else 's'}: {names}" if n else ""
+        else:
+            summary = ", ".join(a.name for a in items)
+        return StepStatus(
+            id=step_id,
+            label=label,
+            page=page,
+            url=self.page_url(page),
+            state=state,
+            summary=summary,
+        )
+
+    def steps(self) -> list[StepStatus]:
+        stems = self.stems()
+        analyzed = self.analyze_done
+        beats = self.beats_info()
+        n = len(stems)
+        files_state: StepState = "done" if stems else "ready"
+        analyze_state: StepState
+        if analyzed:
+            analyze_state = "done"
+        elif stems:
+            analyze_state = "ready"
+        else:
+            analyze_state = "locked"
+        analyze_summary = (
+            f"{beats.bpm:.2f} BPM, first beat {beats.first_beat:.3f}s" if beats else ""
+        )
+        return [
+            StepStatus(
+                id="files",
+                label="Files",
+                page="files",
+                url=self.page_url("files"),
+                state=files_state,
+                summary=f"{n} stem{'' if n == 1 else 's'} uploaded" if n else "",
+            ),
+            StepStatus(
+                id="analyze",
+                label="Tempo Analyze",
+                page="tempo",
+                url=self.page_url("tempo"),
+                state=analyze_state,
+                summary=analyze_summary,
+            ),
+            self._artifact_step("stretch", "Tempo Stretch", "tempo", "tempo", analyzed),
+            self._artifact_step("drums", "Drums → MIDI", "drums", "drums", analyzed),
+            self._artifact_step("bass", "Bass → MIDI", "bass", "bass", analyzed),
+        ]
+
+    def next_step(self) -> StepStatus | None:
+        for step in self.steps():
+            if step.state in ("ready", "stale"):
+                return step
+        return None
+
+
+class ProjectStore:
+    def __init__(self, root: Path = PROJECTS_ROOT) -> None:
+        self._root = root
+
+    def list_all(self) -> list[Project]:
+        if not self._root.exists():
+            return []
+        return sorted(
+            [Project(name=d.name, path=d) for d in self._root.iterdir() if d.is_dir()],
+            key=lambda p: p.name,
+        )
+
+    def get(self, name: str) -> Project | None:
+        path = self._root / name
+        if not path.is_dir():
+            return None
+        return Project(name=name, path=path)
+
+    def create(self, name: str) -> Project:
+        path = self._root / name
+        path.mkdir(parents=True, exist_ok=True)
+        return Project(name=name, path=path)
+
+    def delete(self, name: str) -> None:
+        path = self._root / name
+        if path.is_dir():
+            shutil.rmtree(path)

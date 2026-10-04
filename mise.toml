@@ -49,3 +49,11 @@ run = "uv build"
 [tasks.run]
 description = "Run the infamous-audio CLI (pass args after --)"
 run = "uv run infamous-audio"
+
+[tasks.ui]
+description = "Run the local web UI and open it in the browser (http://127.0.0.1:8000)"
+run = "uv run python -m infamous_audio.ui --reload"
+
+[tasks.e2e]
+description = "Run Playwright browser tests (requires: uv run playwright install --with-deps chromium)"
+run = "uv run pytest tests/e2e/ -v"

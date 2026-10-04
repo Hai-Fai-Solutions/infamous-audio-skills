@@ -1,0 +1,16 @@
+{% if copied %}
+<div class="alert alert-success">
+  <div>
+    <p class="font-semibold">Exported {{ copied|length }} file(s) to <code>{{ destination }}</code></p>
+    <ul class="mt-1 text-sm font-mono space-y-0.5">
+      {% for name in copied %}
+      <li class="opacity-80">{{ name }}</li>
+      {% endfor %}
+    </ul>
+  </div>
+</div>
+{% else %}
+<div class="alert alert-warning">
+  <span>Nothing selected to export.</span>
+</div>
+{% endif %}

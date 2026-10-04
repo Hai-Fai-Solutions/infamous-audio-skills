@@ -1,0 +1,17 @@
+<div class="alert alert-success">
+  <div>
+    <p class="font-semibold">Bass transcription complete</p>
+    <p class="mt-1 text-sm">
+      <span class="badge badge-success badge-sm">{{ result.transcription.notes|length }} notes</span>
+      &nbsp;·&nbsp; voiced {{ "%.0f"|format(100 * result.transcription.voiced_share) }}% of track
+    </p>
+    <p class="mt-1 text-sm opacity-70">Written to <code>{{ out }}</code></p>
+    <a href="/projects/{{ project.name }}/midi/{{ out.name }}"
+       class="btn btn-xs btn-outline mt-2">Download {{ out.name }}</a>
+  </div>
+</div>
+{% if oob %}
+{% include "_sidebar.html" %}
+{% include "_project_beats.html" %}
+{% with group='bass', return_to='bass' %}{% include "_artifacts.html" %}{% endwith %}
+{% endif %}

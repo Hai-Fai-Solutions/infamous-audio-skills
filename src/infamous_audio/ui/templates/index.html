@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Projects — infamous-audio{% endblock %}
+{% block content %}
+
+<div class="flex items-center justify-between mb-6">
+  <h1 class="text-3xl font-bold">Projects</h1>
+</div>
+
+{% if error %}
+<div class="alert alert-error mb-4">{{ error }}</div>
+{% endif %}
+
+<div class="card bg-base-100 shadow mb-8">
+  <div class="card-body">
+    <h2 class="card-title">New project</h2>
+    <form method="post" action="/projects/new" class="flex gap-2">
+      <input type="text" name="name" placeholder="project name"
+             class="input input-bordered flex-1" required
+             pattern="[a-zA-Z0-9\-_ ]+" title="Letters, numbers, hyphens, underscores, spaces"/>
+      <button type="submit" class="btn btn-primary">Create</button>
+    </form>
+  </div>
+</div>
+
+{% if projects %}
+<div class="grid gap-4">
+  {% for project in projects %}
+  <div class="card bg-base-100 shadow">
+    <div class="card-body py-4">
+      <div class="flex items-center justify-between">
+        <div>
+          <a href="/projects/{{ project.name }}" class="card-title link link-hover">{{ project.name }}</a>
+          <div class="flex gap-2 mt-1">
+            {% if project.analyze_done %}
+            <span class="badge badge-success badge-sm">analyzed</span>
+            {% endif %}
+            {% if project.stretch_done %}
+            <span class="badge badge-success badge-sm">warped</span>
+            {% endif %}
+            {% if project.drums_done %}
+            <span class="badge badge-success badge-sm">drums MIDI</span>
+            {% endif %}
+            {% if project.bass_done %}
+            <span class="badge badge-success badge-sm">bass MIDI</span>
+            {% endif %}
+          </div>
+        </div>
+        <div class="flex gap-2">
+          <a href="/projects/{{ project.name }}" class="btn btn-sm btn-ghost">Open</a>
+          <form method="post" action="/projects/{{ project.name }}/delete"
+                onsubmit="return confirm('Delete project {{ project.name }}?')">
+            <button type="submit" class="btn btn-sm btn-ghost text-error">Delete</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% else %}
+<div class="text-base-content/50 text-center py-12">No projects yet. Create one above.</div>
+{% endif %}
+
+{% endblock %}

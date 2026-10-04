@@ -1,0 +1,29 @@
+{% macro marker(state) -%}
+  {%- if state == "done" -%}
+  <span data-state="done" class="text-success" title="done" aria-label="done"><svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg></span>
+  {%- elif state == "locked" -%}
+  <span data-state="locked" class="text-base-content/40" title="locked" aria-label="locked"><svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><rect x="5" y="11" width="14" height="9" rx="2"/><path stroke-linecap="round" d="M8 11V8a4 4 0 118 0v3"/></svg></span>
+  {%- elif state == "stale" -%}
+  <span data-state="stale" class="text-warning" title="stale" aria-label="stale"><svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.3 4.3L2.6 18a2 2 0 001.7 3h15.4a2 2 0 001.7-3L13.7 4.3a2 2 0 00-3.4 0z"/></svg></span>
+  {%- elif state == "ready" -%}
+  <span data-state="ready" class="inline-block h-4 w-4" title="ready" aria-label="ready"></span>
+  {%- endif -%}
+{%- endmacro %}
+{% macro entry(page, label, step_id) -%}
+  {%- set st = (steps|selectattr('id', 'equalto', step_id)|first).state if step_id else '' -%}
+  {%- if step_id == 'analyze' and (steps|selectattr('id', 'equalto', 'stretch')|first).state == 'stale' -%}
+    {%- set st = 'stale' -%}
+  {%- endif -%}
+  <li><a href="{{ project.page_url(page) }}" data-page="{{ page }}"{% if active == page %} class="menu-active"{% endif %}>
+    <span class="flex-1">{{ label }}</span>{{ marker(st) }}
+  </a></li>
+{%- endmacro %}
+<ul id="project-sidebar" class="menu w-full"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {{ entry('overview', 'Overview', '') }}
+  {{ entry('files', 'Files', 'files') }}
+  {{ entry('tempo', 'Tempo', 'analyze') }}
+  <li class="menu-title">Transcribe</li>
+  {{ entry('drums', 'Drums', 'drums') }}
+  {{ entry('bass', 'Bass', 'bass') }}
+  {{ entry('outputs', 'Outputs', '') }}
+</ul>
