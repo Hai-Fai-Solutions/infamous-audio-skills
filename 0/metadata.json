@@ -1,0 +1,648 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M43KBBW18GQJ1DWS3M24M6N1",
+  "session_id": "437e84be-1a8c-4e8d-88c5-eeffa748cbd8",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-04T13:58:43.488044Z",
+  "branch": "feat/web-ui",
+  "checkpoints_count": 22,
+  "save_step_count": 22,
+  "files_touched": [
+    "mise.toml",
+    "pyproject.toml",
+    "src/infamous_audio/ui/app.py",
+    "src/infamous_audio/ui/projects.py",
+    "src/infamous_audio/ui/templates/_artifacts.html",
+    "src/infamous_audio/ui/templates/_project_beats.html",
+    "src/infamous_audio/ui/templates/_sidebar.html",
+    "src/infamous_audio/ui/templates/base.html",
+    "src/infamous_audio/ui/templates/project_base.html",
+    "src/infamous_audio/ui/templates/project_files.html",
+    "src/infamous_audio/ui/templates/project_outputs.html",
+    "src/infamous_audio/ui/templates/project_overview.html",
+    "src/infamous_audio/ui/templates/project_tempo.html",
+    "tests/e2e/test_pages.py",
+    "tests/e2e/test_styling.py",
+    "tests/test_project_model.py",
+    "tests/test_ui.py",
+    "uv.lock"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-4-6",
+  "turn_id": "f61f7d67c019",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 193,
+    "cache_creation_tokens": 493050,
+    "cache_read_tokens": 12036025,
+    "output_tokens": 138887,
+    "api_call_count": 119,
+    "subagent_tokens": {
+      "input_tokens": 122,
+      "cache_creation_tokens": 247442,
+      "cache_read_tokens": 1203921,
+      "output_tokens": 1222,
+      "api_call_count": 33
+    }
+  },
+  "session_metrics": {
+    "turn_count": 22
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-10-04T13:58:43.40492Z",
+    "agent_lines": 0,
+    "agent_removed": 0,
+    "human_added": 6983,
+    "human_modified": 2228,
+    "human_removed": 0,
+    "total_committed": 6983,
+    "total_lines_changed": 9211,
+    "agent_percentage": 0,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 2563,
+      "user_lines_removed": 2,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0,
+      "user_added_per_file": {
+        "mise.toml": 8,
+        "pyproject.toml": 11,
+        "src/infamous_audio/ui/app.py": 310,
+        "src/infamous_audio/ui/container.py": 22,
+        "src/infamous_audio/ui/projects.py": 100,
+        "src/infamous_audio/ui/templates/_analyze_result.html": 17,
+        "src/infamous_audio/ui/templates/_bass_result.html": 12,
+        "src/infamous_audio/ui/templates/_drums_result.html": 11,
+        "src/infamous_audio/ui/templates/_error.html": 6,
+        "src/infamous_audio/ui/templates/_export_result.html": 16,
+        "src/infamous_audio/ui/templates/_stretch_result.html": 14,
+        "src/infamous_audio/ui/templates/base.html": 56,
+        "src/infamous_audio/ui/templates/export.html": 60,
+        "src/infamous_audio/ui/templates/index.html": 64,
+        "src/infamous_audio/ui/templates/project.html": 221,
+        "tests/e2e/conftest.py": 133,
+        "tests/e2e/test_pages.py": 290,
+        "tests/test_ui.py": 289,
+        "uv.lock": 923
+      },
+      "user_removed_per_file": {
+        "pyproject.toml": 2
+      }
+    },
+    {
+      "checkpoint_number": 2,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 2564,
+      "agent_lines_removed": 2
+    },
+    {
+      "checkpoint_number": 3,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 2725,
+      "agent_lines_removed": 2
+    },
+    {
+      "checkpoint_number": 4,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 2727,
+      "agent_lines_removed": 2
+    },
+    {
+      "checkpoint_number": 5,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 2713,
+      "agent_lines_removed": 2
+    },
+    {
+      "checkpoint_number": 6,
+      "user_lines_added": 193,
+      "user_lines_removed": 84,
+      "agent_lines_added": 2713,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 11,
+        "src/infamous_audio/ui/projects.py": 1,
+        "src/infamous_audio/ui/templates/base.html": 1,
+        "tests/e2e/conftest.py": 1,
+        "tests/e2e/test_pages.py": 39,
+        "tests/e2e/test_styling.py": 138,
+        "tests/test_ui.py": 2
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 8,
+        "src/infamous_audio/ui/projects.py": 2,
+        "src/infamous_audio/ui/templates/base.html": 1,
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_pages.py": 66,
+        "tests/test_ui.py": 3
+      }
+    },
+    {
+      "checkpoint_number": 7,
+      "user_lines_added": 214,
+      "user_lines_removed": 88,
+      "agent_lines_added": 2713,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 11,
+        "src/infamous_audio/ui/projects.py": 1,
+        "src/infamous_audio/ui/templates/base.html": 5,
+        "tests/e2e/conftest.py": 1,
+        "tests/e2e/test_pages.py": 39,
+        "tests/e2e/test_styling.py": 151,
+        "tests/test_ui.py": 6
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 8,
+        "src/infamous_audio/ui/projects.py": 2,
+        "src/infamous_audio/ui/templates/base.html": 1,
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_pages.py": 66,
+        "tests/test_ui.py": 7
+      }
+    },
+    {
+      "checkpoint_number": 8,
+      "user_lines_added": 239,
+      "user_lines_removed": 94,
+      "agent_lines_added": 2713,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 15,
+        "src/infamous_audio/ui/projects.py": 7,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 5,
+        "src/infamous_audio/ui/templates/project.html": 3,
+        "tests/e2e/conftest.py": 1,
+        "tests/e2e/test_pages.py": 51,
+        "tests/e2e/test_styling.py": 149,
+        "tests/test_ui.py": 6
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 10,
+        "src/infamous_audio/ui/projects.py": 3,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 1,
+        "src/infamous_audio/ui/templates/project.html": 1,
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_pages.py": 66,
+        "tests/test_ui.py": 7
+      }
+    },
+    {
+      "checkpoint_number": 9,
+      "user_lines_added": 257,
+      "user_lines_removed": 95,
+      "agent_lines_added": 2713,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 15,
+        "src/infamous_audio/ui/projects.py": 7,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 13,
+        "src/infamous_audio/ui/templates/project.html": 3,
+        "tests/e2e/conftest.py": 1,
+        "tests/e2e/test_pages.py": 61,
+        "tests/e2e/test_styling.py": 149,
+        "tests/test_ui.py": 6
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 10,
+        "src/infamous_audio/ui/projects.py": 3,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 2,
+        "src/infamous_audio/ui/templates/project.html": 1,
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_pages.py": 66,
+        "tests/test_ui.py": 7
+      }
+    },
+    {
+      "checkpoint_number": 10,
+      "user_lines_added": 257,
+      "user_lines_removed": 95,
+      "agent_lines_added": 2713,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 15,
+        "src/infamous_audio/ui/projects.py": 7,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 13,
+        "src/infamous_audio/ui/templates/project.html": 3,
+        "tests/e2e/conftest.py": 1,
+        "tests/e2e/test_pages.py": 61,
+        "tests/e2e/test_styling.py": 149,
+        "tests/test_ui.py": 6
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 10,
+        "src/infamous_audio/ui/projects.py": 3,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 2,
+        "src/infamous_audio/ui/templates/project.html": 1,
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_pages.py": 66,
+        "tests/test_ui.py": 7
+      }
+    },
+    {
+      "checkpoint_number": 11,
+      "user_lines_added": 257,
+      "user_lines_removed": 95,
+      "agent_lines_added": 2713,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 15,
+        "src/infamous_audio/ui/projects.py": 7,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 13,
+        "src/infamous_audio/ui/templates/project.html": 3,
+        "tests/e2e/conftest.py": 1,
+        "tests/e2e/test_pages.py": 61,
+        "tests/e2e/test_styling.py": 149,
+        "tests/test_ui.py": 6
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 10,
+        "src/infamous_audio/ui/projects.py": 3,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 2,
+        "src/infamous_audio/ui/templates/project.html": 1,
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_pages.py": 66,
+        "tests/test_ui.py": 7
+      }
+    },
+    {
+      "checkpoint_number": 12,
+      "user_lines_added": 257,
+      "user_lines_removed": 95,
+      "agent_lines_added": 2713,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 15,
+        "src/infamous_audio/ui/projects.py": 7,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 13,
+        "src/infamous_audio/ui/templates/project.html": 3,
+        "tests/e2e/conftest.py": 1,
+        "tests/e2e/test_pages.py": 61,
+        "tests/e2e/test_styling.py": 149,
+        "tests/test_ui.py": 6
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 10,
+        "src/infamous_audio/ui/projects.py": 3,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 2,
+        "src/infamous_audio/ui/templates/project.html": 1,
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_pages.py": 66,
+        "tests/test_ui.py": 7
+      }
+    },
+    {
+      "checkpoint_number": 13,
+      "user_lines_added": 257,
+      "user_lines_removed": 95,
+      "agent_lines_added": 2713,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 15,
+        "src/infamous_audio/ui/projects.py": 7,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 13,
+        "src/infamous_audio/ui/templates/project.html": 3,
+        "tests/e2e/conftest.py": 1,
+        "tests/e2e/test_pages.py": 61,
+        "tests/e2e/test_styling.py": 149,
+        "tests/test_ui.py": 6
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 10,
+        "src/infamous_audio/ui/projects.py": 3,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 2,
+        "src/infamous_audio/ui/templates/project.html": 1,
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_pages.py": 66,
+        "tests/test_ui.py": 7
+      }
+    },
+    {
+      "checkpoint_number": 14,
+      "user_lines_added": 257,
+      "user_lines_removed": 95,
+      "agent_lines_added": 2713,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 15,
+        "src/infamous_audio/ui/projects.py": 7,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 13,
+        "src/infamous_audio/ui/templates/project.html": 3,
+        "tests/e2e/conftest.py": 1,
+        "tests/e2e/test_pages.py": 61,
+        "tests/e2e/test_styling.py": 149,
+        "tests/test_ui.py": 6
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 10,
+        "src/infamous_audio/ui/projects.py": 3,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 2,
+        "src/infamous_audio/ui/templates/project.html": 1,
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_pages.py": 66,
+        "tests/test_ui.py": 7
+      }
+    },
+    {
+      "checkpoint_number": 15,
+      "user_lines_added": 375,
+      "user_lines_removed": 145,
+      "agent_lines_added": 2713,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 122,
+        "src/infamous_audio/ui/projects.py": 7,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 13,
+        "src/infamous_audio/ui/templates/project.html": 3,
+        "tests/e2e/conftest.py": 1,
+        "tests/e2e/test_pages.py": 61,
+        "tests/e2e/test_styling.py": 149,
+        "tests/test_ui.py": 17
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 51,
+        "src/infamous_audio/ui/projects.py": 3,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 2,
+        "src/infamous_audio/ui/templates/project.html": 1,
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_pages.py": 66,
+        "tests/test_ui.py": 16
+      }
+    },
+    {
+      "checkpoint_number": 16,
+      "user_lines_added": 729,
+      "user_lines_removed": 127,
+      "agent_lines_added": 2916,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 122,
+        "src/infamous_audio/ui/projects.py": 153,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 14,
+        "src/infamous_audio/ui/templates/project.html": 3,
+        "tests/e2e/conftest.py": 1,
+        "tests/e2e/test_pages.py": 61,
+        "tests/e2e/test_styling.py": 149,
+        "tests/test_project_model.py": 224
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 51,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 3,
+        "src/infamous_audio/ui/templates/project.html": 1,
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_pages.py": 66
+      }
+    },
+    {
+      "checkpoint_number": 17,
+      "user_lines_added": 581,
+      "user_lines_removed": 128,
+      "agent_lines_added": 3486,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 122,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 14,
+        "src/infamous_audio/ui/templates/project.html": 3,
+        "src/infamous_audio/ui/templates/project_base.html": 1,
+        "src/infamous_audio/ui/templates/project_bass.html": 64,
+        "src/infamous_audio/ui/templates/project_drums.html": 64,
+        "src/infamous_audio/ui/templates/project_tempo.html": 100,
+        "tests/e2e/conftest.py": 1,
+        "tests/e2e/test_pages.py": 61,
+        "tests/e2e/test_styling.py": 149
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 51,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 3,
+        "src/infamous_audio/ui/templates/project.html": 1,
+        "src/infamous_audio/ui/templates/project_base.html": 1,
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_pages.py": 66
+      }
+    },
+    {
+      "checkpoint_number": 18,
+      "user_lines_added": 599,
+      "user_lines_removed": 129,
+      "agent_lines_added": 3156,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 122,
+        "src/infamous_audio/ui/templates/_analyze_result.html": 4,
+        "src/infamous_audio/ui/templates/_bass_result.html": 7,
+        "src/infamous_audio/ui/templates/_drums_result.html": 7,
+        "src/infamous_audio/ui/templates/_stretch_result.html": 5,
+        "src/infamous_audio/ui/templates/base.html": 14,
+        "src/infamous_audio/ui/templates/project_base.html": 1,
+        "src/infamous_audio/ui/templates/project_bass.html": 64,
+        "src/infamous_audio/ui/templates/project_drums.html": 64,
+        "src/infamous_audio/ui/templates/project_tempo.html": 100,
+        "tests/e2e/conftest.py": 1,
+        "tests/e2e/test_pages.py": 61,
+        "tests/e2e/test_styling.py": 149
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 51,
+        "src/infamous_audio/ui/templates/_bass_result.html": 2,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 3,
+        "src/infamous_audio/ui/templates/project_base.html": 1,
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_pages.py": 66
+      }
+    },
+    {
+      "checkpoint_number": 19,
+      "user_lines_added": 599,
+      "user_lines_removed": 129,
+      "agent_lines_added": 3156,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 122,
+        "src/infamous_audio/ui/templates/_analyze_result.html": 4,
+        "src/infamous_audio/ui/templates/_bass_result.html": 7,
+        "src/infamous_audio/ui/templates/_drums_result.html": 7,
+        "src/infamous_audio/ui/templates/_stretch_result.html": 5,
+        "src/infamous_audio/ui/templates/base.html": 14,
+        "src/infamous_audio/ui/templates/project_base.html": 1,
+        "src/infamous_audio/ui/templates/project_bass.html": 64,
+        "src/infamous_audio/ui/templates/project_drums.html": 64,
+        "src/infamous_audio/ui/templates/project_tempo.html": 100,
+        "tests/e2e/conftest.py": 1,
+        "tests/e2e/test_pages.py": 61,
+        "tests/e2e/test_styling.py": 149
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 51,
+        "src/infamous_audio/ui/templates/_bass_result.html": 2,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 3,
+        "src/infamous_audio/ui/templates/project_base.html": 1,
+        "tests/e2e/conftest.py": 4,
+        "tests/e2e/test_pages.py": 66
+      }
+    },
+    {
+      "checkpoint_number": 20,
+      "user_lines_added": 972,
+      "user_lines_removed": 152,
+      "agent_lines_added": 3276,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "mise.toml": 2,
+        "pyproject.toml": 1,
+        "src/infamous_audio/ui/__main__.py": 3,
+        "src/infamous_audio/ui/app.py": 122,
+        "src/infamous_audio/ui/server.py": 48,
+        "src/infamous_audio/ui/templates/_analyze_result.html": 4,
+        "src/infamous_audio/ui/templates/_bass_result.html": 7,
+        "src/infamous_audio/ui/templates/_drums_result.html": 7,
+        "src/infamous_audio/ui/templates/_stretch_result.html": 5,
+        "src/infamous_audio/ui/templates/base.html": 14,
+        "src/infamous_audio/ui/templates/project_base.html": 1,
+        "src/infamous_audio/ui/templates/project_bass.html": 64,
+        "src/infamous_audio/ui/templates/project_drums.html": 64,
+        "tests/e2e/conftest.py": 17,
+        "tests/e2e/test_pages.py": 377,
+        "tests/e2e/test_styling.py": 185,
+        "tests/test_ui_server.py": 51
+      },
+      "user_removed_per_file": {
+        "mise.toml": 2,
+        "src/infamous_audio/ui/app.py": 51,
+        "src/infamous_audio/ui/templates/_bass_result.html": 2,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 3,
+        "src/infamous_audio/ui/templates/project_base.html": 1,
+        "tests/e2e/conftest.py": 6,
+        "tests/e2e/test_pages.py": 85
+      }
+    },
+    {
+      "checkpoint_number": 21,
+      "user_lines_added": 969,
+      "user_lines_removed": 150,
+      "agent_lines_added": 3277,
+      "agent_lines_removed": 2,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/__main__.py": 3,
+        "src/infamous_audio/ui/app.py": 122,
+        "src/infamous_audio/ui/server.py": 48,
+        "src/infamous_audio/ui/templates/_analyze_result.html": 4,
+        "src/infamous_audio/ui/templates/_bass_result.html": 7,
+        "src/infamous_audio/ui/templates/_drums_result.html": 7,
+        "src/infamous_audio/ui/templates/_stretch_result.html": 5,
+        "src/infamous_audio/ui/templates/base.html": 14,
+        "src/infamous_audio/ui/templates/project_base.html": 1,
+        "src/infamous_audio/ui/templates/project_bass.html": 64,
+        "src/infamous_audio/ui/templates/project_drums.html": 64,
+        "tests/e2e/conftest.py": 17,
+        "tests/e2e/test_pages.py": 377,
+        "tests/e2e/test_styling.py": 185,
+        "tests/test_ui_server.py": 51
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 51,
+        "src/infamous_audio/ui/templates/_bass_result.html": 2,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 3,
+        "src/infamous_audio/ui/templates/project_base.html": 1,
+        "tests/e2e/conftest.py": 6,
+        "tests/e2e/test_pages.py": 85
+      }
+    },
+    {
+      "checkpoint_number": 22,
+      "user_lines_added": 996,
+      "user_lines_removed": 150,
+      "agent_lines_added": 3307,
+      "agent_lines_removed": 4,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/__main__.py": 3,
+        "src/infamous_audio/ui/app.py": 122,
+        "src/infamous_audio/ui/server.py": 59,
+        "src/infamous_audio/ui/templates/_analyze_result.html": 4,
+        "src/infamous_audio/ui/templates/_bass_result.html": 7,
+        "src/infamous_audio/ui/templates/_drums_result.html": 7,
+        "src/infamous_audio/ui/templates/_stretch_result.html": 5,
+        "src/infamous_audio/ui/templates/base.html": 14,
+        "src/infamous_audio/ui/templates/project_base.html": 1,
+        "src/infamous_audio/ui/templates/project_bass.html": 64,
+        "src/infamous_audio/ui/templates/project_drums.html": 64,
+        "tests/e2e/conftest.py": 17,
+        "tests/e2e/test_pages.py": 377,
+        "tests/e2e/test_styling.py": 185,
+        "tests/test_ui_server.py": 67
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 51,
+        "src/infamous_audio/ui/templates/_bass_result.html": 2,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 3,
+        "src/infamous_audio/ui/templates/project_base.html": 1,
+        "tests/e2e/conftest.py": 6,
+        "tests/e2e/test_pages.py": 85
+      }
+    },
+    {
+      "checkpoint_number": 23,
+      "user_lines_added": 996,
+      "user_lines_removed": 150,
+      "agent_lines_added": 3307,
+      "agent_lines_removed": 4,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/__main__.py": 3,
+        "src/infamous_audio/ui/app.py": 122,
+        "src/infamous_audio/ui/server.py": 59,
+        "src/infamous_audio/ui/templates/_analyze_result.html": 4,
+        "src/infamous_audio/ui/templates/_bass_result.html": 7,
+        "src/infamous_audio/ui/templates/_drums_result.html": 7,
+        "src/infamous_audio/ui/templates/_stretch_result.html": 5,
+        "src/infamous_audio/ui/templates/base.html": 14,
+        "src/infamous_audio/ui/templates/project_base.html": 1,
+        "src/infamous_audio/ui/templates/project_bass.html": 64,
+        "src/infamous_audio/ui/templates/project_drums.html": 64,
+        "tests/e2e/conftest.py": 17,
+        "tests/e2e/test_pages.py": 377,
+        "tests/e2e/test_styling.py": 185,
+        "tests/test_ui_server.py": 67
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 51,
+        "src/infamous_audio/ui/templates/_bass_result.html": 2,
+        "src/infamous_audio/ui/templates/_drums_result.html": 2,
+        "src/infamous_audio/ui/templates/base.html": 3,
+        "src/infamous_audio/ui/templates/project_base.html": 1,
+        "tests/e2e/conftest.py": 6,
+        "tests/e2e/test_pages.py": 85
+      }
+    }
+  ]
+}
