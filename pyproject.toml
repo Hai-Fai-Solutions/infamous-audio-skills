@@ -16,8 +16,15 @@ dependencies = [
     "soundfile>=0.12",
 ]
 
-[project.optional-dependencies]
-dev = ["pytest>=8", "ruff>=0.5"]
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.5",
+    "mypy>=1.10",
+    "scipy-stubs>=1.4",
+    "pre-commit>=4.0",
+    "commitizen>=4.0",
+]
 
 [project.scripts]
 infamous-audio = "infamous_audio.cli.app:app"
@@ -27,6 +34,22 @@ packages = ["src/infamous_audio"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.commitizen]
+name = "cz_conventional_commits"
+version_provider = "pep621"
+tag_format = "v$version"
+update_changelog_on_bump = true
+
+[tool.mypy]
+python_version = "3.11"
+mypy_path = "src"
+strict = true
+
+# Third-party libraries without stubs
+[[tool.mypy.overrides]]
+module = ["librosa.*", "soundfile.*"]
+ignore_missing_imports = true
 
 [tool.ruff]
 line-length = 100

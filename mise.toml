@@ -1,0 +1,42 @@
+[tools]
+python = "3.11.17"
+
+[env]
+_.file = ".env"
+PYTHONDONTWRITEBYTECODE = "1"
+
+[tasks.install]
+description = "Install all dependencies (including dev)"
+run = "uv sync"
+
+[tasks.test]
+description = "Run the test suite"
+run = "uv run pytest"
+
+[tasks.lint]
+description = "Check code style and correctness"
+run = "uv run ruff check src tests"
+
+[tasks.format]
+description = "Auto-format source code"
+run = "uv run ruff format src tests"
+
+[tasks.typecheck]
+description = "Run mypy --strict over the source tree"
+run = "uv run mypy src"
+
+[tasks.check]
+description = "Lint, typecheck, then test"
+depends = ["lint", "typecheck", "test"]
+
+[tasks.precommit-install]
+description = "Install git hooks via pre-commit (run once after clone)"
+run = "uv run pre-commit install"
+
+[tasks.build]
+description = "Build distribution packages"
+run = "uv build"
+
+[tasks.run]
+description = "Run the infamous-audio CLI (pass args after --)"
+run = "uv run infamous-audio"
