@@ -1,0 +1,72 @@
+# Contributing
+
+## Development setup
+
+You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and
+[mise](https://mise.jdx.dev/getting-started.html).
+
+```sh
+curl -LsSf https://astral.sh/uv/install.sh | sh   # install uv
+curl https://mise.run | sh                          # install mise
+
+git clone https://github.com/Hai-Fai-Solutions/infamous-audio-skills
+cd infamous-audio-skills
+mise run install             # uv sync + skill install
+mise run precommit-install   # git hooks (once after clone)
+```
+
+Time-stretching tests need Rubber Band: `brew install rubberband` (macOS) or
+`apt install rubberband-cli` (Debian/Ubuntu).
+
+## Day-to-day commands
+
+```sh
+mise run check         # lint, typecheck, test with coverage — run before pushing
+mise run test          # tests only (no coverage, fast)
+mise run coverage      # tests + coverage report (enforces fail_under threshold)
+mise run typecheck     # mypy --strict
+mise run lint          # ruff check
+mise run format        # ruff format (auto-fix)
+```
+
+## Commit messages
+
+This project uses [Conventional Commits](https://www.conventionalcommits.org/), enforced by a
+`commitizen` pre-commit hook. The format is:
+
+```
+<type>(<scope>): <short summary>
+```
+
+Common types: `feat`, `fix`, `docs`, `refactor`, `test`, `chore`. Scope is optional but
+encouraged — use the layer or command it touches (e.g. `cli`, `domain`, `readme`, `skills`).
+
+Examples:
+
+```
+feat(cli): add --md flag to tempo analyze
+fix(domain): clamp beat times to track length
+docs(readme): add uv installation instructions
+```
+
+## Branches and pull requests
+
+Branch off `main` with a short, descriptive name prefixed by type:
+
+```
+feat/short-description
+fix/short-description
+docs/short-description
+chore/short-description
+```
+
+Open a PR against `main`. CI runs `mise run check`; it must be green before merging.
+Direct commits to `main` are blocked by a pre-commit hook.
+
+## Code style
+
+- **mypy --strict** must pass with no `# type: ignore` comments.
+- No `dict[str, ...]` — use dataclasses or `TypedDict`.
+- No comments that restate what the code says; only comments that explain *why* something
+  non-obvious is done.
+- Keep I/O out of the domain layer. See [ARCHITECTURE.md](ARCHITECTURE.md).

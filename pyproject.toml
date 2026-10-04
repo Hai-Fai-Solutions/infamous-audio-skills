@@ -26,6 +26,7 @@ dev = [
     "pre-commit>=4.0",
     "commitizen>=4.0",
     "pip-licenses>=5.0",
+    "pytest-cov>=7.1.0",
 ]
 
 [project.scripts]
@@ -36,6 +37,30 @@ packages = ["src/infamous_audio"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "--cov --cov-report=term-missing --cov-report=xml"
+
+[tool.coverage.run]
+source = ["infamous_audio"]
+branch = true
+relative_files = true
+
+[tool.coverage.report]
+# Current overall coverage (branch): ~45%.
+# Raise fail_under as you add tests — highest-value targets:
+#   cli/              0%   add CliRunner end-to-end tests (typer.testing.CliRunner)
+#   adapters/         0%   add integration tests against small real fixture files
+#   application/      0%   use cases (tempo.py, transcription.py)
+#   domain/speed.py   0%
+#   domain/drums/cymbals.py  42%
+#   domain/drums/hits.py     49%
+fail_under = 80
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "@overload",
+    "@abstractmethod",
+]
 
 [tool.commitizen]
 name = "cz_conventional_commits"

@@ -27,6 +27,9 @@ The project uses [mise](https://mise.jdx.dev) for task running and Python versio
 and [uv](https://docs.astral.sh/uv/) for dependency management.
 
 ```sh
+# install uv (https://docs.astral.sh/uv/getting-started/installation/)
+curl -LsSf https://astral.sh/uv/install.sh | sh   # macOS / Linux
+
 # install mise (https://mise.jdx.dev/getting-started.html)
 curl https://mise.run | sh   # macOS / Linux
 
@@ -73,6 +76,9 @@ infamous-audio skills install --global   # user-level:    ~/.claude/skills/
 
 Or copy the folders from `src/infamous_audio/skills/` by hand.
 
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow and commit conventions, and
+[ARCHITECTURE.md](ARCHITECTURE.md) for a detailed breakdown of each layer.
+
 ## Architecture
 
 The code follows the onion model; dependencies point inwards only.
@@ -99,8 +105,9 @@ src/infamous_audio/
 
 ```sh
 mise run install       # uv sync + skill install
-mise run check         # lint, typecheck, test (parallel)
-mise run test          # tests only
+mise run check         # lint, typecheck, test with coverage (parallel)
+mise run test          # tests only (no coverage, fast)
+mise run coverage      # tests + coverage report
 mise run typecheck     # mypy --strict
 mise run lint          # ruff check
 mise run format        # ruff format

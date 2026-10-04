@@ -1,5 +1,6 @@
 [tools]
 python = "3.11.17"
+uv = "latest"
 
 [env]
 _.file = ".env"
@@ -10,7 +11,11 @@ description = "Install all dependencies (including dev)"
 run = ["uv sync", "uv run infamous-audio skills install"]
 
 [tasks.test]
-description = "Run the test suite"
+description = "Run the test suite (no coverage)"
+run = "uv run pytest --no-cov"
+
+[tasks.coverage]
+description = "Run tests with coverage (enforces fail_under threshold)"
 run = "uv run pytest"
 
 [tasks.lint]
@@ -26,8 +31,8 @@ description = "Run mypy --strict over the source tree"
 run = "uv run mypy src"
 
 [tasks.check]
-description = "Lint, typecheck, then test"
-depends = ["lint", "typecheck", "test"]
+description = "Lint, typecheck, then test with coverage"
+depends = ["lint", "typecheck", "coverage"]
 
 [tasks.precommit-install]
 description = "Install git hooks via pre-commit (run once after clone)"
