@@ -1,0 +1,79 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M43VKB76WKBZA8XXR2NJQGKP",
+  "session_id": "437e84be-1a8c-4e8d-88c5-eeffa748cbd8",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-04T16:22:52.849438Z",
+  "branch": "feat/web-ui",
+  "checkpoints_count": 2,
+  "save_step_count": 2,
+  "files_touched": [
+    "src/infamous_audio/ui/app.py",
+    "src/infamous_audio/ui/projects.py",
+    "src/infamous_audio/ui/waveform_routes.py",
+    "tests/e2e/conftest.py"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-4-6",
+  "turn_id": "7e152c1e9c6c",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 523,
+    "cache_creation_tokens": 824560,
+    "cache_read_tokens": 56296151,
+    "output_tokens": 334975,
+    "api_call_count": 254,
+    "subagent_tokens": {
+      "input_tokens": 42,
+      "cache_creation_tokens": 123247,
+      "cache_read_tokens": 1180651,
+      "output_tokens": 336,
+      "api_call_count": 21
+    }
+  },
+  "session_metrics": {
+    "turn_count": 79
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-10-04T16:22:52.731311Z",
+    "agent_lines": 0,
+    "agent_removed": 1,
+    "human_added": 576,
+    "human_modified": 28,
+    "human_removed": 0,
+    "total_committed": 578,
+    "total_lines_changed": 605,
+    "agent_percentage": 0.1652892561983471,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 2,
+      "user_lines_added": 359,
+      "user_lines_removed": 28,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 49,
+        "src/infamous_audio/ui/projects.py": 54,
+        "src/infamous_audio/ui/waveform_routes.py": 11,
+        "tests/test_security.py": 245
+      },
+      "user_removed_per_file": {
+        "src/infamous_audio/ui/app.py": 20,
+        "src/infamous_audio/ui/projects.py": 6,
+        "src/infamous_audio/ui/waveform_routes.py": 2
+      }
+    },
+    {
+      "checkpoint_number": 3,
+      "user_lines_added": 245,
+      "user_lines_removed": 0,
+      "agent_lines_added": 116,
+      "agent_lines_removed": 29,
+      "user_added_per_file": {
+        "tests/test_security.py": 245
+      }
+    }
+  ]
+}

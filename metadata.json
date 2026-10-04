@@ -1,0 +1,36 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M43VKB76WKBZA8XXR2NJQGKP",
+  "strategy": "manual-commit",
+  "branch": "feat/web-ui",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "src/infamous_audio/ui/app.py",
+    "src/infamous_audio/ui/projects.py",
+    "src/infamous_audio/ui/waveform_routes.py",
+    "tests/e2e/conftest.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 523,
+    "cache_creation_tokens": 824560,
+    "cache_read_tokens": 56296151,
+    "output_tokens": 334975,
+    "api_call_count": 254,
+    "subagent_tokens": {
+      "input_tokens": 42,
+      "cache_creation_tokens": 123247,
+      "cache_read_tokens": 1180651,
+      "output_tokens": 336,
+      "api_call_count": 21
+    }
+  }
+}
