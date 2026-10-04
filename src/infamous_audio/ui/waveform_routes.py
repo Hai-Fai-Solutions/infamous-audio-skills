@@ -19,11 +19,13 @@ from fastapi.responses import FileResponse, HTMLResponse
 from pydantic import BaseModel, Field, ValidationError
 from starlette.responses import Response
 
+from infamous_audio.application.ports import WavMetadata
 from infamous_audio.domain.loudness import (
     LoudnessStats,
     NormalizeMethod,
     normalization_gain,
 )
+from infamous_audio.domain.markers import Marker, region_markers
 from infamous_audio.domain.regions import (
     BEATS_PER_BAR,
     bar_beat_label,
@@ -54,6 +56,7 @@ _SOURCE_TEXT = re.compile(
     r"^(?:(?P<original>original)|(?P<warped>warped)(?:@(?P<bpm>\d+(?:\.\d+)?))?)$"
 )
 _BPM_TOLERANCE = 1e-6
+MAX_NAME_BYTES = 200
 
 
 @dataclass(frozen=True)
@@ -142,6 +145,7 @@ class OkResponse(BaseModel):
 class ExportRequest(BaseModel):
     source: str = "original"
     stems: list[str] = Field(default_factory=list)
+    embed_markers: bool = True
 
 
 class ExportedFile(BaseModel):
@@ -153,6 +157,13 @@ class ExportResult(BaseModel):
     files: list[ExportedFile]
     manifests: list[ExportedFile]
     directory: str
+    warnings: list[str] = Field(default_factory=list)
+
+
+class ManifestMarker(BaseModel):
+    offset: int
+    label: str
+    kind: str
 
 
 class RegionTimeline(BaseModel):
@@ -203,6 +214,9 @@ class RegionManifest(BaseModel):
     end_timecode: str
     beats_fingerprint: str
     exported_at: str
+    markers_embedded: bool = False
+    markers: list[ManifestMarker] = Field(default_factory=list)
+    time_reference_samples: int = 0
 
 
 class _PeaksCache(BaseModel):
@@ -712,6 +726,86 @@ def delete_region(name: str, region_id: str) -> OkResponse:
     return OkResponse()
 
 
+@dataclass(frozen=True)
+class _ExportPlan:
+    source_token: str
+    tempo: str
+    bar_a: str
+    bar_b: str
+    tc: str
+    span: str
+
+
+def _cap(text: str, limit: int) -> str:
+    return text[:limit].rstrip("-_")
+
+
+def _export_name(plan: _ExportPlan, slug: str, stem: str, rate: int, start: int, end: int) -> str:
+    suffix = (
+        plan.source_token,
+        plan.tempo,
+        f"bars{plan.bar_a}-{plan.bar_b}",
+        plan.span,
+        plan.tc,
+        f"s{start}-{end}",
+        f"{(end - start) / rate:.3f}s",
+        f"{rate}hz",
+    )
+    for limit in (40, 24, 12):
+        name = "__".join((_cap(slug, limit), _cap(stem, limit), *suffix))
+        if len(f"{name}.json".encode()) <= MAX_NAME_BYTES:
+            return f"{name}.wav"
+    raise ValueError("Export file name too long.")
+
+
+def _ascii(text: str) -> str:
+    return text.encode("ascii", "replace").decode("ascii").replace("?", "_")
+
+
+def _bar_token(position: float) -> str:
+    return bar_beat_label(position).replace("+", "p")
+
+
+def _embed_markers(
+    target: Path,
+    region: Region,
+    plan: _ExportPlan,
+    slug: str,
+    stem: str,
+    source_beats: np.ndarray,
+    rate: int,
+    first: int,
+    warped_bpm: float | None,
+    created: datetime,
+) -> tuple[list[Marker], str | None]:
+    import soundfile
+
+    frames = soundfile.info(str(target)).frames
+    markers = region_markers(source_beats, region.start_beat, region.end_beat, rate)
+    description = _ascii(
+        f"{slug} | {stem} | {plan.source_token} | bars {plan.bar_a}-{plan.bar_b} | {plan.tc}"
+    )[:250]
+    try:
+        ui_container.wav_metadata_writer().embed(
+            target,
+            WavMetadata(
+                title=region.name,
+                description=description,
+                created=created,
+                time_reference_samples=first,
+                markers=tuple(markers),
+                loop=region.loop,
+                tempo_bpm=warped_bpm,
+                beats=None,
+            ),
+        )
+        if soundfile.info(str(target)).frames != frames:
+            raise ValueError("Embedding changed the frame count.")
+    except Exception as exc:
+        return [], f"{target.name}: markers not embedded ({exc})"
+    return markers, None
+
+
 @router.post("/projects/{name}/regions/{region_id}/export", response_model=ExportResult)
 def export_region(name: str, region_id: str, body: ExportRequest) -> ExportResult:
     project = _project(name)
@@ -728,27 +822,43 @@ def export_region(name: str, region_id: str, body: ExportRequest) -> ExportResul
             status_code=400,
             detail=f"No {parsed.id} audio for: {', '.join(missing) or 'selection'}.",
         )
+    warnings: list[str] = []
     try:
         source_beats = _source_beats(beats, files)
         start, end = beat_span_seconds(source_beats, region.start_beat, region.end_beat)
         project.regions_dir.mkdir(parents=True, exist_ok=True)
         slug = _single_underscore(slugify(region.name))
         rates = [_peaks_for(project, parsed.token, item.file).sample_rate for item in chosen]
-        span = f"b{region.start_beat:.3f}-{region.end_beat:.3f}"
-        tc = f"{timecode_token(start)}-{timecode_token(end)}"
+        group_bpm = chosen[0].bpm
+        tempo_bpm = group_bpm if group_bpm is not None else _median_bpm(project)
+        plan = _ExportPlan(
+            source_token=parsed.token,
+            tempo="nobpm" if tempo_bpm is None else f"{tempo_bpm:.2f}bpm",
+            bar_a=_bar_token(region.start_beat),
+            bar_b=_bar_token(region.end_beat),
+            tc=f"{timecode_token(start)}-{timecode_token(end)}",
+            span=f"b{region.start_beat:.3f}-{region.end_beat:.3f}",
+        )
+        samples = [(seconds_to_sample(start, r), seconds_to_sample(end, r)) for r in rates]
+        stems = [_single_underscore(item.stem.stem) for item in chosen]
         targets = [
-            project.regions_dir
-            / "__".join(
-                (slug, _single_underscore(item.stem.stem), parsed.token, span, tc, f"{rate}hz")
-            )
-            for item, rate in zip(chosen, rates, strict=True)
+            project.regions_dir / _export_name(plan, slug, stem, rate, a, b)
+            for stem, rate, (a, b) in zip(stems, rates, samples, strict=True)
         ]
-        targets = [t.with_name(t.name + ".wav") for t in targets]
         ui_container.extract_region().execute([c.file for c in chosen], start, end, targets)
-        exported_at = datetime.now(UTC).replace(microsecond=0).isoformat()
+        created = datetime.now(UTC).replace(microsecond=0)
+        exported_at = created.isoformat()
         fingerprint = beats_fingerprint(beats)
-        for item, target, rate in zip(chosen, targets, rates, strict=True):
-            first, last = seconds_to_sample(start, rate), seconds_to_sample(end, rate)
+        for item, target, rate, (first, last), stem in zip(
+            chosen, targets, rates, samples, stems, strict=True
+        ):
+            markers: list[Marker] = []
+            if body.embed_markers:
+                markers, warning = _embed_markers(
+                    target, region, plan, slug, stem, source_beats, rate, first, group_bpm, created
+                )
+                if warning:
+                    warnings.append(warning)
             manifest = RegionManifest(
                 region_id=region.id,
                 region_name=region.name,
@@ -773,6 +883,11 @@ def export_region(name: str, region_id: str, body: ExportRequest) -> ExportResul
                 end_timecode=format_timecode(end),
                 beats_fingerprint=fingerprint,
                 exported_at=exported_at,
+                markers_embedded=bool(markers),
+                markers=[
+                    ManifestMarker(offset=m.offset, label=m.label, kind=m.kind) for m in markers
+                ],
+                time_reference_samples=first,
             )
             target.with_suffix(".json").write_text(manifest.model_dump_json(indent=2))
     except HTTPException:
@@ -789,6 +904,7 @@ def export_region(name: str, region_id: str, body: ExportRequest) -> ExportResul
             for t in targets
         ],
         directory=str(project.regions_dir),
+        warnings=warnings,
     )
 
 

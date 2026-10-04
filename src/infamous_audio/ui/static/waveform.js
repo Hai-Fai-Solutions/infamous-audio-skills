@@ -173,6 +173,7 @@
   }
 
   const SOURCE_KEY = "ia-wf-source:" + project;
+  const EMBED_KEY = "ia-wf-embed:" + project;
 
   function sourceOptionsOf(d) {
     if (Array.isArray(d.source_options) && d.source_options.length) {
@@ -196,6 +197,14 @@
 
   function rememberSource(id) {
     try { localStorage.setItem(SOURCE_KEY, id); } catch (_) { /* storage unavailable */ }
+  }
+
+  function savedEmbed() {
+    try { return localStorage.getItem(EMBED_KEY) !== "0"; } catch (_) { return true; }
+  }
+
+  function rememberEmbed(on) {
+    try { localStorage.setItem(EMBED_KEY, on ? "1" : "0"); } catch (_) { /* storage unavailable */ }
   }
 
   function savedSource() {
@@ -1635,6 +1644,9 @@
       }
       box.appendChild(row);
     });
+    (res.warnings || []).forEach((w) => {
+      box.appendChild(h("div", { class: "region-warnings text-warning text-xs break-all", text: w }));
+    });
     box.appendChild(h("a", {
       href: base + "/outputs", text: "View in Outputs", class: "link text-xs block mt-1",
     }));
@@ -1736,13 +1748,15 @@
     const sel = h("select", { class: "region-export-source select select-bordered select-xs" });
     fillSourceSelect(sel, state.source);
     const exp = h("button", { type: "button", class: "region-export btn btn-xs btn-primary", text: "Export" });
+    const embed = h("input", { type: "checkbox", class: "region-embed checkbox checkbox-xs", checked: savedEmbed() });
+    embed.addEventListener("change", () => rememberEmbed(embed.checked));
     const files = h("div", { class: "region-files" });
     exp.addEventListener("click", async () => {
       exp.disabled = true;
       files.textContent = "";
       try {
         state.exports[r.id] = await api(
-          base + "/regions/" + r.id + "/export", jsonOpts("POST", { source: sel.value, stems: r.stems || [] }),
+          base + "/regions/" + r.id + "/export", jsonOpts("POST", { source: sel.value, stems: r.stems || [], embed_markers: embed.checked }),
         );
         renderFiles(files, r.id);
         setStatus("Exported " + state.exports[r.id].files.length + " file(s).");
@@ -1753,7 +1767,9 @@
         exp.disabled = false;
       }
     });
-    li.appendChild(h("div", { class: "flex items-center gap-2" }, [sel, exp]));
+    li.appendChild(h("div", { class: "flex flex-wrap items-center gap-2" }, [
+      sel, h("label", { class: "flex items-center gap-1 text-xs cursor-pointer" }, [embed, h("span", { text: "Embed markers" })]), exp,
+    ]));
     li.appendChild(files);
     renderFiles(files, r.id);
 

@@ -358,8 +358,10 @@ def test_legacy_warped_id_and_errors(page: Page, e2e_server: tuple[str, Path]) -
 
 NAME_RE = re.compile(
     r"^(?P<slug>[^_]+)__(?P<stem>[a-z]+)__(?P<token>original|warped-\d+bpm)"
+    r"__(?P<tempo>\d+\.\d{2})bpm__bars(?P<a>\d+\.\d(?:p0\.\d{2})?)-(?P<z>\d+\.\d(?:p0\.\d{2})?)"
     r"__b(?P<b0>\d+\.\d{3})-(?P<b1>\d+\.\d{3})"
-    r"__(?P<t0>\dh\d{2}m\d{2}s\d{3})-(?P<t1>\dh\d{2}m\d{2}s\d{3})__(?P<hz>\d+)hz\.wav$"
+    r"__(?P<t0>\dh\d{2}m\d{2}s\d{3})-(?P<t1>\dh\d{2}m\d{2}s\d{3})"
+    r"__s(?P<s0>\d+)-(?P<s1>\d+)__(?P<dur>\d+\.\d{3})s__(?P<hz>\d+)hz\.wav$"
 )
 
 
@@ -393,6 +395,12 @@ def test_export_names_and_manifests_per_source(
             assert float(match["b0"]) == START and float(match["b1"]) == END
             assert match["t0"] == timecode_token(t0) and match["t1"] == timecode_token(t1)
             assert match["hz"] == str(SR) == "22050"
+            assert float(match["tempo"]) == (120.0 if bpm is None else float(bpm))
+            assert match["a"] == "2.1" and match["z"] == "3.1"
+            assert abs(int(match["s0"]) - round(t0 * SR)) <= 1
+            assert abs(int(match["s1"]) - round(t1 * SR)) <= 1
+            dur = (int(match["s1"]) - int(match["s0"])) / SR
+            assert float(match["dur"]) == float(f"{dur:.3f}")
             wav = regions_dir / wav_name
             sidecar = wav.with_suffix(".json")
             assert wav.is_file() and sidecar.is_file()
@@ -413,7 +421,7 @@ def test_export_names_and_manifests_per_source(
             assert sf.info(str(wav)).samplerate == SR
 
     # the three exports name three different timelines
-    assert len({n.split("__")[3] + n.split("__")[4] for v in produced.values() for n in v}) >= 3
+    assert len({n.split("__")[3] + n.split("__")[6] for v in produced.values() for n in v}) >= 3
     assert len(list(regions_dir.glob("*.wav"))) == 5
     assert len(list(regions_dir.glob("*.json"))) == 5
 

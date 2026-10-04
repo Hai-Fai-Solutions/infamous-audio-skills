@@ -163,6 +163,13 @@ def _pixels_drawn(page: Page, stem: str = "drums.wav") -> tuple[int, list[int]]:
     return int(result[0]), [int(v) for v in result[1]]
 
 
+def _bar_label(position: float) -> str:
+    whole = int(np.floor(position + 1e-9))
+    bar, beat = whole // 4 + 1, whole % 4 + 1
+    frac = position - whole
+    return f"{bar}.{beat}" if frac < 1e-9 else f"{bar}.{beat}p{frac:.2f}"
+
+
 def _export_name(
     slug: str,
     stem: str,
@@ -171,14 +178,28 @@ def _export_name(
     end_beat: float,
     times: npt.NDArray[np.float64],
     rate: int = SR,
+    median_bpm: float = 120.0,
 ) -> str:
     """Expected exported wav name; `times` is the selected source's beat timeline."""
     idx = np.arange(len(times), dtype=np.float64)
     t0 = float(np.interp(start_beat, idx, times))
     t1 = float(np.interp(end_beat, idx, times))
-    span = f"b{start_beat:.3f}-{end_beat:.3f}"
-    tc = f"{timecode_token(t0)}-{timecode_token(t1)}"
-    return f"{slug}__{stem}__{token}__{span}__{tc}__{rate}hz.wav"
+    warped = re.match(r"warped-([\d.]+)bpm$", token)
+    bpm = float(warped.group(1)) if warped else median_bpm
+    s0, s1 = int(round(t0 * rate)), int(round(t1 * rate))
+    parts = (
+        slug,
+        stem,
+        token,
+        f"{bpm:.2f}bpm",
+        f"bars{_bar_label(start_beat)}-{_bar_label(end_beat)}",
+        f"b{start_beat:.3f}-{end_beat:.3f}",
+        f"{timecode_token(t0)}-{timecode_token(t1)}",
+        f"s{s0}-{s1}",
+        f"{(s1 - s0) / rate:.3f}s",
+        f"{rate}hz",
+    )
+    return "__".join(parts) + ".wav"
 
 
 def _wav_frames(path: Path) -> int:
@@ -471,7 +492,10 @@ def test_export_original(page: Page, e2e_server: tuple[str, Path]) -> None:
     assert names == [
         _export_name("verse", stem, "original", 4, 8, times) for stem in ("bass", "drums")
     ]
-    assert names[1] == "verse__drums__original__b4.000-8.000__0h00m02s250-0h00m04s350__22050hz.wav"
+    assert names[1] == (
+        "verse__drums__original__120.00bpm__bars2.1-3.1__b4.000-8.000__"
+        "0h00m02s250-0h00m04s350__s49612-95917__2.100s__22050hz.wav"
+    )
     expected = int(round((_beat_times()[8] - _beat_times()[4]) * SR))
     for n in names:
         path = proj / "regions" / n
@@ -509,7 +533,8 @@ def test_export_warped_follows_warped_timeline(page: Page, e2e_server: tuple[str
         _export_name("verse", stem, "warped-120bpm", 4, 8, grid) for stem in ("bass", "drums")
     ]
     assert names[1] == (
-        "verse__drums__warped-120bpm__b4.000-8.000__0h00m02s248-0h00m04s248__22050hz.wav"
+        "verse__drums__warped-120bpm__120.00bpm__bars2.1-3.1__b4.000-8.000__"
+        "0h00m02s248-0h00m04s248__s49574-93674__2.000s__22050hz.wav"
     )
     warped_frames = int(round((grid[8] - grid[4]) * SR))
     original_frames = int(round((_beat_times()[8] - _beat_times()[4]) * SR))

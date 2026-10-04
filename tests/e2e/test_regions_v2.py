@@ -514,6 +514,9 @@ def _check_manifest(
         "end_timecode",
         "beats_fingerprint",
         "exported_at",
+        "markers_embedded",
+        "markers",
+        "time_reference_samples",
     }
     assert manifest["region_id"] == region["id"]
     assert manifest["region_name"] == region["name"]

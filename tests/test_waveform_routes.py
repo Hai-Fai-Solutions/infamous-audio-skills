@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import os
+import struct
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import patch
 
 import numpy as np
@@ -27,10 +29,17 @@ from infamous_audio.ui.waveform_routes import (
 )
 
 BEATS = [i * 0.5 for i in range(17)]
-BIG_CHORUS = "big-chorus__drums__original__b2.000-6.000__0h00m01s000-0h00m03s000__44100hz.wav"
-HIT = "hit__drums__original__b2.250-6.500__0h00m01s125-0h00m03s250__8000hz"
+BIG_CHORUS = (
+    "big-chorus__drums__original__120.00bpm__bars1.3-2.3__b2.000-6.000__"
+    "0h00m01s000-0h00m03s000__s44100-132300__2.000s__44100hz.wav"
+)
+HIT = (
+    "hit__drums__original__120.00bpm__bars1.3p0.25-2.3p0.50__b2.250-6.500__"
+    "0h00m01s125-0h00m03s250__s9000-26000__2.125s__8000hz"
+)
 REGION1_WARPED = (
-    "region-1__drums__warped-100bpm__b0.000-2.000__0h00m00s000-0h00m01s200__44100hz.wav"
+    "region-1__drums__warped-100bpm__100.00bpm__bars1.1-1.3__b0.000-2.000__"
+    "0h00m00s000-0h00m01s200__s0-52920__1.200s__44100hz.wav"
 )
 
 
@@ -63,8 +72,9 @@ class FakeExtract:
         self, sources: Sequence[Path], start: float, end: float, targets: Sequence[Path]
     ) -> list[Path]:
         self.args = (list(sources), start, end, list(targets))
+        frames = round((end - start) * 44100)
         for target in targets:
-            target.write_bytes(b"RIFF")
+            sf.write(target, np.zeros(frames, dtype=np.float32), 44100, subtype="PCM_16")
         return list(targets)
 
 
@@ -857,14 +867,18 @@ def _export(client: TestClient, source: str, stems: list[str]) -> list[str]:
 def test_export_names_per_source(analyzed: Project, client: TestClient) -> None:
     _two_tempos(analyzed)
     assert _export(client, "original", ["drums.wav"]) == [
-        "intro__drums__original__b4.000-8.000__0h00m02s000-0h00m04s000__44100hz.wav"
+        "intro__drums__original__120.00bpm__bars2.1-3.1__b4.000-8.000__"
+        "0h00m02s000-0h00m04s000__s88200-176400__2.000s__44100hz.wav"
     ]
     assert _export(client, "warped@100", ["drums.wav", "bass.wav"]) == [
-        "intro__bass__warped-100bpm__b4.000-8.000__0h00m02s400-0h00m04s800__44100hz.wav",
-        "intro__drums__warped-100bpm__b4.000-8.000__0h00m02s400-0h00m04s800__44100hz.wav",
+        "intro__bass__warped-100bpm__100.00bpm__bars2.1-3.1__b4.000-8.000__"
+        "0h00m02s400-0h00m04s800__s105840-211680__2.400s__44100hz.wav",
+        "intro__drums__warped-100bpm__100.00bpm__bars2.1-3.1__b4.000-8.000__"
+        "0h00m02s400-0h00m04s800__s105840-211680__2.400s__44100hz.wav",
     ]
     assert _export(client, "warped@120", ["drums.wav"]) == [
-        "intro__drums__warped-120bpm__b4.000-8.000__0h00m02s000-0h00m04s000__44100hz.wav"
+        "intro__drums__warped-120bpm__120.00bpm__bars2.1-3.1__b4.000-8.000__"
+        "0h00m02s000-0h00m04s000__s88200-176400__2.000s__44100hz.wav"
     ]
 
 
@@ -918,7 +932,7 @@ def test_export_double_underscores_collapse(analyzed: Project, client: TestClien
         )
     name = resp.json()["files"][0]["name"]
     assert name.split("__")[1] == "lead_gtr"
-    assert len(name.split("__")) == 6
+    assert len(name.split("__")) == 10
 
 
 def test_export_unknown_tempo(analyzed: Project, client: TestClient) -> None:
@@ -978,3 +992,106 @@ def test_old_cache_without_loudness_is_recomputed(
     assert json.loads(cache.read_text())["loudness_version"] == 1
     client.get("/projects/song/waveforms/data")
     assert len(fake_compute.calls) == 3
+
+
+def _riff(path: Path) -> dict[bytes, bytes]:
+    data = path.read_bytes()
+    chunks: dict[bytes, bytes] = {}
+    pos = 12
+    while pos < len(data):
+        cid, size = struct.unpack("<4sI", data[pos : pos + 8])
+        chunks.setdefault(cid, data[pos + 8 : pos + 8 + size])
+        pos += 8 + size + (size & 1)
+    return chunks
+
+
+def _export_json(client: TestClient, body: dict[str, object], **region: object) -> dict[str, Any]:
+    created = client.post(
+        "/projects/song/regions", json={"name": "Intro", "start_beat": 4, "end_beat": 8} | region
+    ).json()
+    with patch.object(ui_container, "extract_region", return_value=FakeExtract()):
+        resp = client.post(f"/projects/song/regions/{created['id']}/export", json=body)
+    assert resp.status_code == 200, resp.text
+    result: dict[str, Any] = resp.json()
+    return result
+
+
+def _cue_count(chunks: dict[bytes, bytes]) -> int:
+    return int(struct.unpack("<I", chunks[b"cue "][:4])[0])
+
+
+def test_export_embeds_markers_original(analyzed: Project, client: TestClient) -> None:
+    body = _export_json(client, {"stems": ["drums.wav"]}, start_beat=2.5, end_beat=6.25)
+    assert body["warnings"] == []
+    path = analyzed.regions_dir / body["files"][0]["name"]
+    chunks = _riff(path)
+    assert _cue_count(chunks) == 6
+    assert b"smpl" not in chunks and b"acid" not in chunks
+    assert struct.unpack("<Q", chunks[b"bext"][338:346])[0] == 55125
+    manifest = json.loads(path.with_suffix(".json").read_text())
+    assert manifest["markers_embedded"] is True
+    assert manifest["time_reference_samples"] == manifest["start_sample"] == 55125
+    labels = [m["label"] for m in manifest["markers"]]
+    assert labels[0].startswith("start ") and labels[-1].startswith("end ")
+    assert "Bar 2" in labels
+    assert len(manifest["markers"]) == 6
+    assert set(manifest["markers"][0]) == {"offset", "label", "kind"}
+    frames = sf.info(path).frames
+    assert abs(frames - (manifest["end_sample"] - manifest["start_sample"])) <= 1
+
+
+def test_export_embeds_loop_and_tempo_for_warped(analyzed: Project, client: TestClient) -> None:
+    _two_tempos(analyzed)
+    body = _export_json(client, {"source": "warped@100", "stems": ["drums.wav"]}, loop=True)
+    chunks = _riff(analyzed.regions_dir / body["files"][0]["name"])
+    assert b"smpl" in chunks and b"acid" in chunks
+    assert struct.unpack("<f", chunks[b"acid"][20:24])[0] == pytest.approx(100.0)
+    assert struct.unpack("<Q", chunks[b"bext"][338:346])[0] == 105840
+
+
+def test_export_without_markers(analyzed: Project, client: TestClient) -> None:
+    body = _export_json(client, {"stems": ["drums.wav"], "embed_markers": False}, loop=True)
+    path = analyzed.regions_dir / body["files"][0]["name"]
+    chunks = _riff(path)
+    assert not {b"bext", b"cue ", b"smpl", b"acid"} & set(chunks)
+    manifest = json.loads(path.with_suffix(".json").read_text())
+    assert manifest["markers_embedded"] is False and manifest["markers"] == []
+    assert body["warnings"] == []
+
+
+def test_export_writer_failure_keeps_wav(analyzed: Project, client: TestClient) -> None:
+    class Broken:
+        def embed(self, path: Path, metadata: object) -> None:
+            raise OSError("disk full")
+
+    with patch.object(ui_container, "wav_metadata_writer", return_value=Broken()):
+        body = _export_json(client, {"stems": ["drums.wav"]})
+    path = analyzed.regions_dir / body["files"][0]["name"]
+    assert sf.info(path).frames == 88200
+    assert len(body["warnings"]) == 1 and "disk full" in body["warnings"][0]
+    manifest = json.loads(path.with_suffix(".json").read_text())
+    assert manifest["markers_embedded"] is False
+
+
+def test_export_name_caps_and_byte_guard(analyzed: Project, client: TestClient) -> None:
+    (analyzed.stems_dir / ("s" * 100 + ".wav")).write_bytes(b"x")
+    long = "x" * 80
+    short = _export_json(client, {"stems": ["drums.wav"]}, name=long)["files"][0]["name"]
+    assert short.split("__")[0] == "x" * 40
+    trimmed = _export_json(client, {"stems": ["drums.wav"]}, name="ab" * 19 + "a- -b")
+    assert trimmed["files"][0]["name"].split("__")[0] == "ab" * 19 + "a"
+    body = _export_json(client, {"stems": ["s" * 100 + ".wav"]}, name=long)
+    name = body["files"][0]["name"]
+    parts = name.split("__")
+    assert len(name.removesuffix(".wav").encode() + b".json") <= 200
+    assert parts[0] == "x" * 40 and len(parts[1]) == 40
+    assert len(name.encode()) <= 200
+
+
+def test_export_tempo_unknown_and_original_median(analyzed: Project, client: TestClient) -> None:
+    analyzed.beats_path.write_text(json.dumps({"beats": BEATS, "median_bpm": 97.456}))
+    name = _export_json(client, {"stems": ["drums.wav"]})["files"][0]["name"]
+    assert name.split("__")[3] == "97.46bpm"
+    analyzed.beats_path.write_text(json.dumps({"beats": BEATS}))
+    name = _export_json(client, {"stems": ["drums.wav"]})["files"][0]["name"]
+    assert name.split("__")[3] == "nobpm"

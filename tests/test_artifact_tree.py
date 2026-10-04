@@ -89,6 +89,25 @@ def test_region_tree_new_and_legacy_names(tmp_path: Path) -> None:
     assert verse.sources[0].files[0].label == "verse"
 
 
+def test_region_tree_groups_current_previous_and_legacy_names(tmp_path: Path) -> None:
+    p = _project(tmp_path)
+    tail = "b4.000-8.000__0h00m02s000-0h00m04s000"
+    _regions(
+        p,
+        f"verse__drums__original__120.00bpm__bars2.1-3.1__{tail}__s88200-176400__2.000s__44100hz.wav",
+        f"verse__bass__warped-100bpm__100.00bpm__bars2.1-3.1__{tail}__s1-2__2.000s__44100hz.wav",
+        f"verse__bass__original__{tail}__44100hz.wav",
+        "verse__lead__original.wav",
+        f"verse__drums__original__120.00bpm__bars2.1-3.1__{tail}__s88200-176400__2.000s__44100hz.json",
+    )
+    (verse,) = p.region_tree()
+    assert verse.region == "verse"
+    assert [(s.source_token, len(s.files)) for s in verse.sources] == [
+        ("original", 3),
+        ("warped-100bpm", 1),
+    ]
+
+
 @pytest.fixture()
 def store_root(tmp_path: Path) -> Path:
     return tmp_path / "projects"
