@@ -1,0 +1,9 @@
+ci shall also report tests runs and test coverage. our coverage threshhold should be around 95% ?
+
+---
+
+and we want  am mac binary release please. arm mac only.
+
+---
+
+we have to have coverage high up on all modules. cli and adapters also make sense?
