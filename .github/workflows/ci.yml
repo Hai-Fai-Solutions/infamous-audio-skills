@@ -7,6 +7,10 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+
     steps:
       - uses: actions/checkout@v4
 
@@ -15,5 +19,15 @@ jobs:
       - name: Install dependencies
         run: mise run install
 
-      - name: Lint, typecheck, test
-        run: mise run check
+      - name: Lint and typecheck
+        run: mise run lint && mise run typecheck
+
+      - name: Test with coverage
+        run: mise run coverage
+
+      - name: Post coverage comment
+        uses: py-cov-action/python-coverage-comment-action@v3
+        with:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MINIMUM_GREEN: 95
+          MINIMUM_ORANGE: 70

@@ -8,6 +8,8 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 dist/
+.coverage
+coverage.xml
 
 # Audio sessions that happen to share a folder with this repo
 *.wav

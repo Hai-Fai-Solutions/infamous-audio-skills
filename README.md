@@ -105,8 +105,9 @@ src/infamous_audio/
 
 ```sh
 mise run install       # uv sync + skill install
-mise run check         # lint, typecheck, test (parallel)
-mise run test          # tests only
+mise run check         # lint, typecheck, test with coverage (parallel)
+mise run test          # tests only (no coverage, fast)
+mise run coverage      # tests + coverage report
 mise run typecheck     # mypy --strict
 mise run lint          # ruff check
 mise run format        # ruff format

@@ -26,6 +26,7 @@ dev = [
     "pre-commit>=4.0",
     "commitizen>=4.0",
     "pip-licenses>=5.0",
+    "pytest-cov>=7.1.0",
 ]
 
 [project.scripts]
@@ -36,6 +37,31 @@ packages = ["src/infamous_audio"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "--cov --cov-report=term-missing --cov-report=xml"
+
+[tool.coverage.run]
+source = ["infamous_audio"]
+branch = true
+# cli/ and adapters/ are I/O glue tested at the integration level, not here
+omit = ["*/cli/*", "*/adapters/*"]
+
+[tool.coverage.report]
+# Current coverage (domain + application, branch): ~58%.
+# Raise fail_under as you add tests — path to 95%:
+#   application/tempo.py         0%   (use cases — highest value)
+#   application/transcription.py 0%   (use cases — highest value)
+#   domain/speed.py               0%
+#   domain/drums/cymbals.py      42%
+#   domain/drums/hits.py         49%
+#   domain/spectrum.py           54%
+fail_under = 55
+show_missing = true
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "@overload",
+    "@abstractmethod",
+]
 
 [tool.commitizen]
 name = "cz_conventional_commits"

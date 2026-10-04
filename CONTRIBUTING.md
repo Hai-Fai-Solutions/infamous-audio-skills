@@ -21,8 +21,9 @@ Time-stretching tests need Rubber Band: `brew install rubberband` (macOS) or
 ## Day-to-day commands
 
 ```sh
-mise run check         # lint, typecheck, test (all in parallel) — run before pushing
-mise run test          # pytest only
+mise run check         # lint, typecheck, test with coverage — run before pushing
+mise run test          # tests only (no coverage, fast)
+mise run coverage      # tests + coverage report (enforces fail_under threshold)
 mise run typecheck     # mypy --strict
 mise run lint          # ruff check
 mise run format        # ruff format (auto-fix)
