@@ -1,0 +1,76 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M43KBBW18GQJ1DWS3M24M6N1",
+  "session_id": "df9171e8-ba94-4364-96d7-a181e70a2f5a",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-04T13:58:43.891947Z",
+  "branch": "feat/web-ui",
+  "checkpoints_count": 1,
+  "save_step_count": 1,
+  "files_touched": [
+    "mise.toml",
+    "pyproject.toml",
+    "src/infamous_audio/ui/app.py",
+    "src/infamous_audio/ui/container.py",
+    "tests/e2e/__init__.py",
+    "tests/e2e/conftest.py",
+    "tests/e2e/test_pages.py",
+    "uv.lock"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-4-6",
+  "turn_id": "cfca841b7c6b",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 80,
+    "cache_creation_tokens": 130428,
+    "cache_read_tokens": 7792549,
+    "output_tokens": 63599,
+    "api_call_count": 76
+  },
+  "session_metrics": {
+    "turn_count": 1
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-10-04T13:58:43.859477Z",
+    "agent_lines": 601,
+    "agent_removed": 1,
+    "human_added": 1668,
+    "human_modified": 143,
+    "human_removed": 0,
+    "total_committed": 2361,
+    "total_lines_changed": 2413,
+    "agent_percentage": 24.948197264815583,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 1899,
+      "user_lines_removed": 1,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0,
+      "user_added_per_file": {
+        "mise.toml": 4,
+        "pyproject.toml": 6,
+        "src/infamous_audio/ui/app.py": 318,
+        "src/infamous_audio/ui/projects.py": 100,
+        "src/infamous_audio/ui/templates/_analyze_result.html": 17,
+        "src/infamous_audio/ui/templates/_bass_result.html": 12,
+        "src/infamous_audio/ui/templates/_drums_result.html": 11,
+        "src/infamous_audio/ui/templates/_error.html": 6,
+        "src/infamous_audio/ui/templates/_export_result.html": 16,
+        "src/infamous_audio/ui/templates/_stretch_result.html": 14,
+        "src/infamous_audio/ui/templates/base.html": 56,
+        "src/infamous_audio/ui/templates/export.html": 60,
+        "src/infamous_audio/ui/templates/index.html": 64,
+        "src/infamous_audio/ui/templates/project.html": 221,
+        "tests/test_ui.py": 289,
+        "uv.lock": 705
+      },
+      "user_removed_per_file": {
+        "pyproject.toml": 1
+      }
+    }
+  ]
+}

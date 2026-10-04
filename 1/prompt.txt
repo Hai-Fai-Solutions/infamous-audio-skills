@@ -1,0 +1,13 @@
+build the webui
+
+---
+
+we will put together the webui in clean arch? meaning we buiold two apps, cli and web?
+
+---
+
+also add playwright frontend tests please. can we do that using backend mockups, so it is runnable in ci?
+
+---
+
+is the ui module also following clean arch? i onl see one flat app.py?

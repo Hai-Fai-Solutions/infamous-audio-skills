@@ -3,11 +3,12 @@
   "checkpoint_id": "01M43KBBW18GQJ1DWS3M24M6N1",
   "strategy": "manual-commit",
   "branch": "feat/web-ui",
-  "checkpoints_count": 22,
+  "checkpoints_count": 23,
   "files_touched": [
     "mise.toml",
     "pyproject.toml",
     "src/infamous_audio/ui/app.py",
+    "src/infamous_audio/ui/container.py",
     "src/infamous_audio/ui/projects.py",
     "src/infamous_audio/ui/templates/_artifacts.html",
     "src/infamous_audio/ui/templates/_project_beats.html",
@@ -18,6 +19,8 @@
     "src/infamous_audio/ui/templates/project_outputs.html",
     "src/infamous_audio/ui/templates/project_overview.html",
     "src/infamous_audio/ui/templates/project_tempo.html",
+    "tests/e2e/__init__.py",
+    "tests/e2e/conftest.py",
     "tests/e2e/test_pages.py",
     "tests/e2e/test_styling.py",
     "tests/test_project_model.py",
@@ -31,14 +34,21 @@
       "compact_transcript": "/0/transcript.jsonl",
       "content_hash": "/0/content_hash.txt",
       "prompt": "/0/prompt.txt"
+    },
+    {
+      "metadata": "/1/metadata.json",
+      "transcript": "/1/full.jsonl",
+      "compact_transcript": "/1/transcript.jsonl",
+      "content_hash": "/1/content_hash.txt",
+      "prompt": "/1/prompt.txt"
     }
   ],
   "token_usage": {
-    "input_tokens": 193,
-    "cache_creation_tokens": 493050,
-    "cache_read_tokens": 12036025,
-    "output_tokens": 138887,
-    "api_call_count": 119,
+    "input_tokens": 273,
+    "cache_creation_tokens": 623478,
+    "cache_read_tokens": 19828574,
+    "output_tokens": 202486,
+    "api_call_count": 195,
     "subagent_tokens": {
       "input_tokens": 122,
       "cache_creation_tokens": 247442,
