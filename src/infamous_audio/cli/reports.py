@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -17,6 +18,8 @@ from infamous_audio.domain.speed import SpeedMatch
 from infamous_audio.domain.tempo_map import TempoMap
 
 MAX_SUSPECTS_LISTED = 20
+_SILENT_PEAK_DB = -70.0
+_MANY_SUSPECTS_RATIO = 0.15
 _TOM_INITIAL = {DrumPiece.FLOOR_TOM: "F", DrumPiece.MID_TOM: "M", DrumPiece.HIGH_TOM: "H"}
 
 
@@ -45,6 +48,94 @@ def take_analysis(result: TakeAnalysis, beats_path: Path) -> list[str]:
     ]
     lines.append(f"beats saved to {beats_path}")
     return lines
+
+
+def _fmt_duration(seconds: float) -> str:
+    m, s = divmod(int(seconds), 60)
+    return f"{m}:{s:02d}"
+
+
+def take_analysis_md(result: TakeAnalysis, beats_path: Path) -> str:
+    beats = result.beats
+    tempos = [tempo for _, tempo in result.window_tempos]
+    warnings: list[str] = []
+
+    # --- tracks table ---
+    track_rows = []
+    durations = {t.duration for t in result.tracks}
+    for t in result.tracks:
+        if t.peak_db < _SILENT_PEAK_DB:
+            warnings.append(f"**{t.name}** appears silent (peak {t.peak_db:.1f} dBFS).")
+        track_rows.append(
+            f"| {t.name} | {_fmt_duration(t.duration)} | {t.sample_rate:,} Hz "
+            f"| {t.peak_db:.1f} dBFS | {t.rms_db:.1f} dB "
+            f"| {t.active_from:.1f}–{t.active_to:.1f} s |"
+        )
+    if len(durations) > 1:
+        warnings.append(
+            "Track durations differ — these may not be sample-locked. "
+            "A shared time map may not apply."
+        )
+
+    # --- suspect guidance ---
+    n_suspects = len(result.suspects)
+    n_beats = len(beats.times)
+    if n_suspects == 0:
+        suspect_summary = "None — tracker looks clean."
+    elif n_suspects / max(n_beats, 1) > _MANY_SUSPECTS_RATIO:
+        suspect_summary = (
+            f"**{n_suspects}** suspect intervals — unusually high "
+            f"({n_suspects / n_beats:.0%} of beats). Consider rerunning with `--bpm-hint`."
+        )
+        warnings.append(suspect_summary)
+    else:
+        suspect_summary = (
+            f"{n_suspects} suspect intervals — normal level (near fills or ending). "
+            "No `--bpm-hint` needed."
+        )
+
+    suspect_table = ""
+    if result.suspects:
+        rows = "\n".join(
+            f"| {s.beat_index} | {s.time:.2f} s | {s.bpm:.1f} |"
+            for s in result.suspects[:MAX_SUSPECTS_LISTED]
+        )
+        suspect_table = "\n\n| Beat | Time | BPM |\n|------|------|-----|\n" + rows
+        if n_suspects > MAX_SUSPECTS_LISTED:
+            suspect_table += f"\n| … | ({n_suspects - MAX_SUSPECTS_LISTED} more not shown) | |"
+
+    # --- assemble ---
+    curve = " ".join(f"{t:.0f}" for t in tempos)
+    warnings_block = (
+        ("\n\n## Warnings\n\n" + "\n".join(f"- {w}" for w in warnings)) if warnings else ""
+    )
+
+    return f"""\
+# Tempo Analysis — {date.today()}
+
+## Tracks
+
+| File | Duration | Sample Rate | Peak | RMS | Active |
+|------|----------|-------------|------|-----|--------|
+{chr(10).join(track_rows)}
+
+## Tempo
+
+**Median:** {beats.median_bpm:.2f} BPM · **Raw estimate:** {result.tempo_estimate:.1f} BPM
+**Beat count:** {n_beats} · **Span:** {beats.times[0]:.2f}–{beats.times[-1]:.2f} s
+**16-beat windows:** {min(tempos):.1f}–{max(tempos):.1f} BPM
+**Max drift vs constant grid:** {result.max_drift_ms:.0f} ms
+
+**Tempo curve:** {curve}
+
+## Suspect Intervals
+
+{suspect_summary}{suspect_table}
+
+## Output
+
+Beats saved to `{beats_path}`{warnings_block}
+"""
 
 
 def speed_matches(matches: list[SpeedMatch]) -> list[str]:
