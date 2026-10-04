@@ -1,0 +1,72 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M437TPSP92JXZJM31J815GXH",
+  "session_id": "32e49494-e7d2-402f-a6fb-db63c0925c9a",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-04T10:37:22.989364Z",
+  "branch": "feat/analyze-report-formats",
+  "checkpoints_count": 3,
+  "save_step_count": 3,
+  "files_touched": [
+    "uv.lock"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-4-6",
+  "turn_id": "a74f01973426",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 127,
+    "cache_creation_tokens": 134268,
+    "cache_read_tokens": 6592631,
+    "output_tokens": 25703,
+    "api_call_count": 98
+  },
+  "session_metrics": {
+    "turn_count": 3
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-10-04T10:37:22.959368Z",
+    "agent_lines": 0,
+    "agent_removed": 0,
+    "human_added": 112,
+    "human_modified": 0,
+    "human_removed": 0,
+    "total_committed": 112,
+    "total_lines_changed": 113,
+    "agent_percentage": 0,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 27,
+      "user_lines_removed": 0,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0,
+      "user_added_per_file": {
+        "uv.lock": 27
+      }
+    },
+    {
+      "checkpoint_number": 2,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 27,
+      "agent_lines_removed": 0
+    },
+    {
+      "checkpoint_number": 3,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 27,
+      "agent_lines_removed": 0
+    },
+    {
+      "checkpoint_number": 4,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 27,
+      "agent_lines_removed": 0
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+for our audio analyze command. we currently have json output format, correct?
+
+---
+
+lets brainstorm about human readable formats?
+
+---
+
+lets keep json. lets have a toggle to also show rich terminal report (default on). lets have a opt in toggle to create the markdown report? can we render meaningful information in markdown?
