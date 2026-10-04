@@ -1,9 +1,9 @@
 import numpy as np
 import pytest
 
+from infamous_audio.adapters.midi.standard_midi import encode, variable_length
 from infamous_audio.domain.grid import BeatGrid, refine_anchor
 from infamous_audio.domain.midi import Note, Song, TempoChange, Track, constant_tempo
-from infamous_audio.infrastructure.midi_files import encode, variable_length
 
 
 def test_refine_anchor_snaps_a_rough_beat_onto_the_pulse_of_the_hits():

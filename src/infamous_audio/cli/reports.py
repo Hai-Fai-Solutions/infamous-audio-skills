@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
 
+from infamous_audio.application.ports import DrumMapper
 from infamous_audio.application.tempo import TakeAnalysis, WarpResult
 from infamous_audio.application.transcription import BassMidiResult, DrumMidiResult
 from infamous_audio.domain.bass import pitch_name
@@ -105,13 +105,16 @@ def _quantize(report: QuantizeReport | None) -> list[str]:
     ]
 
 
-def drum_midi(result: DrumMidiResult, output: Path, note_map: Mapping[int, int]) -> list[str]:
+def drum_midi(result: DrumMidiResult, output: Path) -> list[str]:
     transcription = result.transcription
+    mapper: DrumMapper = result.mapper
     counts = transcription.counts()
 
     def describe(piece: DrumPiece) -> str:
-        moved = f"->{note_map[piece]}" if piece in note_map else ""
-        return f"{piece.label} ({int(piece)}{moved}) x{counts[piece]}"
+        gm_note = int(piece)
+        target = mapper.note(piece)
+        moved = f"->{target}" if target != gm_note else ""
+        return f"{piece.label} ({gm_note}{moved}) x{counts[piece]}"
 
     histogram = np.histogram(transcription.hat_decay_db, bins=np.arange(0, 26, 2))[0]
     toms = " ".join(

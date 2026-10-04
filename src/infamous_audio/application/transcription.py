@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from infamous_audio.application.ports import (
     AttackDetector,
     AudioFiles,
+    DrumMapper,
     MidiFiles,
     PitchTracker,
     SignalAnalyzer,
 )
 from infamous_audio.domain.bass import BassTranscription, render_bass_song, transcribe_bass
+from infamous_audio.domain.drums.kit import DrumPiece
 from infamous_audio.domain.drums.transcription import (
     DrumTranscription,
     render_drum_song,
@@ -35,6 +37,7 @@ MIN_SECONDS_BETWEEN_ATTACKS = 0.07
 class DrumMidiResult:
     transcription: DrumTranscription
     quantize: QuantizeReport | None
+    mapper: DrumMapper
 
 
 class TranscribeDrums:
@@ -48,14 +51,15 @@ class TranscribeDrums:
         first_beat: float,
         output: Path,
         quantize: bool,
-        note_map: Mapping[int, int],
+        mapper: DrumMapper,
     ) -> DrumMidiResult:
         kit = average_signals([self._audio.read_mono(path) for path in files])
         spectrogram = self._analyzer.spectrogram(kit, DRUM_FFT_SIZE, DRUM_HOP)
         transcription = transcribe_drums(spectrogram, kit, bpm, first_beat)
+        note_map = {int(piece): mapper.note(piece) for piece in DrumPiece}
         song, report = render_drum_song(transcription, note_map, quantize)
         self._midi.write(song, output)
-        return DrumMidiResult(transcription, report)
+        return DrumMidiResult(transcription, report, mapper)
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,4 @@
-"""What the use cases need from the outside world. Infrastructure implements these."""
+"""What the use cases need from the outside world. Adapters implement these."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import numpy as np
 
 from infamous_audio.domain.bass import PitchTrack
 from infamous_audio.domain.beats import DetectedBeats
+from infamous_audio.domain.drums.kit import DrumPiece
 from infamous_audio.domain.midi import Song
 from infamous_audio.domain.signal import AudioClip, AudioInfo, MonoSignal
 from infamous_audio.domain.spectrum import Spectrogram
@@ -76,3 +77,16 @@ class BeatsRepository(Protocol):
     def save(self, beats: DetectedBeats, path: Path) -> None: ...
 
     def load(self, path: Path) -> DetectedBeats: ...
+
+
+class DrumMapper(Protocol):
+    """Maps a kit piece to its MIDI note number in a specific sampler's layout."""
+
+    @property
+    def name(self) -> str:
+        """Human-readable name shown in reports (e.g. 'gm', 'bfd3')."""
+        ...
+
+    def note(self, piece: DrumPiece) -> int:
+        """Return the MIDI note number for the given drum piece."""
+        ...

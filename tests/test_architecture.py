@@ -8,10 +8,10 @@ import pytest
 PACKAGE = Path(__file__).parent.parent / "src" / "infamous_audio"
 IO_LIBRARIES = {"librosa", "soundfile", "typer", "subprocess", "tempfile", "json"}
 FORBIDDEN = {
-    "domain": {"infamous_audio.application", "infamous_audio.infrastructure", "infamous_audio.cli"}
+    "domain": {"infamous_audio.application", "infamous_audio.adapters", "infamous_audio.cli"}
     | IO_LIBRARIES,
-    "application": {"infamous_audio.infrastructure", "infamous_audio.cli"} | IO_LIBRARIES,
-    "infrastructure": {"infamous_audio.cli", "typer"},
+    "application": {"infamous_audio.adapters", "infamous_audio.cli"} | IO_LIBRARIES,
+    "adapters": {"infamous_audio.cli", "typer"},
 }
 
 
