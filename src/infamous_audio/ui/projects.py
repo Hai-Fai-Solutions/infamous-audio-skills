@@ -9,6 +9,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import Literal
 
+from infamous_audio.adapters.audio.warp_records_json import JsonWarpRecordStore
 from infamous_audio.adapters.storage.safe_paths import safe_child
 from infamous_audio.application.ports import ProjectStorage
 from infamous_audio.domain.errors import ProjectNotFound
@@ -118,6 +119,10 @@ def _parse_region_name(stem: str) -> tuple[str, str]:
 
 
 def _warped_name(artifact: Artifact) -> WarpedName | None:
+    """The sidecar knows what the file is; the name only guesses (a stem may end in `_120bpm`)."""
+    record = JsonWarpRecordStore().load(artifact.path)
+    if record is not None:
+        return WarpedName(record.source_stem, record.target_bpm, record.pitch)
     return WarpedName.parse(artifact.path.stem)
 
 
@@ -181,7 +186,7 @@ class Project:
 
     @property
     def stretch_done(self) -> bool:
-        return self.warped_dir.exists() and any(self.warped_dir.iterdir())
+        return bool(self.warped_stems())
 
     @property
     def drums_done(self) -> bool:

@@ -286,3 +286,24 @@ def test_stretch_route_rejects_out_of_range_pitch(client: TestClient, store_root
     use_case, html = _stretch(client, store_root, {"semitones": "13"})
     use_case.execute.assert_not_called()
     assert "semitones must be within" in html
+
+
+def test_warped_tree_prefers_sidecar_over_ambiguous_name(tmp_path: Path) -> None:
+    from datetime import datetime
+
+    from infamous_audio.adapters.audio.warp_records_json import JsonWarpRecordStore
+    from infamous_audio.application.ports import WarpRecord
+
+    p = _project(tmp_path)
+    _warped(p, "take_120bpm_+1st+0c.wav", "take_120bpm.wav")
+    JsonWarpRecordStore().save(
+        WarpRecord("take_120bpm", None, Pitch(1, 0), datetime(2026, 10, 5)),
+        p.warped_dir / "take_120bpm_+1st+0c.wav",
+    )
+    assert [g.label for g in p.warped_tree()] == ["Original tempo · +1st+0c", "120 BPM"]
+
+
+def test_stretch_done_ignores_orphan_sidecars(tmp_path: Path) -> None:
+    p = _project(tmp_path)
+    _warped(p, "kick_120bpm.wav.json")
+    assert not p.stretch_done
