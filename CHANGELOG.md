@@ -1,3 +1,10 @@
+## v0.6.1 (2026-10-05)
+
+### Fix
+
+- **ci**: run the e2e task without the unit-test coverage gate
+- **ui**: answer 404 when an output vanishes while its peaks are computed
+
 ## v0.6.0 (2026-10-05)
 
 ### Feat
