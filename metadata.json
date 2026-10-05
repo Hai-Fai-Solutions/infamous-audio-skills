@@ -1,0 +1,26 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M46261XEETVE4XY2ZAF1K6JJ",
+  "strategy": "manual-commit",
+  "branch": "worktree-secret-detection",
+  "checkpoints_count": 2,
+  "files_touched": [
+    ".pre-commit-config.yaml"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 2024,
+    "cache_read_tokens": 165685,
+    "output_tokens": 1327,
+    "api_call_count": 2
+  }
+}
