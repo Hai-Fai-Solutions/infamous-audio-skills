@@ -61,6 +61,24 @@ chore/short-description
 ```
 
 Open a PR against `main`. CI runs `mise run check`; it must be green before merging.
+
+## Secret scanning
+
+[gitleaks](https://github.com/gitleaks/gitleaks) runs in two places:
+
+- **pre-commit** scans staged changes, and **pre-push** scans the commits being pushed.
+  Both can be skipped with `--no-verify`.
+- **CI** (`secrets` job) scans every commit in a PR and every push to `main`, and cannot be
+  skipped. The repo is private on GitHub Free, which has no branch protection or rulesets, so
+  a red check does not block merging: do not merge a PR with a failing `secrets` job. If the
+  org moves to GitHub Team, mark `check` and `secrets` as required in a ruleset for `main`.
+
+`mise run secrets-scan` scans the whole history. If a finding is a false positive, add the
+path or a regex to `.gitleaks.toml`, or append the finding's fingerprint to `.gitleaksignore`.
+If a real secret was committed, rotate it first; removing it from history is secondary.
+
+If the repo is public or has GitHub Advanced Security, also enable *push protection*
+(Settings → Code security) to reject pushes containing secrets server-side.
 Direct commits to `main` are blocked by a pre-commit hook.
 
 ## Code style

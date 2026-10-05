@@ -1,6 +1,7 @@
 [tools]
 python = "3.11.17"
 uv = "latest"
+"aqua:gitleaks/gitleaks" = "8.30.1"
 
 [env]
 _.file = ".env"
@@ -37,6 +38,10 @@ depends = ["lint", "typecheck", "coverage"]
 [tasks.precommit-install]
 description = "Install git hooks via pre-commit (run once after clone)"
 run = "uv run pre-commit install"
+
+[tasks.secrets-scan]
+description = "Scan the full commit history for committed secrets"
+run = "gitleaks git --redact --verbose"
 
 [tasks.licenses]
 description = "List dependency licenses and fail if any copyleft license is found"

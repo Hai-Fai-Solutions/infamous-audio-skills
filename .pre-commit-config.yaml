@@ -1,4 +1,4 @@
-default_install_hook_types: [pre-commit, commit-msg]
+default_install_hook_types: [pre-commit, commit-msg, pre-push]
 
 repos:
   # --- Hygiene ---
@@ -16,6 +16,23 @@ repos:
         # Anything larger belongs in Git LFS. Audio/binary files are already
         # gitignored; this catches accidental additions of other large assets.
         # Lock files are excluded — they are legitimately large text files.
+
+  # --- Secret detection (staged changes only; CI scans the full PR range) ---
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
+  # --- Secret detection over the commits being pushed (catches --no-verify commits) ---
+  - repo: local
+    hooks:
+      - id: gitleaks-push
+        name: gitleaks (pushed commits)
+        entry: sh -c 'mise exec -- gitleaks git --redact --verbose --log-opts="${PRE_COMMIT_FROM_REF:-origin/main}..${PRE_COMMIT_TO_REF:-HEAD}"'
+        language: system
+        stages: [pre-push]
+        always_run: true
+        pass_filenames: false
 
   # --- Ruff (format then lint so fixes land before the lint pass) ---
   - repo: https://github.com/astral-sh/ruff-pre-commit
