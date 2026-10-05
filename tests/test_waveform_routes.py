@@ -1096,3 +1096,36 @@ def test_export_tempo_unknown_and_original_median(analyzed: Project, client: Tes
     analyzed.beats_path.write_text(json.dumps({"beats": BEATS}))
     name = _export_json(client, {"stems": ["drums.wav"]})["files"][0]["name"]
     assert name.split("__")[3] == "nobpm"
+
+
+class _VanishingCompute:
+    """An audio read that loses the file mid-request, as a concurrent delete does."""
+
+    def __init__(self, delete: bool) -> None:
+        self.delete = delete
+
+    def execute(self, path: Path, peaks_per_second: int = 100) -> SimpleNamespace:
+        if self.delete:
+            path.unlink()
+        raise sf.LibsndfileError(2, prefix=f"Error opening {str(path)!r}: ")
+
+
+def test_output_peaks_is_404_when_the_file_vanishes_mid_request(
+    project: Project, ui_env: UiEnv
+) -> None:
+    _add_warped(project, "drums_120bpm.wav")
+    client = TestClient(ui_env.app, raise_server_exceptions=False)
+    with patch.object(ui_container, "compute_waveform", return_value=_VanishingCompute(True)):
+        response = client.get("/projects/song/artifacts/tempo/drums_120bpm.wav/peaks")
+    assert response.status_code == 404
+
+
+def test_output_peaks_still_fails_loudly_for_an_unreadable_file(
+    project: Project, ui_env: UiEnv
+) -> None:
+    path = _add_warped(project, "drums_120bpm.wav")
+    client = TestClient(ui_env.app, raise_server_exceptions=False)
+    with patch.object(ui_container, "compute_waveform", return_value=_VanishingCompute(False)):
+        response = client.get("/projects/song/artifacts/tempo/drums_120bpm.wav/peaks")
+    assert path.is_file()
+    assert response.status_code == 500
