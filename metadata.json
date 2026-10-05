@@ -1,0 +1,31 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M46MJ7PTD326G8XN9FPY19WV",
+  "strategy": "manual-commit",
+  "branch": "feat/pitch-correction",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "src/infamous_audio/application/tempo.py",
+    "src/infamous_audio/cli/app.py",
+    "src/infamous_audio/cli/container.py",
+    "src/infamous_audio/cli/reports.py",
+    "tests/test_application.py",
+    "tests/test_cli.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 14305,
+    "cache_read_tokens": 730717,
+    "output_tokens": 8762,
+    "api_call_count": 5
+  }
+}
