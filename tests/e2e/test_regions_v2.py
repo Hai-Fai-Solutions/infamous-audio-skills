@@ -21,6 +21,7 @@ from playwright.sync_api import Page, expect
 
 from infamous_audio.domain.regions import beats_fingerprint
 
+from .region_download import download_region
 from .test_waveforms import (
     BEAT_SHIFT_INDEX,
     N_BEATS,
@@ -146,7 +147,7 @@ def _drag(
 
 LANE = "canvas.wf-lane[data-stem='drums.wav']"
 LANE_Y = 42.0
-STRIP_Y = 36.0  # inside the region label strip of the ruler (28..44)
+STRIP_Y = 50.0  # inside the region label strip of the ruler (42..58; waveform.js STRIP_Y/RULER_H)
 RULER_Y = 10.0
 
 
@@ -494,6 +495,7 @@ def _check_manifest(
         "region_id",
         "region_name",
         "color",
+        "loop_count",
         "source",
         "source_token",
         "filename",
@@ -557,8 +559,7 @@ def test_export_fractional_region_manifests_and_outputs(
     _open(page, base_url, name)
 
     item = page.locator(f"li[data-region-id='{region_id}']")
-    with page.expect_response(lambda r: r.url.endswith("/export")):
-        item.locator(".region-export").click()
+    download_region(page, item)
     expect(item.locator(".region-files a.link-primary")).to_have_count(2)
     links = item.locator(".region-files a.region-manifest")
     expect(links).to_have_count(2)
@@ -587,9 +588,7 @@ def test_export_fractional_region_manifests_and_outputs(
         )
 
     # warped export: bpm 120 and the warped grid
-    page.select_option(f"li[data-region-id='{region_id}'] .region-export-source", "warped@120")
-    with page.expect_response(lambda r: r.url.endswith("/export")):
-        item.locator(".region-export").click()
+    download_region(page, item, source="warped@120")
     warped = _warped_times(_beat_times())
     for stem in ("drums", "bass"):
         wav = regions_dir / _export_name("fraction", stem, "warped-120bpm", 4.25, 6.75, warped)

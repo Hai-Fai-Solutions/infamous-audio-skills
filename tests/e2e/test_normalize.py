@@ -12,6 +12,7 @@ import pytest
 import soundfile as sf
 from playwright.sync_api import Locator, Page, expect
 
+from .region_download import download_region
 from .test_mix import _box, _set_slider
 from .test_playback import _gain, _open_pb, _play, errors
 from .test_waveforms import (
@@ -293,9 +294,7 @@ def test_normalize_does_not_change_exports(page: Page, e2e_server: tuple[str, Pa
         item.locator(".region-name").press("Tab")
 
     def export() -> dict[str, np.ndarray]:
-        with page.expect_response(lambda r: r.url.endswith("/export")) as info:
-            item.locator(".region-export").click()
-        assert info.value.ok
+        assert download_region(page, item).ok
         out: dict[str, np.ndarray] = {}
         for f in sorted((proj / "regions").glob("*.wav")):
             data, _ = sf.read(str(f))
