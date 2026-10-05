@@ -3,7 +3,7 @@
   "checkpoint_id": "01M4624SWNGRV58HVC35HCEWGX",
   "session_id": "31344405-938c-4b22-b416-017299be54b6",
   "strategy": "manual-commit",
-  "created_at": "2026-10-05T12:55:45.152665Z",
+  "created_at": "2026-10-05T12:55:46.691011Z",
   "branch": "worktree-secret-detection",
   "checkpoints_count": 2,
   "files_touched": [
@@ -91,7 +91,7 @@
     "turn_count": 4
   },
   "initial_attribution": {
-    "calculated_at": "2026-10-05T12:55:45.131954Z",
+    "calculated_at": "2026-10-05T12:55:46.671222Z",
     "agent_lines": 0,
     "agent_removed": 0,
     "human_added": 1,
