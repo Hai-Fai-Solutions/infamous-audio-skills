@@ -28,10 +28,7 @@ repos:
     hooks:
       - id: gitleaks-push
         name: gitleaks (pushed commits)
-        entry: >-
-          sh -c
-          'mise exec -- gitleaks git --redact --verbose
-           --log-opts="${PRE_COMMIT_FROM_REF:-origin/main}..${PRE_COMMIT_TO_REF:-HEAD}"'
+        entry: sh -c 'mise exec -- gitleaks git --redact --verbose --log-opts="${PRE_COMMIT_FROM_REF:-origin/main}..${PRE_COMMIT_TO_REF:-HEAD}"'
         language: system
         stages: [pre-push]
         always_run: true
