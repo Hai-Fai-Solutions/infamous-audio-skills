@@ -1,3 +1,14 @@
+## v0.5.0 (2026-10-05)
+
+### Feat
+
+- **security**: scan pushed commits and pushes to main for secrets
+- **security**: add gitleaks secret scanning to pre-commit and CI
+
+### Fix
+
+- **security**: keep pre-push gitleaks command on one line
+
 ## v0.4.0 (2026-10-05)
 
 ### Feat
