@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from contextlib import AbstractContextManager, ExitStack
 from contextvars import ContextVar
@@ -10,6 +11,8 @@ from starlette.responses import PlainTextResponse
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from infamous_audio.application.ports import Workspace
+
+logger = logging.getLogger(__name__)
 
 _COMMIT_FAILED_BODY = "Saving changes failed."
 
@@ -65,6 +68,7 @@ class WorkspaceScopeMiddleware:
                 try:
                     workspace_scope.commit_all()
                 except Exception:
+                    logger.exception("workspace commit failed")
                     commit_failed = True
                     await PlainTextResponse(_COMMIT_FAILED_BODY, status_code=500)(
                         scope, receive, send

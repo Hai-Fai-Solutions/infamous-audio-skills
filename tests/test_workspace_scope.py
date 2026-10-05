@@ -12,12 +12,17 @@ from pathlib import Path
 import httpx2
 import pytest
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import PlainTextResponse
 from fastapi.testclient import TestClient
 
 from infamous_audio.application.ports import Workspace
-from infamous_audio.domain.projects import ProjectRef
+from infamous_audio.domain.projects import OrgId, ProjectId, ProjectInfo, ProjectRef
 from infamous_audio.ui.projects import ProjectStore
-from infamous_audio.ui.workspace_scope import WorkspaceScopeMiddleware, current_scope
+from infamous_audio.ui.workspace_scope import (
+    WorkspaceScope,
+    WorkspaceScopeMiddleware,
+    current_scope,
+)
 
 
 @dataclass
@@ -54,11 +59,11 @@ def build_app(storage: RecordingStorage, barrier: threading.Barrier | None = Non
     store = ProjectStore(storage)  # type: ignore[arg-type]
 
     @app.get("/ok/{name}")
-    def ok(name: str) -> dict[str, str]:
+    def ok(name: str) -> PlainTextResponse:
         store.get(name)
         if barrier is not None:
             barrier.wait(timeout=5)
-        return {"name": name}
+        return PlainTextResponse(name)
 
     @app.get("/missing/{name}")
     def missing(name: str) -> None:
@@ -94,10 +99,11 @@ def test_no_commit_after_unhandled_exception(tmp_path: Path) -> None:
     assert storage.events == ["open:a", "close:a"]
 
 
-def test_commit_failure_returns_500(tmp_path: Path) -> None:
+def test_commit_failure_returns_500(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     storage = RecordingStorage(tmp_path, fail_commit=True)
     response = TestClient(build_app(storage)).get("/ok/a")
     assert response.status_code == 500
+    assert any(r.getMessage() == "workspace commit failed" and r.exc_info for r in caplog.records)
     assert storage.events == ["open:a", "commit:a", "close:a"]
 
 
@@ -142,3 +148,24 @@ def test_overlapping_requests_commit_only_their_own_workspaces(tmp_path: Path) -
     assert max(storage.events.index("open:a"), storage.events.index("open:b")) < min(
         storage.events.index("close:a"), storage.events.index("close:b")
     )
+
+
+def test_list_all_stays_out_of_the_request_scope_while_get_enters_it(tmp_path: Path) -> None:
+    @dataclass
+    class ListingStorage(RecordingStorage):
+        def list_projects(self, org: OrgId) -> list[ProjectInfo]:
+            return [ProjectInfo(ref=ProjectRef(org, ProjectId("a")), name="a")]
+
+    storage = ListingStorage(tmp_path)
+    store = ProjectStore(storage)  # type: ignore[arg-type]
+    scope = WorkspaceScope()
+    token = current_scope.set(scope)
+    try:
+        assert len(store.list_all()) == 1
+        assert storage.events == ["open:a", "close:a"]
+        assert store.get("a") is not None
+        assert storage.events == ["open:a", "close:a", "open:a"]
+    finally:
+        current_scope.reset(token)
+        scope.close()
+    assert storage.events[-1] == "close:a"

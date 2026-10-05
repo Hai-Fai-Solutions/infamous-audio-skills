@@ -415,10 +415,10 @@ class ProjectStore:
         self._storage = storage
         self._org = org
 
-    def _project(self, name: str) -> Project | None:
+    def _project(self, name: str, *, scoped: bool = True) -> Project | None:
         ref = ProjectRef(self._org, ProjectId(name))
         try:
-            scope = current_scope.get()
+            scope = current_scope.get() if scoped else None
             if scope is not None:
                 workspace = scope.enter(self._storage.open_workspace(ref))
                 return Project(name=name, path=workspace.path)
@@ -428,7 +428,10 @@ class ProjectStore:
             return None
 
     def list_all(self) -> list[Project]:
-        projects = (self._project(info.name) for info in self._storage.list_projects(self._org))
+        projects = (
+            self._project(info.name, scoped=False)
+            for info in self._storage.list_projects(self._org)
+        )
         return [p for p in projects if p is not None]
 
     def get(self, name: str) -> Project | None:
