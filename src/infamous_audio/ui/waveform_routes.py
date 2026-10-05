@@ -17,6 +17,7 @@ import numpy as np
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
+from soundfile import LibsndfileError
 
 from infamous_audio.application.ports import WavMetadata
 from infamous_audio.domain.loudness import (
@@ -427,7 +428,12 @@ def output_peaks(container: ContainerDep, name: str, group: str, filename: str) 
         if artifact.group == group and artifact.name == filename and artifact.path.is_file():
             if artifact.path.suffix.lower() != ".wav":
                 break
-            cached = _peaks_for(project, f"output-{group}", artifact.path)
+            try:
+                cached = _peaks_for(project, f"output-{group}", artifact.path)
+            except (OSError, LibsndfileError):
+                if artifact.path.is_file():
+                    raise
+                break  # deleted between listing and reading: gone (404), not a server error
             pairs: np.ndarray = np.asarray(cached.peaks, dtype=np.float64).reshape(-1, 2)
             if len(pairs) > OUTPUT_PEAK_BINS:
                 edges = np.linspace(0, len(pairs), OUTPUT_PEAK_BINS + 1).astype(np.int64)

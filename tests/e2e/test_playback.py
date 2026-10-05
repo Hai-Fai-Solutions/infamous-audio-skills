@@ -190,7 +190,8 @@ def test_space_ignored_while_typing(page: Page, e2e_server: tuple[str, Path]) ->
     _create(page, 4, 8)
     name = page.locator(".region-name").first
     name.click()
-    name.press("End")
+    # not the End key: on macOS Playwright sends it as scrollToEndOfDocument, which leaves the caret
+    name.evaluate("e => e.setSelectionRange(e.value.length, e.value.length)")
     page.keyboard.press("Space")
     page.wait_for_timeout(600)
     assert page.evaluate("() => window.waveformApp.state.playing") is False

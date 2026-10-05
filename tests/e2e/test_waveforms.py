@@ -20,6 +20,8 @@ from playwright.sync_api import Locator, Page, expect
 from infamous_audio.domain.beats import smooth_beats
 from infamous_audio.domain.regions import timecode_token
 
+from .region_download import download_region
+
 SR = 22_050
 AUDIO_SECONDS = 21.0
 N_BEATS = 41
@@ -481,10 +483,7 @@ def test_export_original(page: Page, e2e_server: tuple[str, Path]) -> None:
     item.locator(".region-name").fill("Verse")
     with page.expect_response(lambda r: r.request.method == "PUT"):
         item.locator(".region-name").press("Tab")
-    item.locator(".region-export-source").select_option("original")
-    with page.expect_response(lambda r: r.url.endswith("/export")) as info:
-        item.locator(".region-export").click()
-    assert info.value.ok
+    assert download_region(page, item, source="original").ok
     links = item.locator(".region-files a.link-primary")
     expect(links).to_have_count(2)
     names = sorted(links.all_text_contents())
@@ -521,10 +520,7 @@ def test_export_warped_follows_warped_timeline(page: Page, e2e_server: tuple[str
     item.locator(".region-name").fill("Verse")
     with page.expect_response(lambda r: r.request.method == "PUT"):
         item.locator(".region-name").press("Tab")
-    item.locator(".region-export-source").select_option("warped@120")
-    with page.expect_response(lambda r: r.url.endswith("/export")) as info:
-        item.locator(".region-export").click()
-    assert info.value.ok
+    assert download_region(page, item, source="warped@120").ok
     links = item.locator(".region-files a.link-primary")
     expect(links).to_have_count(2)
     names = sorted(links.all_text_contents())
@@ -559,8 +555,7 @@ def test_outputs_lists_zips_deletes_and_exports_regions(
     _open(page, base_url, "wf-outputs")
     _create(page, 4, 8)
     item = page.locator("li[data-region-id]")
-    with page.expect_response(lambda r: r.url.endswith("/export")):
-        item.locator(".region-export").click()
+    download_region(page, item)
     expect(item.locator(".region-files a.link-primary")).to_have_count(2)
     expect(item.locator(".region-files a.region-manifest")).to_have_count(2)
     produced = sorted(p.name for p in (proj / "regions").glob("*.wav"))

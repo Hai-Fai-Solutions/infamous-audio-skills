@@ -20,6 +20,7 @@ import pytest
 import soundfile as sf
 from playwright.sync_api import Page, expect
 
+from .region_download import cancel_dialog, download_region, embed_checkbox, open_dialog
 from .test_multi_tempo import _grid, _seed_two_tempos
 from .test_regions_v2 import _post_region
 from .test_waveforms import SR, _beat_times, _export_name, _open
@@ -97,13 +98,13 @@ def _sample(times: npt.NDArray[np.float64], position: float) -> int:
     return int(round(float(np.interp(position, idx, times)) * SR))
 
 
-def _export(page: Page, region_id: str, source: str) -> dict[str, object]:
+def _export(
+    page: Page, region_id: str, source: str, *, embed: bool | None = None
+) -> dict[str, object]:
     item = page.locator(f"li[data-region-id='{region_id}']")
-    item.locator(".region-export-source").select_option(source)
-    with page.expect_response(lambda r: r.url.endswith("/export")) as info:
-        item.locator(".region-export").click()
-    assert info.value.ok
-    body: dict[str, object] = info.value.json()
+    response = download_region(page, item, source=source, embed=embed, loops=1)
+    assert response.ok
+    body: dict[str, object] = response.json()
     return body
 
 
@@ -137,7 +138,9 @@ def test_default_export_embeds_markers(
     name = f"{PREFIX}default-{source.replace('@', '')}-{int(loop)}"
     proj, region_id = _setup(page, base_url, root, name, START, END, loop)
     item = page.locator(f"li[data-region-id='{region_id}']")
-    expect(item.locator(".region-embed")).to_be_checked()
+    dialog = open_dialog(page, item)
+    expect(embed_checkbox(dialog)).to_be_checked()
+    cancel_dialog(page, dialog)
     body = _export(page, region_id, source)
     assert body["warnings"] == []
     times = _beat_times() if source == "original" else _grid(120)
@@ -184,9 +187,7 @@ def test_checkbox_off_exports_plain_wav(
 ) -> None:
     base_url, root = e2e_server
     proj, region_id = _setup(page, base_url, root, f"{PREFIX}off", 4, 8, True)
-    item = page.locator(f"li[data-region-id='{region_id}']")
-    item.locator(".region-embed").uncheck()
-    body = _export(page, region_id, "warped@120")
+    body = _export(page, region_id, "warped@120", embed=False)
     for wav_name in _names(body):
         wav = proj / "regions" / wav_name
         riff = _parse(wav)
@@ -195,8 +196,7 @@ def test_checkbox_off_exports_plain_wav(
         assert manifest["markers_embedded"] is False
         assert manifest["markers"] == []
         assert sf.info(str(wav)).frames > 0
-    item.locator(".region-embed").check()
-    again = _export(page, region_id, "warped@120")
+    again = _export(page, region_id, "warped@120", embed=True)
     assert _names(again) == _names(body)
     assert b"cue " in _parse(proj / "regions" / _names(again)[0]).chunks
     assert errors == []
@@ -208,17 +208,24 @@ def test_checkbox_state_persists_across_reload(
     base_url, root = e2e_server
     name = f"{PREFIX}persist"
     _, region_id = _setup(page, base_url, root, name, 4, 8, False)
-    box = page.locator(f"li[data-region-id='{region_id}'] .region-embed")
-    expect(box).to_be_checked()
-    box.uncheck()
+    item = page.locator(f"li[data-region-id='{region_id}']")
+    dialog = open_dialog(page, item)
+    expect(embed_checkbox(dialog)).to_be_checked()
+    cancel_dialog(page, dialog)
+    # the choice is remembered when Download is pressed, not when the box is toggled
+    _export(page, region_id, "original", embed=False)
     assert page.evaluate(f"() => localStorage.getItem('ia-wf-embed:{name}')") == "0"
     page.reload()
     page.wait_for_function("window.waveformApp.state.loaded === true")
-    expect(page.locator(f"li[data-region-id='{region_id}'] .region-embed")).not_to_be_checked()
-    page.locator(f"li[data-region-id='{region_id}'] .region-embed").check()
+    dialog = open_dialog(page, page.locator(f"li[data-region-id='{region_id}']"))
+    expect(embed_checkbox(dialog)).not_to_be_checked()
+    cancel_dialog(page, dialog)
+    _export(page, region_id, "original", embed=True)
     page.reload()
     page.wait_for_function("window.waveformApp.state.loaded === true")
-    expect(page.locator(f"li[data-region-id='{region_id}'] .region-embed")).to_be_checked()
+    dialog = open_dialog(page, page.locator(f"li[data-region-id='{region_id}']"))
+    expect(embed_checkbox(dialog)).to_be_checked()
+    cancel_dialog(page, dialog)
     assert errors == []
 
 

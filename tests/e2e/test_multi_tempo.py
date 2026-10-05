@@ -28,6 +28,7 @@ from infamous_audio.domain.beats import smooth_beats
 from infamous_audio.domain.regions import timecode_token
 
 from .conftest import _fake_warp_result
+from .region_download import download_region
 from .test_regions_v2 import _expected_readout, _post_region, _region
 from .test_waveforms import (
     N_BEATS,
@@ -131,11 +132,9 @@ def _lane_stems(page: Page) -> list[str]:
 
 def _export(page: Page, item_id: str, source: str) -> list[str]:
     item = page.locator(f"li[data-region-id='{item_id}']")
-    item.locator(".region-export-source").select_option(source)
-    with page.expect_response(lambda r: r.url.endswith("/export")) as info:
-        item.locator(".region-export").click()
-    assert info.value.ok
-    body = info.value.json()
+    response = download_region(page, item, source=source)
+    assert response.ok
+    body = response.json()
     return sorted(str(f["name"]) for f in body["files"])
 
 
@@ -488,6 +487,10 @@ def test_tempo_tree_delete_and_stretch_refresh(
     expect(page.locator("#artifacts-tempo li[data-artifact]")).to_have_count(4)
     expect(groups.nth(1).locator("li[data-artifact='other_120bpm.wav']")).to_have_count(1)
 
+    # a row's viewer fetches its peaks lazily, once the row scrolls into view; do that first so the
+    # fetch settles instead of landing after the delete
+    page.locator("li[data-artifact='bass_120bpm.wav']").scroll_into_view_if_needed()
+    page.wait_for_load_state("networkidle")
     page.on("dialog", lambda d: d.accept())
     page.locator("li[data-artifact='bass_120bpm.wav'] form button[type=submit]").click()
     page.wait_for_url(f"{base_url}/projects/{name}/tempo")
