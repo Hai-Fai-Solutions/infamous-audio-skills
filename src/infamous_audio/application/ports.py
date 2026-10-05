@@ -134,6 +134,22 @@ class WavMetadata:
     software: str = "infamous-audio"
 
 
+@dataclass(frozen=True)
+class WarpRecord:
+    """How a warped file was made. `target_bpm` is None when only the pitch changed."""
+
+    source_stem: str
+    target_bpm: float | None
+    pitch: Pitch
+    created: datetime
+
+
+class WarpRecordStore(Protocol):
+    def save(self, record: WarpRecord, audio_path: Path) -> None: ...
+
+    def load(self, audio_path: Path) -> WarpRecord | None: ...
+
+
 class WavMetadataWriter(Protocol):
     def embed(self, path: Path, metadata: WavMetadata) -> None: ...
 
