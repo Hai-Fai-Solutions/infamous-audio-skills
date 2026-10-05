@@ -155,6 +155,37 @@
         "label": "Skill: superpowers:test-driven-development",
         "default_collapsed": true
       }
+    },
+    {
+      "id": "claude-skill-toolu_01FS3EVojnbSDC6EpwxWKzfM",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:finishing-a-development-branch"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "65359b0e68ba",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 545,
+        "end": 546,
+        "entry_ids": [
+          "a919272b-dd20-4cbd-9a3d-07b7c6884b6e"
+        ],
+        "tool_use_id": "toolu_01FS3EVojnbSDC6EpwxWKzfM"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01FS3EVojnbSDC6EpwxWKzfM"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:finishing-a-development-branch",
+        "default_collapsed": true
+      }
     }
   ],
   "session_metrics": {
