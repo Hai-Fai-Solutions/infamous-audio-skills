@@ -1,0 +1,37 @@
+ok. please brainstorm: what are steps we can do now to become cloud ready?
+
+---
+
+we want google and github oauth integration, maybe meta(facebook/instagram)? but users shall also be enabled to login wiuth dedicated accounts. for local deployment, we will fallback to a admin/admnin user
+
+---
+
+i think we need a littlebit more. we have orgs with projects and owners can be assigned to an org or only dedicated projects underneath? meaning we invest now in an admin ui
+
+---
+
+yes., looking fine
+
+---
+
+ylmost. we have to make sure that the variant build for local use stays simple. with other words: will we compose a 3rd app for the cloud usage just using different adapter implemenetations?
+
+---
+
+yes, lets go
+
+---
+
+yes
+
+---
+
+ok
+
+---
+
+commit all please
+
+---
+
+mppc.json: yes, please fix. also can we make sure other users cloning this project have coddegraph installed locally?
