@@ -31,8 +31,12 @@ codegraph init               # builds the local index (.codegraph/, git-ignored)
 
 Once the index exists, a `post-commit` hook runs `codegraph sync` after every commit to keep it
 fresh. It does nothing when CodeGraph is not installed or the repo is not indexed. Existing
-clones pick up the new hook with `uv run pre-commit install --hook-type post-commit` (do not re-run
-a plain `pre-commit install` if Entire is enabled: it can loop with Entire's `commit-msg` wrapper).
+clones pick up the new hook by re-running `mise run precommit-install`.
+
+If you use the Entire CLI, `pre-commit install` can leave a `<hook>.legacy` copy of Entire's
+wrapper that loops with pre-commit (`bug: pre-commit's script is installed in migration mode`).
+`mise run precommit-install` repairs this automatically (`scripts/repair-entire-hooks.sh`); run
+`sh scripts/repair-entire-hooks.sh` on its own if you installed the hooks another way.
 
 ## Day-to-day commands
 

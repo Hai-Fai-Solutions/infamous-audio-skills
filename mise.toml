@@ -36,8 +36,8 @@ description = "Lint, typecheck, then test with coverage"
 depends = ["lint", "typecheck", "coverage"]
 
 [tasks.precommit-install]
-description = "Install git hooks via pre-commit (run once after clone)"
-run = "uv run pre-commit install"
+description = "Install git hooks via pre-commit (safe to re-run; repairs hook loops with Entire)"
+run = ["uv run pre-commit install", "sh scripts/repair-entire-hooks.sh"]
 
 [tasks.secrets-scan]
 description = "Scan the full commit history for committed secrets"
