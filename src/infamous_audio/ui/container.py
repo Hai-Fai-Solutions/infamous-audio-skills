@@ -5,6 +5,13 @@ Mirrors cli/container.py: UI routes import from here, not directly from cli/cont
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from typing import Annotated
+
+from fastapi import Depends, Request
+
+from infamous_audio.adapters.storage.local import LocalProjectStorage
+from infamous_audio.application.ports import ProjectStorage
 from infamous_audio.cli.container import (
     analyze_take,
     compute_waveform,
@@ -17,6 +24,62 @@ from infamous_audio.cli.container import (
     warp_take,
     wav_metadata_writer,
 )
+from infamous_audio.ui.config import ServerConfig
+from infamous_audio.ui.settings import LocalUserSettings, SettingsStore, UserSettingsRepository
+
+
+@dataclass(frozen=True)
+class UiContainer:
+    """Dependency container for the web UI.
+
+    Holds references to storage and configuration needed by routes.
+    """
+
+    config: ServerConfig
+    storage: ProjectStorage
+    user_settings: UserSettingsRepository
+    local_storage: LocalProjectStorage | None = None
+
+
+def local_container(config: ServerConfig) -> UiContainer:
+    """Create a UiContainer with local filesystem storage.
+
+    The storage root is determined by:
+    1. If settings.json exists, use the projects_root from it
+    2. Otherwise, use config.default_projects_root
+
+    Does not create any folders.
+    """
+    store = SettingsStore(config.settings_path)
+
+    # Determine storage root
+    if config.settings_path.exists():
+        settings = store.load()
+        storage_root = settings.projects_root
+    else:
+        storage_root = config.default_projects_root
+
+    # Create storage adapter
+    local_storage = LocalProjectStorage(storage_root)
+
+    # Create user settings repository
+    user_settings = LocalUserSettings(store)
+
+    return UiContainer(
+        config=config,
+        storage=local_storage,
+        user_settings=user_settings,
+        local_storage=local_storage,
+    )
+
+
+def get_container(request: Request) -> UiContainer:
+    """Extract UiContainer from the request app state."""
+    return request.app.state.container  # type: ignore
+
+
+ContainerDep = Annotated[UiContainer, Depends(get_container)]
+
 
 __all__ = [
     "analyze_take",
@@ -29,4 +92,8 @@ __all__ = [
     "transcribe_drums",
     "warp_take",
     "wav_metadata_writer",
+    "UiContainer",
+    "local_container",
+    "get_container",
+    "ContainerDep",
 ]
