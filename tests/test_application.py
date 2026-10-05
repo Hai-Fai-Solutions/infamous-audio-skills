@@ -7,14 +7,22 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from infamous_audio.application.ports import TrackedBeats
-from infamous_audio.application.tempo import AnalyzeTake, CompareSpeed, ExportTempoMap, VerifyGrid
+from infamous_audio.application.ports import TrackedBeats, WarpRecord
+from infamous_audio.application.tempo import (
+    AnalyzeTake,
+    CompareSpeed,
+    ExportTempoMap,
+    VerifyGrid,
+    WarpTake,
+)
 from infamous_audio.application.transcription import TranscribeBass, TranscribeDrums
 from infamous_audio.domain.bass import PitchTrack
 from infamous_audio.domain.beats import DetectedBeats
 from infamous_audio.domain.errors import AudioWorkflowError
+from infamous_audio.domain.pitch import Pitch
 from infamous_audio.domain.signal import AudioClip, AudioInfo, MonoSignal
 from infamous_audio.domain.spectrum import Spectrogram
+from infamous_audio.domain.time_map import TimeMap
 
 RATE = 44100
 DURATION = 10  # seconds
@@ -100,10 +108,37 @@ class _Midi:
 
 
 class _Stretcher:
+    def __init__(self) -> None:
+        self.calls: list[tuple[TimeMap, bool, Pitch]] = []
+
     def stretch(
-        self, clip: AudioClip, time_map: object, linked_stereo: bool, pitch: object = None
+        self,
+        clip: AudioClip,
+        time_map: TimeMap,
+        linked_stereo: bool,
+        pitch: Pitch = Pitch.NONE,
     ) -> AudioClip:
+        self.calls.append((time_map, linked_stereo, pitch))
         return clip
+
+
+class _Records:
+    def __init__(self) -> None:
+        self.saved: dict[Path, WarpRecord] = {}
+
+    def save(self, record: WarpRecord, audio_path: Path) -> None:
+        self.saved[audio_path] = record
+
+    def load(self, audio_path: Path) -> WarpRecord | None:
+        return self.saved.get(audio_path)
+
+
+class _NoBeatsRepo:
+    def load(self, path: Path) -> DetectedBeats:
+        raise AssertionError("pitch-only warps must not need a beats file")
+
+    def save(self, beats: DetectedBeats, path: Path) -> None:
+        raise AssertionError("not used")
 
 
 class _Pitch:
@@ -237,3 +272,86 @@ def test_transcribe_bass_quantize_without_first_beat_raises(tmp_path: Path) -> N
         TranscribeBass(_Audio(), _Analyzer(), _Pitch(), _Attacks(), midi).execute(
             Path("bass.wav"), 120.0, tmp_path / "bass.mid", None, True, 40.0, 260.0, 0.05
         )
+
+
+# ---------------------------------------------------------------------------
+# WarpTake
+# ---------------------------------------------------------------------------
+
+BEATS = Path("beats.json")
+
+
+def _warp_take(stretcher: _Stretcher, records: _Records, repo: object | None = None) -> WarpTake:
+    detected = DetectedBeats(("a.wav",), RATE, float(DURATION), _steady())
+    return WarpTake(
+        _Audio(),
+        stretcher,
+        repo or _Repo({BEATS: detected}),  # type: ignore[arg-type]
+        VerifyGrid(_Audio(), _Tracker()),
+        records,
+    )
+
+
+def test_warp_with_pitch_names_files_and_records(tmp_path: Path) -> None:
+    stretcher, records = _Stretcher(), _Records()
+    result = _warp_take(stretcher, records).execute(
+        BEATS, [Path("kick.wav")], tmp_path, 120.0, [], 4, pitch=Pitch(2, 15)
+    )
+    expected = tmp_path / "kick_120bpm_+2st+15c.wav"
+    assert result.outputs == [expected]
+    assert stretcher.calls[0][2] == Pitch(2, 15)
+    assert records.saved[expected].target_bpm == 120.0
+    assert records.saved[expected].pitch == Pitch(2, 15)
+    assert records.saved[expected].source_stem == "kick"
+    assert result.pitch == Pitch(2, 15)
+
+
+def test_warp_without_pitch_keeps_legacy_names(tmp_path: Path) -> None:
+    stretcher, records = _Stretcher(), _Records()
+    result = _warp_take(stretcher, records).execute(
+        BEATS, [Path("kick.wav")], tmp_path, 120.0, [], 4
+    )
+    assert result.outputs == [tmp_path / "kick_120bpm.wav"]
+    assert stretcher.calls[0][2] == Pitch.NONE
+
+
+def test_keep_tempo_is_pitch_only(tmp_path: Path) -> None:
+    stretcher, records = _Stretcher(), _Records()
+    result = _warp_take(stretcher, records, _NoBeatsRepo()).execute(
+        BEATS, [Path("kick.wav")], tmp_path, None, [], 4, pitch=Pitch(-1, 0), keep_tempo=True
+    )
+    expected = tmp_path / "kick_-1st+0c.wav"
+    assert result.outputs == [expected]
+    time_map = stretcher.calls[0][0]
+    assert time_map.anchors == ((0, 0), (RATE * DURATION, RATE * DURATION))
+    assert result.target_bpm is None
+    assert result.grid_fit is None
+    assert records.saved[expected].target_bpm is None
+
+
+def test_keep_tempo_with_bpm_rejected(tmp_path: Path) -> None:
+    with pytest.raises(AudioWorkflowError, match="keep-tempo"):
+        _warp_take(_Stretcher(), _Records()).execute(
+            BEATS, [Path("kick.wav")], tmp_path, 120.0, [], 4, pitch=Pitch(1, 0), keep_tempo=True
+        )
+
+
+def test_keep_tempo_without_pitch_rejected(tmp_path: Path) -> None:
+    with pytest.raises(AudioWorkflowError, match="pitch"):
+        _warp_take(_Stretcher(), _Records()).execute(
+            BEATS, [Path("kick.wav")], tmp_path, None, [], 4, keep_tempo=True
+        )
+
+
+def test_stereo_pair_receives_pitch(tmp_path: Path) -> None:
+    stretcher, records = _Stretcher(), _Records()
+    left, right = Path("gtr_l.wav"), Path("gtr_r.wav")
+    result = _warp_take(stretcher, records).execute(
+        BEATS, [left, right], tmp_path, 120.0, [(left, right)], 4, pitch=Pitch(2, 0)
+    )
+    assert stretcher.calls[0][1:] == (True, Pitch(2, 0))
+    assert result.outputs == [
+        tmp_path / "gtr_l_120bpm_+2st+0c.wav",
+        tmp_path / "gtr_r_120bpm_+2st+0c.wav",
+    ]
+    assert set(records.saved) == set(result.outputs)

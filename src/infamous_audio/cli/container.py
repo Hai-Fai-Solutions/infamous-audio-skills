@@ -57,10 +57,15 @@ def verify_grid() -> VerifyGrid:
 def warp_take() -> WarpTake:
     from infamous_audio.adapters.audio.beats_json import JsonBeatsRepository
     from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
+    from infamous_audio.adapters.audio.warp_records_json import JsonWarpRecordStore
     from infamous_audio.adapters.stretching.rubberband import RubberbandStretcher
 
     return WarpTake(
-        SoundfileAudioFiles(), RubberbandStretcher(), JsonBeatsRepository(), verify_grid()
+        SoundfileAudioFiles(),
+        RubberbandStretcher(),
+        JsonBeatsRepository(),
+        verify_grid(),
+        JsonWarpRecordStore(),
     )
 
 
