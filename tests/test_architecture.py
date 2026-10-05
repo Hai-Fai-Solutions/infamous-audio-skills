@@ -35,3 +35,15 @@ def test_layer_only_depends_inwards(layer):
         if module == banned or module.startswith(banned + ".")
     ]
     assert not violations, "\n".join(violations)
+
+
+def test_local_path_never_imports_cloud_adapters():
+    banned = "infamous_audio.adapters.cloud"
+    violations = [
+        f"{path.relative_to(PACKAGE)} imports {module}"
+        for layer in ("ui", "cli")
+        for path in (PACKAGE / layer).rglob("*.py")
+        for module in imported_modules(path)
+        if module == banned or module.startswith(banned + ".")
+    ]
+    assert not violations, "\n".join(violations)
