@@ -1,3 +1,9 @@
+## v0.3.3 (2026-10-05)
+
+### Refactor
+
+- **ui**: define mixdown orange as a theme token
+
 ## v0.3.2 (2026-10-04)
 
 ### Fix
