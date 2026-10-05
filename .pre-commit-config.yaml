@@ -17,6 +17,12 @@ repos:
         # gitignored; this catches accidental additions of other large assets.
         # Lock files are excluded — they are legitimately large text files.
 
+  # --- Secret detection (staged changes only; CI scans the full PR range) ---
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: v8.30.1
+    hooks:
+      - id: gitleaks
+
   # --- Ruff (format then lint so fixes land before the lint pass) ---
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.16.10
