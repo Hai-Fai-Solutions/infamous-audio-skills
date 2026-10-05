@@ -1,4 +1,4 @@
-default_install_hook_types: [pre-commit, commit-msg, pre-push]
+default_install_hook_types: [pre-commit, commit-msg, pre-push, post-commit]
 
 repos:
   # --- Hygiene ---
@@ -73,3 +73,18 @@ repos:
         stages: [commit-msg]
         always_run: true
         pass_filenames: true
+
+  # --- Keep the CodeGraph index fresh after each commit (no-op unless installed and indexed) ---
+  - repo: local
+    hooks:
+      - id: codegraph-sync
+        name: CodeGraph sync (post-commit)
+        entry: >-
+          sh -c
+          'if command -v codegraph >/dev/null 2>&1 && [ -d .codegraph ];
+           then codegraph sync --quiet || true;
+          fi'
+        language: system
+        stages: [post-commit]
+        always_run: true
+        pass_filenames: false

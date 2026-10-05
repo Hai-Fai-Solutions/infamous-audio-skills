@@ -29,6 +29,11 @@ mise run codegraph-install   # installs the CLI via npm if it is missing (needs 
 codegraph init               # builds the local index (.codegraph/, git-ignored)
 ```
 
+Once the index exists, a `post-commit` hook runs `codegraph sync` after every commit to keep it
+fresh. It does nothing when CodeGraph is not installed or the repo is not indexed. Existing
+clones pick up the new hook with `uv run pre-commit install --hook-type post-commit` (do not re-run
+a plain `pre-commit install` if Entire is enabled: it can loop with Entire's `commit-msg` wrapper).
+
 ## Day-to-day commands
 
 ```sh
