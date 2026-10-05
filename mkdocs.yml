@@ -3,6 +3,9 @@ site_description: Tempo alignment and audio-to-MIDI transcription for multitrack
 repo_url: https://github.com/Hai-Fai-Solutions/infamous-audio-skills
 repo_name: Hai-Fai-Solutions/infamous-audio-skills
 strict: true
+# Internal design specs and plans are not part of the user-facing manual.
+exclude_docs: |
+  superpowers/
 # Built straight into the package so the web UI serves it at /manual (git-ignored).
 site_dir: src/infamous_audio/ui/manual
 
