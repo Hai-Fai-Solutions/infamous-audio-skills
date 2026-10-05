@@ -33,3 +33,6 @@ junit.xml
 # Built documentation (served by the UI at /manual)
 site/
 src/infamous_audio/ui/manual/
+
+# CodeGraph index (local, rebuilt with `codegraph init`)
+.codegraph/

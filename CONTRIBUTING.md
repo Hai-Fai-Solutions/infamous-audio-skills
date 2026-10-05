@@ -18,6 +18,17 @@ mise run precommit-install   # git hooks (once after clone)
 Time-stretching tests need Rubber Band: `brew install rubberband` (macOS) or
 `apt install rubberband-cli` (Debian/Ubuntu).
 
+### Optional: CodeGraph for AI assistants
+
+The repo ships MCP and hook config for [CodeGraph](https://github.com/colbymchenry/codegraph)
+(`.mcp.json`, `.vscode/mcp.json`, `opencode.jsonc`, `.claude/settings.json`). It is optional and
+everything degrades gracefully without it:
+
+```bash
+mise run codegraph-install   # installs the CLI via npm if it is missing (needs node)
+codegraph init               # builds the local index (.codegraph/, git-ignored)
+```
+
 ## Day-to-day commands
 
 ```sh

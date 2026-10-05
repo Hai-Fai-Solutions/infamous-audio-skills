@@ -70,3 +70,7 @@ run = "uv run --group docs mkdocs serve -a 127.0.0.1:8001"
 [tasks.docs-build]
 description = "Build the documentation site (strict: fails on broken links)"
 run = "uv run --group docs mkdocs build --strict"
+
+[tasks.codegraph-install]
+description = "Optional: install the CodeGraph CLI (code intelligence for AI assistants) if missing; needs node/npm"
+run = "command -v codegraph >/dev/null 2>&1 && codegraph --version || npm install -g @colbymchenry/codegraph"
