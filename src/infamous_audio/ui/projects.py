@@ -21,6 +21,7 @@ from infamous_audio.domain.projects import (
     ProjectRef,
     is_valid_project_name,
 )
+from infamous_audio.ui.workspace_scope import current_scope
 
 _AUDIO_EXTS = frozenset({".wav", ".mp3", ".flac", ".aiff", ".aif", ".ogg", ".m4a"})
 
@@ -417,6 +418,10 @@ class ProjectStore:
     def _project(self, name: str) -> Project | None:
         ref = ProjectRef(self._org, ProjectId(name))
         try:
+            scope = current_scope.get()
+            if scope is not None:
+                workspace = scope.enter(self._storage.open_workspace(ref))
+                return Project(name=name, path=workspace.path)
             with self._storage.open_workspace(ref) as workspace:
                 return Project(name=name, path=workspace.path)
         except ProjectNotFound:

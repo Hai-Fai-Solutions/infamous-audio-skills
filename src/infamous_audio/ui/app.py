@@ -50,6 +50,7 @@ from infamous_audio.ui.shortcuts import (
     normalize_key,
 )
 from infamous_audio.ui.waveform_routes import router as waveform_router
+from infamous_audio.ui.workspace_scope import WorkspaceScopeMiddleware
 from infamous_audio.ui.zip_routes import router as zip_router
 
 _TEMPLATES = Path(__file__).parent / "templates"
@@ -771,6 +772,7 @@ def create_app(container: UiContainer) -> FastAPI:
     """Build the web UI around one container; apps built from different containers share nothing."""
     _STATIC.mkdir(exist_ok=True)
     app = FastAPI(title="infamous-audio")
+    app.add_middleware(WorkspaceScopeMiddleware)
     app.add_middleware(HostOriginGuard)
     app.state.container = container
     app.state.allowed_hosts = set(container.config.allowed_hosts)
