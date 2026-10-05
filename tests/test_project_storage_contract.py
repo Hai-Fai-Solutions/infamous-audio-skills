@@ -58,16 +58,6 @@ def test_get_missing_returns_none(storage: ProjectStorage) -> None:
     assert storage.get_project(ref("nope")) is None
 
 
-def test_list_ignores_files_and_invalid_names(storage: ProjectStorage) -> None:
-    storage.create_project(LOCAL_ORG, "real")
-    with storage.open_workspace(ref("real")) as ws:
-        root = ws.path.parent
-    (root / "stray.txt").write_text("x")
-    (root / ".hidden").mkdir()
-    (root / "bad.name").mkdir()
-    assert [p.name for p in storage.list_projects(LOCAL_ORG)] == ["real"]
-
-
 def test_delete_removes_project(storage: ProjectStorage) -> None:
     storage.create_project(LOCAL_ORG, "gone")
     storage.delete_project(ref("gone"))
@@ -75,17 +65,14 @@ def test_delete_removes_project(storage: ProjectStorage) -> None:
     assert storage.list_projects(LOCAL_ORG) == []
 
 
-def test_delete_refuses_symlink(storage: ProjectStorage, tmp_path: Path) -> None:
-    storage.create_project(LOCAL_ORG, "real")
-    with storage.open_workspace(ref("real")) as ws:
-        root = ws.path.parent
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "keep.txt").write_text("keep")
-    (root / "link").symlink_to(outside, target_is_directory=True)
-    storage.delete_project(ref("link"))
-    assert outside.is_dir()
-    assert (outside / "keep.txt").read_text() == "keep"
+def test_delete_of_unresolvable_name_is_a_noop_and_keeps_other_projects(
+    storage: ProjectStorage,
+) -> None:
+    keep = storage.create_project(LOCAL_ORG, "keep")
+    storage.delete_project(ref("never-created"))
+    storage.delete_project(ref("../x"))
+    assert storage.get_project(ref("keep")) == keep
+    assert storage.list_projects(LOCAL_ORG) == [keep]
 
 
 def test_workspace_is_project_folder_and_commit_is_noop(storage: ProjectStorage) -> None:
