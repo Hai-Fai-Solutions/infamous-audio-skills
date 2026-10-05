@@ -1,0 +1,1 @@
+new request (work in worktree): we need secret detection in precommit hoks and on merge requests (or seerver sid ewith prerecieve hooks)

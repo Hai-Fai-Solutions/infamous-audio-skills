@@ -1,0 +1,81 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M461162WQ7KE263N1S1AEGEW",
+  "session_id": "31344405-938c-4b22-b416-017299be54b6",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-05T12:36:17.413087Z",
+  "branch": "worktree-secret-detection",
+  "checkpoints_count": 1,
+  "save_step_count": 1,
+  "files_touched": [],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "ac031f9ba2fc",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 31504,
+    "cache_read_tokens": 123808,
+    "output_tokens": 1690,
+    "api_call_count": 3
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_01FiEUEwwgNC4GYYJ4vSv3em",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:brainstorming"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "ac031f9ba2fc",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 31,
+        "end": 32,
+        "entry_ids": [
+          "ba87f2ad-824c-42a5-9da4-527cc0270ad7"
+        ],
+        "tool_use_id": "toolu_01FiEUEwwgNC4GYYJ4vSv3em"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01FiEUEwwgNC4GYYJ4vSv3em"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:brainstorming",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 1
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 230,
+      "user_lines_removed": 0,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0,
+      "user_added_per_file": {
+        "src/infamous_audio/ui/app.py": 2,
+        "src/infamous_audio/ui/projects.py": 5,
+        "src/infamous_audio/ui/workspace_scope.py": 79,
+        "tests/test_workspace_scope.py": 144
+      }
+    },
+    {
+      "checkpoint_number": 2,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 230,
+      "agent_lines_removed": 0
+    }
+  ]
+}
