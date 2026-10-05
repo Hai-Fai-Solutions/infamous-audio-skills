@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 from dataclasses import dataclass
@@ -11,6 +10,7 @@ from itertools import groupby
 from pathlib import Path
 from typing import Literal
 
+from infamous_audio.adapters.storage.safe_paths import direct_child, safe_child
 from infamous_audio.domain.projects import (
     MAX_NAME_LENGTH,
     VALID_NAME_CHARS,
@@ -27,31 +27,14 @@ _WARPED_TOKEN_RE = re.compile(r"^warped-(?P<bpm>\d+(?:\.\d+)?)bpm$")
 __all__ = ["VALID_NAME_CHARS", "MAX_NAME_LENGTH", "is_valid_project_name"]
 
 
-def _direct_child(base: Path, name: str) -> Path | None:
-    base_s = os.path.abspath(os.path.normpath(str(base)))
-    candidate = os.path.normpath(os.path.join(base_s, name))
-    # Must stay strictly inside base and be exactly one level below it.
-    if not candidate.startswith(base_s.rstrip(os.sep) + os.sep):
-        return None
-    if os.path.dirname(candidate) != base_s:
-        return None
-    return Path(candidate)
-
-
 def _project_dir(root: Path, name: str) -> Path | None:
     """Resolve a project directory under root, or None for any unsafe name."""
     if not is_valid_project_name(name):
         return None
-    return _direct_child(root, name)
+    return direct_child(root, name)
 
 
-def _safe_child(base: Path, filename: str) -> Path | None:
-    """Resolve a plain file name directly inside base, or None if it could escape."""
-    if not filename or "\x00" in filename or "/" in filename or "\\" in filename:
-        return None
-    if filename in (".", ".."):
-        return None
-    return _direct_child(base, filename)
+_safe_child = safe_child
 
 
 StepState = Literal["done", "ready", "locked", "stale"]
