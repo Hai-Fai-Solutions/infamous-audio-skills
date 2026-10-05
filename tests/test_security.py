@@ -81,9 +81,25 @@ class TestHelpers:
     def test_project_dir_inside_root(self, tmp_path: Path) -> None:
         assert local_store(tmp_path).create("abc").path == tmp_path / "abc"
 
-    @pytest.mark.parametrize("name", ["..", ".", "../x", "a/b", "", "a\x00"])
-    def test_project_dir_rejects(self, tmp_path: Path, name: str) -> None:
-        assert local_store(tmp_path).get(name) is None
+    @pytest.mark.parametrize(
+        ("name", "reaches"),
+        [
+            ("..", ""),
+            (".", "root"),
+            ("", "root"),
+            ("../x", "x"),
+            ("a/b", "root/a/b"),
+            ("a\x00", None),
+        ],
+    )
+    def test_project_dir_rejects(self, tmp_path: Path, name: str, reaches: str | None) -> None:
+        root = tmp_path / "root"
+        root.mkdir()
+        # Create the directory the name would reach if validation were bypassed, so a
+        # None result proves rejection rather than absence.
+        if reaches is not None:
+            (tmp_path / reaches).mkdir(parents=True, exist_ok=True)
+        assert local_store(root).get(name) is None
 
     def test_safe_child(self, tmp_path: Path) -> None:
         assert _safe_child(tmp_path, "a.wav") == tmp_path / "a.wav"

@@ -49,8 +49,25 @@ def test_invalid_names_raise_invalid_project_name(storage: ProjectStorage, name:
         storage.create_project(LOCAL_ORG, name)
 
 
-@pytest.mark.parametrize("name", ["../x", "a/../b", "a/b"])
-def test_get_rejects_traversal_returns_none(storage: ProjectStorage, name: str) -> None:
+@pytest.mark.parametrize(
+    ("name", "reaches"),
+    [
+        ("../x", "x"),
+        ("a/../b", "projects/b"),
+        ("a/b", "projects/a/b"),
+        ("", "projects"),
+        ("a\x00", None),
+    ],
+)
+def test_get_rejects_traversal_returns_none(
+    storage: ProjectStorage, tmp_path: Path, name: str, reaches: str | None
+) -> None:
+    # Create what the name would reach if validation were bypassed, so None means
+    # "rejected", not "absent". Factories root their store at tmp_path / "projects".
+    # "a" must exist so that "a/../b" is walkable by a naive lookup.
+    (tmp_path / "projects" / "a").mkdir(parents=True, exist_ok=True)
+    if reaches is not None:
+        (tmp_path / reaches).mkdir(parents=True, exist_ok=True)
     assert storage.get_project(ref(name)) is None
 
 

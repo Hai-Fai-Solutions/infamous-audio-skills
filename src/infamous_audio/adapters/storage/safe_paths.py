@@ -7,6 +7,8 @@ from pathlib import Path
 
 
 def direct_child(base: Path, name: str) -> Path | None:
+    if "\x00" in name:
+        return None
     base_s = os.path.abspath(os.path.normpath(str(base)))
     candidate = os.path.normpath(os.path.join(base_s, name))
     # Must stay strictly inside base and be exactly one level below it.

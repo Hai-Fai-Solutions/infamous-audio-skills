@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from infamous_audio.adapters.storage.local import LocalProjectStorage
+from infamous_audio.adapters.storage.safe_paths import direct_child
 from infamous_audio.domain.projects import LOCAL_ORG, ProjectId, ProjectRef
 
 
@@ -35,3 +36,13 @@ def test_delete_refuses_symlink(storage: LocalProjectStorage, root: Path, tmp_pa
     storage.delete_project(ProjectRef(LOCAL_ORG, ProjectId("link")))
     assert outside.is_dir()
     assert (outside / "keep.txt").read_text() == "keep"
+
+
+@pytest.mark.parametrize("name", ["..", ".", "", "../x", "a/b", "a\x00"])
+def test_direct_child_rejects_names_that_leave_or_equal_the_base(tmp_path: Path, name: str) -> None:
+    assert direct_child(tmp_path / "base", name) is None
+
+
+def test_direct_child_resolves_a_single_level_name(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    assert direct_child(base, "song") == base / "song"
