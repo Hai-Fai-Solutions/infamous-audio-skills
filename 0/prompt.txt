@@ -1091,3 +1091,17 @@ is lockfile not comited?
 ---
 
 yes, fix
+
+---
+
+yes please look into the failing tests.
+
+---
+
+<task-notification>
+<task-id>btc7uc742</task-id>
+<tool-use-id>REDACTED</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-chris-development-repos-infamous-audio-skills/6dd5acc9-d6c6-4ead-80a8-d4e4c3d1ea99/tasks/btc7uc742.output</output-file>
+<status>completed</status>
+<summary>Background command "Run the full e2e suite and capture failures to a file" completed (exit code 0)</summary>
+</task-notification>
