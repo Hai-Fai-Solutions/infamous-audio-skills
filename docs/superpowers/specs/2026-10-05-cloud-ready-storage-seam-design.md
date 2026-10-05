@@ -1,6 +1,6 @@
 # Cloud-ready foundations, spec 1a: storage seam, app factory, config
 
-Status: draft for review. Date: 2026-10-05.
+Status: implemented. Date: 2026-10-05.
 Context: [Web UI deployment research](../../deployment/index.md).
 
 ## Purpose

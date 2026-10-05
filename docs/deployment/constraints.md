@@ -8,7 +8,7 @@ container". File references are to `src/infamous_audio/ui/`.
 | Assumption | Where | Why it breaks when hosted |
 |---|---|---|
 | No authentication | `app.py` | Anyone who can reach the URL can upload, delete projects and export |
-| State under `~/.infamous-audio/` | `projects.py` (`PROJECTS_ROOT`), `settings.py` (`SETTINGS_PATH`) | Serverless filesystems are ephemeral or in-memory; the home directory is shared by every user |
+| State under `~/.infamous-audio/` | `ServerConfig.data_dir` (`config.py`), `LocalProjectStorage` behind the `ProjectStorage` port (`adapters/storage/local.py`), `settings.py` | Serverless filesystems are ephemeral or in-memory; the home directory is shared by every user |
 | Native folder picker and "open folder" | `folder_picker.py`, `app.py` (`/open-folder`, `/pick-folder`) | Meaningless on a server; `open-folder` runs a local subprocess |
 | Export to an arbitrary destination path | `app.py` (`/outputs/export`), `export_roots.py` | Writes to the server's disk, not the user's |
 | Host guard accepts loopback and IP literals only | `guard.py` | Needs `INFAMOUS_AUDIO_ALLOWED_HOSTS` set for a real domain, and an IP-literal Host is always accepted |
