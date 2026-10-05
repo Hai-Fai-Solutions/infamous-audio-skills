@@ -1,3 +1,9 @@
+## v0.4.0 (2026-10-05)
+
+### Feat
+
+- **docs**: add MkDocs site with deployment research, served by the UI at /manual
+
 ## v0.3.3 (2026-10-05)
 
 ### Refactor
