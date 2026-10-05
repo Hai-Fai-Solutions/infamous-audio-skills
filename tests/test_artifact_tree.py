@@ -9,8 +9,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-from infamous_audio.ui.app import app
-from infamous_audio.ui.projects import Project, ProjectStore
+from helpers import UiEnv, local_store
+from infamous_audio.ui import container as ui_container
+from infamous_audio.ui.projects import Project
 
 
 def _touch(path: Path) -> Path:
@@ -20,7 +21,7 @@ def _touch(path: Path) -> Path:
 
 
 def _project(tmp_path: Path) -> Project:
-    return ProjectStore(tmp_path).create("demo")
+    return local_store(tmp_path).create("demo")
 
 
 def _warped(p: Project, *names: str) -> None:
@@ -109,20 +110,17 @@ def test_region_tree_groups_current_previous_and_legacy_names(tmp_path: Path) ->
 
 
 @pytest.fixture()
-def store_root(tmp_path: Path) -> Path:
-    return tmp_path / "projects"
+def store_root(ui_env: UiEnv) -> Path:
+    return ui_env.projects_root
 
 
 @pytest.fixture()
-def client(store_root: Path) -> TestClient:
-    from infamous_audio.ui import app as ui_module
-
-    with patch.object(ui_module, "_store", ProjectStore(root=store_root)):
-        yield TestClient(app, raise_server_exceptions=False)
+def client(ui_env: UiEnv) -> TestClient:
+    return TestClient(ui_env.app, raise_server_exceptions=False)
 
 
 def _seed(store_root: Path) -> Project:
-    p = ProjectStore(store_root).create("p")
+    p = local_store(store_root).create("p")
     _warped(p, "drums_120bpm.wav", "bass_120bpm.wav", "drums_100bpm.wav")
     _regions(
         p,
@@ -167,7 +165,7 @@ def test_outputs_page_renders_both_trees(client: TestClient, store_root: Path) -
 
 
 def test_empty_state_kept(client: TestClient, store_root: Path) -> None:
-    ProjectStore(store_root).create("p")
+    local_store(store_root).create("p")
     html = client.get("/projects/p/tempo").text
     assert "No outputs yet." in html
     assert "artifact-group" not in html
@@ -183,9 +181,7 @@ def test_stretch_oob_renders_tree(client: TestClient, store_root: Path) -> None:
     )
     use_case = MagicMock()
     use_case.execute.return_value = result
-    from infamous_audio.ui import app as ui_module
-
-    with patch.object(ui_module.ui_container, "warp_take", return_value=use_case):
+    with patch.object(ui_container, "warp_take", return_value=use_case):
         resp = client.post("/projects/p/tempo/stretch", data={"files": "/x/drums.wav"})
     assert resp.status_code == 200
     html = resp.text

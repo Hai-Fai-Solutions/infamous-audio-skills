@@ -8,14 +8,17 @@ patched so the browser tests never need real audio files and can run in CI.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
 import numpy as np
 import pytest
+from fastapi import FastAPI
 
 _PORT = 18_765
 
@@ -32,24 +35,34 @@ def browser_type_launch_args(browser_type_launch_args: Any) -> Any:
 
 
 @pytest.fixture(scope="session")
-def e2e_server(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, Path]:
+def e2e_app(tmp_path_factory: pytest.TempPathFactory) -> FastAPI:
+    """The real app, wired to a temporary data directory."""
+    from infamous_audio.ui.app import create_app
+    from infamous_audio.ui.config import ServerConfig
+    from infamous_audio.ui.container import local_container
+
+    data_dir = tmp_path_factory.mktemp("e2e_data")
+    return create_app(local_container(ServerConfig(data_dir=data_dir)))
+
+
+@pytest.fixture(autouse=True)
+def _allow_exports_under_temp_dirs(
+    e2e_app: FastAPI, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[None]:
+    previous = e2e_app.state.picked_export_roots
+    e2e_app.state.picked_export_roots = {os.path.realpath(tmp_path_factory.getbasetemp())}
+    yield
+    e2e_app.state.picked_export_roots = previous
+
+
+@pytest.fixture(scope="session")
+def e2e_server(e2e_app: FastAPI) -> Iterator[tuple[str, Path]]:
     """Start a uvicorn server and return (base_url, projects_root)."""
     import uvicorn
 
-    from infamous_audio.ui import app as ui_app
-    from infamous_audio.ui.projects import ProjectStore
-    from infamous_audio.ui.settings import SettingsStore
+    projects_root: Path = e2e_app.state.container.config.default_projects_root
 
-    projects_root: Path = tmp_path_factory.mktemp("e2e_projects")
-    test_store = ProjectStore(root=projects_root)
-
-    # Patch the store so all routes hit the temp directory.
-    original_store = ui_app._store
-    original_settings = ui_app._settings
-    ui_app._store = test_store
-    ui_app._settings = SettingsStore(tmp_path_factory.mktemp("e2e_settings") / "settings.json")
-
-    config = uvicorn.Config(ui_app.app, host="127.0.0.1", port=_PORT, log_level="error")
+    config = uvicorn.Config(e2e_app, host="127.0.0.1", port=_PORT, log_level="error")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -66,8 +79,6 @@ def e2e_server(tmp_path_factory: pytest.TempPathFactory) -> tuple[str, Path]:
     finally:
         server.should_exit = True
         thread.join(timeout=5)
-        ui_app._store = original_store
-        ui_app._settings = original_settings
 
 
 def _fake_analyze_result(beats_path: Path) -> MagicMock:

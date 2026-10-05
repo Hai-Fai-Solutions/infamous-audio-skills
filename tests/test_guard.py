@@ -5,13 +5,13 @@ from __future__ import annotations
 import pytest
 from fastapi.testclient import TestClient
 
-from infamous_audio.ui import app as ui_app
+from helpers import UiEnv
 from infamous_audio.ui.guard import host_name, is_allowed_host
 
 
 @pytest.fixture
-def client() -> TestClient:
-    return TestClient(ui_app.app, follow_redirects=False)
+def client(ui_env: UiEnv) -> TestClient:
+    return TestClient(ui_env.app, follow_redirects=False)
 
 
 class TestHost:
@@ -28,8 +28,8 @@ class TestHost:
         assert resp.status_code == 400
         assert resp.headers["content-type"].startswith("text/plain")
 
-    def test_extra_allowed_host(self, client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(ui_app.app.state, "allowed_hosts", {"studio.lan"})
+    def test_extra_allowed_host(self, ui_env: UiEnv, client: TestClient) -> None:
+        ui_env.app.state.allowed_hosts = {"studio.lan"}
         assert client.get("/", headers={"Host": "studio.lan:8000"}).status_code == 200
         assert client.get("/", headers={"Host": "other.lan"}).status_code == 400
 

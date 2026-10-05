@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
-from infamous_audio.ui.app import app
-from infamous_audio.ui.projects import Project, ProjectStore
+from helpers import UiEnv, local_store
+from infamous_audio.ui.projects import Project
 
 # ---------------------------------------------------------------------------
 # ProjectStore unit tests
@@ -18,12 +17,12 @@ from infamous_audio.ui.projects import Project, ProjectStore
 
 
 def test_project_store_empty(tmp_path: Path) -> None:
-    store = ProjectStore(root=tmp_path / "projects")
+    store = local_store(tmp_path / "projects")
     assert store.list_all() == []
 
 
 def test_project_store_create_and_get(tmp_path: Path) -> None:
-    store = ProjectStore(root=tmp_path / "projects")
+    store = local_store(tmp_path / "projects")
     project = store.create("my-session")
     assert project.name == "my-session"
     assert project.path.is_dir()
@@ -33,7 +32,7 @@ def test_project_store_create_and_get(tmp_path: Path) -> None:
 
 
 def test_project_store_list(tmp_path: Path) -> None:
-    store = ProjectStore(root=tmp_path / "projects")
+    store = local_store(tmp_path / "projects")
     store.create("alpha")
     store.create("beta")
     names = [p.name for p in store.list_all()]
@@ -41,14 +40,14 @@ def test_project_store_list(tmp_path: Path) -> None:
 
 
 def test_project_store_delete(tmp_path: Path) -> None:
-    store = ProjectStore(root=tmp_path / "projects")
+    store = local_store(tmp_path / "projects")
     store.create("gone")
     store.delete("gone")
     assert store.get("gone") is None
 
 
 def test_project_store_get_missing(tmp_path: Path) -> None:
-    store = ProjectStore(root=tmp_path / "projects")
+    store = local_store(tmp_path / "projects")
     assert store.get("nope") is None
 
 
@@ -142,16 +141,13 @@ def test_project_midi_files(tmp_path: Path) -> None:
 
 
 @pytest.fixture()
-def store_root(tmp_path: Path) -> Path:
-    return tmp_path / "projects"
+def store_root(ui_env: UiEnv) -> Path:
+    return ui_env.projects_root
 
 
 @pytest.fixture()
-def client(store_root: Path) -> TestClient:
-    from infamous_audio.ui import app as ui_module
-
-    with patch.object(ui_module, "_store", ProjectStore(root=store_root)):
-        yield TestClient(app, raise_server_exceptions=False)
+def client(ui_env: UiEnv) -> TestClient:
+    return TestClient(ui_env.app, raise_server_exceptions=False)
 
 
 def test_home_empty(client: TestClient) -> None:

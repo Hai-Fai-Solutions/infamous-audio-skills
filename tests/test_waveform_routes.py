@@ -6,6 +6,7 @@ import json
 import os
 import struct
 from collections.abc import Iterator, Sequence
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,10 +18,10 @@ import soundfile as sf
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
-import infamous_audio.ui.app as ui_module
+from helpers import UiEnv, local_store
 from infamous_audio.domain.loudness import LoudnessStats
 from infamous_audio.ui import container as ui_container
-from infamous_audio.ui.projects import Project, ProjectStore
+from infamous_audio.ui.projects import Project
 from infamous_audio.ui.waveform_routes import (
     parse_source,
     parse_warped_name,
@@ -95,7 +96,7 @@ class _Quality:
         self.target = -23.0
         self.ceiling = -1.0
 
-    def load(self) -> SimpleNamespace:
+    def load(self, user: object = None) -> SimpleNamespace:
         return SimpleNamespace(
             playback_quality=self.value,
             normalize_target_lufs=self.target,
@@ -105,10 +106,10 @@ class _Quality:
 
 
 @pytest.fixture
-def quality() -> Iterator[_Quality]:
+def quality(ui_env: UiEnv) -> _Quality:
     setting = _Quality("preview")
-    with patch.object(ui_module, "_settings", setting):
-        yield setting
+    ui_env.app.state.container = replace(ui_env.container, user_settings=setting)
+    return setting
 
 
 @pytest.fixture
@@ -126,14 +127,13 @@ def fake_compute() -> Iterator[FakeCompute]:
 
 
 @pytest.fixture
-def project(tmp_path: Path, quality: _Quality) -> Iterator[Project]:
-    store = ProjectStore(root=tmp_path / "projects")
+def project(ui_env: UiEnv, quality: _Quality) -> Project:
+    store = local_store(ui_env.projects_root)
     proj = store.create("song")
     proj.stems_dir.mkdir()
     (proj.stems_dir / "drums.wav").write_bytes(b"x")
     (proj.stems_dir / "bass.wav").write_bytes(b"x")
-    with patch.object(ui_module, "_store", store):
-        yield proj
+    return proj
 
 
 @pytest.fixture
@@ -143,8 +143,8 @@ def analyzed(project: Project) -> Project:
 
 
 @pytest.fixture
-def client(project: Project) -> TestClient:
-    return TestClient(ui_module.app)
+def client(ui_env: UiEnv, project: Project) -> TestClient:
+    return TestClient(ui_env.app)
 
 
 def _add_warped(project: Project, name: str) -> Path:

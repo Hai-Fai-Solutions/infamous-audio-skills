@@ -1,19 +1,24 @@
-"""Shared test setup: accept the TestClient host and allow exports under pytest's temp dirs."""
+"""Shared test setup: an isolated UI app per test, allowing exports under pytest's temp dirs."""
 
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
-from infamous_audio.ui import app as ui_app
+from helpers import UiEnv, make_app
 
 
-@pytest.fixture(autouse=True)
-def _ui_app_test_state(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
-    ui_app.app.state.allowed_hosts.add("testserver")
-    previous = ui_app.app.state.picked_export_roots
-    ui_app.app.state.picked_export_roots = {os.path.realpath(tmp_path_factory.getbasetemp())}
-    yield
-    ui_app.app.state.picked_export_roots = previous
+@pytest.fixture()
+def ui_env(tmp_path: Path, tmp_path_factory: pytest.TempPathFactory) -> UiEnv:
+    app, container = make_app(tmp_path)
+    app.state.picked_export_roots = {os.path.realpath(tmp_path_factory.getbasetemp())}
+    return UiEnv(
+        app=app,
+        client=TestClient(app),
+        container=container,
+        projects_root=container.config.default_projects_root,
+        settings_path=container.config.settings_path,
+    )

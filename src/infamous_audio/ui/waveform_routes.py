@@ -14,10 +14,9 @@ from typing import Literal
 from urllib.parse import urlencode
 
 import numpy as np
-from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, ValidationError
-from starlette.responses import Response
 
 from infamous_audio.application.ports import WavMetadata
 from infamous_audio.domain.loudness import (
@@ -26,6 +25,7 @@ from infamous_audio.domain.loudness import (
     normalization_gain,
 )
 from infamous_audio.domain.markers import Marker, region_markers
+from infamous_audio.domain.projects import LOCAL_USER
 from infamous_audio.domain.regions import (
     BEATS_PER_BAR,
     bar_beat_label,
@@ -40,9 +40,11 @@ from infamous_audio.domain.regions import (
     warped_beat_times,
 )
 from infamous_audio.ui import container as ui_container
+from infamous_audio.ui.container import ContainerDep, UiContainer
 from infamous_audio.ui.locator import LocatorStore
-from infamous_audio.ui.projects import Project, _safe_child
+from infamous_audio.ui.projects import Project, ProjectStore, _safe_child
 from infamous_audio.ui.regions import Anchor, Region, RegionInput, RegionStore, slugify
+from infamous_audio.ui.settings import UserSettings
 
 router = APIRouter()
 
@@ -357,10 +359,8 @@ def source_options(project: Project) -> list[SourceOption]:
     return options
 
 
-def _project(name: str) -> Project:
-    from infamous_audio.ui import app as ui_app
-
-    project = ui_app._store.get(name)
+def _project(container: UiContainer, name: str) -> Project:
+    project = ProjectStore(container.storage).get(name)
     if project is None:
         raise HTTPException(status_code=404, detail=f"Project '{name}' not found.")
     return project
@@ -420,9 +420,9 @@ OUTPUT_PEAK_BINS = 1000
 
 
 @router.get("/projects/{name}/artifacts/{group}/{filename}/peaks", response_model=OutputPeaks)
-def output_peaks(name: str, group: str, filename: str) -> OutputPeaks:
+def output_peaks(container: ContainerDep, name: str, group: str, filename: str) -> OutputPeaks:
     """Condensed peaks of an output wav, for the read-only viewer under each output row."""
-    project = _project(name)
+    project = _project(container, name)
     for artifact in project.artifacts():
         if artifact.group == group and artifact.name == filename and artifact.path.is_file():
             if artifact.path.suffix.lower() != ".wav":
@@ -491,20 +491,17 @@ def _onsets_for(project: Project, token: str, file: Path) -> list[float]:
     return onsets
 
 
-def _playback_quality() -> Quality:
-    from infamous_audio.ui import app as ui_app
-
-    quality: Quality = ui_app._settings.load().playback_quality
+def _playback_quality(settings: UserSettings) -> Quality:
+    quality: Quality = settings.playback_quality
     return quality
 
 
-def _normalize_for(peaks: _PeaksCache) -> tuple[float | None, float, NormalizeMethod, bool]:
+def _normalize_for(
+    peaks: _PeaksCache, current: UserSettings
+) -> tuple[float | None, float, NormalizeMethod, bool]:
     """(peak_db, gain_db, method, limited) from cached stats and the current settings."""
-    from infamous_audio.ui import app as ui_app
-
     if peaks.peak_db is None:
         return None, 0.0, "none", False
-    current = ui_app._settings.load()
     stats = LoudnessStats(peaks.peak_db, peaks.rms_db or peaks.peak_db, peaks.lufs)
     result = normalization_gain(
         stats,
@@ -531,28 +528,19 @@ def _audio_url(project: Project, source: str, stem: str) -> str:
     return f"/projects/{project.name}/waveforms/audio?{urlencode({'source': source, 'stem': stem})}"
 
 
-@router.get("/projects/{name}/waveforms", response_class=HTMLResponse, name="project_waveforms")
-def waveforms_page(request: Request, name: str) -> Response:
-    from infamous_audio.ui import app as ui_app
-
-    return ui_app._render_page(request, name, "project_waveforms.html", "waveforms")
-
-
 @router.get("/projects/{name}/waveforms/data", response_model=WaveformData)
-def waveform_data(name: str, source: str = "original") -> WaveformData:
-    project = _project(name)
+def waveform_data(container: ContainerDep, name: str, source: str = "original") -> WaveformData:
+    project = _project(container, name)
     beats = _beats(project)
     parsed, files = _resolve_source(project, source)
     lanes: list[Lane] = []
-    setting = _playback_quality()
-    from infamous_audio.ui import app as ui_app
-
-    _current_settings = ui_app._settings.load()
+    _current_settings = container.user_settings.load(LOCAL_USER)
+    setting = _playback_quality(_current_settings)
     duration = 0.0
     for item in files:
         peaks = _peaks_for(project, parsed.token, item.file)
         duration = max(duration, peaks.duration)
-        peak_db, gain_db, method, limited = _normalize_for(peaks)
+        peak_db, gain_db, method, limited = _normalize_for(peaks, _current_settings)
         lanes.append(
             Lane(
                 stem=item.stem.name,
@@ -585,8 +573,10 @@ def waveform_data(name: str, source: str = "original") -> WaveformData:
 
 
 @router.get("/projects/{name}/waveforms/onsets", response_model=OnsetsData)
-def waveform_onsets(name: str, stem: str, source: str = "original") -> OnsetsData:
-    project = _project(name)
+def waveform_onsets(
+    container: ContainerDep, name: str, stem: str, source: str = "original"
+) -> OnsetsData:
+    project = _project(container, name)
     parsed, files = _resolve_source(project, source)
     match = next((f for f in files if f.stem.name == stem), None)
     if match is None:
@@ -605,13 +595,15 @@ def _preview_for(project: Project, token: str, file: Path) -> Path:
 
 
 @router.get("/projects/{name}/waveforms/audio")
-def waveform_audio(name: str, stem: str, source: str = "original") -> FileResponse:
-    project = _project(name)
+def waveform_audio(
+    container: ContainerDep, name: str, stem: str, source: str = "original"
+) -> FileResponse:
+    project = _project(container, name)
     parsed, files = _resolve_source(project, source)
     match = next((f for f in files if f.stem.name == stem), None)
     if match is None:
         raise HTTPException(status_code=404, detail=f"No {source} file for stem '{stem}'.")
-    quality = _lane_quality(_playback_quality(), match.file)
+    quality = _lane_quality(_playback_quality(container.user_settings.load(LOCAL_USER)), match.file)
     headers = {"Cache-Control": "no-cache", "X-Audio-Quality": quality}
     if quality == "full":
         return FileResponse(str(match.file), media_type=_media_type(match.file), headers=headers)
@@ -620,13 +612,13 @@ def waveform_audio(name: str, stem: str, source: str = "original") -> FileRespon
 
 
 @router.get("/projects/{name}/locator", response_model=LocatorBody)
-def get_locator(name: str) -> LocatorBody:
-    return LocatorBody(beat=LocatorStore(_project(name).locator_path).get())
+def get_locator(container: ContainerDep, name: str) -> LocatorBody:
+    return LocatorBody(beat=LocatorStore(_project(container, name).locator_path).get())
 
 
 @router.put("/projects/{name}/locator", response_model=LocatorBody)
-def put_locator(name: str, body: LocatorBody) -> LocatorBody:
-    project = _project(name)
+def put_locator(container: ContainerDep, name: str, body: LocatorBody) -> LocatorBody:
+    project = _project(container, name)
     beat = body.beat
     if beat is not None:
         if not math.isfinite(beat) or beat < 0:
@@ -732,23 +724,25 @@ def _view(region: Region, lines: _Timelines | None) -> RegionView:
 
 
 @router.get("/projects/{name}/regions", response_model=list[RegionView])
-def list_regions(name: str) -> list[RegionView]:
-    project = _project(name)
+def list_regions(container: ContainerDep, name: str) -> list[RegionView]:
+    project = _project(container, name)
     regions = _store(project).list()
     lines = _timelines(project) if regions else None
     return [_view(r, lines) for r in regions]
 
 
 @router.post("/projects/{name}/regions", response_model=RegionView)
-def create_region(name: str, body: RegionInput) -> RegionView:
-    project = _project(name)
+def create_region(container: ContainerDep, name: str, body: RegionInput) -> RegionView:
+    project = _project(container, name)
     region = _store(project).create(body, _validated(project, body))
     return _view(region, _timelines(project))
 
 
 @router.put("/projects/{name}/regions/{region_id}", response_model=RegionView)
-def update_region(name: str, region_id: str, body: RegionInput) -> RegionView:
-    project = _project(name)
+def update_region(
+    container: ContainerDep, name: str, region_id: str, body: RegionInput
+) -> RegionView:
+    project = _project(container, name)
     updated = _store(project).update(region_id, body, _validated(project, body))
     if updated is None:
         raise HTTPException(status_code=404, detail="Region not found.")
@@ -756,8 +750,10 @@ def update_region(name: str, region_id: str, body: RegionInput) -> RegionView:
 
 
 @router.post("/projects/{name}/regions/{region_id}/resolve", response_model=RegionView)
-def resolve_region(name: str, region_id: str, body: ResolveRequest) -> RegionView:
-    project = _project(name)
+def resolve_region(
+    container: ContainerDep, name: str, region_id: str, body: ResolveRequest
+) -> RegionView:
+    project = _project(container, name)
     store = _store(project)
     region = store.get(region_id)
     if region is None:
@@ -780,8 +776,8 @@ def resolve_region(name: str, region_id: str, body: ResolveRequest) -> RegionVie
 
 
 @router.delete("/projects/{name}/regions/{region_id}", response_model=OkResponse)
-def delete_region(name: str, region_id: str) -> OkResponse:
-    if not _store(_project(name)).delete(region_id):
+def delete_region(container: ContainerDep, name: str, region_id: str) -> OkResponse:
+    if not _store(_project(container, name)).delete(region_id):
         raise HTTPException(status_code=404, detail="Region not found.")
     return OkResponse()
 
@@ -895,8 +891,10 @@ def _embed_markers(
 
 
 @router.post("/projects/{name}/regions/{region_id}/export", response_model=ExportResult)
-def export_region(name: str, region_id: str, body: ExportRequest) -> ExportResult:
-    project = _project(name)
+def export_region(
+    container: ContainerDep, name: str, region_id: str, body: ExportRequest
+) -> ExportResult:
+    project = _project(container, name)
     region = _store(project).get(region_id)
     if region is None:
         raise HTTPException(status_code=404, detail="Region not found.")
@@ -1012,11 +1010,13 @@ def export_region(name: str, region_id: str, body: ExportRequest) -> ExportResul
 
 
 @router.post("/projects/{name}/regions/{region_id}/mixdown", response_model=ExportResult)
-def mixdown_region(name: str, region_id: str, body: RegionMixRequest) -> ExportResult:
+def mixdown_region(
+    container: ContainerDep, name: str, region_id: str, body: RegionMixRequest
+) -> ExportResult:
     """Mix audible stems with their gains, trimmed to the region span, as a single WAV."""
     import soundfile
 
-    project = _project(name)
+    project = _project(container, name)
     region = _store(project).get(region_id)
     if region is None:
         raise HTTPException(status_code=404, detail="Region not found.")
@@ -1226,11 +1226,11 @@ def _bounce_meta(name: str) -> tuple[int, str, float | None]:
 
 
 @router.post("/projects/{name}/waveforms/bounce", response_model=BounceResult)
-def bounce_mix(name: str, body: BounceRequest) -> BounceResult:
+def bounce_mix(container: ContainerDep, name: str, body: BounceRequest) -> BounceResult:
     """Mix audible stems with their gains, save to mixdowns/, and return the file info."""
     import soundfile
 
-    project = _project(name)
+    project = _project(container, name)
     parsed, files = _resolve_source(project, body.source)
 
     gain_map = {m.stem: m.gain for m in body.mix if m.gain != 0.0}
@@ -1304,8 +1304,8 @@ def bounce_mix(name: str, body: BounceRequest) -> BounceResult:
 
 
 @router.get("/projects/{name}/mixdowns", response_model=list[BounceResult])
-def list_mixdowns(name: str) -> list[BounceResult]:
-    project = _project(name)
+def list_mixdowns(container: ContainerDep, name: str) -> list[BounceResult]:
+    project = _project(container, name)
     d = project.mixdowns_dir
     if not d.exists():
         return []
@@ -1331,8 +1331,8 @@ def list_mixdowns(name: str) -> list[BounceResult]:
 
 
 @router.get("/projects/{name}/mixdowns/{filename}")
-def download_mixdown(name: str, filename: str) -> FileResponse:
-    project = _project(name)
+def download_mixdown(container: ContainerDep, name: str, filename: str) -> FileResponse:
+    project = _project(container, name)
     target = _safe_child(project.mixdowns_dir, filename)
     if target is None or not target.is_file():
         raise HTTPException(status_code=404, detail="File not found.")
@@ -1340,8 +1340,8 @@ def download_mixdown(name: str, filename: str) -> FileResponse:
 
 
 @router.get("/projects/{name}/regions-files/{filename}")
-def download_region_file(name: str, filename: str) -> FileResponse:
-    project = _project(name)
+def download_region_file(container: ContainerDep, name: str, filename: str) -> FileResponse:
+    project = _project(container, name)
     if _safe_child(project.regions_dir, filename) is None:
         raise HTTPException(status_code=404, detail="File not found.")
     sidecar = filename.endswith(".json")

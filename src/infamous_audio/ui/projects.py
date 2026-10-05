@@ -4,20 +4,24 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
 from typing import Literal
 
-from infamous_audio.adapters.storage.safe_paths import direct_child, safe_child
+from infamous_audio.adapters.storage.safe_paths import safe_child
+from infamous_audio.application.ports import ProjectStorage
+from infamous_audio.domain.errors import ProjectNotFound
 from infamous_audio.domain.projects import (
+    LOCAL_ORG,
     MAX_NAME_LENGTH,
     VALID_NAME_CHARS,
+    OrgId,
+    ProjectId,
+    ProjectRef,
     is_valid_project_name,
 )
 
-PROJECTS_ROOT = Path.home() / ".infamous-audio" / "projects"
 _AUDIO_EXTS = frozenset({".wav", ".mp3", ".flac", ".aiff", ".aif", ".ogg", ".m4a"})
 
 _WARPED_STEM_RE = re.compile(r"^.+_(?P<bpm>\d+(?:\.\d+)?)bpm$")
@@ -25,13 +29,6 @@ _WARPED_TOKEN_RE = re.compile(r"^warped-(?P<bpm>\d+(?:\.\d+)?)bpm$")
 
 # Re-export for backward compatibility
 __all__ = ["VALID_NAME_CHARS", "MAX_NAME_LENGTH", "is_valid_project_name"]
-
-
-def _project_dir(root: Path, name: str) -> Path | None:
-    """Resolve a project directory under root, or None for any unsafe name."""
-    if not is_valid_project_name(name):
-        return None
-    return direct_child(root, name)
 
 
 _safe_child = safe_child
@@ -411,43 +408,36 @@ class Project:
 
 
 class ProjectStore:
-    def __init__(self, root: Path = PROJECTS_ROOT) -> None:
-        self._root = root
+    """Project lookups on top of a ProjectStorage; each Project points at its workspace folder."""
 
-    @property
-    def root(self) -> Path:
-        return self._root
+    def __init__(self, storage: ProjectStorage, org: OrgId = LOCAL_ORG) -> None:
+        self._storage = storage
+        self._org = org
 
-    @root.setter
-    def root(self, value: Path) -> None:
-        self._root = value
+    def _project(self, name: str) -> Project | None:
+        ref = ProjectRef(self._org, ProjectId(name))
+        try:
+            with self._storage.open_workspace(ref) as workspace:
+                return Project(name=name, path=workspace.path)
+        except ProjectNotFound:
+            return None
 
     def list_all(self) -> list[Project]:
-        if not self._root.exists():
-            return []
-        return sorted(
-            [
-                Project(name=d.name, path=d)
-                for d in self._root.iterdir()
-                if d.is_dir() and is_valid_project_name(d.name)
-            ],
-            key=lambda p: p.name,
-        )
+        projects = (self._project(info.name) for info in self._storage.list_projects(self._org))
+        return [p for p in projects if p is not None]
 
     def get(self, name: str) -> Project | None:
-        path = _project_dir(self._root, name)
-        if path is None or not path.is_dir():
+        if not is_valid_project_name(name):
             return None
-        return Project(name=name, path=path)
+        return self._project(name)
 
     def create(self, name: str) -> Project:
-        path = _project_dir(self._root, name)
-        if path is None:
-            raise ValueError(f"Invalid project name: {name!r}")
-        path.mkdir(parents=True, exist_ok=True)
-        return Project(name=name, path=path)
+        info = self._storage.create_project(self._org, name)
+        project = self._project(info.name)
+        if project is None:
+            raise ProjectNotFound(name)
+        return project
 
     def delete(self, name: str) -> None:
-        path = _project_dir(self._root, name)
-        if path is not None and path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path)
+        if is_valid_project_name(name):
+            self._storage.delete_project(ProjectRef(self._org, ProjectId(name)))

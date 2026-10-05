@@ -10,6 +10,9 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Query
 from starlette.responses import Response
 
+from infamous_audio.ui.container import ContainerDep
+from infamous_audio.ui.projects import ProjectStore
+
 router = APIRouter()
 
 VALID_GROUPS = ("tempo", "drums", "bass", "regions")
@@ -17,12 +20,11 @@ VALID_GROUPS = ("tempo", "drums", "bass", "regions")
 
 @router.get("/projects/{name}/outputs/zip")
 def download_zip(
+    container: ContainerDep,
     name: str,
     groups: Annotated[list[str] | None, Query()] = None,
 ) -> Response:
-    from infamous_audio.ui import app as ui_app
-
-    project = ui_app._store.get(name)
+    project = ProjectStore(container.storage).get(name)
     if project is None:
         raise HTTPException(status_code=404)
 

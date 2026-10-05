@@ -4,27 +4,23 @@ from __future__ import annotations
 
 import io
 import zipfile
-from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from helpers import UiEnv, local_store
 from infamous_audio.ui.projects import ProjectStore
-from infamous_audio.ui.zip_routes import router as zip_router
 
 
 @pytest.fixture
-def test_app() -> FastAPI:
-    app = FastAPI()
-    app.include_router(zip_router)
-    return app
+def test_app(ui_env: UiEnv) -> FastAPI:
+    return ui_env.app
 
 
 @pytest.fixture
-def temp_project_store(tmp_path: Path) -> ProjectStore:
-    store = ProjectStore(root=tmp_path)
+def temp_project_store(ui_env: UiEnv) -> ProjectStore:
+    store = local_store(ui_env.projects_root)
     project = store.create("test-project")
 
     project.warped_dir.mkdir(parents=True, exist_ok=True)
@@ -43,73 +39,67 @@ def test_download_zip_default_all_groups(
     test_app: FastAPI, temp_project_store: ProjectStore
 ) -> None:
     client = TestClient(test_app)
-    with patch("infamous_audio.ui.app._store", temp_project_store):
-        response = client.get("/projects/test-project/outputs/zip")
-        assert response.status_code == 200
-        assert response.headers["content-type"] == "application/zip"
-        assert "test-project-outputs.zip" in response.headers["content-disposition"]
+    response = client.get("/projects/test-project/outputs/zip")
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "application/zip"
+    assert "test-project-outputs.zip" in response.headers["content-disposition"]
 
-        with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
-            names = zf.namelist()
-            assert "warped/drums_120bpm.wav" in names
-            assert "drums/drums_gm.mid" in names
-            assert "bass/bass.mid" in names
+    with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
+        names = zf.namelist()
+        assert "warped/drums_120bpm.wav" in names
+        assert "drums/drums_gm.mid" in names
+        assert "bass/bass.mid" in names
 
 
 def test_download_zip_specific_groups(test_app: FastAPI, temp_project_store: ProjectStore) -> None:
     client = TestClient(test_app)
-    with patch("infamous_audio.ui.app._store", temp_project_store):
-        response = client.get("/projects/test-project/outputs/zip?groups=tempo&groups=drums")
-        assert response.status_code == 200
+    response = client.get("/projects/test-project/outputs/zip?groups=tempo&groups=drums")
+    assert response.status_code == 200
 
-        with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
-            names = zf.namelist()
-            assert "warped/drums_120bpm.wav" in names
-            assert "drums/drums_gm.mid" in names
-            assert "bass/bass.mid" not in names
+    with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
+        names = zf.namelist()
+        assert "warped/drums_120bpm.wav" in names
+        assert "drums/drums_gm.mid" in names
+        assert "bass/bass.mid" not in names
 
 
 def test_download_zip_unknown_project(test_app: FastAPI, temp_project_store: ProjectStore) -> None:
     client = TestClient(test_app)
-    with patch("infamous_audio.ui.app._store", temp_project_store):
-        response = client.get("/projects/nonexistent/outputs/zip")
-        assert response.status_code == 404
+    response = client.get("/projects/nonexistent/outputs/zip")
+    assert response.status_code == 404
 
 
 def test_download_zip_unknown_group(test_app: FastAPI, temp_project_store: ProjectStore) -> None:
     client = TestClient(test_app)
-    with patch("infamous_audio.ui.app._store", temp_project_store):
-        response = client.get("/projects/test-project/outputs/zip?groups=invalid")
-        assert response.status_code == 422
+    response = client.get("/projects/test-project/outputs/zip?groups=invalid")
+    assert response.status_code == 422
 
 
-def test_download_zip_no_files(test_app: FastAPI, temp_project_store: ProjectStore) -> None:
+def test_download_zip_no_files(test_app: FastAPI, ui_env: UiEnv) -> None:
     client = TestClient(test_app)
-    store = ProjectStore(root=temp_project_store.root)
+    store = local_store(ui_env.projects_root)
     store.create("empty-project")
 
-    with patch("infamous_audio.ui.app._store", store):
-        response = client.get("/projects/empty-project/outputs/zip")
-        assert response.status_code == 404
-        assert "No outputs to download." in response.json()["detail"]
+    response = client.get("/projects/empty-project/outputs/zip")
+    assert response.status_code == 404
+    assert "No outputs to download." in response.json()["detail"]
 
 
 def test_download_zip_regions(test_app: FastAPI, temp_project_store: ProjectStore) -> None:
     client = TestClient(test_app)
-    with patch("infamous_audio.ui.app._store", temp_project_store):
-        response = client.get("/projects/test-project/outputs/zip?groups=regions")
+    response = client.get("/projects/test-project/outputs/zip?groups=regions")
 
-        project = temp_project_store.get("test-project")
-        assert project is not None
+    project = temp_project_store.get("test-project")
+    assert project is not None
 
-        try:
-            project.artifacts("regions")  # type: ignore
-            assert response.status_code == 200
-            with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
-                names = zf.namelist()
-                assert any(n.startswith("regions/") for n in names)
-        except (AttributeError, TypeError):
-            pytest.skip("regions not yet implemented in backend")
+    try:
+        project.artifacts("regions")  # type: ignore
+        assert response.status_code == 200
+        with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
+            names = zf.namelist()
+            assert any(n.startswith("regions/") for n in names)
+    except (AttributeError, TypeError):
+        pytest.skip("regions not yet implemented in backend")
 
 
 def test_download_zip_regions_includes_sidecars(
@@ -120,8 +110,7 @@ def test_download_zip_regions_includes_sidecars(
     (project.path / "regions" / "intro__drums__original.json").write_text("{}")
     (project.path / "regions" / "orphan.json").write_text("{}")
     client = TestClient(test_app)
-    with patch("infamous_audio.ui.app._store", temp_project_store):
-        response = client.get("/projects/test-project/outputs/zip?groups=regions")
+    response = client.get("/projects/test-project/outputs/zip?groups=regions")
     with zipfile.ZipFile(io.BytesIO(response.content)) as zf:
         assert sorted(zf.namelist()) == [
             "regions/intro__drums__original.json",
