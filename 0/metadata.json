@@ -1,0 +1,101 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M45M7VPQV8435CVSS7Z76S6V",
+  "session_id": "6dd5acc9-d6c6-4ead-80a8-d4e4c3d1ea99",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-05T08:52:45.384414Z",
+  "branch": "docs/mkdocs-manual",
+  "checkpoints_count": 8,
+  "save_step_count": 4,
+  "files_touched": [
+    ".github/workflows/release.yml",
+    ".gitignore",
+    "docs/deployment/constraints.md",
+    "docs/deployment/costs.md",
+    "docs/deployment/index.md",
+    "docs/deployment/platforms.md",
+    "docs/deployment/recommendation.md",
+    "docs/deployment/references.md",
+    "docs/index.md",
+    "mise.toml",
+    "mkdocs.yml",
+    "pyproject.toml",
+    "src/infamous_audio/ui/app.py",
+    "src/infamous_audio/ui/manual.py",
+    "src/infamous_audio/ui/templates/base.html",
+    "tests/test_manual.py",
+    "uv.lock"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "f9dcb068dce3",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 72,
+    "cache_creation_tokens": 97842,
+    "cache_read_tokens": 2569870,
+    "output_tokens": 30717,
+    "api_call_count": 36
+  },
+  "session_metrics": {
+    "turn_count": 8
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-10-05T08:52:45.362958Z",
+    "agent_lines": 715,
+    "agent_removed": 0,
+    "human_added": 5,
+    "human_modified": 1,
+    "human_removed": 0,
+    "total_committed": 721,
+    "total_lines_changed": 721,
+    "agent_percentage": 99.16782246879335,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 1,
+      "user_lines_removed": 1,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0,
+      "user_added_per_file": {
+        "uv.lock": 1
+      },
+      "user_removed_per_file": {
+        "uv.lock": 1
+      }
+    },
+    {
+      "checkpoint_number": 2,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 1,
+      "agent_lines_removed": 1
+    },
+    {
+      "checkpoint_number": 3,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 1,
+      "agent_lines_removed": 1
+    },
+    {
+      "checkpoint_number": 4,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 626,
+      "agent_lines_removed": 1
+    },
+    {
+      "checkpoint_number": 5,
+      "user_lines_added": 3,
+      "user_lines_removed": 0,
+      "agent_lines_added": 714,
+      "agent_lines_removed": 1,
+      "user_added_per_file": {
+        "mkdocs.yml": 3
+      }
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+why is entrioe.io showing this repo as inactive? have we not enabled the entire cli in here?
+
+---
+
+yes push
+
+---
+
+no. lets proceed to cleaning up: do we have any unmerged branches left over locally or remote?
+
+---
+
+1: yes 2: merge to main locally, git push, clean up branch 3: remove it
+
+---
+
+our produced binaries, especially the ui on mac. can users double clik it to get it launched`?
+
+---
+
+please do a deep research on possible deplosyment scenarios for the webui. löets look at google firebae , aws , azure, other hostings? what would be cheepest? using functions instead of fixed deployments?
+
+---
+
+i think we need to start documenting things. please start a mkdocs page in ./docs/ and document the findings. keep links in etc so i can read up?
+
+---
+
+can we render the docs in our webui?
