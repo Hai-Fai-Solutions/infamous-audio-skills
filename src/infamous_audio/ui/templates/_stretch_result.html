@@ -2,8 +2,15 @@
   <div>
     <p class="font-semibold">Stretch complete — {{ result.outputs|length }} file(s) written</p>
     <p class="mt-1 text-sm">
+      {% if result.target_bpm %}
       Target <span class="badge badge-success badge-sm">{{ "%.2f"|format(result.target_bpm) }} BPM</span>
       &nbsp;·&nbsp; ratio {{ "%.3f"|format(result.time_map.slowest_ratio) }}..{{ "%.3f"|format(result.time_map.fastest_ratio) }}
+      {% else %}
+      Tempo unchanged
+      {% endif %}
+      {% if result.pitch and result.pitch.label %}
+      &nbsp;·&nbsp; pitch <span class="badge badge-info badge-sm">{{ result.pitch.label }}</span>
+      {% endif %}
     </p>
     <ul class="mt-2 text-sm font-mono space-y-0.5">
       {% for path in result.outputs %}
