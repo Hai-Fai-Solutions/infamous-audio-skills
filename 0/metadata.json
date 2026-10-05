@@ -3,7 +3,7 @@
   "checkpoint_id": "01M46248Q0WPW99Q6JQ7B62QK9",
   "session_id": "31344405-938c-4b22-b416-017299be54b6",
   "strategy": "manual-commit",
-  "created_at": "2026-10-05T12:55:28.196245Z",
+  "created_at": "2026-10-05T12:55:30.047341Z",
   "branch": "worktree-secret-detection",
   "checkpoints_count": 2,
   "files_touched": [
@@ -14,15 +14,15 @@
   "agent": "Claude Code",
   "model": "claude-sonnet-5-5",
   "turn_id": "515150e16bb9",
-  "checkpoint_transcript_start": 50,
-  "transcript_lines_at_start": 50,
-  "compact_transcript_start": 5,
+  "checkpoint_transcript_start": 276,
+  "transcript_lines_at_start": 276,
+  "compact_transcript_start": 34,
   "token_usage": {
-    "input_tokens": 48,
-    "cache_creation_tokens": 23926,
-    "cache_read_tokens": 1663889,
-    "output_tokens": 13658,
-    "api_call_count": 24
+    "input_tokens": 2,
+    "cache_creation_tokens": 887,
+    "cache_read_tokens": 81391,
+    "output_tokens": 581,
+    "api_call_count": 1
   },
   "skill_events_version": 1,
   "skill_events": [
@@ -93,7 +93,7 @@
     "turn_count": 4
   },
   "initial_attribution": {
-    "calculated_at": "2026-10-05T12:55:28.173337Z",
+    "calculated_at": "2026-10-05T12:55:30.028123Z",
     "agent_lines": 0,
     "agent_removed": 0,
     "human_added": 30,
