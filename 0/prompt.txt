@@ -1,0 +1,13 @@
+we have new fature requests: user want to not only warp, but also correct pitch (half tones and fine tuning.) next to warping. 2.) request: we want to remove stems from stero files. lets say a full mixdoen, remove volcals / guitar solo ?
+
+---
+
+questions 1: lets just handle it in the warp flow for now?
+
+---
+
+should you be able to apply pitch alone, with the tempo left unchanged? -> yes. for the filename: yyes put the info in the filename, but as well C) for our cloud setup c will move to the database?
+
+---
+
+yes
