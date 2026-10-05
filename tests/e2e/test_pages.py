@@ -17,6 +17,7 @@ import os
 import re
 from pathlib import Path
 
+from fastapi import FastAPI
 from playwright.sync_api import Page, expect
 
 # ---------------------------------------------------------------------------
@@ -651,7 +652,7 @@ def test_settings_choose_button_reports_unavailable(
 
 
 def test_export_choose_button_fills_and_registers_destination(
-    page: Page, e2e_server: tuple[str, Path], tmp_path: Path
+    page: Page, e2e_server: tuple[str, Path], e2e_app: FastAPI, tmp_path: Path
 ) -> None:
     from unittest.mock import patch
 
@@ -665,7 +666,7 @@ def test_export_choose_button_fills_and_registers_destination(
     with patch.object(ui_app, "pick_folder", return_value=chosen):
         page.click("#pick-export-folder")
         expect(page.locator("input[name=destination]")).to_have_value(str(chosen))
-    assert os.path.realpath(chosen) in ui_app.app.state.picked_export_roots
+    assert os.path.realpath(chosen) in e2e_app.state.picked_export_roots
 
 
 def test_export_rejects_destination_outside_allowed_roots(

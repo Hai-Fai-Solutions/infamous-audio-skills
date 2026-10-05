@@ -7,7 +7,7 @@ import string
 from collections.abc import Iterable
 from pathlib import Path
 
-from infamous_audio.ui.settings import AppSettings
+from infamous_audio.ui.settings import UserSettings
 
 _MOUNT_PARENTS = ("/Volumes", "/media", "/mnt", "/run/media")
 
@@ -23,7 +23,7 @@ def windows_drive_roots() -> list[str]:
 
 
 def allowed_export_roots(
-    settings: AppSettings, store_root: Path, picked: Iterable[str]
+    settings: UserSettings, store_root: Path, picked: Iterable[str]
 ) -> list[str]:
     """Real paths under which exports may be written."""
     candidates: list[str] = [_real(Path.home()), _real(store_root)]

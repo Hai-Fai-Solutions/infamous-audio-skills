@@ -6,11 +6,12 @@ from pathlib import Path
 
 import pytest
 
-from infamous_audio.ui.projects import Project, ProjectStore
+from helpers import local_store
+from infamous_audio.ui.projects import Project
 
 
 def _project(tmp_path: Path) -> Project:
-    return ProjectStore(tmp_path).create("demo")
+    return local_store(tmp_path).create("demo")
 
 
 def _touch(path: Path, mtime: float | None = None) -> Path:

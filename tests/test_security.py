@@ -9,19 +9,21 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 
+from helpers import local_store
 from infamous_audio.ui import app as ui_app
+from infamous_audio.ui.app import create_app
+from infamous_audio.ui.config import ServerConfig
+from infamous_audio.ui.container import local_container
 from infamous_audio.ui.export_roots import allowed_export_roots, windows_drive_roots
 from infamous_audio.ui.folder_picker import PickerUnavailable
 from infamous_audio.ui.projects import (
-    ProjectStore,
-    _project_dir,
     _safe_child,
     is_valid_project_name,
 )
-from infamous_audio.ui.settings import AppSettings, SettingsStore
+from infamous_audio.ui.settings import AppSettings, SettingsStore, UserSettings
 from infamous_audio.ui.shortcuts import ShortcutBinding
 
 BAD_NAMES = [
@@ -41,7 +43,7 @@ BAD_NAMES = [
 
 
 @pytest.fixture
-def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, Path]]:
+def env(tmp_path: Path) -> Iterator[tuple[TestClient, Path]]:
     base = tmp_path / "base"
     root = base / "projects"
     sibling = root / "good"
@@ -49,8 +51,9 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestC
     (sibling / "keep.txt").write_text("x")
     (base / "sentinel.txt").write_text("secret")
     (tmp_path / "outer.txt").write_text("outer")
-    monkeypatch.setattr(ui_app, "_store", ProjectStore(root=root))
-    yield TestClient(ui_app.app, follow_redirects=False), base
+    config = ServerConfig(data_dir=base, allowed_hosts=frozenset({"testserver"}))
+    app = create_app(local_container(config))
+    yield TestClient(app, follow_redirects=False), base
 
 
 def _intact(base: Path) -> None:
@@ -76,11 +79,27 @@ class TestValidator:
 
 class TestHelpers:
     def test_project_dir_inside_root(self, tmp_path: Path) -> None:
-        assert _project_dir(tmp_path, "abc") == tmp_path / "abc"
+        assert local_store(tmp_path).create("abc").path == tmp_path / "abc"
 
-    @pytest.mark.parametrize("name", ["..", ".", "../x", "a/b", "", "a\x00"])
-    def test_project_dir_rejects(self, tmp_path: Path, name: str) -> None:
-        assert _project_dir(tmp_path, name) is None
+    @pytest.mark.parametrize(
+        ("name", "reaches"),
+        [
+            ("..", ""),
+            (".", "root"),
+            ("", "root"),
+            ("../x", "x"),
+            ("a/b", "root/a/b"),
+            ("a\x00", None),
+        ],
+    )
+    def test_project_dir_rejects(self, tmp_path: Path, name: str, reaches: str | None) -> None:
+        root = tmp_path / "root"
+        root.mkdir()
+        # Create the directory the name would reach if validation were bypassed, so a
+        # None result proves rejection rather than absence.
+        if reaches is not None:
+            (tmp_path / reaches).mkdir(parents=True, exist_ok=True)
+        assert local_store(root).get(name) is None
 
     def test_safe_child(self, tmp_path: Path) -> None:
         assert _safe_child(tmp_path, "a.wav") == tmp_path / "a.wav"
@@ -94,7 +113,7 @@ class TestHelpers:
 
 class TestStore:
     def test_create_rejects(self, tmp_path: Path) -> None:
-        store = ProjectStore(root=tmp_path / "r")
+        store = local_store(tmp_path / "r")
         for name in ("..", "a/b", ""):
             with pytest.raises(ValueError):
                 store.create(name)
@@ -102,7 +121,7 @@ class TestStore:
     def test_get_and_delete_noop(self, tmp_path: Path) -> None:
         root = tmp_path / "r"
         root.mkdir()
-        store = ProjectStore(root=root)
+        store = local_store(root)
         assert store.get("..") is None
         store.delete("..")
         assert root.exists() and tmp_path.exists()
@@ -110,10 +129,10 @@ class TestStore:
     def test_list_all_skips_invalid(self, tmp_path: Path) -> None:
         (tmp_path / "ok").mkdir()
         (tmp_path / ".hidden").mkdir()
-        assert [p.name for p in ProjectStore(root=tmp_path).list_all()] == ["ok"]
+        assert [p.name for p in local_store(tmp_path).list_all()] == ["ok"]
 
     def test_delete_valid(self, tmp_path: Path) -> None:
-        store = ProjectStore(root=tmp_path)
+        store = local_store(tmp_path)
         store.create("my proj")
         store.delete("my proj")
         assert store.get("my proj") is None
@@ -174,7 +193,7 @@ class TestRoutes:
             resp = client.post("/projects/new", data={"name": bad})
             assert resp.headers["location"] == "/?error=invalid-name"
         _intact(base)
-        assert [p.name for p in ui_app._store.list_all()] == ["good"]
+        assert [p.name for p in local_store(base / "projects").list_all()] == ["good"]
 
     def test_create_valid_names(self, env: tuple[TestClient, Path]) -> None:
         client, _ = env
@@ -278,16 +297,17 @@ def export_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Expo
     (projects / "good" / "midi" / "d.mid").write_bytes(b"MThd")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))
-    settings = SettingsStore(tmp_path / "settings.json")
-    monkeypatch.setattr(ui_app, "_settings", settings)
-    monkeypatch.setattr(ui_app, "_store", ProjectStore(root=projects))
-    monkeypatch.setattr(ui_app.app.state, "picked_export_roots", set())
-    yield ExportEnv(TestClient(ui_app.app), home, projects, outside, settings)
+    config = ServerConfig(data_dir=tmp_path, allowed_hosts=frozenset({"testserver"}))
+    container = local_container(config)
+    app = create_app(container)
+    settings = SettingsStore(container.config.settings_path)
+    yield ExportEnv(TestClient(app), app, home, projects, outside, settings)
 
 
 @dataclass
 class ExportEnv:
     client: TestClient
+    app: FastAPI
     home: Path
     projects: Path
     outside: Path
@@ -371,7 +391,7 @@ class TestExportAllowList:
             export_env.client.post(
                 "/projects/good/outputs/pick-destination", data={"destination": ""}
             )
-        assert ui_app.app.state.picked_export_roots == set()
+        assert export_env.app.state.picked_export_roots == set()
 
     def test_picker_unavailable_message(self, export_env: ExportEnv) -> None:
         with patch.object(ui_app, "pick_folder", side_effect=PickerUnavailable("no dialog.")):
@@ -420,7 +440,7 @@ class TestAllowedExportRoots:
     def test_default_roots(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("HOME", str(tmp_path / "h"))
         (tmp_path / "h").mkdir()
-        roots = allowed_export_roots(AppSettings(), tmp_path / "p", [])
+        roots = allowed_export_roots(UserSettings(), tmp_path / "p", [])
         assert os.path.realpath(tmp_path / "h") in roots
         assert os.path.realpath(tmp_path / "p") in roots
         assert "" not in roots
@@ -432,13 +452,13 @@ class TestAllowedExportRoots:
         real.mkdir()
         link = tmp_path / "link"
         link.symlink_to(real, target_is_directory=True)
-        settings = AppSettings(export_roots=(link,))
+        settings = UserSettings(export_roots=(link,))
         roots = allowed_export_roots(settings, tmp_path / "p", [str(real), str(link)])
         assert roots.count(os.path.realpath(real)) == 1
         assert str(link) not in roots or os.path.realpath(link) == str(link)
 
     def test_existing_mount_parents_included(self, tmp_path: Path) -> None:
-        roots = allowed_export_roots(AppSettings(), tmp_path, [])
+        roots = allowed_export_roots(UserSettings(), tmp_path, [])
         for mount in ("/Volumes", "/media", "/mnt", "/run/media"):
             assert (os.path.realpath(mount) in roots) == os.path.isdir(mount)
 

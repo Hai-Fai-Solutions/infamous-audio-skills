@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import math
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
 
+from infamous_audio.domain.projects import UserId
 from infamous_audio.ui.shortcuts import ShortcutBinding, is_known_action, normalize_key
 
 SETTINGS_PATH = Path.home() / ".infamous-audio" / "settings.json"
@@ -185,3 +186,49 @@ class SettingsStore:
             "export_roots": [str(p) for p in settings.export_roots],
         }
         self._path.write_text(json.dumps(data, indent=2))
+
+
+@dataclass(frozen=True)
+class UserSettings:
+    """Per-user preferences: everything in AppSettings except the storage location."""
+
+    playback_quality: PlaybackQuality = "preview"
+    shortcuts: tuple[ShortcutBinding, ...] = ()
+    normalize_target_lufs: float = DEFAULT_NORMALIZE_TARGET_LUFS
+    normalize_peak_ceiling_db: float = DEFAULT_NORMALIZE_PEAK_CEILING_DB
+    export_roots: tuple[Path, ...] = ()
+
+
+class UserSettingsRepository(Protocol):
+    def load(self, user: UserId) -> UserSettings: ...
+
+    def save(self, user: UserId, settings: UserSettings) -> None: ...
+
+
+class LocalUserSettings:
+    """Single-user adapter over SettingsStore; the user id is ignored."""
+
+    def __init__(self, store: SettingsStore) -> None:
+        self._store = store
+
+    def load(self, user: UserId) -> UserSettings:
+        app = self._store.load()
+        return UserSettings(
+            playback_quality=app.playback_quality,
+            shortcuts=app.shortcuts,
+            normalize_target_lufs=app.normalize_target_lufs,
+            normalize_peak_ceiling_db=app.normalize_peak_ceiling_db,
+            export_roots=app.export_roots,
+        )
+
+    def save(self, user: UserId, settings: UserSettings) -> None:
+        self._store.save(
+            replace(
+                self._store.load(),
+                playback_quality=settings.playback_quality,
+                shortcuts=settings.shortcuts,
+                normalize_target_lufs=settings.normalize_target_lufs,
+                normalize_peak_ceiling_db=settings.normalize_peak_ceiling_db,
+                export_roots=settings.export_roots,
+            )
+        )

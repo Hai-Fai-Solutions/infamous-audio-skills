@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -14,6 +15,7 @@ from infamous_audio.domain.beats import DetectedBeats
 from infamous_audio.domain.drums.kit import DrumPiece
 from infamous_audio.domain.markers import Marker
 from infamous_audio.domain.midi import Song
+from infamous_audio.domain.projects import OrgId, ProjectInfo, ProjectRef
 from infamous_audio.domain.signal import AudioClip, AudioInfo, MonoSignal
 from infamous_audio.domain.skill import Skill
 from infamous_audio.domain.spectrum import Spectrogram
@@ -127,3 +129,25 @@ class WavMetadata:
 
 class WavMetadataWriter(Protocol):
     def embed(self, path: Path, metadata: WavMetadata) -> None: ...
+
+
+class Workspace(Protocol):
+    """A local folder holding one project's files while a use case works on it."""
+
+    @property
+    def path(self) -> Path: ...
+
+    def commit(self) -> None:
+        """Persist changes made under `path` back to the storage backend."""
+
+
+class ProjectStorage(Protocol):
+    def list_projects(self, org: OrgId) -> list[ProjectInfo]: ...
+
+    def get_project(self, ref: ProjectRef) -> ProjectInfo | None: ...
+
+    def create_project(self, org: OrgId, name: str) -> ProjectInfo: ...
+
+    def delete_project(self, ref: ProjectRef) -> None: ...
+
+    def open_workspace(self, ref: ProjectRef) -> AbstractContextManager[Workspace]: ...

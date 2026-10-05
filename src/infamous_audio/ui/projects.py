@@ -3,59 +3,36 @@
 from __future__ import annotations
 
 import json
-import os
 import re
-import shutil
 from dataclasses import dataclass
 from itertools import groupby
 from pathlib import Path
 from typing import Literal
 
-PROJECTS_ROOT = Path.home() / ".infamous-audio" / "projects"
+from infamous_audio.adapters.storage.safe_paths import safe_child
+from infamous_audio.application.ports import ProjectStorage
+from infamous_audio.domain.errors import ProjectNotFound
+from infamous_audio.domain.projects import (
+    LOCAL_ORG,
+    MAX_NAME_LENGTH,
+    VALID_NAME_CHARS,
+    OrgId,
+    ProjectId,
+    ProjectRef,
+    is_valid_project_name,
+)
+from infamous_audio.ui.workspace_scope import current_scope
+
 _AUDIO_EXTS = frozenset({".wav", ".mp3", ".flac", ".aiff", ".aif", ".ogg", ".m4a"})
 
 _WARPED_STEM_RE = re.compile(r"^.+_(?P<bpm>\d+(?:\.\d+)?)bpm$")
 _WARPED_TOKEN_RE = re.compile(r"^warped-(?P<bpm>\d+(?:\.\d+)?)bpm$")
 
-VALID_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_ ")
-MAX_NAME_LENGTH = 100
+# Re-export for backward compatibility
+__all__ = ["VALID_NAME_CHARS", "MAX_NAME_LENGTH", "is_valid_project_name"]
 
 
-def is_valid_project_name(name: str) -> bool:
-    """Strict whitelist: safe characters only, no leading/trailing space or dot, 1-100 chars."""
-    return (
-        0 < len(name) <= MAX_NAME_LENGTH
-        and all(c in VALID_NAME_CHARS for c in name)
-        and name == name.strip(" ")
-        and name not in (".", "..")
-    )
-
-
-def _direct_child(base: Path, name: str) -> Path | None:
-    base_s = os.path.abspath(os.path.normpath(str(base)))
-    candidate = os.path.normpath(os.path.join(base_s, name))
-    # Must stay strictly inside base and be exactly one level below it.
-    if not candidate.startswith(base_s.rstrip(os.sep) + os.sep):
-        return None
-    if os.path.dirname(candidate) != base_s:
-        return None
-    return Path(candidate)
-
-
-def _project_dir(root: Path, name: str) -> Path | None:
-    """Resolve a project directory under root, or None for any unsafe name."""
-    if not is_valid_project_name(name):
-        return None
-    return _direct_child(root, name)
-
-
-def _safe_child(base: Path, filename: str) -> Path | None:
-    """Resolve a plain file name directly inside base, or None if it could escape."""
-    if not filename or "\x00" in filename or "/" in filename or "\\" in filename:
-        return None
-    if filename in (".", ".."):
-        return None
-    return _direct_child(base, filename)
+_safe_child = safe_child
 
 
 StepState = Literal["done", "ready", "locked", "stale"]
@@ -432,43 +409,43 @@ class Project:
 
 
 class ProjectStore:
-    def __init__(self, root: Path = PROJECTS_ROOT) -> None:
-        self._root = root
+    """Project lookups on top of a ProjectStorage; each Project points at its workspace folder."""
 
-    @property
-    def root(self) -> Path:
-        return self._root
+    def __init__(self, storage: ProjectStorage, org: OrgId = LOCAL_ORG) -> None:
+        self._storage = storage
+        self._org = org
 
-    @root.setter
-    def root(self, value: Path) -> None:
-        self._root = value
+    def _project(self, name: str, *, scoped: bool = True) -> Project | None:
+        ref = ProjectRef(self._org, ProjectId(name))
+        try:
+            scope = current_scope.get() if scoped else None
+            if scope is not None:
+                workspace = scope.enter(self._storage.open_workspace(ref))
+                return Project(name=name, path=workspace.path)
+            with self._storage.open_workspace(ref) as workspace:
+                return Project(name=name, path=workspace.path)
+        except ProjectNotFound:
+            return None
 
     def list_all(self) -> list[Project]:
-        if not self._root.exists():
-            return []
-        return sorted(
-            [
-                Project(name=d.name, path=d)
-                for d in self._root.iterdir()
-                if d.is_dir() and is_valid_project_name(d.name)
-            ],
-            key=lambda p: p.name,
+        projects = (
+            self._project(info.name, scoped=False)
+            for info in self._storage.list_projects(self._org)
         )
+        return [p for p in projects if p is not None]
 
     def get(self, name: str) -> Project | None:
-        path = _project_dir(self._root, name)
-        if path is None or not path.is_dir():
+        if not is_valid_project_name(name):
             return None
-        return Project(name=name, path=path)
+        return self._project(name)
 
     def create(self, name: str) -> Project:
-        path = _project_dir(self._root, name)
-        if path is None:
-            raise ValueError(f"Invalid project name: {name!r}")
-        path.mkdir(parents=True, exist_ok=True)
-        return Project(name=name, path=path)
+        info = self._storage.create_project(self._org, name)
+        project = self._project(info.name)
+        if project is None:
+            raise ProjectNotFound(name)
+        return project
 
     def delete(self, name: str) -> None:
-        path = _project_dir(self._root, name)
-        if path is not None and path.is_dir() and not path.is_symlink():
-            shutil.rmtree(path)
+        if is_valid_project_name(name):
+            self._storage.delete_project(ProjectRef(self._org, ProjectId(name)))

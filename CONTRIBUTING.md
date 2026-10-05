@@ -18,6 +18,26 @@ mise run precommit-install   # git hooks (once after clone)
 Time-stretching tests need Rubber Band: `brew install rubberband` (macOS) or
 `apt install rubberband-cli` (Debian/Ubuntu).
 
+### Optional: CodeGraph for AI assistants
+
+The repo ships MCP and hook config for [CodeGraph](https://github.com/colbymchenry/codegraph)
+(`.mcp.json`, `.vscode/mcp.json`, `opencode.jsonc`, `.claude/settings.json`). It is optional and
+everything degrades gracefully without it:
+
+```bash
+mise run codegraph-install   # installs the CLI via npm if it is missing (needs node)
+codegraph init               # builds the local index (.codegraph/, git-ignored)
+```
+
+Once the index exists, a `post-commit` hook runs `codegraph sync` after every commit to keep it
+fresh. It does nothing when CodeGraph is not installed or the repo is not indexed. Existing
+clones pick up the new hook by re-running `mise run precommit-install`.
+
+If you use the Entire CLI, `pre-commit install` can leave a `<hook>.legacy` copy of Entire's
+wrapper that loops with pre-commit (`bug: pre-commit's script is installed in migration mode`).
+`mise run precommit-install` repairs this automatically (`scripts/repair-entire-hooks.sh`); run
+`sh scripts/repair-entire-hooks.sh` on its own if you installed the hooks another way.
+
 ## Day-to-day commands
 
 ```sh

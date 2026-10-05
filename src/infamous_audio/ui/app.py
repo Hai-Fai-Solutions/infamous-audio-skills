@@ -11,14 +11,17 @@ from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote, urlparse
 
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from starlette.responses import Response
 
+from infamous_audio.domain.projects import LOCAL_USER
 from infamous_audio.ui import container as ui_container
+from infamous_audio.ui.config import ServerConfig
+from infamous_audio.ui.container import ContainerDep, UiContainer, local_container
 from infamous_audio.ui.export_roots import allowed_export_roots
 from infamous_audio.ui.folder_picker import PickerUnavailable, pick_folder
 from infamous_audio.ui.guard import HostOriginGuard
@@ -31,6 +34,7 @@ from infamous_audio.ui.projects import (
 )
 from infamous_audio.ui.settings import (
     SettingsStore,
+    UserSettings,
     validate_export_roots,
     validate_normalize_target,
     validate_peak_ceiling,
@@ -46,27 +50,14 @@ from infamous_audio.ui.shortcuts import (
     normalize_key,
 )
 from infamous_audio.ui.waveform_routes import router as waveform_router
+from infamous_audio.ui.workspace_scope import WorkspaceScopeMiddleware
 from infamous_audio.ui.zip_routes import router as zip_router
 
 _TEMPLATES = Path(__file__).parent / "templates"
 _STATIC = Path(__file__).parent / "static"
-_STATIC.mkdir(exist_ok=True)
 
-app = FastAPI(title="infamous-audio")
-app.add_middleware(HostOriginGuard)
-app.state.allowed_hosts = {
-    h.strip().lower()
-    for h in os.environ.get("INFAMOUS_AUDIO_ALLOWED_HOSTS", "").split(",")
-    if h.strip()
-}
-app.state.picked_export_roots = set()
-app.include_router(waveform_router)
-app.include_router(zip_router)
-app.mount("/static", StaticFiles(directory=_STATIC), name="static")
-mount_manual(app)
 templates = Jinja2Templates(directory=str(_TEMPLATES))
-_settings = SettingsStore()
-_store = ProjectStore(root=_settings.load().projects_root)
+router = APIRouter()
 
 _TRUTHY = ("1", "true", "on", "yes")
 _DRUM_KITS = frozenset({"gm", "bfd3", "sd3", "ez"})
@@ -109,11 +100,29 @@ def _render(request: Request, template: str, **ctx: object) -> HTMLResponse:
     return templates.TemplateResponse(request, template, ctx)
 
 
-def _render_page(request: Request, name: str, template: str, active: str) -> Response:
-    project = _store.get(name)
+def _projects(container: UiContainer) -> ProjectStore:
+    return ProjectStore(container.storage)
+
+
+def _local_root(container: UiContainer) -> Path:
+    """Folder holding the projects, for the folder picker and the export allow-list."""
+    if container.local_storage is not None:
+        return container.local_storage.root
+    return container.config.default_projects_root
+
+
+def _user_settings(container: UiContainer) -> UserSettings:
+    return container.user_settings.load(LOCAL_USER)
+
+
+def _render_page(
+    request: Request, container: ContainerDep, name: str, template: str, active: str
+) -> Response:
+    store = _projects(container)
+    project = store.get(name)
     if project is None:
         return _render(
-            request, "index.html", projects=_store.list_all(), error=f"Project '{name}' not found."
+            request, "index.html", projects=store.list_all(), error=f"Project '{name}' not found."
         )
     return _render(
         request,
@@ -166,9 +175,9 @@ def _parse_float(text: str, default: float | None = None) -> float | None:
 # ---------------------------------------------------------------------------
 
 
-@app.get("/", response_class=HTMLResponse, name="home")
-def home(request: Request) -> Response:
-    return _render(request, "index.html", projects=_store.list_all())
+@router.get("/", response_class=HTMLResponse, name="home")
+def home(request: Request, container: ContainerDep) -> Response:
+    return _render(request, "index.html", projects=_projects(container).list_all())
 
 
 # ---------------------------------------------------------------------------
@@ -176,21 +185,27 @@ def home(request: Request) -> Response:
 # ---------------------------------------------------------------------------
 
 
-@app.get("/settings", response_class=HTMLResponse)
-def settings_page(request: Request) -> Response:
-    current = _settings.load()
+@router.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request, container: ContainerDep) -> Response:
+    current = _user_settings(container)
     return _render(
         request,
         "settings.html",
         settings=current,
-        projects_root=_store.root,
-        project_count=len(_store.list_all()),
+        projects_root=_local_root(container),
+        project_count=len(_projects(container).list_all()),
     )
 
 
-@app.post("/settings/pick-folder", response_class=HTMLResponse)
-def pick_projects_folder(request: Request, projects_root: Annotated[str, Form()] = "") -> Response:
-    current = _store.root
+@router.post("/settings/pick-folder", response_class=HTMLResponse)
+def pick_projects_folder(
+    request: Request, container: ContainerDep, projects_root: Annotated[str, Form()] = ""
+) -> Response:
+    if container.local_storage is None:
+        return _render(
+            request, "_error.html", message="The projects folder is managed by the server."
+        )
+    current = container.local_storage.root
     candidate = os.path.normpath(os.path.expanduser(projects_root.strip()))
     if projects_root.strip() and "\x00" not in candidate and os.path.isabs(candidate):
         current = Path(candidate)
@@ -204,16 +219,23 @@ def pick_projects_folder(request: Request, projects_root: Annotated[str, Form()]
     return _render(request, "_projects_root_field.html", value=value, error=error)
 
 
-@app.post("/settings", response_class=HTMLResponse)
+@router.post("/settings", response_class=HTMLResponse)
 def save_settings(
     request: Request,
+    container: ContainerDep,
     projects_root: Annotated[str, Form()] = "",
     playback_quality: Annotated[str, Form()] = "",
     normalize_target_lufs: Annotated[str, Form()] = "",
     normalize_peak_ceiling_db: Annotated[str, Form()] = "",
     export_roots: Annotated[str | None, Form()] = None,
 ) -> Response:
-    current = _settings.load()
+    local_storage = container.local_storage
+    if local_storage is None:
+        return _render(
+            request, "_error.html", message="The projects folder is managed by the server."
+        )
+    settings_store = SettingsStore(container.config.settings_path)
+    current = settings_store.load()
     try:
         root = validate_projects_root(projects_root)
         quality = current.playback_quality
@@ -228,7 +250,7 @@ def save_settings(
         extra_roots = current.export_roots
         if export_roots is not None:
             extra_roots = validate_export_roots(export_roots)
-        _settings.save(
+        settings_store.save(
             replace(
                 current,
                 export_roots=extra_roots,
@@ -240,7 +262,7 @@ def save_settings(
         )
     except (ValueError, OSError) as exc:
         return _render(request, "_error.html", message=str(exc))
-    _store.root = root
+    local_storage.root = root
     return _render(
         request,
         "_settings_result.html",
@@ -249,7 +271,7 @@ def save_settings(
         normalize_target_lufs=target,
         normalize_peak_ceiling_db=ceiling,
         export_roots=extra_roots,
-        project_count=len(_store.list_all()),
+        project_count=len(_projects(container).list_all()),
     )
 
 
@@ -275,9 +297,9 @@ def _shortcut_rows(overrides: tuple[ShortcutBinding, ...]) -> list[ShortcutOut]:
     ]
 
 
-@app.get("/settings/shortcuts", response_class=HTMLResponse)
-def shortcuts_page(request: Request) -> Response:
-    rows = _shortcut_rows(_settings.load().shortcuts)
+@router.get("/settings/shortcuts", response_class=HTMLResponse)
+def shortcuts_page(request: Request, container: ContainerDep) -> Response:
+    rows = _shortcut_rows(_user_settings(container).shortcuts)
     groups = list(dict.fromkeys(r.group for r in rows))
     return _render(
         request,
@@ -288,20 +310,21 @@ def shortcuts_page(request: Request) -> Response:
     )
 
 
-@app.get("/settings/shortcuts.json")
-def shortcuts_json(response: Response) -> list[ShortcutOut]:
+@router.get("/settings/shortcuts.json")
+def shortcuts_json(response: Response, container: ContainerDep) -> list[ShortcutOut]:
     response.headers["Cache-Control"] = "no-store"
-    return _shortcut_rows(_settings.load().shortcuts)
+    return _shortcut_rows(_user_settings(container).shortcuts)
 
 
-@app.post("/settings/shortcuts", response_class=HTMLResponse)
+@router.post("/settings/shortcuts", response_class=HTMLResponse)
 def save_shortcuts(
     request: Request,
+    container: ContainerDep,
     action: Annotated[list[str] | None, Form()] = None,
     key: Annotated[list[str] | None, Form()] = None,
     reset: Annotated[str, Form()] = "",
 ) -> Response:
-    current = _settings.load()
+    current = _user_settings(container)
     if reset == "all":
         overrides: tuple[ShortcutBinding, ...] = ()
     else:
@@ -330,7 +353,7 @@ def save_shortcuts(
                 ),
             )
         overrides = tuple(b for b in merged if b.key != _ACTION_LABELS[b.action].default)
-    _settings.save(replace(current, shortcuts=overrides))
+    container.user_settings.save(LOCAL_USER, replace(current, shortcuts=overrides))
     message = "Shortcuts reset to defaults." if reset == "all" else "Shortcuts saved."
     return _render(request, "_shortcuts_result.html", message=message)
 
@@ -340,57 +363,60 @@ def save_shortcuts(
 # ---------------------------------------------------------------------------
 
 
-@app.post("/projects/new")
-def create_project(request: Request, name: Annotated[str, Form()]) -> RedirectResponse:
+@router.post("/projects/new")
+def create_project(
+    request: Request, container: ContainerDep, name: Annotated[str, Form()]
+) -> RedirectResponse:
     name = name.strip()
     if not is_valid_project_name(name):
         return _redirect(_route_path(request, "home") + "?error=invalid-name")
-    _store.create(name)
+    _projects(container).create(name)
     return _redirect(_route_path(request, "project_overview", name=name))
 
 
-@app.get("/projects/{name}", response_class=HTMLResponse, name="project_overview")
-def project_overview(request: Request, name: str) -> Response:
-    return _render_page(request, name, "project_overview.html", "overview")
+@router.get("/projects/{name}", response_class=HTMLResponse, name="project_overview")
+def project_overview(request: Request, container: ContainerDep, name: str) -> Response:
+    return _render_page(request, container, name, "project_overview.html", "overview")
 
 
-@app.get("/projects/{name}/files", response_class=HTMLResponse, name="project_files")
-def project_files(request: Request, name: str) -> Response:
-    return _render_page(request, name, "project_files.html", "files")
+@router.get("/projects/{name}/files", response_class=HTMLResponse, name="project_files")
+def project_files(request: Request, container: ContainerDep, name: str) -> Response:
+    return _render_page(request, container, name, "project_files.html", "files")
 
 
-@app.get("/projects/{name}/tempo", response_class=HTMLResponse, name="project_tempo")
-def project_tempo(request: Request, name: str) -> Response:
-    return _render_page(request, name, "project_tempo.html", "tempo")
+@router.get("/projects/{name}/tempo", response_class=HTMLResponse, name="project_tempo")
+def project_tempo(request: Request, container: ContainerDep, name: str) -> Response:
+    return _render_page(request, container, name, "project_tempo.html", "tempo")
 
 
-@app.get("/projects/{name}/transcribe/drums", response_class=HTMLResponse, name="project_drums")
-def project_drums(request: Request, name: str) -> Response:
-    return _render_page(request, name, "project_drums.html", "drums")
+@router.get("/projects/{name}/transcribe/drums", response_class=HTMLResponse, name="project_drums")
+def project_drums(request: Request, container: ContainerDep, name: str) -> Response:
+    return _render_page(request, container, name, "project_drums.html", "drums")
 
 
-@app.get("/projects/{name}/transcribe/bass", response_class=HTMLResponse, name="project_bass")
-def project_bass(request: Request, name: str) -> Response:
-    return _render_page(request, name, "project_bass.html", "bass")
+@router.get("/projects/{name}/transcribe/bass", response_class=HTMLResponse, name="project_bass")
+def project_bass(request: Request, container: ContainerDep, name: str) -> Response:
+    return _render_page(request, container, name, "project_bass.html", "bass")
 
 
-@app.get("/projects/{name}/outputs", response_class=HTMLResponse, name="project_outputs")
-def project_outputs(request: Request, name: str) -> Response:
-    return _render_page(request, name, "project_outputs.html", "outputs")
+@router.get("/projects/{name}/outputs", response_class=HTMLResponse, name="project_outputs")
+def project_outputs(request: Request, container: ContainerDep, name: str) -> Response:
+    return _render_page(request, container, name, "project_outputs.html", "outputs")
 
 
-@app.get("/projects/{name}/export")
-def export_redirect(request: Request, name: str) -> RedirectResponse:
+@router.get("/projects/{name}/export")
+def export_redirect(request: Request, container: ContainerDep, name: str) -> RedirectResponse:
     return _redirect(_route_path(request, "project_outputs", name=name))
 
 
-@app.post("/projects/{name}/upload")
+@router.post("/projects/{name}/upload")
 async def upload_stems(
     request: Request,
+    container: ContainerDep,
     name: str,
     files: Annotated[list[UploadFile], File()],
 ) -> RedirectResponse:
-    project = _store.get(name)
+    project = _projects(container).get(name)
     if project is None:
         return _redirect(_route_path(request, "home"))
     project.stems_dir.mkdir(parents=True, exist_ok=True)
@@ -403,9 +429,11 @@ async def upload_stems(
     return _redirect(_route_path(request, "project_files", name=name))
 
 
-@app.post("/projects/{name}/stems/{filename}/delete")
-def delete_stem(request: Request, name: str, filename: str) -> RedirectResponse:
-    project = _store.get(name)
+@router.post("/projects/{name}/stems/{filename}/delete")
+def delete_stem(
+    request: Request, container: ContainerDep, name: str, filename: str
+) -> RedirectResponse:
+    project = _projects(container).get(name)
     if project is not None:
         for stem in project.stems():
             if stem.name == filename and stem.is_file():
@@ -414,10 +442,15 @@ def delete_stem(request: Request, name: str, filename: str) -> RedirectResponse:
     return _redirect(_route_path(request, "project_files", name=name))
 
 
-@app.post("/projects/{name}/delete")
-def delete_project(request: Request, name: str) -> RedirectResponse:
-    _store.delete(name)
+@router.post("/projects/{name}/delete")
+def delete_project(request: Request, container: ContainerDep, name: str) -> RedirectResponse:
+    _projects(container).delete(name)
     return _redirect(_route_path(request, "home"))
+
+
+@router.get("/projects/{name}/waveforms", response_class=HTMLResponse, name="project_waveforms")
+def project_waveforms(request: Request, container: ContainerDep, name: str) -> Response:
+    return _render_page(request, container, name, "project_waveforms.html", "waveforms")
 
 
 # ---------------------------------------------------------------------------
@@ -425,14 +458,15 @@ def delete_project(request: Request, name: str) -> RedirectResponse:
 # ---------------------------------------------------------------------------
 
 
-@app.post("/projects/{name}/tempo/analyze", response_class=HTMLResponse)
+@router.post("/projects/{name}/tempo/analyze", response_class=HTMLResponse)
 def tempo_analyze(
     request: Request,
+    container: ContainerDep,
     name: str,
     files: Annotated[list[str] | None, Form()] = None,
     bpm_hint: Annotated[str, Form()] = "",
 ) -> Response:
-    project = _store.get(name)
+    project = _projects(container).get(name)
     if project is None:
         return _render(request, "_error.html", message=f"Project '{name}' not found.")
     audio_files = _parse_path_list(files or [])
@@ -449,14 +483,15 @@ def tempo_analyze(
 # ---------------------------------------------------------------------------
 
 
-@app.post("/projects/{name}/tempo/stretch", response_class=HTMLResponse)
+@router.post("/projects/{name}/tempo/stretch", response_class=HTMLResponse)
 def tempo_stretch(
     request: Request,
+    container: ContainerDep,
     name: str,
     files: Annotated[list[str] | None, Form()] = None,
     bpm: Annotated[str, Form()] = "",
 ) -> Response:
-    project = _store.get(name)
+    project = _projects(container).get(name)
     if project is None:
         return _render(request, "_error.html", message=f"Project '{name}' not found.")
     audio_files = _parse_path_list(files or [])
@@ -481,15 +516,16 @@ def tempo_stretch(
 # ---------------------------------------------------------------------------
 
 
-@app.post("/projects/{name}/transcribe/drums", response_class=HTMLResponse)
+@router.post("/projects/{name}/transcribe/drums", response_class=HTMLResponse)
 def transcribe_drums(
     request: Request,
+    container: ContainerDep,
     name: str,
     files: Annotated[list[str] | None, Form()] = None,
     quantize: Annotated[str, Form()] = "",
     kit: Annotated[str, Form()] = "gm",
 ) -> Response:
-    project = _store.get(name)
+    project = _projects(container).get(name)
     if project is None:
         return _render(request, "_error.html", message=f"Project '{name}' not found.")
     beats = project.beats_info()
@@ -520,9 +556,10 @@ def transcribe_drums(
 # ---------------------------------------------------------------------------
 
 
-@app.post("/projects/{name}/transcribe/bass", response_class=HTMLResponse)
+@router.post("/projects/{name}/transcribe/bass", response_class=HTMLResponse)
 def transcribe_bass(
     request: Request,
+    container: ContainerDep,
     name: str,
     file: Annotated[str, Form()],
     quantize: Annotated[str, Form()] = "",
@@ -530,7 +567,7 @@ def transcribe_bass(
     fmax: Annotated[str, Form()] = "260.0",
     attack: Annotated[str, Form()] = "0.05",
 ) -> Response:
-    project = _store.get(name)
+    project = _projects(container).get(name)
     if project is None:
         return _render(request, "_error.html", message=f"Project '{name}' not found.")
     beats = project.beats_info()
@@ -564,16 +601,17 @@ def transcribe_bass(
 # ---------------------------------------------------------------------------
 
 
-@app.post("/projects/{name}/outputs/export", response_class=HTMLResponse)
+@router.post("/projects/{name}/outputs/export", response_class=HTMLResponse)
 def do_export(
     request: Request,
+    container: ContainerDep,
     name: str,
     destination: Annotated[str, Form()] = "",
     include_warped: Annotated[str, Form()] = "",
     include_midi: Annotated[str, Form()] = "",
     include_regions: Annotated[str, Form()] = "",
 ) -> Response:
-    project = _store.get(name)
+    project = _projects(container).get(name)
     if project is None:
         return _render(request, "_error.html", message=f"Project '{name}' not found.")
     if not destination.strip():
@@ -585,7 +623,7 @@ def do_export(
     if not os.path.isabs(expanded) or not os.path.isabs(real):
         return _render(request, "_error.html", message="Destination must be an absolute path.")
     allowed_roots = allowed_export_roots(
-        _settings.load(), _store.root, request.app.state.picked_export_roots
+        _user_settings(container), _local_root(container), request.app.state.picked_export_roots
     )
     flags = (
         include_warped.lower() in _TRUTHY,
@@ -609,7 +647,10 @@ def do_export(
 
 
 def _export_into(
-    request: Request, project: Project, dest: str, flags: tuple[bool, bool, bool]
+    request: Request,
+    project: Project,
+    dest: str,
+    flags: tuple[bool, bool, bool],
 ) -> Response:
     """Copy outputs into `dest`, which the caller has already checked against the allow-list."""
     include_warped, include_midi, include_regions = flags
@@ -637,11 +678,11 @@ def _export_into(
     return _render(request, "_export_result.html", copied=copied, destination=dest)
 
 
-@app.post("/projects/{name}/outputs/pick-destination", response_class=HTMLResponse)
+@router.post("/projects/{name}/outputs/pick-destination", response_class=HTMLResponse)
 def pick_export_destination(
-    request: Request, name: str, destination: Annotated[str, Form()] = ""
+    request: Request, container: ContainerDep, name: str, destination: Annotated[str, Form()] = ""
 ) -> Response:
-    start = _store.root
+    start = _local_root(container)
     candidate = os.path.normpath(os.path.expanduser(destination.strip()))
     if destination.strip() and "\x00" not in candidate and os.path.isabs(candidate):
         start = Path(candidate)
@@ -658,7 +699,7 @@ def pick_export_destination(
     return _render(
         request,
         "_export_destination_field.html",
-        project=_store.get(name),
+        project=_projects(container).get(name),
         value=value,
         error=error,
     )
@@ -669,9 +710,9 @@ def pick_export_destination(
 # ---------------------------------------------------------------------------
 
 
-@app.get("/projects/{name}/midi/{filename}")
-def download_midi(name: str, filename: str) -> FileResponse:
-    project = _store.get(name)
+@router.get("/projects/{name}/midi/{filename}")
+def download_midi(container: ContainerDep, name: str, filename: str) -> FileResponse:
+    project = _projects(container).get(name)
     if project is None or not filename.endswith(".mid"):
         raise HTTPException(status_code=404)
     path = _safe_child(project.midi_dir, filename)
@@ -680,9 +721,9 @@ def download_midi(name: str, filename: str) -> FileResponse:
     return FileResponse(str(path), media_type="audio/midi", filename=path.name)
 
 
-@app.get("/projects/{name}/warped/{filename}")
-def download_warped(name: str, filename: str) -> FileResponse:
-    project = _store.get(name)
+@router.get("/projects/{name}/warped/{filename}")
+def download_warped(container: ContainerDep, name: str, filename: str) -> FileResponse:
+    project = _projects(container).get(name)
     if project is None:
         raise HTTPException(status_code=404)
     for stem in project.warped_stems():
@@ -691,15 +732,16 @@ def download_warped(name: str, filename: str) -> FileResponse:
     raise HTTPException(status_code=404)
 
 
-@app.post("/projects/{name}/artifacts/{group}/{filename}/delete")
+@router.post("/projects/{name}/artifacts/{group}/{filename}/delete")
 def delete_artifact(
     request: Request,
+    container: ContainerDep,
     name: str,
     group: str,
     filename: str,
     return_to: Annotated[str, Form()] = "outputs",
 ) -> RedirectResponse:
-    project = _store.get(name)
+    project = _projects(container).get(name)
     if project is None:
         return _redirect(_route_path(request, "home"))
     for artifact in project.artifacts():
@@ -717,10 +759,34 @@ def delete_artifact(
 # ---------------------------------------------------------------------------
 
 
-@app.post("/projects/{name}/open-folder")
-def open_folder(request: Request, name: str) -> RedirectResponse:
-    project = _store.get(name)
+@router.post("/projects/{name}/open-folder")
+def open_folder(request: Request, container: ContainerDep, name: str) -> RedirectResponse:
+    project = _projects(container).get(name)
     if project is not None:
         cmd = "open" if platform.system() == "Darwin" else "xdg-open"
         subprocess.Popen([cmd, str(project.path)])
     return _redirect(_route_path(request, "project_overview", name=name))
+
+
+def create_app(container: UiContainer) -> FastAPI:
+    """Build the web UI around one container; apps built from different containers share nothing."""
+    _STATIC.mkdir(exist_ok=True)
+    app = FastAPI(title="infamous-audio")
+    app.add_middleware(WorkspaceScopeMiddleware)
+    app.add_middleware(HostOriginGuard)
+    app.state.container = container
+    app.state.allowed_hosts = set(container.config.allowed_hosts)
+    app.state.picked_export_roots = set()
+    app.include_router(waveform_router)
+    app.include_router(zip_router)
+    app.include_router(router)
+    app.mount("/static", StaticFiles(directory=_STATIC), name="static")
+    mount_manual(app)
+    return app
+
+
+def create_default_app() -> FastAPI:
+    return create_app(local_container(ServerConfig.from_env()))
+
+
+app = create_default_app()

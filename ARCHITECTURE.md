@@ -107,6 +107,36 @@ layer is the only place that prints.
 | `container.py` | Composition root — constructs adapters and injects them into use cases |
 | `reports.py` | Terminal and Markdown report formatting |
 
+## Storage seam and the web UI
+
+The web UI (`ui/`) is a second entry point alongside `cli/`. Project state sits behind two
+ports in `application/ports.py`:
+
+| Port | Responsibility | Local adapter |
+|---|---|---|
+| `ProjectStorage` | List, get, create and delete projects for an organisation; hand out a `Workspace` per project | `adapters/storage/local.py` (`LocalProjectStorage`, a folder tree under the projects root) |
+| `Workspace` | A local folder (`path`) holding one project's files while a request works on it; `commit()` persists changes back to the backend | the project folder itself (`commit()` is a no-op) |
+
+Per-user settings sit behind `UserSettingsRepository` (`ui/settings.py`; `LocalUserSettings`
+reads and writes `settings.json`). Storage value types (`OrgId`, `UserId`, `ProjectRef`,
+`ProjectInfo`) live in `domain/projects.py`.
+
+Composition roots:
+
+- `ServerConfig` (`ui/config.py`) is a frozen dataclass holding the data directory and allowed
+  hosts; `ServerConfig.from_env()` builds it from the environment.
+- `UiContainer` (`ui/container.py`) bundles the config, `ProjectStorage` and
+  `UserSettingsRepository`. `local_container(config)` is the local composition root and creates
+  no folders.
+- `create_app(container)` (`ui/app.py`) builds an isolated FastAPI app from a container, so apps
+  share no module-level state. `create_default_app()` wires `ServerConfig.from_env()` and
+  `local_container` for uvicorn; `ui/server.py` is the launcher.
+- `WorkspaceScope` (`ui/workspace_scope.py`) opens workspaces per request and commits them only
+  after a successful response.
+
+`tests/test_architecture.py` also guarantees `ui/` and `cli/` never import
+`infamous_audio.adapters.cloud`, so the local path cannot depend on a hosted backend.
+
 ## Adding a new feature
 
 1. Add value types or logic to `domain/` — keep it pure.

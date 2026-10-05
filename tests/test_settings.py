@@ -9,14 +9,16 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from helpers import UiEnv, local_store
+from infamous_audio.domain.projects import LOCAL_USER
 from infamous_audio.ui import app as ui_module
-from infamous_audio.ui.app import app
 from infamous_audio.ui.folder_picker import PickerUnavailable
-from infamous_audio.ui.projects import ProjectStore
 from infamous_audio.ui.settings import (
     DEFAULT_PROJECTS_ROOT,
     AppSettings,
+    LocalUserSettings,
     SettingsStore,
+    UserSettings,
     validate_export_roots,
     validate_normalize_target,
     validate_peak_ceiling,
@@ -70,35 +72,37 @@ def test_validate_rejects_file(tmp_path: Path) -> None:
 
 
 @pytest.fixture()
-def client(tmp_path: Path) -> TestClient:
-    with (
-        patch.object(ui_module, "_store", ProjectStore(root=tmp_path / "projects")),
-        patch.object(ui_module, "_settings", SettingsStore(tmp_path / "settings.json")),
-    ):
-        yield TestClient(app, raise_server_exceptions=False)
+def client(ui_env: UiEnv) -> TestClient:
+    return TestClient(ui_env.app, raise_server_exceptions=False)
 
 
-def test_settings_page_shows_current_folder(client: TestClient, tmp_path: Path) -> None:
+def _saved(ui_env: UiEnv) -> AppSettings:
+    return SettingsStore(ui_env.settings_path).load()
+
+
+def test_settings_page_shows_current_folder(client: TestClient, ui_env: UiEnv) -> None:
     resp = client.get("/settings")
     assert resp.status_code == 200
-    assert str(tmp_path / "projects") in resp.text
+    assert str(ui_env.projects_root) in resp.text
 
 
-def test_save_settings_switches_store_and_persists(client: TestClient, tmp_path: Path) -> None:
+def test_save_settings_switches_store_and_persists(
+    client: TestClient, tmp_path: Path, ui_env: UiEnv
+) -> None:
     new_root = tmp_path / "elsewhere"
     resp = client.post("/settings", data={"projects_root": str(new_root)})
     assert resp.status_code == 200
     assert "alert-success" in resp.text
-    assert ui_module._store.root == new_root
-    assert ui_module._settings.load().projects_root == new_root
+    assert ui_env.container.local_storage.root == new_root
+    assert _saved(ui_env).projects_root == new_root
     client.post("/projects/new", data={"name": "fresh"})
     assert (new_root / "fresh").is_dir()
 
 
-def test_save_settings_rejects_relative_path(client: TestClient, tmp_path: Path) -> None:
+def test_save_settings_rejects_relative_path(client: TestClient, ui_env: UiEnv) -> None:
     resp = client.post("/settings", data={"projects_root": "nope"})
     assert "alert-error" in resp.text
-    assert ui_module._store.root == tmp_path / "projects"
+    assert ui_env.container.local_storage.root == ui_env.projects_root
 
 
 def test_pick_folder_fills_field(client: TestClient, tmp_path: Path) -> None:
@@ -159,18 +163,20 @@ def test_playback_quality_backward_compatibility_invalid(tmp_path: Path) -> None
     assert loaded.playback_quality == "preview"
 
 
-def test_save_settings_route_saves_playback_quality(client: TestClient, tmp_path: Path) -> None:
+def test_save_settings_route_saves_playback_quality(
+    client: TestClient, tmp_path: Path, ui_env: UiEnv
+) -> None:
     resp = client.post(
         "/settings",
         data={"projects_root": str(tmp_path / "proj"), "playback_quality": "full"},
     )
     assert resp.status_code == 200
     assert "alert-success" in resp.text
-    assert ui_module._settings.load().playback_quality == "full"
+    assert _saved(ui_env).playback_quality == "full"
 
 
 def test_save_settings_route_keeps_current_quality_when_empty(
-    client: TestClient, tmp_path: Path
+    client: TestClient, tmp_path: Path, ui_env: UiEnv
 ) -> None:
     new_root = tmp_path / "first"
     client.post(
@@ -184,10 +190,12 @@ def test_save_settings_route_keeps_current_quality_when_empty(
     )
     assert resp.status_code == 200
     assert "alert-success" in resp.text
-    assert ui_module._settings.load().playback_quality == "full"
+    assert _saved(ui_env).playback_quality == "full"
 
 
-def test_save_settings_route_rejects_invalid_quality(client: TestClient, tmp_path: Path) -> None:
+def test_save_settings_route_rejects_invalid_quality(
+    client: TestClient, tmp_path: Path, ui_env: UiEnv
+) -> None:
     original_root = tmp_path / "original"
     client.post(
         "/settings",
@@ -198,8 +206,8 @@ def test_save_settings_route_rejects_invalid_quality(client: TestClient, tmp_pat
         data={"projects_root": str(original_root), "playback_quality": "bad"},
     )
     assert "alert-error" in resp.text
-    assert ui_module._settings.load().projects_root == original_root
-    assert ui_module._settings.load().playback_quality == "full"
+    assert _saved(ui_env).projects_root == original_root
+    assert _saved(ui_env).playback_quality == "full"
 
 
 # ---------------------------------------------------------------------------
@@ -273,25 +281,25 @@ def _post_shortcuts(client: TestClient, pairs: list[tuple[str, str]], **extra: s
     return client.post("/settings/shortcuts", data=data)
 
 
-def test_save_shortcuts_stores_only_overrides(client: TestClient, tmp_path: Path) -> None:
+def test_save_shortcuts_stores_only_overrides(client: TestClient, ui_env: UiEnv) -> None:
     from infamous_audio.ui.shortcuts import ACTIONS
 
     pairs = [(a.id, a.default) for a in ACTIONS]
     pairs = [(a, "shift+k" if a == "metronome" else "" if a == "zoom_in" else k) for a, k in pairs]
     resp = _post_shortcuts(client, pairs)
     assert "alert-success" in resp.text and "Shortcuts saved." in resp.text  # type: ignore[attr-defined]
-    stored = SettingsStore(tmp_path / "settings.json").load().shortcuts
+    stored = SettingsStore(ui_env.settings_path).load().shortcuts
     assert stored == (ShortcutBinding("metronome", "Shift+K"), ShortcutBinding("zoom_in", ""))
     keys = {r["action"]: r["key"] for r in client.get("/settings/shortcuts.json").json()}
     assert keys["metronome"] == "Shift+K" and keys["zoom_in"] == ""
 
 
-def test_save_shortcuts_conflict_names_both_actions(client: TestClient, tmp_path: Path) -> None:
+def test_save_shortcuts_conflict_names_both_actions(client: TestClient, ui_env: UiEnv) -> None:
     resp = _post_shortcuts(client, [("metronome", "R")])
     text = resp.text  # type: ignore[attr-defined]
     assert "alert-error" in text
     assert "Toggle metronome" in text and "Toggle region tool" in text
-    assert not (tmp_path / "settings.json").exists()
+    assert not ui_env.settings_path.exists()
 
 
 @pytest.mark.parametrize(("action", "key"), [("metronome", "Tab"), ("metronome", "AB"), ("x", "K")])
@@ -301,12 +309,12 @@ def test_save_shortcuts_invalid(client: TestClient, action: str, key: str) -> No
 
 
 def test_reset_all_clears_overrides_and_keeps_other_settings(
-    client: TestClient, tmp_path: Path
+    client: TestClient, ui_env: UiEnv
 ) -> None:
-    store = SettingsStore(tmp_path / "settings.json")
+    store = SettingsStore(ui_env.settings_path)
     store.save(
         AppSettings(
-            projects_root=tmp_path / "projects",
+            projects_root=ui_env.projects_root,
             playback_quality="full",
             shortcuts=(ShortcutBinding("metronome", "K"),),
         )
@@ -316,17 +324,15 @@ def test_reset_all_clears_overrides_and_keeps_other_settings(
     loaded = store.load()
     assert loaded.shortcuts == ()
     assert loaded.playback_quality == "full"
-    assert loaded.projects_root == tmp_path / "projects"
+    assert loaded.projects_root == ui_env.projects_root
 
 
-def test_general_save_preserves_shortcuts(client: TestClient, tmp_path: Path) -> None:
-    store = SettingsStore(tmp_path / "settings.json")
+def test_general_save_preserves_shortcuts(client: TestClient, ui_env: UiEnv) -> None:
+    store = SettingsStore(ui_env.settings_path)
     store.save(
-        AppSettings(
-            projects_root=tmp_path / "projects", shortcuts=(ShortcutBinding("follow", "G"),)
-        )
+        AppSettings(projects_root=ui_env.projects_root, shortcuts=(ShortcutBinding("follow", "G"),))
     )
-    client.post("/settings", data={"projects_root": str(tmp_path / "projects")})
+    client.post("/settings", data={"projects_root": str(ui_env.projects_root)})
     assert store.load().shortcuts == (ShortcutBinding("follow", "G"),)
 
 
@@ -390,7 +396,9 @@ def test_settings_page_has_normalize_inputs(client: TestClient) -> None:
     assert "Peak ceiling (dBFS)" in html
 
 
-def test_save_settings_route_saves_normalize(client: TestClient, tmp_path: Path) -> None:
+def test_save_settings_route_saves_normalize(
+    client: TestClient, tmp_path: Path, ui_env: UiEnv
+) -> None:
     resp = client.post(
         "/settings",
         data={
@@ -401,14 +409,16 @@ def test_save_settings_route_saves_normalize(client: TestClient, tmp_path: Path)
     )
     assert "alert-success" in resp.text
     assert "-18.0 LUFS" in resp.text
-    saved = ui_module._settings.load()
+    saved = _saved(ui_env)
     assert (saved.normalize_target_lufs, saved.normalize_peak_ceiling_db) == (-18.0, -2.5)
     client.post("/settings", data={"projects_root": str(tmp_path / "proj")})
-    kept = ui_module._settings.load()
+    kept = _saved(ui_env)
     assert (kept.normalize_target_lufs, kept.normalize_peak_ceiling_db) == (-18.0, -2.5)
 
 
-def test_save_settings_route_rejects_bad_normalize(client: TestClient, tmp_path: Path) -> None:
+def test_save_settings_route_rejects_bad_normalize(
+    client: TestClient, tmp_path: Path, ui_env: UiEnv
+) -> None:
     root = str(tmp_path / "proj")
     client.post("/settings", data={"projects_root": root, "normalize_target_lufs": "-20"})
     resp = client.post(
@@ -418,17 +428,19 @@ def test_save_settings_route_rejects_bad_normalize(client: TestClient, tmp_path:
     assert "alert-error" in resp.text
     resp = client.post("/settings", data={"projects_root": root, "normalize_peak_ceiling_db": "3"})
     assert "alert-error" in resp.text
-    assert ui_module._settings.load().normalize_target_lufs == -20.0
-    assert ui_module._settings.load().projects_root == Path(root)
+    assert _saved(ui_env).normalize_target_lufs == -20.0
+    assert _saved(ui_env).projects_root == Path(root)
 
 
-def test_shortcut_save_keeps_normalize_settings(client: TestClient, tmp_path: Path) -> None:
+def test_shortcut_save_keeps_normalize_settings(
+    client: TestClient, tmp_path: Path, ui_env: UiEnv
+) -> None:
     client.post(
         "/settings",
         data={"projects_root": str(tmp_path / "proj"), "normalize_target_lufs": "-16"},
     )
     client.post("/settings/shortcuts", data={"reset": "all"})
-    assert ui_module._settings.load().normalize_target_lufs == -16.0
+    assert _saved(ui_env).normalize_target_lufs == -16.0
 
 
 def test_export_roots_roundtrip(tmp_path: Path) -> None:
@@ -460,3 +472,104 @@ def test_validate_export_roots() -> None:
     for bad in ("relative", "/a\x00b", "\n".join(f"/d{i}" for i in range(51))):
         with pytest.raises(ValueError):
             validate_export_roots(bad)
+
+
+# ---------------------------------------------------------------------------
+# Per-user settings port
+# ---------------------------------------------------------------------------
+
+
+def test_local_user_settings_round_trip(tmp_path: Path) -> None:
+    repo = LocalUserSettings(SettingsStore(tmp_path / "s.json"))
+    settings = UserSettings(
+        playback_quality="full",
+        shortcuts=(ShortcutBinding("metronome", "K"),),
+        normalize_target_lufs=-18.0,
+        normalize_peak_ceiling_db=-2.0,
+        export_roots=(tmp_path / "out",),
+    )
+    repo.save(LOCAL_USER, settings)
+    assert repo.load(LOCAL_USER) == settings
+
+
+def test_save_preserves_projects_root(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "s.json")
+    store.save(AppSettings(projects_root=tmp_path / "mine"))
+    LocalUserSettings(store).save(LOCAL_USER, UserSettings(playback_quality="full"))
+    loaded = store.load()
+    assert loaded.projects_root == tmp_path / "mine"
+    assert loaded.playback_quality == "full"
+
+
+def test_written_file_keeps_format(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    LocalUserSettings(SettingsStore(path)).save(LOCAL_USER, UserSettings())
+    assert set(json.loads(path.read_text())) == {
+        "projects_root",
+        "playback_quality",
+        "shortcuts",
+        "normalize_target_lufs",
+        "normalize_peak_ceiling_db",
+        "export_roots",
+    }
+
+
+def test_legacy_file_with_only_projects_root_loads_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"projects_root": str(tmp_path)}))
+    assert LocalUserSettings(SettingsStore(path)).load(LOCAL_USER) == UserSettings()
+
+
+def test_unknown_keys_are_ignored(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"projects_root": str(tmp_path), "future": 1}))
+    assert LocalUserSettings(SettingsStore(path)).load(LOCAL_USER) == UserSettings()
+
+
+def test_wrong_types_fall_back_to_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(
+        json.dumps(
+            {
+                "projects_root": str(tmp_path),
+                "playback_quality": 5,
+                "shortcuts": "bad",
+                "normalize_target_lufs": "loud",
+                "normalize_peak_ceiling_db": None,
+                "export_roots": 3,
+            }
+        )
+    )
+    assert LocalUserSettings(SettingsStore(path)).load(LOCAL_USER) == UserSettings()
+
+
+def test_corrupt_json_loads_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text("not json")
+    assert LocalUserSettings(SettingsStore(path)).load(LOCAL_USER) == UserSettings()
+
+
+def test_changing_projects_folder_applies_to_next_request(ui_env: UiEnv, tmp_path: Path) -> None:
+    new_root = tmp_path / "elsewhere"
+    local_store(new_root).create("in-new-folder")
+    local_store(ui_env.projects_root).create("in-old-folder")
+    ui_env.app.state.picked_export_roots = set()
+    client = ui_env.client
+
+    resp = client.post("/settings", data={"projects_root": str(new_root)})
+    assert "alert-success" in resp.text
+
+    home = client.get("/").text
+    assert "in-new-folder" in home
+    assert "in-old-folder" not in home
+    assert _saved(ui_env).projects_root == new_root
+
+    (new_root / "in-new-folder" / "midi").mkdir()
+    (new_root / "in-new-folder" / "midi" / "d.mid").write_bytes(b"MThd")
+    target = new_root / "exports"
+    export = client.post(
+        "/projects/in-new-folder/outputs/export",
+        data={"destination": str(target), "include_midi": "on"},
+    )
+    assert "outside the allowed export folders" not in export.text
+    assert (target / "d.mid").exists()
