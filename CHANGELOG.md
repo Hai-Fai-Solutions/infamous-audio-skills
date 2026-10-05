@@ -1,3 +1,23 @@
+## v0.6.0 (2026-10-05)
+
+### Feat
+
+- **ui**: commit request-scoped workspaces after successful responses
+- **ui**: add ServerConfig and UiContainer with local composition root
+- **settings**: add per-user settings port with local adapter
+- **storage**: add ProjectStorage port and local filesystem adapter
+- **domain**: add project, org and user id types and storage errors
+
+### Fix
+
+- **hooks**: stop pre-commit and Entire hook wrappers from looping
+- **ui**: log commit failures and keep list_all out of the request scope
+
+### Refactor
+
+- **ui**: build server config explicitly and reload through the app factory
+- **ui**: replace module globals with create_app and UiContainer
+
 ## v0.5.0 (2026-10-05)
 
 ### Feat
