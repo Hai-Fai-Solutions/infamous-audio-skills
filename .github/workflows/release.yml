@@ -24,6 +24,9 @@ jobs:
       - name: Install dependencies
         run: mise run install
 
+      - name: Build documentation (bundled into the UI)
+        run: mise run docs-build
+
       - name: Build binary
         run: >
           uv run --with pyinstaller pyinstaller

@@ -57,3 +57,11 @@ run = "uv run python -m infamous_audio.ui --reload"
 [tasks.e2e]
 description = "Run Playwright browser tests (requires: uv run playwright install --with-deps chromium)"
 run = "uv run pytest tests/e2e/ -v"
+
+[tasks.docs]
+description = "Serve the documentation locally with live reload (http://127.0.0.1:8001)"
+run = "uv run --group docs mkdocs serve -a 127.0.0.1:8001"
+
+[tasks.docs-build]
+description = "Build the documentation site (strict: fails on broken links)"
+run = "uv run --group docs mkdocs build --strict"

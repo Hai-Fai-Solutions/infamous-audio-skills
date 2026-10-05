@@ -22,6 +22,7 @@ from infamous_audio.ui import container as ui_container
 from infamous_audio.ui.export_roots import allowed_export_roots
 from infamous_audio.ui.folder_picker import PickerUnavailable, pick_folder
 from infamous_audio.ui.guard import HostOriginGuard
+from infamous_audio.ui.manual import mount_manual
 from infamous_audio.ui.projects import (
     Project,
     ProjectStore,
@@ -62,6 +63,7 @@ app.state.picked_export_roots = set()
 app.include_router(waveform_router)
 app.include_router(zip_router)
 app.mount("/static", StaticFiles(directory=_STATIC), name="static")
+mount_manual(app)
 templates = Jinja2Templates(directory=str(_TEMPLATES))
 _settings = SettingsStore()
 _store = ProjectStore(root=_settings.load().projects_root)

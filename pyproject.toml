@@ -34,6 +34,10 @@ dev = [
     "httpx2>=0.28",
     "pytest-playwright>=0.6",
 ]
+docs = [
+    "mkdocs>=1.6,<2",
+    "mkdocs-material>=9.7.7",
+]
 
 [project.scripts]
 infamous-audio = "infamous_audio.cli.app:app"
@@ -41,6 +45,8 @@ infamous-audio-ui = "infamous_audio.ui.server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/infamous_audio"]
+# The built docs are git-ignored but must ship in the wheel (run `mise run docs-build` first).
+artifacts = ["src/infamous_audio/ui/manual/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
