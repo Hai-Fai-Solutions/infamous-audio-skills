@@ -11,24 +11,20 @@ from itertools import groupby
 from pathlib import Path
 from typing import Literal
 
+from infamous_audio.domain.projects import (
+    MAX_NAME_LENGTH,
+    VALID_NAME_CHARS,
+    is_valid_project_name,
+)
+
 PROJECTS_ROOT = Path.home() / ".infamous-audio" / "projects"
 _AUDIO_EXTS = frozenset({".wav", ".mp3", ".flac", ".aiff", ".aif", ".ogg", ".m4a"})
 
 _WARPED_STEM_RE = re.compile(r"^.+_(?P<bpm>\d+(?:\.\d+)?)bpm$")
 _WARPED_TOKEN_RE = re.compile(r"^warped-(?P<bpm>\d+(?:\.\d+)?)bpm$")
 
-VALID_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_ ")
-MAX_NAME_LENGTH = 100
-
-
-def is_valid_project_name(name: str) -> bool:
-    """Strict whitelist: safe characters only, no leading/trailing space or dot, 1-100 chars."""
-    return (
-        0 < len(name) <= MAX_NAME_LENGTH
-        and all(c in VALID_NAME_CHARS for c in name)
-        and name == name.strip(" ")
-        and name not in (".", "..")
-    )
+# Re-export for backward compatibility
+__all__ = ["VALID_NAME_CHARS", "MAX_NAME_LENGTH", "is_valid_project_name"]
 
 
 def _direct_child(base: Path, name: str) -> Path | None:
