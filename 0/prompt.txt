@@ -1,0 +1,9 @@
+it seems we have no ruleset configured in gitlab for the main branch. can you do that?
+
+---
+
+i have github pro plan for my user. is it not working for the hai-fai-solutions work?
+
+---
+
+the repo has to stay private - lets do what we can on the free plan
