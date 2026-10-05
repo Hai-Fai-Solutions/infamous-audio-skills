@@ -9,6 +9,7 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from infamous_audio.domain.projects import LOCAL_USER
 from infamous_audio.ui import app as ui_module
 from infamous_audio.ui.app import app
 from infamous_audio.ui.folder_picker import PickerUnavailable
@@ -16,7 +17,9 @@ from infamous_audio.ui.projects import ProjectStore
 from infamous_audio.ui.settings import (
     DEFAULT_PROJECTS_ROOT,
     AppSettings,
+    LocalUserSettings,
     SettingsStore,
+    UserSettings,
     validate_export_roots,
     validate_normalize_target,
     validate_peak_ceiling,
@@ -460,3 +463,78 @@ def test_validate_export_roots() -> None:
     for bad in ("relative", "/a\x00b", "\n".join(f"/d{i}" for i in range(51))):
         with pytest.raises(ValueError):
             validate_export_roots(bad)
+
+
+# ---------------------------------------------------------------------------
+# Per-user settings port
+# ---------------------------------------------------------------------------
+
+
+def test_local_user_settings_round_trip(tmp_path: Path) -> None:
+    repo = LocalUserSettings(SettingsStore(tmp_path / "s.json"))
+    settings = UserSettings(
+        playback_quality="full",
+        shortcuts=(ShortcutBinding("metronome", "K"),),
+        normalize_target_lufs=-18.0,
+        normalize_peak_ceiling_db=-2.0,
+        export_roots=(tmp_path / "out",),
+    )
+    repo.save(LOCAL_USER, settings)
+    assert repo.load(LOCAL_USER) == settings
+
+
+def test_save_preserves_projects_root(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "s.json")
+    store.save(AppSettings(projects_root=tmp_path / "mine"))
+    LocalUserSettings(store).save(LOCAL_USER, UserSettings(playback_quality="full"))
+    loaded = store.load()
+    assert loaded.projects_root == tmp_path / "mine"
+    assert loaded.playback_quality == "full"
+
+
+def test_written_file_keeps_format(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    LocalUserSettings(SettingsStore(path)).save(LOCAL_USER, UserSettings())
+    assert set(json.loads(path.read_text())) == {
+        "projects_root",
+        "playback_quality",
+        "shortcuts",
+        "normalize_target_lufs",
+        "normalize_peak_ceiling_db",
+        "export_roots",
+    }
+
+
+def test_legacy_file_with_only_projects_root_loads_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"projects_root": str(tmp_path)}))
+    assert LocalUserSettings(SettingsStore(path)).load(LOCAL_USER) == UserSettings()
+
+
+def test_unknown_keys_are_ignored(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"projects_root": str(tmp_path), "future": 1}))
+    assert LocalUserSettings(SettingsStore(path)).load(LOCAL_USER) == UserSettings()
+
+
+def test_wrong_types_fall_back_to_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(
+        json.dumps(
+            {
+                "projects_root": str(tmp_path),
+                "playback_quality": 5,
+                "shortcuts": "bad",
+                "normalize_target_lufs": "loud",
+                "normalize_peak_ceiling_db": None,
+                "export_roots": 3,
+            }
+        )
+    )
+    assert LocalUserSettings(SettingsStore(path)).load(LOCAL_USER) == UserSettings()
+
+
+def test_corrupt_json_loads_defaults(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text("not json")
+    assert LocalUserSettings(SettingsStore(path)).load(LOCAL_USER) == UserSettings()
