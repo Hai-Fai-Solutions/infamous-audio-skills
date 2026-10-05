@@ -1,0 +1,40 @@
+site_name: Infamous Audio
+site_description: Tempo alignment and audio-to-MIDI transcription for multitrack band recordings
+repo_url: https://github.com/Hai-Fai-Solutions/infamous-audio-skills
+repo_name: Hai-Fai-Solutions/infamous-audio-skills
+strict: true
+# Built straight into the package so the web UI serves it at /manual (git-ignored).
+site_dir: src/infamous_audio/ui/manual
+
+theme:
+  name: material
+  font: false  # no Google Fonts: the manual must work offline inside the local UI
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+  palette:
+    - scheme: default
+      toggle:
+        icon: material/weather-night
+        name: Switch to dark mode
+    - scheme: slate
+      toggle:
+        icon: material/weather-sunny
+        name: Switch to light mode
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc:
+      permalink: true
+
+nav:
+  - Home: index.md
+  - Web UI deployment:
+      - Overview: deployment/index.md
+      - Constraints: deployment/constraints.md
+      - Platform comparison: deployment/platforms.md
+      - Cost model: deployment/costs.md
+      - Recommendation: deployment/recommendation.md
+      - References: deployment/references.md

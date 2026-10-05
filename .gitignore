@@ -29,3 +29,7 @@ junit.xml
 .claude/settings.local.json
 .claude/skills/
 .entire/logs/
+
+# Built documentation (served by the UI at /manual)
+site/
+src/infamous_audio/ui/manual/
