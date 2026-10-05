@@ -105,6 +105,7 @@ def _fake_analyze_result(beats_path: Path) -> MagicMock:
 def _fake_warp_result() -> MagicMock:
     fake = MagicMock()
     fake.target_bpm = 120.0
+    fake.pitch.label = ""
     fake.outputs = [Path("/fake/drums_120bpm.wav")]
     fake.time_map.slowest_ratio = 0.98
     fake.time_map.fastest_ratio = 1.02
