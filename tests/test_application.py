@@ -100,7 +100,9 @@ class _Midi:
 
 
 class _Stretcher:
-    def stretch(self, clip: AudioClip, time_map: object, linked_stereo: bool) -> AudioClip:
+    def stretch(
+        self, clip: AudioClip, time_map: object, linked_stereo: bool, pitch: object = None
+    ) -> AudioClip:
         return clip
 
 
