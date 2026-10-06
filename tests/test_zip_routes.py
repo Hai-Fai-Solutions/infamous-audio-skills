@@ -118,6 +118,26 @@ def test_download_zip_regions_includes_sidecars(
         ]
 
 
+def test_download_region_zip_by_region_and_by_source(ui_env: UiEnv) -> None:
+    project = local_store(ui_env.projects_root).create("region-proj")
+    regions = project.path / "regions"
+    regions.mkdir(parents=True, exist_ok=True)
+    (regions / "intro__drums__original.wav").write_text("a")
+    (regions / "intro__bass__warped-120bpm.wav").write_text("b")
+    client = TestClient(ui_env.app)
+    whole = client.get("/projects/region-proj/outputs/zip/region", params={"region": "intro"})
+    assert whole.status_code == 200
+    assert len(zipfile.ZipFile(io.BytesIO(whole.content)).namelist()) == 2
+    one = client.get(
+        "/projects/region-proj/outputs/zip/region",
+        params={"region": "intro", "source": "warped-120bpm"},
+    )
+    names = zipfile.ZipFile(io.BytesIO(one.content)).namelist()
+    assert names == ["regions/intro__bass__warped-120bpm.wav"]
+    missing = client.get("/projects/region-proj/outputs/zip/region", params={"region": "nope"})
+    assert missing.status_code == 404
+
+
 def test_download_tempo_group_zip_contains_only_that_group(ui_env: UiEnv) -> None:
     project = local_store(ui_env.projects_root).create("tempo-proj")
     project.warped_dir.mkdir(parents=True, exist_ok=True)

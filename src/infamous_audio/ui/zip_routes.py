@@ -106,3 +106,26 @@ def download_tempo_group_zip(container: ContainerDep, name: str, label: str) -> 
         raise HTTPException(status_code=404, detail="No such tempo group.")
     members = [(f"warped/{a.name}", a.path) for a in group.files]
     return _zip_response(name, f"{name}-{_slug(label)}.zip", members)
+
+
+@router.get("/projects/{name}/outputs/zip/region")
+def download_region_zip(
+    container: ContainerDep, name: str, region: str, source: str | None = None
+) -> Response:
+    """All exports of one region, or of one tempo (source) within it."""
+    project = ProjectStore(container.storage).get(name)
+    if project is None:
+        raise HTTPException(status_code=404)
+    group = next((g for g in project.region_tree() if g.region == region), None)
+    sources = [s for s in (group.sources if group else ()) if source in (None, s.source_token)]
+    members: list[tuple[str, Path]] = []
+    for item in sources:
+        for artifact in item.files:
+            members.append((f"regions/{artifact.name}", artifact.path))
+            sidecar = artifact.path.with_suffix(".json")
+            if sidecar.is_file():
+                members.append((f"regions/{sidecar.name}", sidecar))
+    if not members:
+        raise HTTPException(status_code=404, detail="No such region group.")
+    label = _slug(region if source is None else f"{region}-{source}")
+    return _zip_response(name, f"{name}-{label}.zip", members)

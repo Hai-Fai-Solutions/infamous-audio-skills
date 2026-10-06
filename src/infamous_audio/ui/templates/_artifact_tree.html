@@ -25,6 +25,8 @@
     <span class="badge badge-ghost badge-sm ml-2">{{ region.file_count }} file{{ '' if region.file_count == 1 else 's' }}</span>
   </summary>
   <div class="pl-3 mt-1">
+    <a class="btn btn-xs btn-outline mb-1 download-group-zip"
+       href="/projects/{{ project.name }}/outputs/zip/region?region={{ region.region | urlencode }}">Download all ({{ region.file_count }})</a>
     {% for source in region.sources %}
     <details open class="artifact-group artifact-source mb-2" data-source="{{ source.source_token }}">
       <summary class="cursor-pointer select-none text-sm py-1">
@@ -32,6 +34,8 @@
         <span class="badge badge-ghost badge-sm ml-2">{{ source.files|length }} file{{ '' if source.files|length == 1 else 's' }}</span>
       </summary>
       <div class="pl-3 mt-1">
+        <a class="btn btn-xs btn-outline mb-1 download-group-zip"
+           href="/projects/{{ project.name }}/outputs/zip/region?region={{ region.region | urlencode }}&source={{ source.source_token | urlencode }}">Download all ({{ source.files|length }})</a>
         {% if source.mixdowns %}
         <h4 class="artifact-category text-xs font-semibold uppercase tracking-wide text-mixdown mt-1 mb-1" data-category="mixdown">Mixdown</h4>
         {{ file_list(source.mixdowns) }}
