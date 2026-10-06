@@ -17,6 +17,7 @@ from infamous_audio.adapters.separation.layout import installed_model_ids
 from infamous_audio.adapters.separation.manifest import is_safe_identifier
 from infamous_audio.application.jobs import JobAlreadyRunning, JobWork, ProgressFn
 from infamous_audio.application.ports import InstalledHelper, SeparationInstaller, UpdateStatus
+from infamous_audio.domain.errors import AudioWorkflowError, JobCancelled
 from infamous_audio.domain.jobs import CancelToken
 from infamous_audio.domain.projects import LOCAL_USER
 from infamous_audio.domain.separation import SEPARATION_PROTOCOL
@@ -34,6 +35,8 @@ router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 SLOT = "#separation-consent-slot"
+# The slot sits at the top of <main>; show:top scrolls it into view on a long page.
+SLOT_SWAP = "innerHTML show:top"
 INSTALL_JOB = "install"
 _JOB_ID = re.compile(r"[0-9a-f]{32}")
 OFFLINE_MESSAGE = (
@@ -82,11 +85,11 @@ def _scope(container: UiContainer, paths: SeparationPaths | None = None) -> _Sco
 def _into_slot(response: HTMLResponse) -> HTMLResponse:
     """Always replace the one consent slot, so a refusal never adds a second element."""
     response.headers["HX-Retarget"] = SLOT
-    response.headers["HX-Reswap"] = "innerHTML"
+    response.headers["HX-Reswap"] = SLOT_SWAP
     return response
 
 
-def _slot_notice(
+def slot_notice(
     request: Request, message: str, level: str = "warning", status_code: int = 200
 ) -> HTMLResponse:
     response = templates.TemplateResponse(
@@ -180,7 +183,7 @@ def consent_response(
     """The consent partial for what is missing; contacts the update server only when online."""
     scope = _scope(container, paths)
     if scope.settings.offline:
-        return _slot_notice(request, OFFLINE_MESSAGE)
+        return slot_notice(request, OFFLINE_MESSAGE)
     running = container.jobs.active_for(INSTALL_JOB)
     if running is not None:  # do not wipe the progress card of the install in flight
         return _into_slot(
@@ -188,14 +191,14 @@ def consent_response(
         )
     status = scope.installer.check(scope.settings.manifest_url)
     if not status.reachable:
-        return _slot_notice(request, f"Couldn't reach the update server. {status.message}")
+        return slot_notice(request, f"Couldn't reach the update server. {status.message}")
     container.update_cache.put(scope.settings.manifest_url, scope.paths, status)
     decision = _decide(scope.installer, status, model_id)
     if decision.blocker is not None:
-        return _slot_notice(request, decision.blocker)
+        return slot_notice(request, decision.blocker)
     if decision.plan.is_empty:
         message = " ".join(decision.reasons) or "Everything is already installed."
-        return _slot_notice(request, message, "info")
+        return slot_notice(request, message, "info")
     token = container.consents.issue(decision.plan, scope.paths)
     return _into_slot(
         templates.TemplateResponse(
@@ -212,7 +215,7 @@ def consent_response(
     )
 
 
-@router.get("/separation/consent", response_class=HTMLResponse, name="separation_consent")
+@router.post("/separation/consent", response_class=HTMLResponse, name="separation_consent")
 def consent(request: Request, container: ContainerDep, model: str = "") -> HTMLResponse:
     stored = container.user_settings.load(LOCAL_USER).separation
     model_id = model or stored.default_model
@@ -302,7 +305,9 @@ def _install_work(
                 installer.install_model(plan.model, _scaled(progress, offset, size, total), cancel)
                 done.model_installed = True
         except InstallCancelled:
-            return f"Cancelled. {_summary(plan, done)}."
+            raise JobCancelled(f"Cancelled. {_summary(plan, done)}.") from None
+        except InstallError as exc:
+            raise AudioWorkflowError(f"{str(exc).rstrip('. ')}. {_summary(plan, done)}.") from exc
         finally:
             cache.clear()
         message = f"Done. {_summary(plan, done)}."
@@ -322,12 +327,12 @@ def install(
 ) -> HTMLResponse:
     scope = _scope(container)
     if scope.settings.offline:
-        return _slot_notice(request, OFFLINE_MESSAGE)
+        return slot_notice(request, OFFLINE_MESSAGE)
     if container.jobs.any_active("sep:"):
-        return _slot_notice(request, _busy(container, "installing or updating") or "")
+        return slot_notice(request, _busy(container, "installing or updating") or "")
     grant = container.consents.consume(token)
     if grant is None:
-        return _slot_notice(
+        return slot_notice(
             request,
             "Installing needs your confirmation. Open the download details and click Download.",
             "error",
@@ -339,7 +344,7 @@ def install(
             _install_card(request, container, running, "An install is already running.")
         )
     if grant.paths != scope.paths:
-        return _slot_notice(
+        return slot_notice(
             request,
             "The install folder changed since you confirmed. Review the details again.",
             "error",
@@ -354,7 +359,7 @@ def install(
     try:
         job_id = container.jobs.start(INSTALL_JOB, work)
     except JobAlreadyRunning:
-        return _slot_notice(request, "An install is already running.", "info")
+        return slot_notice(request, "An install is already running.", "info")
     container.install_jobs.add(job_id)
     return _into_slot(_install_card(request, container, job_id))
 
@@ -368,7 +373,7 @@ def _known_install(container: UiContainer, job_id: str) -> bool:
 @router.get("/separation/install/{job_id}", response_class=HTMLResponse, name="install_status")
 def install_status(request: Request, container: ContainerDep, job_id: str) -> HTMLResponse:
     if not _known_install(container, job_id):
-        return _slot_notice(request, "This install is no longer available.", "info")
+        return slot_notice(request, "This install is no longer available.", "info")
     return _install_card(request, container, job_id)
 
 
@@ -377,7 +382,7 @@ def install_status(request: Request, container: ContainerDep, job_id: str) -> HT
 )
 def install_cancel(request: Request, container: ContainerDep, job_id: str) -> HTMLResponse:
     if not _known_install(container, job_id):
-        return _slot_notice(request, "This install is no longer available.", "info")
+        return slot_notice(request, "This install is no longer available.", "info")
     container.jobs.cancel(job_id)
     return _install_card(request, container, job_id)
 
@@ -418,6 +423,10 @@ def check(request: Request, container: ContainerDep) -> HTMLResponse:
     active = scope.installer.active()
     if _has_newer(status, active):
         return _banner(request, "available", status=status, have=active.version if active else "")
+    if active is not None and active.protocol != SEPARATION_PROTOCOL:
+        return _banner(request, "problem", _mismatch(active.protocol))
+    if not status.up_to_date:
+        return _banner(request, "problem", status.message)
     return _banner(request, "current", status.message)
 
 

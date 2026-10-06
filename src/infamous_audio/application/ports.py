@@ -235,6 +235,7 @@ class UpdateStatus:
     models: tuple[ModelEntry, ...]
     reachable: bool
     message: str
+    up_to_date: bool = False  # an active helper is already the best one published
 
 
 class SeparationInstaller(Protocol):

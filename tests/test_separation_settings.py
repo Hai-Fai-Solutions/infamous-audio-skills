@@ -193,7 +193,9 @@ def test_install_dir_model_and_device_validation(tmp_path: Path) -> None:
     assert validate_model_id("htdemucs_ft") == "htdemucs_ft"
     with pytest.raises(ValueError):
         validate_device("tpu")
-    assert validate_device("cuda") == "cuda"
+    assert validate_device("mps") == "mps"
+    with pytest.raises(ValueError):
+        validate_device("cuda")  # not offered: the helper ships CPU-only torch
     client, settings_path = _client(tmp_path)
     for field, value in (("install_dir", "rel"), ("default_model", "a/b"), ("device", "tpu")):
         resp = client.post("/settings/separation", data={**_FORM, field: value})
@@ -304,3 +306,11 @@ def test_one_request_resolves_paths_once(tmp_path: Path) -> None:
     config = ServerConfig(data_dir=tmp_path / "d")
     assert config.default_separation_dir == tmp_path / "d" / "separation"
     assert config.default_models_dir == tmp_path / "d" / "models"
+
+
+def test_stored_cuda_device_falls_back_to_default(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(
+        json.dumps({"projects_root": str(tmp_path / "p"), "separation": {"device": "cuda"}})
+    )
+    assert SettingsStore(path).load().separation.device == "auto"

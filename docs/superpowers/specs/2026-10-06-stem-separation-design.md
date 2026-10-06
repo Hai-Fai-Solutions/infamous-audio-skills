@@ -32,8 +32,10 @@ spec.
   `protocol` version.
 - **Configurable and transparent.** Update checks are explicit by default; everything
   contacted is disclosed in settings.
-- **Default model `htdemucs`** (4 stems, about 80 MB). `htdemucs_ft` is an optional
-  higher-quality choice, selectable per run.
+- **Default model `htdemucs`** (4 stems, about 80 MB). It is the only model of the first
+  release. `htdemucs_ft` (higher quality, 4 models in a bag, several times the download) is a
+  planned follow-up: the app can select only models that the signed manifest publishes, so
+  adding it is a manifest and `models.json` change, not an app change.
 - **Removal** uses the helper's `--two-stems <kind>` mode, which yields the kind and a
   `no_<kind>` track. Demucs builds `no_<kind>` by summing the other stems, so this is
   equivalent to mixing them and needs no separate mixing code in the app.
@@ -89,8 +91,9 @@ action.
 
 `adapters/separation/subprocess_separator.py` implements `StemSeparator`.
 
-- Locates the active helper in the install directory. Falls back to a sibling of the
-  main binary, then `PATH` (useful for development).
+- Locates the helper only through the install directory's `active` file. There is no
+  fallback to a sibling of the main binary or to `PATH`: the app runs only a helper it
+  installed itself, from a verified manifest.
 - Starts it with `Popen`, reads progress lines, maps `error` and non-zero exits to
   `AudioWorkflowError`.
 - Cancel terminates the process and deletes partial output.
@@ -119,11 +122,11 @@ action.
   ("Separator 1.2 available, you have 1.1 - what's new - Update"). Updates are never
   applied while a job is running.
 - Settings (using the existing settings machinery): auto-check, notify-only, manifest URL
-  (for mirrors), install directory, default model, device (auto, CPU, MPS/CUDA), and an
+  (for mirrors), install directory, default model, device (auto, CPU, MPS; the helper ships CPU-only torch, so CUDA is not offered), and an
   offline switch that makes checks and downloads refuse to run. Environment variables
   override settings, as with `INFAMOUS_AUDIO_ALLOWED_HOSTS`.
 - Advanced: a version dropdown over installed helpers for rolling back, and a model
-  choice per run.
+  choice per run among the models the manifest publishes (`htdemucs` in the first release).
 - Settings states plainly what is contacted and when, and that no audio or project data is
   sent.
 

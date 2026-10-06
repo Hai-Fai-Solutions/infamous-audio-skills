@@ -6,6 +6,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from typing import TypedDict
 
 import pytest
 from httpx2 import Response
@@ -18,6 +19,13 @@ from infamous_audio.ui.projects import ProjectStore
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="the fake helper is a shebang script (macOS/Linux only)"
 )
+
+
+class FormFields(TypedDict, total=False):
+    mode: str
+    kind: str
+    model: str
+
 
 POLL = 'hx-trigger="every 1s"'
 JOB_ID = re.compile(r"/jobs/([0-9a-f]{32})")
@@ -122,7 +130,7 @@ def test_unknown_project_is_404(env: UiEnv) -> None:
         {"model": "../evil"},
     ],
 )
-def test_invalid_form_is_rejected(env: UiEnv, form: dict[str, str]) -> None:
+def test_invalid_form_is_rejected(env: UiEnv, form: FormFields) -> None:
     assert _start(env, **form).status_code == 422
 
 

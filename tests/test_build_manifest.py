@@ -306,3 +306,41 @@ def test_cli_takes_the_tag_version_and_rejects_a_stale_asset(
     ]  # fmt: skip
     assert bm.main([*args, "--version", "1.0.0"]) == 0
     assert bm.main([*args, "--version", "1.0.1"]) != 0
+
+
+@pytest.mark.parametrize("version", ["0.2.0rc1", "1.0.0-", "1.0.0.dev1"])
+def test_versions_the_app_cannot_order_are_rejected(tmp_path: Path, version: str) -> None:
+    folder = _assets(tmp_path, f"infamous-audio-separate-{version}-linux-x86_64")
+    with pytest.raises(ValueError, match="cannot order"):
+        bm.scan_assets(folder, "https://x.y", 1, version)
+
+
+def test_cli_rejects_a_pep440_version_with_a_clear_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    folder = _assets(tmp_path, "infamous-audio-separate-0.2.0rc1-linux-x86_64")
+    seed = os.urandom(32)
+    monkeypatch.setenv("SEPARATOR_SIGNING_KEY", _seed_b64(seed))
+    args = [
+        "--assets-dir", str(folder), "--base-url", "https://x.y", "--models", str(MODELS_JSON),
+        "--out", str(tmp_path / "o"), "--public-key-hex", _public(seed).hex(),
+        "--version", "0.2.0rc1",
+    ]  # fmt: skip
+    assert bm.main(args) == 1
+    error = capsys.readouterr().err
+    assert "0.2.0rc1" in error and "0.2.0-rc.1" in error
+    assert not (tmp_path / "o").exists()
+
+
+def test_a_prerelease_version_in_the_documented_form_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _assets(tmp_path, "infamous-audio-separate-0.2.0-rc.1-linux-x86_64")
+    seed = os.urandom(32)
+    monkeypatch.setenv("SEPARATOR_SIGNING_KEY", _seed_b64(seed))
+    args = [
+        "--assets-dir", str(folder), "--base-url", "https://x.y", "--models", str(MODELS_JSON),
+        "--out", str(tmp_path / "o"), "--public-key-hex", _public(seed).hex(),
+        "--version", "0.2.0-rc.1",
+    ]  # fmt: skip
+    assert bm.main(args) == 0

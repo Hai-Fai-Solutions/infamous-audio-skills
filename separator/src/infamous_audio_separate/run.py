@@ -107,12 +107,22 @@ def _load_bag(definition: Path, bag_class: Any, load: Any) -> Any:
     return bag_class(models, document.get("weights"), document.get("segment"))
 
 
+def select_device(torch: Any, requested: str | None) -> str:
+    """The torch device: what the app asked for, else mps, else cuda, else cpu."""
+    if requested and requested != "auto":
+        return requested
+    mps = getattr(getattr(torch, "backends", None), "mps", None)
+    if mps is not None and mps.is_available():
+        return "mps"
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
 def _separate(
     request: Request, definition: Path, report: Callable[[float], None]
 ) -> list[DoneFile]:
     api, bag_class, load, torch = _import_demucs()
     bag = _load_bag(definition, bag_class, load)
-    device = os.environ.get(DEVICE_ENV) or ("cuda" if torch.cuda.is_available() else "cpu")
+    device = select_device(torch, os.environ.get(DEVICE_ENV))
     progress = _Progress(report)
     real_get_model = api.get_model
     # Separator loads its model through this module-level name, with network access.

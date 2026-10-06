@@ -8,6 +8,7 @@ from collections.abc import Callable
 import pytest
 
 from infamous_audio.application.jobs import JobAlreadyRunning, JobRunner
+from infamous_audio.domain.errors import JobCancelled
 from infamous_audio.domain.jobs import CancelToken, JobStatus
 
 TIMEOUT = 5.0
@@ -68,7 +69,7 @@ def test_cancel_reports_cancelling_until_thread_exits_then_cancelled() -> None:
         assert cancel_called.wait(TIMEOUT)
         seen.append(token.cancelled)
         assert release.wait(TIMEOUT)
-        return "stopped"
+        raise JobCancelled("Cancelled. Nothing changed.")
 
     job_id = runner.start("a", work)
     assert started.wait(TIMEOUT)
@@ -85,7 +86,40 @@ def test_cancel_reports_cancelling_until_thread_exits_then_cancelled() -> None:
     final = _wait_done(runner, job_id)
     assert seen == [True]
     assert final.state == "cancelled"
+    assert final.message == "Cancelled. Nothing changed."
     assert runner.active_for("a") is None
+
+
+def test_cancel_arriving_after_work_returned_normally_is_done() -> None:
+    runner = JobRunner()
+    started = threading.Event()
+    cancel_called = threading.Event()
+
+    def work(progress: Callable[[float], None], token: CancelToken) -> str:
+        started.set()
+        assert cancel_called.wait(TIMEOUT)
+        assert token.cancelled
+        return "finished anyway"
+
+    job_id = runner.start("a", work)
+    assert started.wait(TIMEOUT)
+    runner.cancel(job_id)
+    cancel_called.set()
+    final = _wait_done(runner, job_id)
+    assert final.state == "done"
+    assert final.message == "finished anyway"
+
+
+def test_other_error_after_cancel_is_failed_not_cancelled() -> None:
+    runner = JobRunner()
+
+    def work(progress: Callable[[float], None], token: CancelToken) -> str:
+        token.cancel()
+        raise RuntimeError("disk full")
+
+    final = _wait_done(runner, runner.start("a", work))
+    assert final.state == "failed"
+    assert "disk full" in final.message
 
 
 def test_base_exception_does_not_leave_key_busy() -> None:

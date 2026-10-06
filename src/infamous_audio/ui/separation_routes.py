@@ -24,10 +24,15 @@ from infamous_audio.domain.separation import (
     SeparationMode,
     StemKind,
 )
-from infamous_audio.ui.container import ContainerDep, UiContainer, separation_paths
+from infamous_audio.ui.container import (
+    ContainerDep,
+    HelperUnusable,
+    UiContainer,
+    separation_paths,
+)
 from infamous_audio.ui.job_ledger import JobOrigin
 from infamous_audio.ui.projects import Project, ProjectStore, _safe_child
-from infamous_audio.ui.separation_install_routes import consent_response
+from infamous_audio.ui.separation_install_routes import consent_response, slot_notice
 
 router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
@@ -111,7 +116,7 @@ def start_separation(
         raise HTTPException(status_code=422, detail="Unknown model")
 
     if container.jobs.active_for("install") is not None:
-        return _notice(
+        return slot_notice(
             request,
             "The separator is being installed or updated right now. "
             "Try again when the install has finished.",
@@ -126,7 +131,10 @@ def start_separation(
             return _already_running(request, container, project, origin)
     # Resolve the folders once so the helper and the models come from the same install folder.
     paths = separation_paths(container.config, container.user_settings)
-    separator = container.separator_factory(paths)
+    try:
+        separator = container.separator_factory(paths)
+    except HelperUnusable as exc:
+        return slot_notice(request, str(exc), "error")
     model_ref = default_model_ref(paths.models_dir, model)
     if separator is None or model_ref is None:
         return consent_response(request, container, model, paths)
@@ -138,7 +146,7 @@ def start_separation(
     try:
         job_id = container.jobs.start(key, work)
     except JobAlreadyRunning:
-        return _notice(request, "A separation is already running for this project.", "info")
+        return slot_notice(request, "A separation is already running for this project.", "info")
     origin = JobOrigin(job_id, name, stem, _label(separation))
     container.job_ledger.add(origin)
     return _job_partial(request, container, project, origin)

@@ -61,6 +61,7 @@ class _Site:
     cut_done: bool = False
     ignore_range: bool = False
     redirects: list[_Route] = field(default_factory=list)
+    unavailable: list[str] = field(default_factory=list)  # paths that answer 503
     base: str = ""
 
     def add(self, path: str, body: bytes) -> str:
@@ -77,6 +78,9 @@ def _handler(site: _Site) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:
             header = self.headers.get("Range")
             site.seen.append(_Seen(self.path, header))
+            if self.path in site.unavailable:
+                self.send_error(503)
+                return
             jump = next((r for r in site.redirects if r.path == self.path), None)
             if jump is not None:
                 self.send_response(302)
