@@ -1,0 +1,31 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M47RT4TKVENTHBPBEJR5PM3F",
+  "strategy": "manual-commit",
+  "branch": "worktree-agent-a0b23ab15fc0e79d4",
+  "checkpoints_count": 2,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 3446,
+    "cache_read_tokens": 499207,
+    "output_tokens": 3138,
+    "api_call_count": 2,
+    "subagent_tokens": {
+      "input_tokens": 18,
+      "cache_creation_tokens": 8656,
+      "cache_read_tokens": 491430,
+      "output_tokens": 368,
+      "api_call_count": 7
+    }
+  }
+}
