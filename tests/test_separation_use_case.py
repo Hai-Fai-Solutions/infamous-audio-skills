@@ -1,0 +1,163 @@
+from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+
+from infamous_audio.application.ports import SeparationOutput, SeparationResult
+from infamous_audio.application.separation import SeparateMix
+from infamous_audio.domain.errors import AudioWorkflowError
+from infamous_audio.domain.jobs import CancelToken
+from infamous_audio.domain.separation import (
+    HelperVersion,
+    ModelRef,
+    RemoveKind,
+    SeparateAll,
+    SeparationMode,
+    SeparationRecord,
+    StemKind,
+)
+
+MODEL = ModelRef("htdemucs", "r1")
+HELPER = HelperVersion("1.0.0", 1)
+NOW = datetime(2026, 1, 1)
+
+
+class FakeSeparator:
+    def __init__(self, fail_after: int | None = None, cancel_during: bool = False) -> None:
+        self.fail_after = fail_after
+        self.cancel_during = cancel_during
+
+    def separate(
+        self,
+        source: Path,
+        out_dir: Path,
+        model: ModelRef,
+        mode: SeparationMode,
+        on_progress: Callable[[float], None],
+        cancel: CancelToken,
+    ) -> SeparationResult:
+        if isinstance(mode, SeparateAll):
+            plan = [(k, False) for k in StemKind]
+        else:
+            plan = [(mode.kind, True)]
+        outputs: list[SeparationOutput] = []
+        for index, (kind, removed) in enumerate(plan):
+            if self.fail_after is not None and index >= self.fail_after:
+                raise RuntimeError("boom")
+            path = out_dir / f"{kind.value}{'_removed' if removed else ''}.wav"
+            path.write_bytes(b"new-" + kind.value.encode())
+            outputs.append(SeparationOutput(kind, removed, path))
+            on_progress((index + 1) / len(plan))
+        if self.cancel_during:
+            cancel.cancel()
+        return SeparationResult(HELPER, tuple(outputs))
+
+
+class MemoryRecords:
+    def __init__(self) -> None:
+        self.saved: list[tuple[SeparationRecord, Path]] = []
+
+    def save(self, record: SeparationRecord, audio_path: Path) -> None:
+        self.saved.append((record, audio_path))
+
+    def load(self, audio_path: Path) -> SeparationRecord | None:
+        return None
+
+
+def _use_case(separator: FakeSeparator) -> tuple[SeparateMix, MemoryRecords]:
+    records = MemoryRecords()
+    return SeparateMix(separator, records, lambda: NOW), records
+
+
+def _source(tmp_path: Path) -> Path:
+    path = tmp_path / "mix.wav"
+    path.write_bytes(b"src")
+    return path
+
+
+def _project(tmp_path: Path) -> Path:
+    project = tmp_path / "proj"
+    project.mkdir()
+    return project
+
+
+def _noop(_progress: float) -> None:
+    pass
+
+
+def test_separate_all_moves_stems_into_stems_dir_with_names(tmp_path: Path) -> None:
+    use_case, _ = _use_case(FakeSeparator())
+    project = _project(tmp_path)
+    result = use_case.run(_source(tmp_path), project, MODEL, SeparateAll(), _noop, CancelToken())
+    expected = {
+        project / "stems" / f"mix__htdemucs__{k}.wav" for k in ("drums", "bass", "vocals", "other")
+    }
+    assert set(result) == expected
+    assert all(p.exists() for p in expected)
+    assert not (project / ".separation-work").exists()
+
+
+def test_remove_writes_no_kind_into_mixdowns(tmp_path: Path) -> None:
+    use_case, _ = _use_case(FakeSeparator())
+    project = _project(tmp_path)
+    result = use_case.run(
+        _source(tmp_path), project, MODEL, RemoveKind(StemKind.BASS), _noop, CancelToken()
+    )
+    assert result == (project / "mixdowns" / "mix__htdemucs__no_bass.wav",)
+    assert result[0].exists()
+    assert not (project / "stems").exists()
+
+
+def test_records_written_next_to_each_output(tmp_path: Path) -> None:
+    use_case, records = _use_case(FakeSeparator())
+    project = _project(tmp_path)
+    mode = RemoveKind(StemKind.BASS)
+    result = use_case.run(_source(tmp_path), project, MODEL, mode, _noop, CancelToken())
+    assert [path for _, path in records.saved] == list(result)
+    record = records.saved[0][0]
+    assert record.helper == HELPER
+    assert record.model == MODEL
+    assert record.mode == mode
+    assert record.source == "mix.wav"
+    assert record.created == NOW
+
+
+def test_rerun_replaces_outputs_whole(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    stems = project / "stems"
+    stems.mkdir()
+    old_bass = stems / "mix__htdemucs__bass.wav"
+    old_drums = stems / "mix__htdemucs__drums.wav"
+    old_bass.write_bytes(b"old-bass")
+    old_drums.write_bytes(b"old-drums")
+
+    use_case, _ = _use_case(FakeSeparator())
+    use_case.run(_source(tmp_path), project, MODEL, SeparateAll(), _noop, CancelToken())
+    assert old_bass.read_bytes() == b"new-bass"
+    assert old_drums.read_bytes() == b"new-drums"
+
+    old_bass.write_bytes(b"old-bass")
+    old_drums.write_bytes(b"old-drums")
+    failing, _ = _use_case(FakeSeparator(fail_after=2))
+    with pytest.raises(RuntimeError):
+        failing.run(_source(tmp_path), project, MODEL, SeparateAll(), _noop, CancelToken())
+    assert old_bass.read_bytes() == b"old-bass"
+    assert old_drums.read_bytes() == b"old-drums"
+    assert not (project / ".separation-work").exists()
+    assert sorted(p.name for p in stems.iterdir()) == [
+        "mix__htdemucs__bass.wav",
+        "mix__htdemucs__drums.wav",
+        "mix__htdemucs__other.wav",
+        "mix__htdemucs__vocals.wav",
+    ]
+
+
+def test_cancel_removes_temp_output_and_raises(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    use_case, records = _use_case(FakeSeparator(cancel_during=True))
+    with pytest.raises(AudioWorkflowError):
+        use_case.run(_source(tmp_path), project, MODEL, SeparateAll(), _noop, CancelToken())
+    assert not (project / ".separation-work").exists()
+    assert not (project / "stems").exists()
+    assert records.saved == []
