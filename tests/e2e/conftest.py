@@ -20,6 +20,9 @@ import numpy as np
 import pytest
 from fastapi import FastAPI
 
+# Separation e2e fixtures live in their own module (own app, port and local update server).
+from .separation_fixtures import sep, separation_server  # noqa: F401
+
 _PORT = 18_765
 
 
