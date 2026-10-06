@@ -21,19 +21,23 @@ run = "uv run pytest"
 
 [tasks.lint]
 description = "Check code style and correctness"
-run = "uv run ruff check src tests"
+run = "uv run ruff check src tests scripts separator"
 
 [tasks.format]
 description = "Auto-format source code"
-run = "uv run ruff format src tests"
+run = "uv run ruff format src tests scripts separator"
 
 [tasks.typecheck]
 description = "Run mypy --strict over the source tree"
-run = "uv run mypy src"
+run = "uv run mypy src scripts/build_manifest.py scripts/separator_keys.py"
+
+[tasks.separator-test]
+description = "Test the separator helper with a fake demucs (installs neither torch nor demucs)"
+run = "uv run --project separator pytest separator/tests"
 
 [tasks.check]
 description = "Lint, typecheck, then test with coverage"
-depends = ["lint", "typecheck", "coverage"]
+depends = ["lint", "typecheck", "coverage", "separator-test"]
 
 [tasks.precommit-install]
 description = "Install git hooks via pre-commit (safe to re-run; repairs hook loops with Entire)"

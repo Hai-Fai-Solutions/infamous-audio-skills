@@ -297,12 +297,12 @@ def test_signature_is_checked_before_json_is_parsed() -> None:
         parse_manifest(b"not json", b"\x00" * 64, _public(Ed25519PrivateKey.generate()))
 
 
-def test_placeholder_public_key_is_undecodable_and_reported() -> None:
-    with pytest.raises(ValueError):
-        Ed25519PublicKey.from_public_bytes(PUBLIC_KEY)
+def test_committed_public_key_decodes_and_is_the_owners_key() -> None:
+    Ed25519PublicKey.from_public_bytes(PUBLIC_KEY)  # no longer the undecodable placeholder
+    assert PUBLIC_KEY.hex() == "24a469edcf73c1e7beb99bd9379a5fb0b71ea7178dcb615ad33a2cbdd3f2308a"
     raw, sig, _ = _sign(_doc())
     with pytest.raises(ManifestInvalid, match="signature"):
-        parse_manifest(raw, sig, PUBLIC_KEY)
+        parse_manifest(raw, sig, PUBLIC_KEY)  # a signature by any other key is rejected
 
 
 def test_model_lists_its_files() -> None:
