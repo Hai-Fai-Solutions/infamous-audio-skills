@@ -31,6 +31,12 @@ Every serverless option therefore needs **direct-to-bucket uploads via signed UR
 
 - Dependencies are `numpy`, `scipy`, `librosa` and `soundfile`. There is no GPU and no ML
   framework, so no special hardware is needed.
+- Stem separation does not change that. PyTorch and Demucs live only in the optional
+  `infamous-audio-separate` helper (`separator/`), a separate program that the app downloads
+  on demand and runs as a subprocess behind the `StemSeparator` port. The base app and its
+  binaries stay ML-free; a hosted deployment that wants separation must either run the helper
+  on suitable (ideally GPU) workers or supply a different `StemSeparator` adapter. See
+  [Stem separation](../separation.md).
 - Time-stretching runs the external `rubberband-r3` binary
   (`adapters/stretching/rubberband.py`). A hosted image must install `rubberband-cli`; ZIP-based
   function packages cannot.
