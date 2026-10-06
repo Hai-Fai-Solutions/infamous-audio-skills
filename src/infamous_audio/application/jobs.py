@@ -109,6 +109,13 @@ class JobRunner:
             record = self._table.active_for(key)
             return record.id if record is not None else None
 
+    def any_active(self, prefix: str) -> bool:
+        """True if any running job's key starts with `prefix`."""
+        with self._lock:
+            return any(
+                r.key.startswith(prefix) and not r.thread_done.is_set() for r in self._table.records
+            )
+
     def wait(self, job_id: str, timeout: float | None = None) -> bool:
         """Block until the job's thread has finished; False on timeout/unknown.
 

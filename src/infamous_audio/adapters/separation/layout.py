@@ -48,3 +48,12 @@ def default_model_ref(models_dir: Path, model_id: str) -> ModelRef | None:
     except OSError:
         return None
     return None if newest is None else ModelRef(model_id, newest[1])
+
+
+def installed_model_ids(models_dir: Path) -> tuple[str, ...]:
+    """Ids of the models that have at least one installed revision, sorted."""
+    try:
+        names = sorted(child.name for child in models_dir.iterdir() if child.is_dir())
+    except OSError:
+        return ()
+    return tuple(name for name in names if default_model_ref(models_dir, name) is not None)

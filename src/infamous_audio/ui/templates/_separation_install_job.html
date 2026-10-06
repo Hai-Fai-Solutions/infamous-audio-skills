@@ -1,0 +1,27 @@
+{% set base = "/separation/install/" ~ job_id %}
+<div id="separation-install-card" class="card bg-base-200 text-sm mb-4"
+     {% if status and status.state == "running" %}hx-get="{{ base }}" hx-trigger="every 1s" hx-swap="outerHTML"{% endif %}>
+  <div class="card-body p-3 gap-2">
+    {% if notice %}<div class="alert alert-info text-sm"><span>{{ notice }}</span></div>{% endif %}
+    <div class="flex items-center justify-between gap-2">
+      <span>Installing the stem separator</span>
+      {% if status and status.state == "running" %}
+      <button class="btn btn-ghost btn-xs" hx-post="{{ base }}/cancel"
+              hx-target="#separation-install-card" hx-swap="outerHTML">Cancel</button>
+      {% endif %}
+    </div>
+    {% if not status %}
+      <span class="text-base-content/60">This install is no longer available.</span>
+    {% elif status.state == "running" %}
+      <progress class="progress progress-primary w-full" value="{{ (status.progress * 100) | round | int }}" max="100"></progress>
+      <span class="text-base-content/60">{{ status.message or "Downloading…" }}</span>
+    {% elif status.state == "done" %}
+      <span class="text-success">{{ status.message }}</span>
+      <span class="text-base-content/60">Start the separation again from the Files page.</span>
+    {% elif status.state == "cancelled" %}
+      <span class="text-warning">Cancelled. Nothing was installed.</span>
+    {% else %}
+      <span class="text-error">Failed: {{ status.message }}</span>
+    {% endif %}
+  </div>
+</div>

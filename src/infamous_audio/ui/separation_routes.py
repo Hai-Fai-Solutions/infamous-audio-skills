@@ -27,15 +27,12 @@ from infamous_audio.domain.separation import (
 from infamous_audio.ui.container import ContainerDep, UiContainer, separation_paths
 from infamous_audio.ui.job_ledger import JobOrigin
 from infamous_audio.ui.projects import Project, ProjectStore, _safe_child
+from infamous_audio.ui.separation_install_routes import consent_response
 
 router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 _MODES = ("all", "remove")
-_NO_SEPARATOR = (
-    "The stem separator is not installed yet (or it needs an update), "
-    "so nothing was started. Install the separator, then try again."
-)
 
 
 def _project(container: UiContainer, name: str) -> Project:
@@ -116,7 +113,7 @@ def start_separation(
     separator = container.separator_factory(paths)
     model_ref = default_model_ref(paths.models_dir, model)
     if separator is None or model_ref is None:
-        return _notice(request, _NO_SEPARATOR)
+        return consent_response(request, container, model, paths)
 
     # The job thread outlives this request's workspace scope, so it gets plain paths.
     # That is only valid for local storage, which is all the UI supports today.
@@ -134,7 +131,7 @@ def start_separation(
 def _already_running(
     request: Request, container: UiContainer, project: Project, origin: JobOrigin
 ) -> HTMLResponse:
-    return templates.TemplateResponse(
+    response = templates.TemplateResponse(
         request,
         "_separation_job.html",
         {
@@ -145,6 +142,10 @@ def _already_running(
             "notice": f"A separation is already running for this project ({origin.source}).",
         },
     )
+    # Replace the card already on the page; appending would duplicate its id.
+    response.headers["HX-Retarget"] = f"#separation-job-{origin.job_id}"
+    response.headers["HX-Reswap"] = "outerHTML"
+    return response
 
 
 def _work(

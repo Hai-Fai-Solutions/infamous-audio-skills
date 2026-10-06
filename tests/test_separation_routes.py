@@ -23,10 +23,17 @@ POLL = 'hx-trigger="every 1s"'
 JOB_ID = re.compile(r"/jobs/([0-9a-f]{32})")
 
 
+def _go_offline(env: UiEnv) -> None:
+    """The not-installed paths offer a download; offline mode keeps these tests off the network."""
+    response = env.client.post("/settings/separation", data={"offline": "1"})
+    assert "alert-success" in response.text
+
+
 @pytest.fixture
 def env(ui_env: UiEnv) -> UiEnv:
     install_fake_helper(ui_env.container)
     install_model(ui_env.container)
+    _go_offline(ui_env)
     project = ProjectStore(ui_env.container.storage).create("band")
     project.stems_dir.mkdir(parents=True, exist_ok=True)
     (project.stems_dir / "mix.wav").write_bytes(b"RIFF")
@@ -188,6 +195,7 @@ def test_different_projects_can_separate_concurrently(
 
 
 def test_no_helper_installed_shows_install_message_not_500(ui_env: UiEnv) -> None:
+    _go_offline(ui_env)
     project = ProjectStore(ui_env.container.storage).create("band")
     project.stems_dir.mkdir(parents=True, exist_ok=True)
     (project.stems_dir / "mix.wav").write_bytes(b"RIFF")

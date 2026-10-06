@@ -34,6 +34,11 @@ from infamous_audio.ui.projects import (
     _safe_child,
     is_valid_project_name,
 )
+from infamous_audio.ui.separation_install_routes import (
+    launch_check_enabled,
+    model_choices,
+)
+from infamous_audio.ui.separation_install_routes import router as separation_install_router
 from infamous_audio.ui.separation_routes import router as separation_router
 from infamous_audio.ui.settings import (
     SEPARATION_DEVICES,
@@ -65,6 +70,8 @@ _TEMPLATES = Path(__file__).parent / "templates"
 _STATIC = Path(__file__).parent / "static"
 
 templates = Jinja2Templates(directory=str(_TEMPLATES))
+templates.env.globals["separation_launch_check"] = launch_check_enabled
+templates.env.globals["separation_models"] = model_choices
 router = APIRouter()
 
 _TRUTHY = ("1", "true", "on", "yes")
@@ -874,6 +881,7 @@ def create_app(container: UiContainer) -> FastAPI:
     app.include_router(waveform_router)
     app.include_router(zip_router)
     app.include_router(separation_router)
+    app.include_router(separation_install_router)
     app.include_router(router)
     app.mount("/static", StaticFiles(directory=_STATIC), name="static")
     mount_manual(app)
