@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
@@ -180,6 +181,11 @@ def consent_response(
     scope = _scope(container, paths)
     if scope.settings.offline:
         return _slot_notice(request, OFFLINE_MESSAGE)
+    running = container.jobs.active_for(INSTALL_JOB)
+    if running is not None:  # do not wipe the progress card of the install in flight
+        return _into_slot(
+            _install_card(request, container, running, "An install is already running.")
+        )
     status = scope.installer.check(scope.settings.manifest_url)
     if not status.reachable:
         return _slot_notice(request, f"Couldn't reach the update server. {status.message}")
@@ -236,30 +242,76 @@ def _scaled(progress: ProgressFn, done: int, size: int, total: int) -> ProgressF
     return report
 
 
-def _install_work(installer: SeparationInstaller, plan: InstallPlan, cache: UpdateCache) -> JobWork:
+@dataclass
+class _Progress:
+    """What an install job has really put on disk so far."""
+
+    version: str | None = None
+    helper_installed: bool = False
+    activated: bool = False
+    model_installed: bool = False
+
+
+def _summary(plan: InstallPlan, done: _Progress) -> str:
+    """A truthful description of the outcome, for a finished or cancelled install."""
+    parts: list[str] = []
+    if done.version is not None and (done.helper_installed or done.activated):
+        state = "installed and activated" if done.activated else "installed but not activated"
+        if not done.helper_installed:
+            state = "activated"
+        parts.append(f"Separator {done.version} was {state}")
+    if plan.model is not None:
+        model = f"{plan.model.id} {plan.model.revision}"
+        parts.append(
+            f"model {model} was installed"
+            if done.model_installed
+            else "the model was not downloaded"
+        )
+    return "; ".join(parts) if parts else "Nothing was installed"
+
+
+def _install_work(
+    installer: SeparationInstaller,
+    plan: InstallPlan,
+    cache: UpdateCache,
+    running_separation: Callable[[], bool],
+) -> JobWork:
     def run(progress: ProgressFn, cancel: CancelToken) -> str:
         total = plan.download_bytes or 1
-        done = 0
-        parts: list[str] = []
+        done = _Progress(version=plan.helper.version if plan.helper else plan.activate)
+        deferred = False
         try:
+            offset = 0
             if plan.helper is not None:
                 size = plan.helper.size
-                installer.install_helper(plan.helper, _scaled(progress, done, size, total), cancel)
-                installer.activate(plan.helper.version)
-                done += size
-                parts.append(f"separator {plan.helper.version}")
-            elif plan.activate is not None:
-                installer.activate(plan.activate)
-                parts.append(f"separator {plan.activate} activated")
+                installer.install_helper(plan.helper, _scaled(progress, 0, size, total), cancel)
+                done.helper_installed = True
+                offset = size
+            if done.version is not None:
+                if cancel.cancelled:
+                    raise InstallCancelled("install cancelled")
+                if running_separation():
+                    deferred = True  # updates never apply while a separation runs
+                else:
+                    installer.activate(done.version)
+                    done.activated = True
             if plan.model is not None:
                 if cancel.cancelled:
                     raise InstallCancelled("install cancelled")
                 size = sum(f.size for f in plan.model.files)
-                installer.install_model(plan.model, _scaled(progress, done, size, total), cancel)
-                parts.append(f"model {plan.model.id} {plan.model.revision}")
+                installer.install_model(plan.model, _scaled(progress, offset, size, total), cancel)
+                done.model_installed = True
+        except InstallCancelled:
+            return f"Cancelled. {_summary(plan, done)}."
         finally:
             cache.clear()
-        return "Installed " + ", ".join(parts) + "."
+        message = f"Done. {_summary(plan, done)}."
+        if deferred:
+            message += (
+                " Installed; activate it in Settings → Separation "
+                "once the running separation finishes."
+            )
+        return message
 
     return run
 
@@ -293,7 +345,12 @@ def install(
             "error",
             status_code=400,
         )
-    work = _install_work(scope.installer, grant.plan, container.update_cache)
+    work = _install_work(
+        scope.installer,
+        grant.plan,
+        container.update_cache,
+        lambda: container.jobs.any_active("sep:"),
+    )
     try:
         job_id = container.jobs.start(INSTALL_JOB, work)
     except JobAlreadyRunning:
@@ -393,19 +450,32 @@ def launch_check_enabled(request: Request) -> bool:
 
 
 @dataclass(frozen=True)
+class ModelOption:
+    id: str
+    label: str
+
+
+@dataclass(frozen=True)
 class ModelChoices:
-    ids: tuple[str, ...]
+    options: tuple[ModelOption, ...]
     default: str
 
 
 def model_choices(request: Request) -> ModelChoices:
-    """Installed models for the per-run choice; falls back to the default model alone."""
+    """Installed models for the per-run choice, plus the configured default even when missing.
+
+    Installed means a folder with a model.json, the same rule the separator uses to find weights
+    (the installer's own listing also validates the file contents).
+    """
     container: UiContainer = request.app.state.container
     stored = container.user_settings.load(LOCAL_USER).separation
     paths = effective_separation_paths(container.config, stored)
     ids = installed_model_ids(paths.models_dir)
-    default = stored.default_model if stored.default_model in ids or not ids else ids[0]
-    return ModelChoices(ids or (stored.default_model,), default)
+    default = stored.default_model
+    options = [ModelOption(i, i) for i in ids]
+    if default not in ids:
+        options.insert(0, ModelOption(default, f"{default} (not installed — will ask to download)"))
+    return ModelChoices(tuple(options), default)
 
 
 # ---- version management ---------------------------------------------------

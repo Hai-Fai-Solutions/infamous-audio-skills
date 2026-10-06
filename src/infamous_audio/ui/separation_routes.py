@@ -16,7 +16,7 @@ from infamous_audio.adapters.separation.records_json import JsonSeparationRecord
 from infamous_audio.application.jobs import JobAlreadyRunning, JobWork, ProgressFn
 from infamous_audio.application.ports import StemSeparator
 from infamous_audio.application.separation import SeparateMix
-from infamous_audio.domain.jobs import CancelToken
+from infamous_audio.domain.jobs import CancelToken, JobStatus
 from infamous_audio.domain.separation import (
     ModelRef,
     RemoveKind,
@@ -64,6 +64,15 @@ def _job_partial(
     )
 
 
+def running_jobs(request: Request, project: Project) -> list[tuple[JobOrigin, JobStatus]]:
+    """This project's running separation (if any), so the Files page can show its card."""
+    container: UiContainer = request.app.state.container
+    job_id = container.jobs.active_for(f"sep:{project.name}")
+    origin = container.job_ledger.find(project.name, job_id) if job_id else None
+    status = container.jobs.status(job_id) if job_id else None
+    return [(origin, status)] if origin is not None and status is not None else []
+
+
 def _mode(mode: str, kind: str) -> SeparationMode:
     if mode not in _MODES:
         raise HTTPException(status_code=422, detail="Unknown mode")
@@ -101,6 +110,13 @@ def start_separation(
     if not is_safe_identifier(model):
         raise HTTPException(status_code=422, detail="Unknown model")
 
+    if container.jobs.active_for("install") is not None:
+        return _notice(
+            request,
+            "The separator is being installed or updated right now. "
+            "Try again when the install has finished.",
+            "info",
+        )
     # One separation per project: SeparateMix shares one work dir per project.
     key = f"sep:{name}"
     running = container.jobs.active_for(key)

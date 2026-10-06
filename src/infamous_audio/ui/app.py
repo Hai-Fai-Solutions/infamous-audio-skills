@@ -40,6 +40,7 @@ from infamous_audio.ui.separation_install_routes import (
 )
 from infamous_audio.ui.separation_install_routes import router as separation_install_router
 from infamous_audio.ui.separation_routes import router as separation_router
+from infamous_audio.ui.separation_routes import running_jobs
 from infamous_audio.ui.settings import (
     SEPARATION_DEVICES,
     SettingsStore,
@@ -72,6 +73,7 @@ _STATIC = Path(__file__).parent / "static"
 templates = Jinja2Templates(directory=str(_TEMPLATES))
 templates.env.globals["separation_launch_check"] = launch_check_enabled
 templates.env.globals["separation_models"] = model_choices
+templates.env.globals["separation_running"] = running_jobs
 router = APIRouter()
 
 _TRUTHY = ("1", "true", "on", "yes")

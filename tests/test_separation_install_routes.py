@@ -19,20 +19,25 @@ from fastapi.testclient import TestClient
 from httpx2 import Response
 
 from infamous_audio.adapters.separation.installer import LocalSeparationInstaller
-from infamous_audio.adapters.separation.layout import ACTIVE_FILE, helper_path
+from infamous_audio.adapters.separation.layout import (
+    ACTIVE_FILE,
+    helper_path,
+    installed_model_ids,
+)
 from infamous_audio.application.ports import SeparationInstaller
 from infamous_audio.domain.jobs import CancelToken
 from infamous_audio.domain.projects import LOCAL_USER
 from infamous_audio.domain.separation import HelperVersion
 from infamous_audio.domain.separation_manifest import (
     HelperBuild,
+    ModelEntry,
     current_platform,
 )
 from infamous_audio.ui.app import create_app
 from infamous_audio.ui.config import SeparationPaths, ServerConfig, effective_separation
 from infamous_audio.ui.container import UiContainer, local_container, separation_paths
 from infamous_audio.ui.projects import ProjectStore
-from infamous_audio.ui.separation_consent import UpdateCache
+from infamous_audio.ui.separation_consent import ConsentRegistry, UpdateCache
 from test_separation_installer import _sha, _Site, site  # noqa: F401  (site is a fixture)
 
 pytestmark = pytest.mark.skipif(
@@ -62,6 +67,9 @@ class _Gated(LocalSeparationInstaller):
 
     gate: threading.Event
     entered: threading.Event
+    model_gate: threading.Event
+    model_entered: threading.Event
+    after_helper: list[Callable[[CancelToken], None]]
 
     def install_helper(
         self, build: HelperBuild, on_progress: Callable[[float], None], cancel: CancelToken
@@ -70,6 +78,16 @@ class _Gated(LocalSeparationInstaller):
         while not self.gate.is_set() and not cancel.cancelled:
             time.sleep(0.01)
         super().install_helper(build, on_progress, cancel)
+        for hook in self.after_helper:
+            hook(cancel)
+
+    def install_model(
+        self, entry: ModelEntry, on_progress: Callable[[float], None], cancel: CancelToken
+    ) -> None:
+        self.model_entered.set()
+        while not self.model_gate.is_set() and not cancel.cancelled:
+            time.sleep(0.01)
+        super().install_model(entry, on_progress, cancel)
 
 
 @dataclass
@@ -82,6 +100,9 @@ class Env:
     gate: threading.Event
     entered: threading.Event
     now: list[float]
+    model_gate: threading.Event
+    model_entered: threading.Event
+    after_helper: list[Callable[[CancelToken], None]]
     helpers: list[HelperBuild] = field(default_factory=list)
 
     @property
@@ -186,6 +207,9 @@ def env(tmp_path: Path, site: _Site) -> Env:  # noqa: F811
     base = local_container(config)
     gate, entered = threading.Event(), threading.Event()
     gate.set()
+    model_gate, model_entered = threading.Event(), threading.Event()
+    model_gate.set()
+    after_helper: list[Callable[[CancelToken], None]] = []
     now = [1000.0]
 
     def make(paths: SeparationPaths | None = None) -> SeparationInstaller:
@@ -199,13 +223,30 @@ def env(tmp_path: Path, site: _Site) -> Env:  # noqa: F811
             paths.separation_dir, paths.models_dir, public, offline, version_probe=_probe
         )
         installer.gate, installer.entered = gate, entered
+        installer.model_gate, installer.model_entered = model_gate, model_entered
+        installer.after_helper = after_helper
         return installer
 
     container = replace(
-        base, installer_factory=make, update_cache=UpdateCache(clock=lambda: now[0])
+        base,
+        installer_factory=make,
+        update_cache=UpdateCache(clock=lambda: now[0]),
+        consents=ConsentRegistry(clock=lambda: now[0]),
     )
     client = TestClient(create_app(container))
-    result = Env(client, container, site, config, key, gate, entered, now)
+    result = Env(
+        client,
+        container,
+        site,
+        config,
+        key,
+        gate,
+        entered,
+        now,
+        model_gate,
+        model_entered,
+        after_helper,
+    )
     result.publish("1.0.0")
     return result
 
@@ -454,16 +495,19 @@ def test_banner_appears_on_the_files_page_when_auto_check_is_on(env: Env) -> Non
 
 
 def test_activate_refused_while_job_running(env: Env) -> None:
-    env.publish("1.0.0", "1.1.0")
-    env.install_now("1.0.0", "1.1.0", activate="1.0.0")
+    env.publish("1.0.0", "1.1.0", "1.2.0")
+    env.install_now("1.0.0", "1.1.0", "1.2.0", activate="1.2.0")
+    assert [h.version for h in env.installer().prune_candidates()] == ["1.0.0"]
     release = threading.Event()
     job = env.container.jobs.start("sep:band", lambda _p, _c: release.wait(10) and "x" or "x")
     try:
         response = env.client.post("/separation/activate", data={"version": "1.1.0"})
         assert response.status_code == 200 and "running" in response.text
         active = env.installer().active()
-        assert active is not None and active.version == "1.0.0"
-        assert env.client.post("/separation/remove-old").status_code == 200
+        assert active is not None and active.version == "1.2.0"
+        pruned = env.client.post("/separation/remove-old")
+        assert pruned.status_code == 200 and "running" in pruned.text
+        assert len(env.installer().installed()) == 3  # nothing was removed
     finally:
         release.set()
         env.container.jobs.wait(job, 10)
@@ -557,5 +601,109 @@ def test_already_running_separation_card_replaces_instead_of_appending(
     assert second.headers["HX-Retarget"] == f"#separation-job-{job_id}"
     assert second.headers["HX-Reswap"] == "outerHTML"
     assert second.text.count(f'id="separation-job-{job_id}"') == 1
+    page = env.client.get("/projects/band/files").text
+    assert page.count(f'id="separation-job-{job_id}"') == 1  # the retarget exists after a reload
+    assert page.index('id="separation-jobs"') < page.index(f'id="separation-job-{job_id}"')
     gate.write_text("go")
     assert env.container.jobs.wait(job_id, 20)
+
+
+# ---- review fixes ----------------------------------------------------------
+
+
+def test_cancel_in_model_stage_says_the_helper_was_installed_and_activated(env: Env) -> None:
+    env.model_gate.clear()
+    response = env.install(env.token())
+    job_id = JOB.search(response.text).group(1)  # type: ignore[union-attr]
+    assert env.model_entered.wait(10)
+    env.client.post(f"/separation/install/{job_id}/cancel")
+    assert env.container.jobs.wait(job_id, 20)
+    final = env.client.get(f"/separation/install/{job_id}").text
+    assert "Nothing was installed" not in final
+    assert "1.0.0 was installed and activated" in final and "model was not downloaded" in final
+    active = env.installer().active()
+    assert active is not None and active.version == "1.0.0"
+    assert env.installer().installed_models() == ()
+
+
+def test_cancel_right_after_the_helper_download_does_not_activate_it(env: Env) -> None:
+    env.after_helper.append(lambda cancel: cancel.cancel())
+    response = env.install(env.token())
+    job_id = JOB.search(response.text).group(1)  # type: ignore[union-attr]
+    assert env.container.jobs.wait(job_id, 20)
+    final = env.client.get(f"/separation/install/{job_id}").text
+    assert "Nothing was installed" not in final
+    assert "1.0.0 was installed but not activated" in final
+    assert env.installer().active() is None
+    assert [h.version for h in env.installer().installed()] == ["1.0.0"]
+
+
+def test_install_never_activates_while_a_separation_is_running(env: Env) -> None:
+    env.gate.clear()
+    response = env.install(env.token())
+    job_id = JOB.search(response.text).group(1)  # type: ignore[union-attr]
+    assert env.entered.wait(10)
+    release = threading.Event()
+    sep = env.container.jobs.start("sep:band", lambda _p, _c: release.wait(10) and "x" or "x")
+    try:
+        env.gate.set()
+        assert env.container.jobs.wait(job_id, 20)
+        final = env.client.get(f"/separation/install/{job_id}").text
+        assert "activate it in Settings" in final
+        assert env.installer().active() is None
+        assert [h.version for h in env.installer().installed()] == ["1.0.0"]
+    finally:
+        release.set()
+        env.container.jobs.wait(sep, 10)
+
+
+def test_start_separation_is_refused_while_an_install_runs(env: Env) -> None:
+    _project(env)
+    env.gate.clear()
+    job_id = JOB.search(env.install(env.token()).text).group(1)  # type: ignore[union-attr]
+    started = env.client.post("/projects/band/separate", data={"stem": "mix.wav", "mode": "all"})
+    assert started.status_code == 200
+    assert "being installed" in started.text
+    assert "/jobs/" not in started.text and 'name="token"' not in started.text
+    assert env.container.jobs.active_for("sep:band") is None
+    env.gate.set()
+    assert env.container.jobs.wait(job_id, 20)
+
+
+def test_consent_while_an_install_runs_shows_the_install_card(env: Env) -> None:
+    env.gate.clear()
+    env.install(env.token())
+    again = env.consent()
+    assert 'id="separation-install-card"' in again.text and 'name="token"' not in again.text
+    assert again.headers["HX-Retarget"] == f"#{SLOT}"
+    env.gate.set()
+
+
+def test_consent_token_expires_after_fifteen_minutes(env: Env) -> None:
+    token = env.token()
+    env.now[0] += 15 * 60 + 1
+    assert env.install(token).status_code == 400
+    assert env.count("/helper") == 0 and env.installer().installed() == ()
+    fresh = env.token()
+    env.now[0] += 60
+    env.wait_install(env.install(fresh))
+    assert env.count("/helper") == 1
+
+
+def test_model_dropdown_lists_installed_models_and_always_the_default(env: Env) -> None:
+    _project(env)
+    paths = separation_paths(env.config, env.container.user_settings)
+    folder = paths.models_dir / "htdemucs_ft" / "r9"
+    folder.mkdir(parents=True)
+    (folder / "model.json").write_text("{}")
+    page = env.client.get("/projects/band/files").text
+    assert 'id="separation-model"' in page and page.count('hx-include="#separation-model"') >= 5
+    assert '<option value="htdemucs_ft"' in page
+    assert re.search(r'<option value="htdemucs"[^>]*>htdemucs \(not installed', page)
+
+
+def test_installed_model_ids_agree_with_the_installer(env: Env) -> None:
+    env.wait_install(env.install(env.token()))
+    paths = separation_paths(env.config, env.container.user_settings)
+    expected = tuple(sorted({m.id for m in env.installer().installed_models()}))
+    assert installed_model_ids(paths.models_dir) == expected == ("htdemucs",)

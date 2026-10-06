@@ -29,7 +29,7 @@
     <details class="mt-4 text-sm">
       <summary class="cursor-pointer text-base-content/60">Advanced: model for this run</summary>
       <select id="separation-model" name="model" class="select select-bordered select-sm mt-2">
-        {% for id in models.ids %}<option value="{{ id }}"{% if id == models.default %} selected{% endif %}>{{ id }}</option>{% endfor %}
+        {% for option in models.options %}<option value="{{ option.id }}"{% if option.id == models.default %} selected{% endif %}>{{ option.label }}</option>{% endfor %}
       </select>
     </details>
     <ul class="mt-4 space-y-1">
@@ -57,7 +57,9 @@
       </li>
       {% endfor %}
     </ul>
-    <div id="separation-jobs" class="mt-3 space-y-2"></div>
+    <div id="separation-jobs" class="mt-3 space-y-2">
+      {% for origin, status in separation_running(request, project) %}{% set outputs = [] %}{% set notice = "" %}{% include "_separation_job.html" %}{% endfor %}
+    </div>
     {% else %}
     <p class="text-base-content/40 text-sm mt-4 text-center">No files yet — upload audio stems above.</p>
     {% endif %}

@@ -13,6 +13,7 @@ from infamous_audio.domain.separation_manifest import HelperBuild, ModelEntry
 from infamous_audio.ui.config import SeparationPaths
 
 CONSENT_LIMIT = 32
+CONSENT_TTL_SECONDS = 900.0
 INSTALL_JOB_LIMIT = 20
 CHECK_TTL_SECONDS = 3600.0
 FAILED_CHECK_TTL_SECONDS = 300.0
@@ -42,18 +43,26 @@ class ConsentGrant:
     token: str
     plan: InstallPlan
     paths: SeparationPaths
+    issued_at: float = 0.0
 
 
 class ConsentRegistry:
-    """Single-use consent tokens, bounded (the oldest grants are dropped first)."""
+    """Single-use consent tokens that expire and are bounded (oldest dropped first)."""
 
-    def __init__(self, limit: int = CONSENT_LIMIT) -> None:
+    def __init__(
+        self,
+        limit: int = CONSENT_LIMIT,
+        clock: Callable[[], float] = time.monotonic,
+        ttl: float = CONSENT_TTL_SECONDS,
+    ) -> None:
         self._limit = limit
+        self._clock = clock
+        self._ttl = ttl
         self._lock = threading.Lock()
         self._grants: list[ConsentGrant] = []
 
     def issue(self, plan: InstallPlan, paths: SeparationPaths) -> str:
-        grant = ConsentGrant(secrets.token_urlsafe(32), plan, paths)
+        grant = ConsentGrant(secrets.token_urlsafe(32), plan, paths, self._clock())
         with self._lock:
             self._grants.append(grant)
             del self._grants[: -self._limit]
@@ -65,7 +74,7 @@ class ConsentRegistry:
             for grant in self._grants:
                 if secrets.compare_digest(grant.token.encode(), token.encode()):
                     self._grants.remove(grant)
-                    return grant
+                    return grant if self._clock() - grant.issued_at <= self._ttl else None
         return None
 
 

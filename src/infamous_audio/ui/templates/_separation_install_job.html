@@ -19,7 +19,7 @@
       <span class="text-success">{{ status.message }}</span>
       <span class="text-base-content/60">Start the separation again from the Files page.</span>
     {% elif status.state == "cancelled" %}
-      <span class="text-warning">Cancelled. Nothing was installed.</span>
+      <span class="text-warning">{{ status.message or "Cancelled." }}</span>
     {% else %}
       <span class="text-error">Failed: {{ status.message }}</span>
     {% endif %}
