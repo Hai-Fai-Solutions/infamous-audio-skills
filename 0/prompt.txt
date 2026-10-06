@@ -1,0 +1,25 @@
+brainstorm with me: we earlier asked for the option to remove or slice otu audio stems from downmixes, stero  files, etc?
+
+---
+
+1 and 2 ? or should we handle them seperatelly?
+
+---
+
+A, but i guess we cannot include the modelin our binaries?
+
+---
+
+how would the sidecar work?
+
+---
+
+Auto download. We also have to make this configurable and make sure users are well informed about that one. How would users get to know that there are new versions to be downloaded (and if, old ones are removed? or offer a version selector??)
+
+---
+
+Independent updates, with the protocol integer
+
+---
+
+yes
