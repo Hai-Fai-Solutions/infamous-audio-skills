@@ -68,12 +68,16 @@ torch, URLs or checksums.
 
 ### 2. Helper and protocol
 
-- `infamous-audio-separate --input mix.wav --out DIR --model htdemucs [--two-stems bass]`.
+- `infamous-audio-separate --input mix.wav --out DIR --model htdemucs --revision REV --models-dir DIR [--two-stems bass]`.
 - `--version` prints `{version, protocol}`.
 - Output is one JSON object per line on stdout: `progress` (percent), `done` (files),
   `error` (code and message). A non-zero exit code accompanies `error`.
-- `--download-only` fetches model weights so the UI can show a download as its own step.
-- The helper lazy-imports torch and demucs, so `--version` is fast.
+- The helper loads weights from `<models-dir>/<model>/<revision>/` and never downloads them.
+  The app's installer downloads the weights from the manifest (pinned sha256), so the UI
+  can show the download as its own step. (The spike found demucs normally fetches weights
+  from Hugging Face; the helper must be pointed at the local copy instead.)
+- The helper lazy-imports torch and demucs. `--version` still takes about 7 s because the
+  onefile binary unpacks itself, so the app caches the result per file (path, mtime, size).
 - It is a separate PyInstaller build; torch appears only in that artifact.
 
 `protocol` is an integer constant in the main app. The app accepts any helper whose
@@ -95,7 +99,8 @@ action.
 
 - A `separation-manifest.json` is published as a release asset (URL configurable). It
   lists helper builds per platform (version, protocol, url, sha256, size) and models (id,
-  revision, url, sha256, size, license, quality note).
+  revision, license, quality note, and a list of files, each with name, url, sha256, size).
+  A model is several files (for htdemucs: a `.yaml` and a `.safetensors`).
 - The manifest is signed. A public key pinned in the app verifies it before anything is
   trusted, because the app runs the downloaded executable. Signing is required.
 - Install layout:

@@ -124,7 +124,7 @@ git commit -m "docs(spike): record separator PyInstaller findings"
 **Interfaces:**
 - Consumes: `StemSeparator`, `SeparationResult`, `SEPARATION_PROTOCOL`, `CancelToken`.
 - Produces: `SubprocessStemSeparator(helper: Path)` implementing `StemSeparator`; `read_helper_version(helper: Path) -> HelperVersion` (runs `--version`, raises `AudioWorkflowError` on garbage or timeout); `class HelperIncompatible(AudioWorkflowError)` carrying `.helper` and `.app_protocol`.
-- Helper contract: argv `--input SRC --out DIR --model ID [--two-stems KIND] --` ; stdout JSON lines `{"event":"progress","pct":float}`, `{"event":"done","files":[{"kind":str,"removed":bool,"path":str}]}`, `{"event":"error","code":str,"message":str}`; `--version` prints `{"version":str,"protocol":int}`. Use TypedDicts for the line shapes.
+- Helper contract: argv `--input SRC --out DIR --model ID --revision REV --models-dir DIR [--two-stems KIND] --` ; stdout JSON lines `{"event":"progress","pct":float}`, `{"event":"done","files":[{"kind":str,"removed":bool,"path":str}]}`, `{"event":"error","code":str,"message":str}`; `--version` prints `{"version":str,"protocol":int}`. Use TypedDicts for the line shapes.
 
 - [ ] **Step 1:** `tests/fake_helper.py` is a Python script (shebang with `sys.executable` written at test time) driven by an env var scenario: `ok`, `noisy` (non-JSON lines interleaved), `crash` (exits 137 after progress, no `done`), `error`, `slow` (sleeps until killed), `old_protocol`.
 - [ ] **Step 2:** Write failing tests:
@@ -201,7 +201,7 @@ git commit -m "docs(spike): record separator PyInstaller findings"
 - Modify: `pyproject.toml` (add `cryptography` to `dependencies`), `uv.lock`
 
 **Interfaces:**
-- Produces (domain): `HelperBuild(version: str, protocol: int, platform: str, url: str, sha256: str, size: int)`, `ModelEntry(id: str, revision: str, url: str, sha256: str, size: int, license: str, note: str)`, `Manifest(helpers: tuple[HelperBuild, ...], models: tuple[ModelEntry, ...])`, `current_platform() -> str` (e.g. `macos-arm64`, `linux-x86_64`, `windows-x86_64`).
+- Produces (domain): `HelperBuild(version: str, protocol: int, platform: str, url: str, sha256: str, size: int)`, `ModelEntry(id: str, revision: str, files: tuple[ModelFile, ...], license: str, note: str)` with `ModelFile(name: str, url: str, sha256: str, size: int)` and `ModelEntry.size` = sum of file sizes (Task 8 step 0 migrates Task 7's single-url shape), `Manifest(helpers: tuple[HelperBuild, ...], models: tuple[ModelEntry, ...])`, `current_platform() -> str` (e.g. `macos-arm64`, `linux-x86_64`, `windows-x86_64`).
 - Produces (adapter): `parse_manifest(signed: bytes, signature: bytes, public_key: bytes) -> Manifest` raising `ManifestInvalid(AudioWorkflowError)` on a bad signature, bad JSON or missing fields; `PUBLIC_KEY: bytes` in `adapters/separation/public_key.py`, set to a clearly marked test key until Task 11 replaces it.
 - Wire format: two files, `separation-manifest.json` and `separation-manifest.json.sig` (raw Ed25519 signature).
 
@@ -229,7 +229,8 @@ git commit -m "docs(spike): record separator PyInstaller findings"
 - Produces (`ports.py`): `InstalledHelper(version: str, protocol: int, path: Path, active: bool)`; `UpdateStatus(helper: HelperBuild | None, models: tuple[ModelEntry, ...], reachable: bool, message: str)`; `SeparationInstaller` with `installed() -> tuple[InstalledHelper, ...]`, `active() -> InstalledHelper | None`, `check(manifest_url: str) -> UpdateStatus`, `install_helper(build: HelperBuild, on_progress: Callable[[float], None], cancel: CancelToken) -> None`, `install_model(entry: ModelEntry, on_progress, cancel) -> None`, `activate(version: str) -> None`, `remove(version: str) -> None`, `installed_models() -> tuple[ModelEntry, ...]`.
 - Produces (adapter): `LocalSeparationInstaller(separation_dir: Path, models_dir: Path, public_key: bytes, offline: Callable[[], bool])`.
 
-- [ ] **Step 1:** Write failing tests against a local `http.server` thread serving a helper file, a model file and a signed manifest:
+- [ ] **Step 0 (rulings 11-14 + Task 7 minors):** migrate `ModelEntry` to `files: tuple[ModelFile, ...]` in `domain/separation_manifest.py` and `adapters/separation/manifest.py` with tests (each file's name must pass the ident rule; sizes > 0; at least one file); reject whitespace/control characters in manifest `url` values (`\t \r \n`, space, NUL); `read_helper_version`-style caching is Task 4's.
+- [ ] **Step 1:** Write failing tests against a local `http.server` thread serving a helper file, model files (two files per model) and a signed manifest:
   - `test_install_downloads_verifies_and_moves_into_place`
   - `test_checksum_mismatch_leaves_nothing_behind_and_keeps_active`
   - `test_interrupted_download_resumes_with_range_request`
@@ -311,7 +312,7 @@ git commit -m "docs(spike): record separator PyInstaller findings"
   - `separator/tests/test_cli.py`: `--version` prints `{"version","protocol"}` without importing torch; with demucs mocked, a run emits progress then exactly one `done`; failures emit one `error` and exit non-zero; `--two-stems bass` yields `bass` and `no_bass`
   - `tests/test_build_manifest.py::test_signed_manifest_verifies_with_main_app_parser` (round trip through Task 7's `parse_manifest`)
 - [ ] **Step 2:** Run both suites. Expected: FAIL.
-- [ ] **Step 3:** Implement the helper CLI (lazy torch imports; `TORCH_HOME` set to the models dir given by `--models-dir`; `--download-only`) and `build_manifest`.
+- [ ] **Step 3:** Implement the helper CLI (lazy torch imports; weights loaded from `<models-dir>/<id>/<revision>/` — verify demucs can load a local repo, else set `HF_HOME=<models-dir>` and `HF_HUB_OFFLINE=1`; NO `--download-only`, the app installer downloads weights) and `build_manifest`.
 - [ ] **Step 4:** `separator-release.yml`: matrix over Linux, macOS arm64 and Windows like `release.yml`; builds with the Task 1 recipe; uploads helper assets named `infamous-audio-separate-<version>-<platform>`; a final job runs `scripts/build_manifest.py`, signs with the `SEPARATOR_SIGNING_KEY` secret and uploads manifest and signature.
 - [ ] **Step 5:** **Manual, needs the owner:** generate the Ed25519 key pair, store the private key as the `SEPARATOR_SIGNING_KEY` repo secret, and commit the public key to `public_key.py`. Do not generate or store the private key in the repo.
 - [ ] **Step 6:** Docs: user page explaining what gets downloaded, where, how to update, offline use and mirrors; update `constraints.md` (the helper keeps the base app ML-free) and `ARCHITECTURE.md` (new port, adapter and helper boundary).
