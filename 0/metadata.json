@@ -1,0 +1,82 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M49HAS7MEP2EZ5PPRGP5485M",
+  "session_id": "423ac05a-2432-4412-9bb0-ecf3422bb7e7",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-06T21:18:54.415821Z",
+  "branch": "feat/stem-panning",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "src/infamous_audio/ui/waveform_routes.py",
+    "tests/test_waveform_routes.py"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "4760f1efaa18",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 67424,
+    "cache_read_tokens": 903352,
+    "output_tokens": 5759,
+    "api_call_count": 13
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_019mPiQtodWY8UMqKgaEYHUW",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:executing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "4760f1efaa18",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 56,
+        "end": 57,
+        "entry_ids": [
+          "668d1762-86d5-453b-b7c6-525931e9e3c1"
+        ],
+        "tool_use_id": "toolu_019mPiQtodWY8UMqKgaEYHUW"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_019mPiQtodWY8UMqKgaEYHUW"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:executing-plans",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 1
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-10-06T21:18:54.400532Z",
+    "agent_lines": 60,
+    "agent_removed": 3,
+    "human_added": 0,
+    "human_modified": 0,
+    "human_removed": 0,
+    "total_committed": 60,
+    "total_lines_changed": 63,
+    "agent_percentage": 100,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0
+    }
+  ]
+}
