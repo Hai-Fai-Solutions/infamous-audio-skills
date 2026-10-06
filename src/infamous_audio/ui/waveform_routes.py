@@ -40,6 +40,7 @@ from infamous_audio.domain.regions import (
     timecode_token,
     warped_beat_times,
 )
+from infamous_audio.domain.signal import apply_pan
 from infamous_audio.ui import container as ui_container
 from infamous_audio.ui.container import ContainerDep, UiContainer
 from infamous_audio.ui.locator import LocatorStore
@@ -157,6 +158,7 @@ class ExportRequest(BaseModel):
 class StemMix(BaseModel):
     stem: str
     gain: float = 1.0
+    pan: float = Field(0.0, ge=-1, le=1)
 
 
 class RegionMixRequest(BaseModel):
@@ -1249,17 +1251,18 @@ def bounce_mix(container: ContainerDep, name: str, body: BounceRequest) -> Bounc
 
     project = _project(container, name)
     parsed, files = _resolve_source(project, body.source)
+    _current_settings = container.user_settings.load(LOCAL_USER)
 
-    gain_map = {m.stem: m.gain for m in body.mix if m.gain != 0.0}
-    if not gain_map:
+    mix_map = {m.stem: m for m in body.mix if m.gain != 0.0}
+    if not mix_map:
         raise HTTPException(status_code=400, detail="No audible stems in mix.")
 
     arrays: list[np.ndarray] = []
     rate: int | None = None
 
     for item in files:
-        gain = gain_map.get(item.stem.name)
-        if gain is None:
+        mix = mix_map.get(item.stem.name)
+        if mix is None:
             continue
         src = item.file
         try:
@@ -1277,7 +1280,10 @@ def bounce_mix(container: ContainerDep, name: str, body: BounceRequest) -> Bounc
                 status_code=400,
                 detail=f"Sample rate mismatch: {item.file.name} is {sr} Hz, expected {rate} Hz.",
             )
-        arrays.append(data * np.float32(gain))
+        arrays.append(
+            apply_pan(data, mix.pan, compensate_mono=_current_settings.mono_pan_compensation)
+            * np.float32(mix.gain)
+        )
 
     if not arrays or rate is None:
         raise HTTPException(status_code=400, detail="No audio loaded for bounce.")
