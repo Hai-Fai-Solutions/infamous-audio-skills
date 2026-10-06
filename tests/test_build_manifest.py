@@ -168,7 +168,7 @@ def test_bad_signing_keys_are_refused(bad: str) -> None:
 
 def test_committed_public_key_is_the_owners_real_key() -> None:
     assert (
-        bytes.fromhex("24a469edcf73c1e7beb99bd9379a5fb0b71ea7178dcb615ad33a2cbdd3f2308a")
+        bytes.fromhex("f32fd2fc95a77087464602aaf23371766384613fd8dcc86e9fa637d07409bbee")
         == PUBLIC_KEY
     )
 

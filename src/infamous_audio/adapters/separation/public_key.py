@@ -7,5 +7,5 @@ new public key before signing anything with the new private key.
 """
 
 PUBLIC_KEY: bytes = bytes.fromhex(
-    "24a469edcf73c1e7beb99bd9379a5fb0b71ea7178dcb615ad33a2cbdd3f2308a"
+    "f32fd2fc95a77087464602aaf23371766384613fd8dcc86e9fa637d07409bbee"
 )
