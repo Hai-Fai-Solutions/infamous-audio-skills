@@ -535,6 +535,13 @@
     return !muted;
   }
 
+  // The render payload shared by the project bounce and the region mixdown.
+  function buildMix() {
+    return state.lanes
+      .filter((lane) => isAudible(lane.stem))
+      .map((lane) => ({ stem: lane.stem, gain: effectiveGain(lane.stem), pan: panOf(lane.stem) / 100 }));
+  }
+
   function syncStemButtons() {
     state.lanes.forEach((lane) => {
       const m = state.muted.indexOf(lane.stem) >= 0;
@@ -691,9 +698,7 @@
     if (btn) btn.disabled = true;
     setStatus("Bouncing mix…");
     try {
-      const mix = state.lanes
-        .filter((lane) => isAudible(lane.stem))
-        .map((lane) => ({ stem: lane.stem, gain: effectiveGain(lane.stem) }));
+      const mix = buildMix();
       if (!mix.length) { setStatus("Nothing audible to bounce.", true); return; }
       const result = await api(
         base + "/waveforms/bounce", jsonOpts("POST", { source: state.source, mix: mix }),
@@ -1908,9 +1913,7 @@
           );
           setStatus("Exported " + state.exports[r.id].files.length + " file(s).");
         } else {
-          const mix = state.lanes
-            .filter((lane) => isAudible(lane.stem))
-            .map((lane) => ({ stem: lane.stem, gain: effectiveGain(lane.stem) }));
+          const mix = buildMix();
           if (!mix.length) { setStatus("Nothing audible to mix down.", true); dlBtn.disabled = false; cancelBtn.disabled = false; return; }
           state.exports[r.id] = await api(
             base + "/regions/" + r.id + "/mixdown",

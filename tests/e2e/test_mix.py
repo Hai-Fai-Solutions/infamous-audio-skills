@@ -352,3 +352,17 @@ def test_channel_badge_follows_source_and_quality(page: Page, e2e_server: tuple[
         expect(_chip(page, DRUMS)).to_have_text("mono")
     finally:
         page.request.post(f"{base_url}/settings", form={**settings, "playback_quality": "preview"})
+
+
+def test_bounce_request_carries_pan(page: Page, e2e_server: tuple[str, Path]) -> None:
+    base_url, root = e2e_server
+    _seed_audio_project(root, "mix-panbounce", warped=True)
+    _open_pb(page, base_url, "mix-panbounce")
+    _set_pan(page, DRUMS, -60)
+    with page.expect_request(lambda r: "/waveforms/bounce" in r.url) as info:
+        page.click("#wf-bounce")
+    mix = info.value.post_data_json["mix"]
+    assert all("gain" in m and "pan" in m for m in mix)
+    by_stem = {m["stem"]: m for m in mix}
+    assert by_stem[DRUMS]["pan"] == pytest.approx(-0.6)
+    assert all(m["pan"] == 0 for m in mix if m["stem"] != DRUMS)
