@@ -18,6 +18,16 @@ build = ["pyinstaller>=6.22"]
 [tool.uv]
 default-groups = ["dev"]
 
+# The default Linux and Windows torch wheels bundle CUDA (gigabytes). The helper runs on
+# the CPU there, so take the CPU wheels. macOS wheels from PyPI are already CPU/MPS only.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
+
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"

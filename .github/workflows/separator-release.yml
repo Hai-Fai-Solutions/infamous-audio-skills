@@ -1,0 +1,133 @@
+name: Separator release
+
+# Tag separator-v1.2.3 to build the stem-separation helper (torch + demucs) as a PyInstaller
+# binary per platform, then publish a signed separation-manifest.json that the app trusts.
+# Maintainer notes (key, rotation, leak response): docs/separation-release.md
+on:
+  push:
+    tags: ['separator-v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            platform: linux-x86_64
+          # macos-latest is arm64 (M-series); no Intel build
+          - os: macos-latest
+            platform: macos-arm64
+          - os: windows-latest
+            platform: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: jdx/mise-action@v2
+
+      - name: Check the tag matches the helper version
+        run: |
+          TAG_VERSION="${GITHUB_REF_NAME#separator-v}"
+          PKG_VERSION=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' separator/src/infamous_audio_separate/__init__.py)
+          TOML_VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' separator/pyproject.toml | head -n 1)
+          echo "tag=$TAG_VERSION package=$PKG_VERSION pyproject=$TOML_VERSION"
+          test "$TAG_VERSION" = "$PKG_VERSION"
+          test "$TAG_VERSION" = "$TOML_VERSION"
+          echo "VERSION=$TAG_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install the helper with torch and demucs
+        run: uv sync --project separator --group runtime --group build
+
+      - name: Test the helper
+        run: uv run --project separator pytest separator/tests
+
+      - name: Build binary
+        run: >
+          uv run --project separator pyinstaller
+          --onefile
+          --name infamous-audio-separate
+          separator/pyinstaller_entry.py
+
+      - name: Smoke test the binary
+        run: |
+          EXT=""
+          if [ "$RUNNER_OS" = "Windows" ]; then EXT=".exe"; fi
+          dist/infamous-audio-separate$EXT --version | tee version.json
+          grep -q "\"version\": \"$VERSION\"" version.json
+
+      - name: Name the asset
+        run: |
+          EXT=""
+          if [ "$RUNNER_OS" = "Windows" ]; then EXT=".exe"; fi
+          mv "dist/infamous-audio-separate$EXT" \
+            "dist/infamous-audio-separate-${VERSION}-${{ matrix.platform }}$EXT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: helper-${{ matrix.platform }}
+          path: dist/infamous-audio-separate-*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: jdx/mise-action@v2
+
+      - name: Install the main project (the manifest is verified with the app's own parser)
+        run: uv sync
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: helper-*
+          merge-multiple: true
+          path: dist/
+
+      # The signing secret is exposed to this one step only. The script refuses to write
+      # a manifest unless the signature verifies with the public key committed in the app.
+      - name: Build and sign the manifest
+        env:
+          SEPARATOR_SIGNING_KEY: ${{ secrets.SEPARATOR_SIGNING_KEY }}
+          REPOSITORY: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: >
+          uv run python scripts/build_manifest.py
+          --assets-dir dist
+          --base-url "https://github.com/${REPOSITORY}/releases/download/${TAG}"
+          --models separator/models.json
+          --out dist
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/infamous-audio-separate-*
+            dist/separation-manifest.json
+            dist/separation-manifest.json.sig
+
+      # A fixed URL for the app's default manifest setting:
+      # https://github.com/<owner>/<repo>/releases/download/separator-latest/separation-manifest.json
+      - name: Publish the manifest at the stable separator-latest URL
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view separator-latest >/dev/null 2>&1; then
+            gh release create separator-latest --latest=false \
+              --title "Separator manifest (latest)" \
+              --notes "Always holds the signed manifest of the newest separator release."
+          fi
+          gh release upload separator-latest \
+            dist/separation-manifest.json dist/separation-manifest.json.sig --clobber
