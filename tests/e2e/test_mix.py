@@ -359,9 +359,10 @@ def test_bounce_request_carries_pan(page: Page, e2e_server: tuple[str, Path]) ->
     _seed_audio_project(root, "mix-panbounce", warped=True)
     _open_pb(page, base_url, "mix-panbounce")
     _set_pan(page, DRUMS, -60)
-    with page.expect_request(lambda r: "/waveforms/bounce" in r.url) as info:
+    with page.expect_response(lambda r: "/waveforms/bounce" in r.url) as info:
         page.click("#wf-bounce")
-    mix = info.value.post_data_json["mix"]
+    # Wait for the response so the bounce cannot recreate the project after cleanup.
+    mix = info.value.request.post_data_json["mix"]
     assert all("gain" in m and "pan" in m for m in mix)
     by_stem = {m["stem"]: m for m in mix}
     assert by_stem[DRUMS]["pan"] == pytest.approx(-0.6)
