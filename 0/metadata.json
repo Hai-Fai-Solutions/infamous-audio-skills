@@ -1,0 +1,115 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M47R41BJW9HGJR30382MZ9TB",
+  "session_id": "f3b7758e-8ea5-4142-942d-ee63f39b99f5",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-06T04:39:03.971946Z",
+  "branch": "docs/stem-separation-spec",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/plans/2026-10-06-stem-separation.md",
+    "docs/superpowers/specs/2026-10-06-stem-separation-design.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "394eb2b79363",
+  "checkpoint_transcript_start": 160,
+  "transcript_lines_at_start": 160,
+  "compact_transcript_start": 29,
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 21359,
+    "cache_read_tokens": 371733,
+    "output_tokens": 19402,
+    "api_call_count": 4
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_015ip46Ud4m7fYXQjjkmbxJ3",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:brainstorming"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "34912f3019ba",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 32,
+        "end": 33,
+        "entry_ids": [
+          "ec1b0de6-5ba7-4384-9014-2f6a04a8d4f3"
+        ],
+        "tool_use_id": "toolu_015ip46Ud4m7fYXQjjkmbxJ3"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_015ip46Ud4m7fYXQjjkmbxJ3"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:brainstorming",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01L887CwWMrLddAZ1K6fNLB3",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:writing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "394eb2b79363",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 165,
+        "end": 166,
+        "entry_ids": [
+          "75f587d1-4dc3-479b-8f30-f83f08758ab8"
+        ],
+        "tool_use_id": "toolu_01L887CwWMrLddAZ1K6fNLB3"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01L887CwWMrLddAZ1K6fNLB3"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 8
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-10-06T04:39:03.939118Z",
+    "agent_lines": 0,
+    "agent_removed": 0,
+    "human_added": 346,
+    "human_modified": 2,
+    "human_removed": 0,
+    "total_committed": 346,
+    "total_lines_changed": 348,
+    "agent_percentage": 0,
+    "metric_version": 2
+  },
+  "prompt_attributions": [
+    {
+      "checkpoint_number": 1,
+      "user_lines_added": 0,
+      "user_lines_removed": 0,
+      "agent_lines_added": 0,
+      "agent_lines_removed": 0
+    }
+  ]
+}
