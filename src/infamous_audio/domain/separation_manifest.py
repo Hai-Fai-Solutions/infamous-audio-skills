@@ -55,6 +55,11 @@ def _version_key(version: str) -> tuple[tuple[int, ...], int, tuple[_PreId, ...]
     return numbers, 0, tuple(ids)
 
 
+def version_sort_key(version: str) -> tuple[tuple[int, ...], int, tuple[_PreId, ...]]:
+    """Ordering key where larger means newer; unparseable versions rank lowest."""
+    return _version_key(version) or ((), -1, ())
+
+
 @dataclass(frozen=True)
 class Manifest:
     helpers: tuple[HelperBuild, ...]

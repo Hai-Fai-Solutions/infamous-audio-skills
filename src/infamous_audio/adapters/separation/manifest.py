@@ -67,10 +67,15 @@ def _text(entry: dict[object, object], key: str) -> str:
     return value
 
 
+def is_safe_identifier(value: str) -> bool:
+    """True if ``value`` may be used as a single path component."""
+    return _IDENT.fullmatch(value) is not None and value not in {".", ".."}
+
+
 def _ident(entry: dict[object, object], key: str) -> str:
     """A string that becomes a single path component."""
     value = _text(entry, key)
-    if _IDENT.fullmatch(value) is None or value in {".", ".."}:
+    if not is_safe_identifier(value):
         raise ManifestInvalid(f"manifest field '{key}' is not a safe identifier: {value!r}")
     return value
 
@@ -82,19 +87,26 @@ def _sha256(entry: dict[object, object], key: str) -> str:
     return value
 
 
-def _url(entry: dict[object, object], key: str) -> str:
-    value = _text(entry, key)
+def is_acceptable_url(value: str) -> bool:
+    """True for an https URL, or http to a loopback host, without whitespace or controls."""
     if _URL_FORBIDDEN.search(value):
-        raise ManifestInvalid(f"manifest field '{key}' must not contain whitespace or controls")
+        return False
     try:
         parts = urlsplit(value)
         host = parts.hostname
-    except ValueError as exc:
-        raise ManifestInvalid(f"manifest field '{key}' is not a valid URL") from exc
+    except ValueError:
+        return False
     secure = parts.scheme == "https"
     local = parts.scheme == "http" and host in _LOOPBACK
-    if not host or not (secure or local):
-        raise ManifestInvalid(f"manifest field '{key}' must be an https URL (or loopback http)")
+    return bool(host) and (secure or local)
+
+
+def _url(entry: dict[object, object], key: str) -> str:
+    value = _text(entry, key)
+    if not is_acceptable_url(value):
+        raise ManifestInvalid(
+            f"manifest field '{key}' must be an https URL (or loopback http) without whitespace"
+        )
     return value
 
 
