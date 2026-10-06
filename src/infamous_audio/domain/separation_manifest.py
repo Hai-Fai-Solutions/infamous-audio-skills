@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import platform as _platform
+import re
 import sys
 from dataclasses import dataclass
 
@@ -28,12 +29,24 @@ class ModelEntry:
     note: str
 
 
-def _version_key(version: str) -> tuple[tuple[int, str], ...]:
-    """Sort key: numeric parts compare numerically, others lexically."""
-    parts: list[tuple[int, str]] = []
-    for part in version.replace("-", ".").split("."):
-        parts.append((int(part), "") if part.isdigit() else (-1, part))
-    return tuple(parts)
+_VERSION = re.compile(r"([0-9]+(?:\.[0-9]+)*)(?:-([0-9A-Za-z.-]+))?")
+
+_PreId = tuple[int, int, str]
+
+
+def _version_key(version: str) -> tuple[tuple[int, ...], int, tuple[_PreId, ...]] | None:
+    """Sort key where a pre-release ranks below its release; None if unparseable."""
+    match = _VERSION.fullmatch(version)
+    if match is None:
+        return None
+    numbers = tuple(int(part) for part in match.group(1).split("."))
+    pre = match.group(2)
+    if pre is None:
+        return numbers, 1, ()
+    ids: list[_PreId] = []
+    for part in pre.split("."):
+        ids.append((0, int(part), "") if re.fullmatch(r"[0-9]+", part) else (1, 0, part))
+    return numbers, 0, tuple(ids)
 
 
 @dataclass(frozen=True)
@@ -44,9 +57,10 @@ class Manifest:
     def best_helper_for_platform(self, platform: str, protocol: int) -> HelperBuild | None:
         """Highest-version helper for ``platform`` whose protocol equals ``protocol``."""
         candidates = [h for h in self.helpers if h.platform == platform and h.protocol == protocol]
-        if not candidates:
+        ranked = [(key, h) for h in candidates if (key := _version_key(h.version)) is not None]
+        if not ranked:
             return None
-        return max(candidates, key=lambda h: _version_key(h.version))
+        return max(ranked, key=lambda pair: pair[0])[1]
 
 
 def current_platform() -> str:

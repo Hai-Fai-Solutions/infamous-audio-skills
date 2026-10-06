@@ -1,28 +1,57 @@
 import json
+import platform
+import sys
+from typing import TypedDict
 
 import pytest
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+    Ed25519PrivateKey,
+    Ed25519PublicKey,
+)
 
 from infamous_audio.adapters.separation.manifest import ManifestInvalid, parse_manifest
+from infamous_audio.adapters.separation.public_key import PUBLIC_KEY
 from infamous_audio.domain.errors import AudioWorkflowError
-from infamous_audio.domain.separation_manifest import HelperBuild, Manifest
+from infamous_audio.domain.separation_manifest import (
+    HelperBuild,
+    Manifest,
+    current_platform,
+)
 
 
-def _helper(
-    version: str = "1.0.0", protocol: int = 1, platform: str = "linux-x86_64"
-) -> dict[str, object]:
+class _HelperJson(TypedDict, total=False):
+    version: str
+    protocol: object
+    platform: str
+    url: str
+    sha256: str
+    size: object
+    future: object
+
+
+class _ModelJson(TypedDict, total=False):
+    id: str
+    revision: str
+    url: str
+    sha256: str
+    size: object
+    license: str
+    note: str
+
+
+def _helper(version: str = "1.0.0", protocol: int = 1) -> _HelperJson:
     return {
         "version": version,
         "protocol": protocol,
-        "platform": platform,
+        "platform": "linux-x86_64",
         "url": f"https://example.invalid/{version}.zip",
         "sha256": "a" * 64,
         "size": 1000,
     }
 
 
-def _model() -> dict[str, object]:
+def _model() -> _ModelJson:
     return {
         "id": "htdemucs",
         "revision": "r1",
@@ -126,3 +155,139 @@ def test_best_helper_for_platform_picks_highest_compatible_protocol_match() -> N
     best = manifest.best_helper_for_platform("linux-x86_64", protocol=1)
     assert best is not None and best.version == "1.10.0"
     assert manifest.best_helper_for_platform("windows-x86_64", protocol=1) is None
+
+
+def _rejects(
+    helpers: list[_HelperJson] | None = None, models: list[_ModelJson] | None = None
+) -> str:
+    raw, sig, pub = _sign(_doc(helpers=helpers, models=models))
+    with pytest.raises(ManifestInvalid) as info:
+        parse_manifest(raw, sig, pub)
+    return str(info.value)
+
+
+def test_wrong_length_signature_or_key_is_rejected() -> None:
+    raw, sig, pub = _sign(_doc())
+    with pytest.raises(ManifestInvalid):
+        parse_manifest(raw, sig[:-1], pub)
+    with pytest.raises(ManifestInvalid):
+        parse_manifest(raw, sig, pub[:-1])
+    with pytest.raises(ManifestInvalid):
+        parse_manifest(b"", b"", b"")
+
+
+def test_bool_is_not_an_integer_for_size_or_protocol() -> None:
+    helper = _helper()
+    helper["size"] = True
+    _rejects(helpers=[helper])
+    helper = _helper()
+    helper["protocol"] = True
+    _rejects(helpers=[helper])
+
+
+def test_zero_size_and_empty_strings_are_rejected() -> None:
+    helper = _helper()
+    helper["size"] = 0
+    _rejects(helpers=[helper])
+    model = _model()
+    model["note"] = ""
+    _rejects(models=[model])
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example.com/a.zip",
+        "file:///etc/passwd",
+        "ftp://example.com/a.zip",
+        "https:///nohost",
+        "not a url",
+    ],
+)
+def test_bad_urls_are_rejected(url: str) -> None:
+    helper = _helper()
+    helper["url"] = url
+    _rejects(helpers=[helper])
+
+
+@pytest.mark.parametrize(
+    "url", ["http://localhost:8000/a", "http://127.0.0.1/a", "http://[::1]:9/a", "https://x.org/a"]
+)
+def test_https_and_loopback_http_urls_are_accepted(url: str) -> None:
+    helper = _helper()
+    helper["url"] = url
+    raw, sig, pub = _sign(_doc(helpers=[helper]))
+    assert parse_manifest(raw, sig, pub).helpers[0].url == url
+
+
+@pytest.mark.parametrize("sha", ["A" * 64, "a" * 63, "g" * 64, "a" * 64 + "\n"])
+def test_bad_sha256_is_rejected(sha: str) -> None:
+    helper = _helper()
+    helper["sha256"] = sha
+    _rejects(helpers=[helper])
+
+
+@pytest.mark.parametrize("bad", ["../x", "..", ".", "a/b", "a b", ""])
+def test_path_like_identifiers_are_rejected(bad: str) -> None:
+    helper = _helper(version=bad)
+    _rejects(helpers=[helper])
+    model = _model()
+    model["id"] = bad
+    _rejects(models=[model])
+    model = _model()
+    model["revision"] = bad
+    _rejects(models=[model])
+
+
+def test_prerelease_ranks_below_release() -> None:
+    def build(version: str) -> HelperBuild:
+        return HelperBuild(version, 1, "linux-x86_64", "u", "a" * 64, 1)
+
+    both = Manifest(helpers=(build("1.0.0"), build("1.0.0-rc1")), models=())
+    best = both.best_helper_for_platform("linux-x86_64", 1)
+    assert best is not None and best.version == "1.0.0"
+    pre = Manifest(helpers=(build("1.0.0-rc1"), build("1.0.0-rc2"), build("0.9.0")), models=())
+    best = pre.best_helper_for_platform("linux-x86_64", 1)
+    assert best is not None and best.version == "1.0.0-rc2"
+
+
+def test_unparseable_versions_are_skipped_not_fatal() -> None:
+    def build(version: str) -> HelperBuild:
+        return HelperBuild(version, 1, "linux-x86_64", "u", "a" * 64, 1)
+
+    manifest = Manifest(helpers=(build("1.\u00b2"), build("garbage"), build("1.1.0")), models=())
+    best = manifest.best_helper_for_platform("linux-x86_64", 1)
+    assert best is not None and best.version == "1.1.0"
+    only_bad = Manifest(helpers=(build("1.\u00b2"),), models=())
+    assert only_bad.best_helper_for_platform("linux-x86_64", 1) is None
+
+
+@pytest.mark.parametrize(
+    ("sys_platform", "machine", "expected"),
+    [
+        ("darwin", "arm64", "macos-arm64"),
+        ("linux", "x86_64", "linux-x86_64"),
+        ("linux", "aarch64", "linux-arm64"),
+        ("win32", "AMD64", "windows-x86_64"),
+        ("freebsd14", "amd64", "freebsd14-x86_64"),
+    ],
+)
+def test_current_platform(
+    monkeypatch: pytest.MonkeyPatch, sys_platform: str, machine: str, expected: str
+) -> None:
+    monkeypatch.setattr(sys, "platform", sys_platform)
+    monkeypatch.setattr(platform, "machine", lambda: machine)
+    assert current_platform() == expected
+
+
+def test_signature_is_checked_before_json_is_parsed() -> None:
+    with pytest.raises(ManifestInvalid, match="signature"):
+        parse_manifest(b"not json", b"\x00" * 64, _public(Ed25519PrivateKey.generate()))
+
+
+def test_placeholder_public_key_is_undecodable_and_reported() -> None:
+    with pytest.raises(ValueError):
+        Ed25519PublicKey.from_public_bytes(PUBLIC_KEY)
+    raw, sig, _ = _sign(_doc())
+    with pytest.raises(ManifestInvalid, match="signature"):
+        parse_manifest(raw, sig, PUBLIC_KEY)

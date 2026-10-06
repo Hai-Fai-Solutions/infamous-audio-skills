@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from typing import TypeVar
+from urllib.parse import urlsplit
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -13,6 +15,10 @@ from infamous_audio.domain.errors import AudioWorkflowError
 from infamous_audio.domain.separation_manifest import HelperBuild, Manifest, ModelEntry
 
 _T = TypeVar("_T")
+
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_IDENT = re.compile(r"[A-Za-z0-9._-]+")
+_LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 class ManifestInvalid(AudioWorkflowError):
@@ -55,6 +61,37 @@ def _text(entry: dict[object, object], key: str) -> str:
     value = entry.get(key)
     if not isinstance(value, str):
         raise ManifestInvalid(f"manifest field '{key}' must be a string")
+    if not value:
+        raise ManifestInvalid(f"manifest field '{key}' must not be empty")
+    return value
+
+
+def _ident(entry: dict[object, object], key: str) -> str:
+    """A string that becomes a single path component."""
+    value = _text(entry, key)
+    if _IDENT.fullmatch(value) is None or value in {".", ".."}:
+        raise ManifestInvalid(f"manifest field '{key}' is not a safe identifier: {value!r}")
+    return value
+
+
+def _sha256(entry: dict[object, object], key: str) -> str:
+    value = _text(entry, key)
+    if _SHA256.fullmatch(value) is None:
+        raise ManifestInvalid(f"manifest field '{key}' must be 64 lowercase hex characters")
+    return value
+
+
+def _url(entry: dict[object, object], key: str) -> str:
+    value = _text(entry, key)
+    try:
+        parts = urlsplit(value)
+        host = parts.hostname
+    except ValueError as exc:
+        raise ManifestInvalid(f"manifest field '{key}' is not a valid URL") from exc
+    secure = parts.scheme == "https"
+    local = parts.scheme == "http" and host in _LOOPBACK
+    if not host or not (secure or local):
+        raise ManifestInvalid(f"manifest field '{key}' must be an https URL (or loopback http)")
     return value
 
 
@@ -62,28 +99,28 @@ def _count(entry: dict[object, object], key: str) -> int:
     value = entry.get(key)
     if isinstance(value, bool) or not isinstance(value, int):
         raise ManifestInvalid(f"manifest field '{key}' must be an integer")
-    if value < 0:
-        raise ManifestInvalid(f"manifest field '{key}' must not be negative")
+    if value <= 0:
+        raise ManifestInvalid(f"manifest field '{key}' must be positive")
     return value
 
 
 def _helper(entry: dict[object, object]) -> HelperBuild:
     return HelperBuild(
-        version=_text(entry, "version"),
+        version=_ident(entry, "version"),
         protocol=_count(entry, "protocol"),
         platform=_text(entry, "platform"),
-        url=_text(entry, "url"),
-        sha256=_text(entry, "sha256"),
+        url=_url(entry, "url"),
+        sha256=_sha256(entry, "sha256"),
         size=_count(entry, "size"),
     )
 
 
 def _model(entry: dict[object, object]) -> ModelEntry:
     return ModelEntry(
-        id=_text(entry, "id"),
-        revision=_text(entry, "revision"),
-        url=_text(entry, "url"),
-        sha256=_text(entry, "sha256"),
+        id=_ident(entry, "id"),
+        revision=_ident(entry, "revision"),
+        url=_url(entry, "url"),
+        sha256=_sha256(entry, "sha256"),
         size=_count(entry, "size"),
         license=_text(entry, "license"),
         note=_text(entry, "note"),
