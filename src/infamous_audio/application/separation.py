@@ -37,7 +37,8 @@ class SeparateMix:
     accepted, so a failed, cancelled or rejected run leaves earlier results as
     they were. The final moves are per-file renames, not one atomic step; each
     target's old record is removed before its audio is replaced, so a record
-    never describes audio it was not made from.
+    never describes audio it was not made from. A target that exists without a
+    record is not ours (it may be an imported original) and is never replaced.
 
     The work dir is per project: the caller must serialise runs per project.
     """
@@ -103,6 +104,12 @@ class SeparateMix:
             raise AudioWorkflowError("The separator returned one file for two outputs.")
         if len({target for _, target in moves}) != len(moves):
             raise AudioWorkflowError("The separator returned two files for one output.")
+        for _, target in moves:
+            if target.exists() and not target.with_name(target.name + RECORD_SUFFIX).exists():
+                raise AudioWorkflowError(
+                    f"{target.name} already exists and was not made by a separation, "
+                    "so it was left alone. Rename or move it, then run the separation again."
+                )
         try:
             return self._move_and_record(source, moves, model, mode, result)
         except OSError as error:

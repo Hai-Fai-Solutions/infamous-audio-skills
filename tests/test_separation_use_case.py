@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from infamous_audio.application.ports import SeparationOutput, SeparationResult
-from infamous_audio.application.separation import SeparateMix
+from infamous_audio.application.separation import RECORD_SUFFIX, SeparateMix
 from infamous_audio.domain.errors import AudioWorkflowError, JobCancelled
 from infamous_audio.domain.jobs import CancelToken
 from infamous_audio.domain.separation import (
@@ -143,6 +143,8 @@ def test_rerun_replaces_outputs_whole(tmp_path: Path) -> None:
     old_drums = stems / "mix__htdemucs__drums.wav"
     old_bass.write_bytes(b"old-bass")
     old_drums.write_bytes(b"old-drums")
+    for old in (old_bass, old_drums):  # our own earlier outputs carry a record
+        old.with_name(old.name + RECORD_SUFFIX).write_text("{}")
 
     use_case, _ = _use_case(FakeSeparator())
     use_case.run(_source(tmp_path), project, MODEL, SeparateAll(), _noop, CancelToken())
@@ -151,13 +153,15 @@ def test_rerun_replaces_outputs_whole(tmp_path: Path) -> None:
 
     old_bass.write_bytes(b"old-bass")
     old_drums.write_bytes(b"old-drums")
+    for old in (old_bass, old_drums):
+        old.with_name(old.name + RECORD_SUFFIX).write_text("{}")
     failing, _ = _use_case(FakeSeparator(fail_after=2))
     with pytest.raises(RuntimeError):
         failing.run(_source(tmp_path), project, MODEL, SeparateAll(), _noop, CancelToken())
     assert old_bass.read_bytes() == b"old-bass"
     assert old_drums.read_bytes() == b"old-drums"
     assert not (project / ".separation-work").exists()
-    assert sorted(p.name for p in stems.iterdir()) == [
+    assert sorted(p.name for p in stems.glob("*.wav")) == [
         "mix__htdemucs__bass.wav",
         "mix__htdemucs__drums.wav",
         "mix__htdemucs__other.wav",
@@ -320,3 +324,19 @@ def test_rejects_symlink_inside_out_dir_pointing_at_source(tmp_path: Path) -> No
         return (SeparationOutput(StemKind.BASS, True, link),)
 
     _reject(tmp_path, linked, BASS)
+
+
+def test_existing_file_without_a_record_is_never_replaced(tmp_path: Path) -> None:
+    """A user's own file that happens to have an output's name is an original."""
+    project = _project(tmp_path)
+    stems = project / "stems"
+    stems.mkdir()
+    mine = stems / "mix__htdemucs__drums.wav"
+    mine.write_bytes(b"my own recording")
+    use_case, records = _use_case(FakeSeparator())
+    with pytest.raises(AudioWorkflowError, match="mix__htdemucs__drums.wav"):
+        use_case.run(_source(tmp_path), project, MODEL, SeparateAll(), _noop, CancelToken())
+    assert mine.read_bytes() == b"my own recording"
+    assert sorted(p.name for p in stems.iterdir()) == ["mix__htdemucs__drums.wav"]
+    assert records.saved == []
+    assert not (project / ".separation-work").exists()

@@ -8,7 +8,7 @@ import stat
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 import pytest
@@ -317,7 +317,7 @@ def test_separator_version_timeout_is_injectable(
         )
 
 
-def _child_env(log: Path) -> dict[str, str]:
+def _child_env(log: Path) -> Mapping[str, str]:
     return dict(json.loads(log.read_text()))
 
 
