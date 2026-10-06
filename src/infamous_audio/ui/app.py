@@ -6,7 +6,7 @@ import os
 import platform
 import shutil
 import subprocess
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Annotated
 from urllib.parse import quote, urlparse
@@ -22,7 +22,7 @@ from infamous_audio.domain.errors import AudioWorkflowError
 from infamous_audio.domain.pitch import Pitch
 from infamous_audio.domain.projects import LOCAL_USER
 from infamous_audio.ui import container as ui_container
-from infamous_audio.ui.config import ServerConfig
+from infamous_audio.ui.config import ServerConfig, effective_separation
 from infamous_audio.ui.container import ContainerDep, UiContainer, local_container
 from infamous_audio.ui.export_roots import allowed_export_roots
 from infamous_audio.ui.folder_picker import PickerUnavailable, pick_folder
@@ -36,9 +36,14 @@ from infamous_audio.ui.projects import (
 )
 from infamous_audio.ui.separation_routes import router as separation_router
 from infamous_audio.ui.settings import (
+    SEPARATION_DEVICES,
     SettingsStore,
     UserSettings,
+    validate_device,
     validate_export_roots,
+    validate_install_dir,
+    validate_manifest_url,
+    validate_model_id,
     validate_normalize_target,
     validate_peak_ceiling,
     validate_playback_quality,
@@ -369,6 +374,71 @@ def save_shortcuts(
     container.user_settings.save(LOCAL_USER, replace(current, shortcuts=overrides))
     message = "Shortcuts reset to defaults." if reset == "all" else "Shortcuts saved."
     return _render(request, "_shortcuts_result.html", message=message)
+
+
+@dataclass(frozen=True)
+class _EnvLock:
+    """Which separation fields an environment variable currently overrides."""
+
+    offline: bool
+    manifest_url: bool
+    install_dir: bool
+
+
+def _env_lock(config: ServerConfig) -> _EnvLock:
+    return _EnvLock(
+        offline=config.separation_offline is not None,
+        manifest_url=config.separation_manifest_url is not None,
+        install_dir=config.separation_dir_override is not None,
+    )
+
+
+@router.get("/settings/separation", response_class=HTMLResponse)
+def separation_settings_page(request: Request, container: ContainerDep) -> Response:
+    stored = _user_settings(container).separation
+    return _render(
+        request,
+        "settings_separation.html",
+        stored=stored,
+        shown=effective_separation(container.config, stored),
+        lock=_env_lock(container.config),
+        devices=SEPARATION_DEVICES,
+        default_dir=container.config.data_dir,
+    )
+
+
+@router.post("/settings/separation", response_class=HTMLResponse)
+def save_separation_settings(
+    request: Request,
+    container: ContainerDep,
+    auto_check: Annotated[str, Form()] = "",
+    offline: Annotated[str, Form()] = "",
+    manifest_url: Annotated[str | None, Form()] = None,
+    install_dir: Annotated[str | None, Form()] = None,
+    default_model: Annotated[str, Form()] = "",
+    device: Annotated[str, Form()] = "",
+) -> Response:
+    current = _user_settings(container)
+    stored = current.separation
+    lock = _env_lock(container.config)
+    try:
+        updated = replace(
+            stored,
+            auto_check=auto_check == "1",
+            default_model=validate_model_id(default_model or stored.default_model),
+            device=validate_device(device or stored.device),
+        )
+        # Fields an environment variable overrides are disabled in the form: keep stored values.
+        if not lock.offline:
+            updated = replace(updated, offline=offline == "1")
+        if not lock.manifest_url and manifest_url is not None:
+            updated = replace(updated, manifest_url=validate_manifest_url(manifest_url))
+        if not lock.install_dir and install_dir is not None:
+            updated = replace(updated, install_dir=validate_install_dir(install_dir))
+        container.user_settings.save(LOCAL_USER, replace(current, separation=updated))
+    except (ValueError, OSError) as exc:
+        return _render(request, "_error.html", message=str(exc))
+    return _render(request, "_separation_settings_result.html")
 
 
 # ---------------------------------------------------------------------------

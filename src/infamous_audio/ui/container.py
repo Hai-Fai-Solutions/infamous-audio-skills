@@ -32,7 +32,7 @@ from infamous_audio.cli.container import (
     wav_metadata_writer,
 )
 from infamous_audio.domain.errors import AudioWorkflowError
-from infamous_audio.ui.config import ServerConfig
+from infamous_audio.ui.config import SeparationPaths, ServerConfig, effective_separation_paths
 from infamous_audio.ui.job_ledger import JobLedger
 from infamous_audio.ui.settings import LocalUserSettings, SettingsStore, UserSettingsRepository
 
@@ -57,11 +57,19 @@ class UiContainer:
     separator_factory: Callable[[], StemSeparator | None] = _no_separator
 
 
+def separation_paths(config: ServerConfig) -> SeparationPaths:
+    """Current separation folders from stored settings plus environment overrides."""
+    stored = SettingsStore(config.settings_path).load().separation
+    return effective_separation_paths(config, stored)
+
+
 def separator_factory_for(config: ServerConfig) -> Callable[[], StemSeparator | None]:
     """A factory for the active, compatible separator helper; None when there is none."""
 
     def make() -> StemSeparator | None:
-        helper = resolve_active_helper(config.separation_dir)
+        # Resolved on each call so a change on the Settings page applies without a restart.
+        paths = separation_paths(config)
+        helper = resolve_active_helper(paths.separation_dir)
         if helper is None:
             return None
         try:
@@ -69,7 +77,7 @@ def separator_factory_for(config: ServerConfig) -> Callable[[], StemSeparator | 
                 return None
         except AudioWorkflowError:
             return None
-        return SubprocessStemSeparator(helper, config.models_dir)
+        return SubprocessStemSeparator(helper, paths.models_dir)
 
     return make
 

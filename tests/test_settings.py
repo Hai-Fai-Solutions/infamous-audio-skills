@@ -511,6 +511,7 @@ def test_written_file_keeps_format(tmp_path: Path) -> None:
         "normalize_target_lufs",
         "normalize_peak_ceiling_db",
         "export_roots",
+        "separation",
     }
 
 

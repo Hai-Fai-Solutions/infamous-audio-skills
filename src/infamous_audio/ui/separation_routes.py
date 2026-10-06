@@ -24,7 +24,7 @@ from infamous_audio.domain.separation import (
     SeparationMode,
     StemKind,
 )
-from infamous_audio.ui.container import ContainerDep, UiContainer
+from infamous_audio.ui.container import ContainerDep, UiContainer, separation_paths
 from infamous_audio.ui.job_ledger import JobOrigin
 from infamous_audio.ui.projects import Project, ProjectStore, _safe_child
 
@@ -112,7 +112,7 @@ def start_separation(
         if origin is not None:
             return _already_running(request, container, project, origin)
     separator = container.separator_factory()
-    model_ref = default_model_ref(container.config.models_dir, model)
+    model_ref = default_model_ref(separation_paths(container.config).models_dir, model)
     if separator is None or model_ref is None:
         return _notice(request, _NO_SEPARATOR)
 

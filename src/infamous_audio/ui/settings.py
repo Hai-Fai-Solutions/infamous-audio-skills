@@ -5,13 +5,17 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, Protocol, TypedDict, TypeVar
+from urllib.parse import urlsplit
 
+from infamous_audio.adapters.separation.manifest import is_safe_identifier
 from infamous_audio.domain.projects import UserId
 from infamous_audio.ui.shortcuts import ShortcutBinding, is_known_action, normalize_key
 
+_T = TypeVar("_T")
 SETTINGS_PATH = Path.home() / ".infamous-audio" / "settings.json"
 DEFAULT_PROJECTS_ROOT = Path.home() / ".infamous-audio" / "projects"
 
@@ -20,6 +24,26 @@ DEFAULT_NORMALIZE_TARGET_LUFS = -23.0
 DEFAULT_NORMALIZE_PEAK_CEILING_DB = -1.0
 NORMALIZE_TARGET_RANGE = (-40.0, -6.0)
 PEAK_CEILING_RANGE = (-12.0, 0.0)
+
+DEFAULT_MANIFEST_URL = (
+    "https://github.com/Hai-Fai-Solutions/infamous-audio-skills/releases/download/"
+    "separator-latest/separation-manifest.json"
+)
+DEFAULT_SEPARATION_MODEL = "htdemucs"
+SeparationDevice = Literal["auto", "cpu", "mps", "cuda"]
+SEPARATION_DEVICES: tuple[SeparationDevice, ...] = ("auto", "cpu", "mps", "cuda")
+
+
+@dataclass(frozen=True)
+class SeparationSettings:
+    """Stem separation preferences. Updates are never applied automatically."""
+
+    auto_check: bool = False
+    manifest_url: str = DEFAULT_MANIFEST_URL
+    install_dir: Path | None = None
+    default_model: str = DEFAULT_SEPARATION_MODEL
+    device: SeparationDevice = "auto"
+    offline: bool = False
 
 
 @dataclass(frozen=True)
@@ -30,6 +54,7 @@ class AppSettings:
     normalize_target_lufs: float = DEFAULT_NORMALIZE_TARGET_LUFS
     normalize_peak_ceiling_db: float = DEFAULT_NORMALIZE_PEAK_CEILING_DB
     export_roots: tuple[Path, ...] = ()
+    separation: SeparationSettings = SeparationSettings()
 
 
 def validate_projects_root(text: str) -> Path:
@@ -94,6 +119,78 @@ def validate_playback_quality(text: str) -> PlaybackQuality:
     raise ValueError(f"Invalid playback quality: {text}")
 
 
+def validate_manifest_url(text: str) -> str:
+    """Return an http(s) manifest URL or raise ValueError."""
+    url = text.strip()
+    parts = urlsplit(url) if url and url.isprintable() and " " not in url else None
+    if parts is None or parts.scheme not in ("http", "https") or not parts.netloc:
+        raise ValueError("Manifest URL must be an http:// or https:// address.")
+    return url
+
+
+def validate_install_dir(text: str) -> Path | None:
+    """Return an absolute install folder, or None (the default) for blank text."""
+    stripped = text.strip()
+    if not stripped:
+        return None
+    if "\x00" in stripped:
+        raise ValueError("Install folder must not contain NUL characters.")
+    path = Path(stripped).expanduser()
+    if not path.is_absolute():
+        raise ValueError("Install folder must be an absolute path.")
+    return path
+
+
+def validate_model_id(text: str) -> str:
+    """Return a model id usable as a single folder name or raise ValueError."""
+    model = text.strip()
+    if not is_safe_identifier(model):
+        raise ValueError(
+            "Model id may only contain letters, digits, '.', '_' and '-' (no path separators)."
+        )
+    return model
+
+
+def validate_device(text: str) -> SeparationDevice:
+    """Return a known compute device or raise ValueError."""
+    for device in SEPARATION_DEVICES:
+        if text.strip() == device:
+            return device
+    raise ValueError(f"Device must be one of: {', '.join(SEPARATION_DEVICES)}.")
+
+
+def _stored_bool(doc: object, key: str, default: bool) -> bool:
+    raw = doc.get(key) if isinstance(doc, dict) else None
+    return raw if isinstance(raw, bool) else default
+
+
+def _valid_or(validate: Callable[[str], _T], text: str, default: _T) -> _T:
+    try:
+        return validate(text)
+    except ValueError:
+        return default
+
+
+def _parse_separation(raw: object) -> SeparationSettings:
+    """Lenient parse of the persisted block: each bad field falls back to its default."""
+    defaults = SeparationSettings()
+    if not isinstance(raw, dict):
+        return defaults
+
+    def text(key: str) -> str:
+        value = raw.get(key)
+        return value if isinstance(value, str) else ""
+
+    return SeparationSettings(
+        auto_check=_stored_bool(raw, "auto_check", defaults.auto_check),
+        manifest_url=_valid_or(validate_manifest_url, text("manifest_url"), defaults.manifest_url),
+        install_dir=_valid_or(validate_install_dir, text("install_dir"), defaults.install_dir),
+        default_model=_valid_or(validate_model_id, text("default_model"), defaults.default_model),
+        device=_valid_or(validate_device, text("device"), defaults.device),
+        offline=_stored_bool(raw, "offline", defaults.offline),
+    )
+
+
 def _validate_number(text: str, label: str, low: float, high: float, unit: str) -> float:
     try:
         value = float(text.strip())
@@ -142,6 +239,26 @@ def _parse_shortcuts(raw: object) -> tuple[ShortcutBinding, ...]:
     return tuple(result)
 
 
+class _SeparationDoc(TypedDict):
+    auto_check: bool
+    manifest_url: str
+    install_dir: str | None
+    default_model: str
+    device: str
+    offline: bool
+
+
+def _separation_doc(settings: SeparationSettings) -> _SeparationDoc:
+    return _SeparationDoc(
+        auto_check=settings.auto_check,
+        manifest_url=settings.manifest_url,
+        install_dir=None if settings.install_dir is None else str(settings.install_dir),
+        default_model=settings.default_model,
+        device=settings.device,
+        offline=settings.offline,
+    )
+
+
 class SettingsStore:
     def __init__(self, path: Path = SETTINGS_PATH) -> None:
         self._path = path
@@ -173,6 +290,7 @@ class SettingsStore:
                 DEFAULT_NORMALIZE_PEAK_CEILING_DB,
             ),
             export_roots=_parse_export_roots(doc.get("export_roots")),
+            separation=_parse_separation(doc.get("separation")),
         )
 
     def save(self, settings: AppSettings) -> None:
@@ -184,6 +302,7 @@ class SettingsStore:
             "normalize_target_lufs": settings.normalize_target_lufs,
             "normalize_peak_ceiling_db": settings.normalize_peak_ceiling_db,
             "export_roots": [str(p) for p in settings.export_roots],
+            "separation": _separation_doc(settings.separation),
         }
         self._path.write_text(json.dumps(data, indent=2))
 
@@ -197,6 +316,7 @@ class UserSettings:
     normalize_target_lufs: float = DEFAULT_NORMALIZE_TARGET_LUFS
     normalize_peak_ceiling_db: float = DEFAULT_NORMALIZE_PEAK_CEILING_DB
     export_roots: tuple[Path, ...] = ()
+    separation: SeparationSettings = SeparationSettings()
 
 
 class UserSettingsRepository(Protocol):
@@ -219,6 +339,7 @@ class LocalUserSettings:
             normalize_target_lufs=app.normalize_target_lufs,
             normalize_peak_ceiling_db=app.normalize_peak_ceiling_db,
             export_roots=app.export_roots,
+            separation=app.separation,
         )
 
     def save(self, user: UserId, settings: UserSettings) -> None:
@@ -230,5 +351,6 @@ class LocalUserSettings:
                 normalize_target_lufs=settings.normalize_target_lufs,
                 normalize_peak_ceiling_db=settings.normalize_peak_ceiling_db,
                 export_roots=settings.export_roots,
+                separation=settings.separation,
             )
         )
