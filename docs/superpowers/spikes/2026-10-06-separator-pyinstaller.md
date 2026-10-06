@@ -5,7 +5,7 @@ Date: 2026-10-06. Machine: macOS 15 (Darwin 24.6.0), arm64, Python 3.11 (uv venv
 ## Verdict: GO (with one licensing concern to resolve before shipping model downloads)
 
 - The helper builds, runs, and separates offline once weights are cached.
-- Size (166 MiB) and cold start (6-7 s) are acceptable for a downloaded helper.
+- Size (166 MiB) and cold start (6-7.5 s) are acceptable for a downloaded helper.
 - Open concern: the htdemucs weights carry no license statement anywhere (see Licenses).
 
 ## Setup
@@ -31,6 +31,12 @@ Date: 2026-10-06. Machine: macOS 15 (Darwin 24.6.0), arm64, Python 3.11 (uv venv
 | Weights cache size | 86 MB |
 
 Timings are single runs on one machine, so treat them as order of magnitude.
+Extrapolation (from one 10 s run, not measured): about 1.9-4x audio length on CPU, so
+roughly 8-16 min for a 4-minute song.
+
+Deviations from the brief: a plain venv plus `uv pip install` was used instead of
+`uv run --with pyinstaller pyinstaller --onefile`; weights are cached via `HF_HOME`
+instead of `TORCH_HOME` (see below).
 MPS was not tested; `device="cpu"` was forced.
 
 ## What worked: flags and hidden imports
@@ -87,14 +93,130 @@ MPS was not tested; `device="cpu"` was forced.
 
 1. Builds with stock PyInstaller in about 85 s, no hidden-import tuning.
 2. Offline separation works with weights in a custom cache dir.
-3. 166 MiB binary; `--version` avoids importing torch (6-7 s is onefile unpack).
-4. Programmatic downloads are not quarantined.
+3. 166 MiB binary; `--version` avoids importing torch (6-7.5 s is onefile unpack).
+4. A CLI process (curl, Python urllib) fetching from a local HTTP server produced no quarantine
+   attribute. A signed `.app` host (LSFileQuarantineEnabled) is untested.
 
 ## Risks and notes for later tasks
 
 - Weights license unconfirmed.
-- 6-7 s on every launch for `--version`. Consider an onedir build, or cache the version
+- 6-7.5 s on every launch for `--version`. Consider an onedir build, or cache the version
   result per helper file hash.
-- Only arm64 macOS and `htdemucs` were measured. On Intel macOS demucs pins torch<2.3 and
-  numpy<2. Windows and Linux were not tested.
+- Only arm64 macOS and `htdemucs` were measured. On Intel macOS demucs 4.1.0 metadata
+  declares `torch<2.3,>=2.1` and `numpy<2` (from the installed wheel's METADATA
+  `Requires-Dist` markers for darwin/x86_64); whether such a build works was not tested. Windows and Linux were not tested.
 - The env var is `HF_HOME`, not `TORCH_HOME`; update the spec accordingly.
+
+## Consequences for the design (controller's rulings)
+
+- The helper loads weights from `<models-dir>/<id>/<revision>/` (flags `--models-dir`
+  and `--revision`) instead of relying on the Hugging Face cache.
+- No `--download-only` mode. The app installer downloads the model files itself.
+- A model is 2 files: `htdemucs.yaml` and `955717e8.safetensors`, fetched from
+  commit-pinned Hugging Face URLs with pinned sha256 values in the manifest.
+- The `--version` cost of about 7 s is accepted and cached per helper file.
+- The weights license is unspecified; the owner will ask the author.
+
+## Reproduce
+
+Setup (all under `separator/spike/`, git-ignored):
+
+```bash
+uv venv --python 3.11 .venv
+uv pip install --python .venv/bin/python demucs pyinstaller soundfile numpy
+```
+
+`main.py`:
+
+```python
+import json
+import os
+import sys
+import time
+
+
+def main() -> int:
+    if "--version" in sys.argv:
+        print(json.dumps({"version": "0.0.1", "protocol": 1}))
+        return 0
+    args = sys.argv[1:]
+    inp = args[args.index("--input") + 1]
+    out = args[args.index("--out") + 1]
+    t0 = time.time()
+    import torch
+    import demucs.api
+
+    sep = demucs.api.Separator(model="htdemucs", device="cpu", progress=False)
+    _, stems = sep.separate_audio_file(inp)
+    os.makedirs(out, exist_ok=True)
+    files = []
+    for name, wav in stems.items():
+        p = os.path.join(out, name + ".wav")
+        demucs.api.save_audio(wav, p, samplerate=sep.samplerate)
+        files.append(p)
+    print(
+        json.dumps(
+            {
+                "event": "done",
+                "files": files,
+                "seconds": round(time.time() - t0, 2),
+                "torch": torch.__version__,
+            }
+        )
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+```
+
+Fixture (10 s, stereo, 44.1 kHz):
+
+```python
+import numpy as np, soundfile as sf
+
+sr = 44100
+t = np.arange(sr * 10) / sr
+rng = np.random.default_rng(0)
+l = (
+    0.3 * np.sin(2 * np.pi * 110 * t)
+    + 0.2 * np.sin(2 * np.pi * 440 * t) * (np.sin(2 * np.pi * 2 * t) > 0)
+    + 0.05 * rng.standard_normal(t.size)
+)
+r = (
+    0.3 * np.sin(2 * np.pi * 110 * t)
+    + 0.2 * np.sin(2 * np.pi * 660 * t)
+    + 0.05 * rng.standard_normal(t.size)
+)
+sf.write("fixture.wav", np.stack([l, r], 1).astype("float32"), sr)
+```
+
+Build (plain; the first build also had `--collect-all demucs`):
+
+```bash
+time .venv/bin/pyinstaller --onefile --name infamous-audio-separate --noconfirm main.py
+```
+
+Timings: shell `time` gives wall time; the "internal" figure is the `seconds` field in the
+helper's JSON line (import torch through writing the stems, excluding interpreter and
+onefile unpack).
+
+Run (first run downloads weights into `HF_HOME`; second run is offline):
+
+```bash
+HF_HOME=$PWD/hfhome ./dist/infamous-audio-separate --input fixture.wav --out out_bin1
+HF_HOME=$PWD/hfhome HF_HUB_OFFLINE=1 ./infamous-audio-separate --input fixture.wav --out out_off
+time ./dist/infamous-audio-separate --version
+```
+
+Quarantine test (local HTTP server, then a CLI fetch each way):
+
+```bash
+.venv/bin/python -m http.server 8765 --directory dist2 &
+curl -s -o dl/curl_bin http://127.0.0.1:8765/sep-plain
+.venv/bin/python -c "import urllib.request as u; u.urlretrieve('http://127.0.0.1:8765/sep-plain', 'dl/urllib_bin')"
+chmod +x dl/*; xattr -l dl/curl_bin dl/urllib_bin   # empty output
+spctl --assess -v dl/curl_bin                       # rejected (ad-hoc, not notarized)
+dl/curl_bin --version                               # ran without prompt
+```
