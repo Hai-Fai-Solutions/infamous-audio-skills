@@ -161,10 +161,15 @@ def grid_fit(fit: GridFit, bpm: float) -> list[str]:
 
 def warp(result: WarpResult, output_dir: Path) -> list[str]:
     time_map = result.time_map
-    lines = [
-        f"target {result.target_bpm:.2f} BPM, stretch ratio {time_map.slowest_ratio:.3f}..{time_map.fastest_ratio:.3f}, "
-        f"first beat stays at {time_map.first_beat:.4f}s"
-    ]
+    lines = []
+    if result.target_bpm is not None:
+        lines.append(
+            f"target {result.target_bpm:.2f} BPM, stretch ratio "
+            f"{time_map.slowest_ratio:.3f}..{time_map.fastest_ratio:.3f}, "
+            f"first beat stays at {time_map.first_beat:.4f}s"
+        )
+    if not result.pitch.is_zero:
+        lines.append(f"pitch {result.pitch.label} ({result.pitch.total_semitones:+g} semitones)")
     lines += [
         f"stereo pair {pair.left}/{pair.right}: L/R correlation "
         f"{pair.correlation_before:.3f} -> {pair.correlation_after:.3f}"
@@ -172,6 +177,8 @@ def warp(result: WarpResult, output_dir: Path) -> list[str]:
     ]
     lengths = "identical" if result.lengths_identical else "DIFFER"
     lines.append(f"wrote {len(result.outputs)} files to {output_dir}, lengths {lengths}")
+    if result.target_bpm is None or result.grid_fit is None:
+        return lines
     return lines + grid_fit(result.grid_fit, result.target_bpm)
 
 

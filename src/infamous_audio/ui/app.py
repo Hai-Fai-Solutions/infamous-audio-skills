@@ -18,6 +18,8 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 from starlette.responses import Response
 
+from infamous_audio.domain.errors import AudioWorkflowError
+from infamous_audio.domain.pitch import Pitch
 from infamous_audio.domain.projects import LOCAL_USER
 from infamous_audio.ui import container as ui_container
 from infamous_audio.ui.config import ServerConfig
@@ -158,6 +160,16 @@ def _parse_path_list(items: list[str]) -> list[Path]:
             if line.strip():
                 paths.append(Path(line.strip()))
     return paths
+
+
+def _parse_whole(text: str, what: str) -> int:
+    stripped = text.strip()
+    if not stripped:
+        return 0
+    try:
+        return int(stripped)
+    except ValueError:
+        raise AudioWorkflowError(f"{what} must be a whole number, got '{stripped}'") from None
 
 
 def _parse_float(text: str, default: float | None = None) -> float | None:
@@ -490,12 +502,19 @@ def tempo_stretch(
     name: str,
     files: Annotated[list[str] | None, Form()] = None,
     bpm: Annotated[str, Form()] = "",
+    semitones: Annotated[str, Form()] = "",
+    cents: Annotated[str, Form()] = "",
+    keep_tempo: Annotated[str, Form()] = "",
 ) -> Response:
     project = _projects(container).get(name)
     if project is None:
         return _render(request, "_error.html", message=f"Project '{name}' not found.")
     audio_files = _parse_path_list(files or [])
     target_bpm = _parse_float(bpm)
+    try:
+        pitch = Pitch(_parse_whole(semitones, "semitones"), _parse_whole(cents, "cents"))
+    except AudioWorkflowError as exc:
+        return _render(request, "_error.html", message=str(exc))
     project.warped_dir.mkdir(parents=True, exist_ok=True)
     try:
         result = ui_container.warp_take().execute(
@@ -505,6 +524,8 @@ def tempo_stretch(
             target_bpm=target_bpm,
             stereo_pairs=[],
             beats_per_anchor=4,
+            pitch=pitch,
+            keep_tempo=keep_tempo.lower() in _TRUTHY,
         )
     except Exception as exc:
         return _render(request, "_error.html", message=str(exc))
@@ -749,6 +770,8 @@ def delete_artifact(
             artifact.path.unlink()
             if group == "regions":
                 artifact.path.with_suffix(".json").unlink(missing_ok=True)
+            if group == "tempo":
+                artifact.path.with_name(artifact.path.name + ".json").unlink(missing_ok=True)
             break
     page = return_to if return_to in _PAGES else "outputs"
     return _redirect(_route_path(request, _PAGE_ROUTES[page], name=name))

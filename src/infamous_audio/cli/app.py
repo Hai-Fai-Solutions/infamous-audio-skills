@@ -10,6 +10,7 @@ import typer
 
 from infamous_audio.cli import container, reports
 from infamous_audio.domain.errors import AudioWorkflowError
+from infamous_audio.domain.pitch import Pitch
 
 app = typer.Typer(
     no_args_is_help=True, help="Tempo alignment and audio-to-MIDI for band recordings."
@@ -109,14 +110,33 @@ def tempo_warp(
         typer.Option(help="LEFT,RIGHT: two of the files that form a stereo pair. Repeatable."),
     ] = None,
     step: Annotated[int, typer.Option(help="Beats between warp anchors.")] = 4,
+    semitones: Annotated[
+        int, typer.Option(help="Shift the pitch of every track, in semitones.")
+    ] = 0,
+    cents: Annotated[
+        int, typer.Option(help="Fine pitch shift on top of --semitones, in cents.")
+    ] = 0,
+    keep_tempo: Annotated[
+        bool, typer.Option("--keep-tempo", help="Only shift the pitch; leave the tempo alone.")
+    ] = False,
 ) -> None:
-    """Stretch all tracks to a constant tempo with one shared time map (needs rubberband)."""
+    """Stretch all tracks to a constant tempo and/or shift their pitch (needs rubberband)."""
     pairs = [_parse_stereo_pair(text) for text in stereo or []]
-    _run(
-        lambda: reports.warp(
-            container.warp_take().execute(beats, files, outdir, bpm, pairs, step), outdir
+
+    def action() -> list[str]:
+        result = container.warp_take().execute(
+            beats,
+            files,
+            outdir,
+            bpm,
+            pairs,
+            step,
+            pitch=Pitch(semitones, cents),
+            keep_tempo=keep_tempo,
         )
-    )
+        return reports.warp(result, outdir)
+
+    _run(action)
 
 
 @tempo.command("midi")

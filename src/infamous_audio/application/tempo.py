@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
@@ -15,10 +16,13 @@ from infamous_audio.application.ports import (
     MidiFiles,
     SignalAnalyzer,
     TimeStretcher,
+    WarpRecord,
+    WarpRecordStore,
 )
 from infamous_audio.domain import beats as beat_rules
 from infamous_audio.domain.beats import DetectedBeats, GridFit, SuspectInterval
 from infamous_audio.domain.errors import AudioWorkflowError
+from infamous_audio.domain.pitch import Pitch, WarpedName
 from infamous_audio.domain.signal import AudioClip, AudioInfo, MonoSignal, sum_signals, to_db
 from infamous_audio.domain.speed import (
     PROFILE_FRAMES_PER_SECOND,
@@ -27,7 +31,7 @@ from infamous_audio.domain.speed import (
     speed_candidates,
 )
 from infamous_audio.domain.tempo_map import TempoMap, build_tempo_map
-from infamous_audio.domain.time_map import TimeMap, build_time_map
+from infamous_audio.domain.time_map import TimeMap, build_time_map, identity_time_map
 
 ANALYSIS_TIGHTNESS = 300  # hold the tempo steady through fills when mapping a take
 VERIFY_TIGHTNESS = 100  # follow the audio closely when checking a result
@@ -165,12 +169,13 @@ class StereoPairCheck:
 
 @dataclass(frozen=True)
 class WarpResult:
-    target_bpm: float
+    target_bpm: float | None
     time_map: TimeMap
     outputs: list[Path]
     lengths_identical: bool
     stereo_pairs: list[StereoPairCheck]
-    grid_fit: GridFit
+    grid_fit: GridFit | None
+    pitch: Pitch = Pitch.NONE
 
 
 class WarpTake:
@@ -182,12 +187,14 @@ class WarpTake:
         stretcher: TimeStretcher,
         repository: BeatsRepository,
         verify: VerifyGrid,
+        records: WarpRecordStore,
     ):
-        self._audio, self._stretcher, self._repository, self._verify = (
+        self._audio, self._stretcher, self._repository, self._verify, self._records = (
             audio,
             stretcher,
             repository,
             verify,
+            records,
         )
 
     def execute(
@@ -198,35 +205,52 @@ class WarpTake:
         target_bpm: float | None,
         stereo_pairs: Sequence[tuple[Path, Path]],
         beats_per_anchor: int,
+        pitch: Pitch = Pitch.NONE,
+        keep_tempo: bool = False,
     ) -> WarpResult:
-        beats = self._repository.load(beats_path)
-        bpm = target_bpm or round(beats.median_bpm)
+        if keep_tempo and target_bpm is not None:
+            raise AudioWorkflowError("--keep-tempo cannot be combined with a target tempo")
+        if keep_tempo and pitch.is_zero:
+            raise AudioWorkflowError("--keep-tempo needs a pitch shift, or nothing would change")
         reference = self._require_sample_locked(files)
-        time_map = build_time_map(
-            beats.times, bpm, reference.sample_rate, reference.frames, beats_per_anchor
-        )
+        bpm: float | None = None
+        if keep_tempo:
+            time_map = identity_time_map(reference.sample_rate, reference.frames)
+        else:
+            beats = self._repository.load(beats_path)
+            bpm = target_bpm or round(beats.median_bpm)
+            time_map = build_time_map(
+                beats.times, bpm, reference.sample_rate, reference.frames, beats_per_anchor
+            )
         output_dir.mkdir(parents=True, exist_ok=True)
 
         def target(path: Path) -> Path:
-            return output_dir / f"{path.stem}_{bpm:g}bpm{path.suffix}"
+            return output_dir / (WarpedName(path.stem, bpm, pitch).format() + path.suffix)
+
+        def record(path: Path) -> None:
+            self._records.save(WarpRecord(path.stem, bpm, pitch, datetime.now()), target(path))
 
         paired = {path for pair in stereo_pairs for path in pair}
         outputs = []
         for path in (p for p in files if p not in paired):
             stretched = self._stretcher.stretch(
-                self._audio.read_clip(path), time_map, linked_stereo=False
+                self._audio.read_clip(path), time_map, linked_stereo=False, pitch=pitch
             )
             self._audio.write_clip(target(path), stretched)
+            record(path)
             outputs.append(target(path))
         checks = []
         for left, right in stereo_pairs:
-            checks.append(self._warp_pair(left, right, target(left), target(right), time_map))
+            checks.append(
+                self._warp_pair(left, right, target(left), target(right), time_map, pitch)
+            )
+            record(left)
+            record(right)
             outputs += [target(left), target(right)]
 
         lengths = {self._audio.info(path).frames for path in outputs}
-        return WarpResult(
-            bpm, time_map, outputs, len(lengths) == 1, checks, self._verify.execute(outputs, bpm)
-        )
+        grid_fit = None if bpm is None else self._verify.execute(outputs, bpm)
+        return WarpResult(bpm, time_map, outputs, len(lengths) == 1, checks, grid_fit, pitch)
 
     def _require_sample_locked(self, files: Sequence[Path]) -> AudioInfo:
         reference = self._audio.info(files[0])
@@ -240,13 +264,19 @@ class WarpTake:
         return reference
 
     def _warp_pair(
-        self, left: Path, right: Path, left_out: Path, right_out: Path, time_map: TimeMap
+        self,
+        left: Path,
+        right: Path,
+        left_out: Path,
+        right_out: Path,
+        time_map: TimeMap,
+        pitch: Pitch,
     ) -> StereoPairCheck:
         """A stereo pair goes through the stretcher as one linked clip, or its image smears."""
         left_clip, right_clip = self._audio.read_clip(left), self._audio.read_clip(right)
         l_in, r_in = left_clip.samples[:, 0], right_clip.samples[:, 0]
         pair = AudioClip(np.stack([l_in, r_in], axis=1), left_clip.sample_rate, left_clip.encoding)
-        stretched = self._stretcher.stretch(pair, time_map, linked_stereo=True)
+        stretched = self._stretcher.stretch(pair, time_map, linked_stereo=True, pitch=pitch)
         l_out, r_out = stretched.samples[:, 0], stretched.samples[:, 1]
         self._audio.write_clip(left_out, AudioClip(l_out[:, None], pair.sample_rate, pair.encoding))
         self._audio.write_clip(

@@ -20,6 +20,11 @@ class TimeMap:
     first_beat: float
 
 
+def identity_time_map(sample_rate: int, frames: int) -> TimeMap:
+    """A map that leaves timing alone, for warps that only change pitch."""
+    return TimeMap(((0, 0), (frames, frames)), frames / sample_rate, 1.0, 1.0, 0.0)
+
+
 def build_time_map(
     beat_times: np.ndarray,
     target_bpm: float,

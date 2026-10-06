@@ -15,6 +15,7 @@ from infamous_audio.domain.beats import DetectedBeats
 from infamous_audio.domain.drums.kit import DrumPiece
 from infamous_audio.domain.markers import Marker
 from infamous_audio.domain.midi import Song
+from infamous_audio.domain.pitch import Pitch
 from infamous_audio.domain.projects import OrgId, ProjectInfo, ProjectRef
 from infamous_audio.domain.signal import AudioClip, AudioInfo, MonoSignal
 from infamous_audio.domain.skill import Skill
@@ -76,7 +77,13 @@ class OnsetDetector(Protocol):
 
 
 class TimeStretcher(Protocol):
-    def stretch(self, clip: AudioClip, time_map: TimeMap, linked_stereo: bool) -> AudioClip: ...
+    def stretch(
+        self,
+        clip: AudioClip,
+        time_map: TimeMap,
+        linked_stereo: bool,
+        pitch: Pitch = Pitch.NONE,
+    ) -> AudioClip: ...
 
 
 class MidiFiles(Protocol):
@@ -125,6 +132,22 @@ class WavMetadata:
     beats: int | None = None
     originator: str = "infamous-audio"
     software: str = "infamous-audio"
+
+
+@dataclass(frozen=True)
+class WarpRecord:
+    """How a warped file was made. `target_bpm` is None when only the pitch changed."""
+
+    source_stem: str
+    target_bpm: float | None
+    pitch: Pitch
+    created: datetime
+
+
+class WarpRecordStore(Protocol):
+    def save(self, record: WarpRecord, audio_path: Path) -> None: ...
+
+    def load(self, audio_path: Path) -> WarpRecord | None: ...
 
 
 class WavMetadataWriter(Protocol):

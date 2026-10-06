@@ -10,6 +10,7 @@ from pathlib import Path
 import soundfile as sf
 
 from infamous_audio.domain.errors import AudioWorkflowError
+from infamous_audio.domain.pitch import Pitch
 from infamous_audio.domain.signal import AudioClip
 from infamous_audio.domain.time_map import TimeMap
 
@@ -18,7 +19,13 @@ INSTALL_HINT = "install it with 'brew install rubberband' or 'apt install rubber
 
 
 class RubberbandStretcher:
-    def stretch(self, clip: AudioClip, time_map: TimeMap, linked_stereo: bool) -> AudioClip:
+    def stretch(
+        self,
+        clip: AudioClip,
+        time_map: TimeMap,
+        linked_stereo: bool,
+        pitch: Pitch = Pitch.NONE,
+    ) -> AudioClip:
         executable = shutil.which(EXECUTABLE)
         if executable is None:
             raise AudioWorkflowError(f"{EXECUTABLE} not found; {INSTALL_HINT}")
@@ -36,6 +43,11 @@ class RubberbandStretcher:
                 "-D",
                 f"{time_map.target_duration:.6f}",
             ]
+            if not pitch.is_zero:
+                # --pitch is silently ignored next to --timemap; a constant pitch map is not.
+                pitch_map = Path(workspace) / "pitch.txt"
+                pitch_map.write_text(f"0 {pitch.total_semitones:g}\n")
+                command += ["--pitchmap", str(pitch_map)]
             if linked_stereo:
                 command.append("--centre-focus")
             self._run(command + [str(source), str(target)])

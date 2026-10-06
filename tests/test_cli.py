@@ -14,6 +14,7 @@ from infamous_audio.cli.app import app
 from infamous_audio.domain.beats import DetectedBeats, GridFit, SuspectInterval
 from infamous_audio.domain.drums.transcription import DrumTranscription
 from infamous_audio.domain.grid import BeatGrid
+from infamous_audio.domain.pitch import Pitch
 from infamous_audio.domain.speed import SpeedMatch
 from infamous_audio.domain.time_map import TimeMap
 
@@ -443,4 +444,80 @@ def test_audio_workflow_error_exits_with_code_1(tmp_path: Path) -> None:
         mock.return_value.execute.side_effect = AudioWorkflowError("test error")
         result = runner.invoke(app, ["tempo", "verify", str(wav), "--bpm", "120"])
 
+    assert result.exit_code == 1
+
+
+def test_tempo_warp_passes_pitch(tmp_path: Path) -> None:
+    beats_path, wav = tmp_path / "beats.json", tmp_path / "bass.wav"
+    beats_path.write_text("{}")
+    wav.write_bytes(b"RIFF")
+    with patch("infamous_audio.cli.container.warp_take") as mock:
+        mock.return_value.execute.return_value = _warp_result()
+        result = runner.invoke(
+            app,
+            [
+                "tempo",
+                "warp",
+                str(beats_path),
+                str(wav),
+                "--outdir",
+                str(tmp_path / "out"),
+                "--bpm",
+                "120",
+                "--semitones",
+                "2",
+                "--cents",
+                "15",
+            ],
+        )
+    assert result.exit_code == 0
+    kwargs = mock.return_value.execute.call_args.kwargs
+    assert kwargs["pitch"] == Pitch(2, 15)
+    assert kwargs["keep_tempo"] is False
+
+
+def test_tempo_warp_keep_tempo_flag(tmp_path: Path) -> None:
+    beats_path, wav = tmp_path / "beats.json", tmp_path / "bass.wav"
+    beats_path.write_text("{}")
+    wav.write_bytes(b"RIFF")
+    with patch("infamous_audio.cli.container.warp_take") as mock:
+        mock.return_value.execute.return_value = _warp_result()
+        result = runner.invoke(
+            app,
+            [
+                "tempo",
+                "warp",
+                str(beats_path),
+                str(wav),
+                "--outdir",
+                str(tmp_path / "out"),
+                "--keep-tempo",
+                "--semitones",
+                "-1",
+            ],
+        )
+    assert result.exit_code == 0
+    kwargs = mock.return_value.execute.call_args.kwargs
+    assert kwargs["keep_tempo"] is True
+    assert kwargs["pitch"] == Pitch(-1, 0)
+
+
+def test_tempo_warp_pitch_out_of_range_exits_1(tmp_path: Path) -> None:
+    beats_path, wav = tmp_path / "beats.json", tmp_path / "bass.wav"
+    beats_path.write_text("{}")
+    wav.write_bytes(b"RIFF")
+    with patch("infamous_audio.cli.container.warp_take"):
+        result = runner.invoke(
+            app,
+            [
+                "tempo",
+                "warp",
+                str(beats_path),
+                str(wav),
+                "--outdir",
+                str(tmp_path / "out"),
+                "--semitones",
+                "13",
+            ],
+        )
     assert result.exit_code == 1

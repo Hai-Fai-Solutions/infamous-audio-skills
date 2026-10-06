@@ -9,9 +9,11 @@ from itertools import groupby
 from pathlib import Path
 from typing import Literal
 
+from infamous_audio.adapters.audio.warp_records_json import JsonWarpRecordStore
 from infamous_audio.adapters.storage.safe_paths import safe_child
 from infamous_audio.application.ports import ProjectStorage
 from infamous_audio.domain.errors import ProjectNotFound
+from infamous_audio.domain.pitch import WarpedName
 from infamous_audio.domain.projects import (
     LOCAL_ORG,
     MAX_NAME_LENGTH,
@@ -25,7 +27,6 @@ from infamous_audio.ui.workspace_scope import current_scope
 
 _AUDIO_EXTS = frozenset({".wav", ".mp3", ".flac", ".aiff", ".aif", ".ogg", ".m4a"})
 
-_WARPED_STEM_RE = re.compile(r"^.+_(?P<bpm>\d+(?:\.\d+)?)bpm$")
 _WARPED_TOKEN_RE = re.compile(r"^warped-(?P<bpm>\d+(?:\.\d+)?)bpm$")
 
 # Re-export for backward compatibility
@@ -117,9 +118,17 @@ def _parse_region_name(stem: str) -> tuple[str, str]:
     return "other", "other"
 
 
-def _warped_bpm(artifact: Artifact) -> float | None:
-    match = _WARPED_STEM_RE.match(artifact.path.stem)
-    return float(match.group("bpm")) if match else None
+def _warped_name(artifact: Artifact) -> WarpedName | None:
+    """The sidecar knows what the file is; the name only guesses (a stem may end in `_120bpm`)."""
+    record = JsonWarpRecordStore().load(artifact.path)
+    if record is not None:
+        return WarpedName(record.source_stem, record.target_bpm, record.pitch)
+    return WarpedName.parse(artifact.path.stem)
+
+
+def _warped_label(name: WarpedName) -> str:
+    tempo = "Original tempo" if name.bpm is None else f"{name.bpm:g} BPM"
+    return tempo if name.pitch.is_zero else f"{tempo} · {name.pitch.label}"
 
 
 @dataclass(frozen=True)
@@ -177,7 +186,7 @@ class Project:
 
     @property
     def stretch_done(self) -> bool:
-        return self.warped_dir.exists() and any(self.warped_dir.iterdir())
+        return bool(self.warped_stems())
 
     @property
     def drums_done(self) -> bool:
@@ -212,7 +221,9 @@ class Project:
     def warped_stems(self) -> list[Path]:
         if not self.warped_dir.exists():
             return []
-        return sorted(p for p in self.warped_dir.iterdir() if p.is_file())
+        return sorted(
+            p for p in self.warped_dir.iterdir() if p.is_file() and p.suffix.lower() != ".json"
+        )
 
     def drums_midi_files(self) -> list[Path]:
         if not self.midi_dir.exists():
@@ -268,14 +279,20 @@ class Project:
 
     def warped_tree(self) -> list[TempoGroup]:
         files = self.artifacts("tempo")
-        matched = sorted(
-            ((b, a) for a in files if (b := _warped_bpm(a)) is not None), key=lambda t: t[0]
+        parsed = [(n, a) for a in files if (n := _warped_name(a)) is not None]
+        parsed.sort(
+            key=lambda t: (t[0].bpm is not None, t[0].bpm or 0.0, t[0].pitch.total_semitones)
         )
-        groups = [
-            TempoGroup(bpm=bpm, label=f"{bpm:g} BPM", files=tuple(a for _, a in items))
-            for bpm, items in groupby(matched, key=lambda t: t[0])
-        ]
-        other = tuple(a for a in files if _warped_bpm(a) is None)
+        groups: list[TempoGroup] = []
+        for _, items in groupby(parsed, key=lambda t: (t[0].bpm, t[0].pitch)):
+            members = list(items)
+            head = members[0][0]
+            groups.append(
+                TempoGroup(
+                    bpm=head.bpm, label=_warped_label(head), files=tuple(a for _, a in members)
+                )
+            )
+        other = tuple(a for a in files if _warped_name(a) is None)
         if other:
             groups.append(TempoGroup(bpm=None, label="Other", files=other))
         return groups

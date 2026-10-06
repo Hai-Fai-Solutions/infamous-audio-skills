@@ -1129,3 +1129,9 @@ def test_output_peaks_still_fails_loudly_for_an_unreadable_file(
         response = client.get("/projects/song/artifacts/tempo/drums_120bpm.wav/peaks")
     assert path.is_file()
     assert response.status_code == 500
+
+
+def test_parse_warped_name_ignores_pitched_outputs() -> None:
+    assert parse_warped_name(Path("kick_120bpm_+2st+15c.wav")) is None
+    assert parse_warped_name(Path("kick_-1st+0c.wav")) is None
+    assert warped_file_for(Path("kick.wav"), [Path("kick_120bpm_+2st+15c.wav")]) is None
