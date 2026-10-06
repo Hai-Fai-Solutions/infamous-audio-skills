@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 import pytest
@@ -62,6 +63,9 @@ def test_frozen_removes_library_paths_that_had_no_original(clean: pytest.MonkeyP
 
 
 def test_frozen_drops_python_variables_and_keeps_the_rest(clean: pytest.MonkeyPatch) -> None:
+    # Clean up any PYTHON* variables already in the environment
+    for name in [n for n in os.environ if n.startswith("PYTHON")]:
+        clean.delenv(name, raising=False)
     clean.setattr(sys, "frozen", True, raising=False)
     for name in ("PYTHONHOME", "PYTHONPATH", "PYTHONSAFEPATH", "PYTHONEXECUTABLE"):
         clean.setenv(name, "/tmp/_MEIxyz")
