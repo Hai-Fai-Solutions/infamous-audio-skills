@@ -1,3 +1,17 @@
+## v0.7.0 (2026-10-06)
+
+### Feat
+
+- **ui**: pitch fields and pitch-aware warped outputs
+- **tempo**: shift pitch while warping, or on its own
+- **adapters**: record warps in a JSON sidecar
+- **stretching**: pass pitch shift to rubberband
+- **domain**: add Pitch and WarpedName value objects
+
+### Fix
+
+- **ui**: trust the warp sidecar over the name and ignore orphan sidecars
+
 ## v0.6.1 (2026-10-05)
 
 ### Fix
