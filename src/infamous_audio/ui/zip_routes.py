@@ -78,7 +78,7 @@ def download_zip(
     )
 
 
-def _zip_response(name: str, filename: str, members: list[tuple[str, Path]]) -> Response:
+def _zip_response(filename: str, members: list[tuple[str, Path]]) -> Response:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         for arcname, path in members:
@@ -91,8 +91,17 @@ def _zip_response(name: str, filename: str, members: list[tuple[str, Path]]) -> 
     )
 
 
+_MAX_SLUG = 100
+
+
 def _slug(label: str) -> str:
-    return "".join(c if c.isalnum() or c in "-_." else "_" for c in label).strip("_") or "group"
+    """ASCII-only, header-safe fragment of a label (Content-Disposition is latin-1)."""
+    kept = "".join(c if c.isascii() and (c.isalnum() or c in "-_.") else "_" for c in label)
+    return kept.strip("_.")[:_MAX_SLUG].strip("_.") or "group"
+
+
+def _zip_filename(project: str, label: str) -> str:
+    return f"{_slug(project)}-{_slug(label)}.zip"
 
 
 @router.get("/projects/{name}/outputs/zip/tempo")
@@ -105,7 +114,7 @@ def download_tempo_group_zip(container: ContainerDep, name: str, label: str) -> 
     if group is None or not group.files:
         raise HTTPException(status_code=404, detail="No such tempo group.")
     members = [(f"warped/{a.name}", a.path) for a in group.files]
-    return _zip_response(name, f"{name}-{_slug(label)}.zip", members)
+    return _zip_response(_zip_filename(name, label), members)
 
 
 @router.get("/projects/{name}/outputs/zip/region")
@@ -127,5 +136,5 @@ def download_region_zip(
                 members.append((f"regions/{sidecar.name}", sidecar))
     if not members:
         raise HTTPException(status_code=404, detail="No such region group.")
-    label = _slug(region if source is None else f"{region}-{source}")
-    return _zip_response(name, f"{name}-{label}.zip", members)
+    label = region if source is None else f"{region}-{source}"
+    return _zip_response(_zip_filename(name, label), members)
