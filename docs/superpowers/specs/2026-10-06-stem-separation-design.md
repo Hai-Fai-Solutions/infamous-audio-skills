@@ -34,8 +34,9 @@ spec.
   contacted is disclosed in settings.
 - **Default model `htdemucs`** (4 stems, about 80 MB). `htdemucs_ft` is an optional
   higher-quality choice, selectable per run.
-- **Removal** uses the model's two-stem mode where available, otherwise the sum of the
-  remaining stems.
+- **Removal** uses the helper's `--two-stems <kind>` mode, which yields the kind and a
+  `no_<kind>` track. Demucs builds `no_<kind>` by summing the other stems, so this is
+  equivalent to mixing them and needs no separate mixing code in the app.
 - Originals are never modified.
 
 The name "sidecar" already means the JSON file next to a warped output
