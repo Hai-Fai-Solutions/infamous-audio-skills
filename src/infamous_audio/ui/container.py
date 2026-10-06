@@ -5,13 +5,20 @@ Mirrors cli/container.py: UI routes import from here, not directly from cli/cont
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from typing import Annotated
 
 from fastapi import Depends, Request
 
+from infamous_audio.adapters.separation.layout import resolve_active_helper
+from infamous_audio.adapters.separation.subprocess_separator import (
+    SubprocessStemSeparator,
+    read_helper_version,
+)
 from infamous_audio.adapters.storage.local import LocalProjectStorage
-from infamous_audio.application.ports import ProjectStorage
+from infamous_audio.application.jobs import JobRunner
+from infamous_audio.application.ports import ProjectStorage, StemSeparator
 from infamous_audio.cli.container import (
     analyze_take,
     compute_waveform,
@@ -24,8 +31,14 @@ from infamous_audio.cli.container import (
     warp_take,
     wav_metadata_writer,
 )
+from infamous_audio.domain.errors import AudioWorkflowError
 from infamous_audio.ui.config import ServerConfig
+from infamous_audio.ui.job_ledger import JobLedger
 from infamous_audio.ui.settings import LocalUserSettings, SettingsStore, UserSettingsRepository
+
+
+def _no_separator() -> StemSeparator | None:
+    return None
 
 
 @dataclass(frozen=True)
@@ -39,6 +52,26 @@ class UiContainer:
     storage: ProjectStorage
     user_settings: UserSettingsRepository
     local_storage: LocalProjectStorage | None = None
+    jobs: JobRunner = field(default_factory=JobRunner)
+    job_ledger: JobLedger = field(default_factory=JobLedger)
+    separator_factory: Callable[[], StemSeparator | None] = _no_separator
+
+
+def separator_factory_for(config: ServerConfig) -> Callable[[], StemSeparator | None]:
+    """A factory for the active, compatible separator helper; None when there is none."""
+
+    def make() -> StemSeparator | None:
+        helper = resolve_active_helper(config.separation_dir)
+        if helper is None:
+            return None
+        try:
+            if not read_helper_version(helper).is_compatible:
+                return None
+        except AudioWorkflowError:
+            return None
+        return SubprocessStemSeparator(helper, config.models_dir)
+
+    return make
 
 
 def local_container(config: ServerConfig) -> UiContainer:
@@ -70,6 +103,7 @@ def local_container(config: ServerConfig) -> UiContainer:
         storage=local_storage,
         user_settings=user_settings,
         local_storage=local_storage,
+        separator_factory=separator_factory_for(config),
     )
 
 

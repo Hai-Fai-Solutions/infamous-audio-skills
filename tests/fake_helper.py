@@ -86,6 +86,9 @@ def main(argv: list[str]) -> int:
         sys.stdout.write("UserWarning: something from a dependency\n")
         emit({"event": "log", "message": "unknown event"})
     emit({"event": "progress", "pct": 50.0})
+    gate = os.environ.get("FAKE_HELPER_GATE")
+    while gate and not Path(gate).exists():
+        time.sleep(0.02)
     if scenario == "noisy":
         sys.stdout.write("{not json at all\n")
         sys.stdout.write("[1, 2]\n")

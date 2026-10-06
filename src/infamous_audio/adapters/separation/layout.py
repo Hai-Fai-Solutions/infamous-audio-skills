@@ -5,8 +5,12 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+from infamous_audio.adapters.separation.manifest import is_safe_identifier
+from infamous_audio.domain.separation import ModelRef
+
 HELPER_BASENAME = "infamous-audio-separate"
 ACTIVE_FILE = "active"
+MODEL_FILE = "model.json"
 
 
 def helper_executable_name() -> str:
@@ -27,3 +31,20 @@ def resolve_active_helper(separation_dir: Path) -> Path | None:
         return None
     path = helper_path(separation_dir, version)
     return path if path.is_file() else None
+
+
+def default_model_ref(models_dir: Path, model_id: str) -> ModelRef | None:
+    """The newest installed revision of `model_id` (a folder holding model.json), if any."""
+    if not is_safe_identifier(model_id):
+        return None
+    newest: tuple[float, str] | None = None
+    try:
+        for revision in (models_dir / model_id).iterdir():
+            if not is_safe_identifier(revision.name) or not (revision / MODEL_FILE).is_file():
+                continue
+            candidate = (revision.stat().st_mtime, revision.name)
+            if newest is None or candidate > newest:
+                newest = candidate
+    except OSError:
+        return None
+    return None if newest is None else ModelRef(model_id, newest[1])

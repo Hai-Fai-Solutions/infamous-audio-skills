@@ -34,6 +34,7 @@ from infamous_audio.ui.projects import (
     _safe_child,
     is_valid_project_name,
 )
+from infamous_audio.ui.separation_routes import router as separation_router
 from infamous_audio.ui.settings import (
     SettingsStore,
     UserSettings,
@@ -802,6 +803,7 @@ def create_app(container: UiContainer) -> FastAPI:
     app.state.picked_export_roots = set()
     app.include_router(waveform_router)
     app.include_router(zip_router)
+    app.include_router(separation_router)
     app.include_router(router)
     app.mount("/static", StaticFiles(directory=_STATIC), name="static")
     mount_manual(app)

@@ -27,6 +27,16 @@ class ServerConfig:
         """Default projects root directory."""
         return self.data_dir / "projects"
 
+    @property
+    def separation_dir(self) -> Path:
+        """Where installed separator helpers live."""
+        return self.data_dir / "separation"
+
+    @property
+    def models_dir(self) -> Path:
+        """Where separation model weights live."""
+        return self.data_dir / "models"
+
     @classmethod
     def from_env(cls) -> ServerConfig:
         """Parse ServerConfig from environment variables.
