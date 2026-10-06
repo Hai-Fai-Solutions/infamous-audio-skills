@@ -1,0 +1,76 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M49HP4WWXVKQGNDPXSEZ5PYN",
+  "session_id": "423ac05a-2432-4412-9bb0-ecf3422bb7e7",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-06T21:25:06.767975Z",
+  "branch": "feat/stem-panning",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "src/infamous_audio/ui/static/waveform.js",
+    "tests/e2e/test_mix.py",
+    "tests/e2e/test_playback.py"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "4760f1efaa18",
+  "checkpoint_transcript_start": 226,
+  "transcript_lines_at_start": 226,
+  "compact_transcript_start": 32,
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 6983,
+    "cache_read_tokens": 579269,
+    "output_tokens": 3266,
+    "api_call_count": 5
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_019mPiQtodWY8UMqKgaEYHUW",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:executing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "4760f1efaa18",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 56,
+        "end": 57,
+        "entry_ids": [
+          "668d1762-86d5-453b-b7c6-525931e9e3c1"
+        ],
+        "tool_use_id": "toolu_019mPiQtodWY8UMqKgaEYHUW"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_019mPiQtodWY8UMqKgaEYHUW"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:executing-plans",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 1
+  },
+  "initial_attribution": {
+    "calculated_at": "2026-10-06T21:25:06.747074Z",
+    "agent_lines": 59,
+    "agent_removed": 2,
+    "human_added": 0,
+    "human_modified": 0,
+    "human_removed": 0,
+    "total_committed": 59,
+    "total_lines_changed": 61,
+    "agent_percentage": 100,
+    "metric_version": 2
+  }
+}
