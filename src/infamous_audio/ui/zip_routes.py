@@ -76,3 +76,33 @@ def download_zip(
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{name}-outputs.zip"'},
     )
+
+
+def _zip_response(name: str, filename: str, members: list[tuple[str, Path]]) -> Response:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for arcname, path in members:
+            if path.is_file():
+                zf.write(path, arcname=arcname)
+    return Response(
+        content=buffer.getvalue(),
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def _slug(label: str) -> str:
+    return "".join(c if c.isalnum() or c in "-_." else "_" for c in label).strip("_") or "group"
+
+
+@router.get("/projects/{name}/outputs/zip/tempo")
+def download_tempo_group_zip(container: ContainerDep, name: str, label: str) -> Response:
+    """All warped stems under one tempo heading."""
+    project = ProjectStore(container.storage).get(name)
+    if project is None:
+        raise HTTPException(status_code=404)
+    group = next((g for g in project.warped_tree() if g.label == label), None)
+    if group is None or not group.files:
+        raise HTTPException(status_code=404, detail="No such tempo group.")
+    members = [(f"warped/{a.name}", a.path) for a in group.files]
+    return _zip_response(name, f"{name}-{_slug(label)}.zip", members)

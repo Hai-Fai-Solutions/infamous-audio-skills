@@ -10,7 +10,11 @@
     <span class="artifact-group-label">{{ tempo.label }}</span>
     <span class="badge badge-ghost badge-sm ml-2">{{ tempo.files|length }} file{{ '' if tempo.files|length == 1 else 's' }}</span>
   </summary>
-  <div class="pl-3 mt-1">{{ file_list(tempo.files) }}</div>
+  <div class="pl-3 mt-1">
+    <a class="btn btn-xs btn-outline mb-1 download-group-zip"
+       href="/projects/{{ project.name }}/outputs/zip/tempo?label={{ tempo.label | urlencode }}">Download all ({{ tempo.files|length }})</a>
+    {{ file_list(tempo.files) }}
+  </div>
 </details>
 {% endfor %}
 {% elif group == 'regions' %}

@@ -116,3 +116,18 @@ def test_download_zip_regions_includes_sidecars(
             "regions/intro__drums__original.json",
             "regions/intro__drums__original.wav",
         ]
+
+
+def test_download_tempo_group_zip_contains_only_that_group(ui_env: UiEnv) -> None:
+    project = local_store(ui_env.projects_root).create("tempo-proj")
+    project.warped_dir.mkdir(parents=True, exist_ok=True)
+    (project.warped_dir / "drums_120bpm.wav").write_text("a")
+    (project.warped_dir / "bass_120bpm.wav").write_text("b")
+    (project.warped_dir / "drums_90bpm.wav").write_text("c")
+    client = TestClient(ui_env.app)
+    response = client.get("/projects/tempo-proj/outputs/zip/tempo", params={"label": "120 BPM"})
+    assert response.status_code == 200
+    names = sorted(zipfile.ZipFile(io.BytesIO(response.content)).namelist())
+    assert names == ["warped/bass_120bpm.wav", "warped/drums_120bpm.wav"]
+    missing = client.get("/projects/tempo-proj/outputs/zip/tempo", params={"label": "1 BPM"})
+    assert missing.status_code == 404
