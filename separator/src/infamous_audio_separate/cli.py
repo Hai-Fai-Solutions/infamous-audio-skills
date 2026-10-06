@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import os
+import signal
 import sys
 from pathlib import Path
+from types import FrameType
 from typing import NoReturn
 
 from infamous_audio_separate import __version__
@@ -16,8 +20,6 @@ from infamous_audio_separate.protocol import (
     VersionLine,
     write_line,
 )
-
-KINDS = ("drums", "bass", "vocals", "other")
 
 
 class _Parser(argparse.ArgumentParser):
@@ -42,6 +44,21 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except BrokenPipeError:
+        # The app went away: nobody is listening, so exit quietly (and keep the
+        # interpreter's final flush of stdout from raising again).
+        with contextlib.suppress(OSError, ValueError):
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return 1
+
+
+def _terminate(signum: int, frame: FrameType | None) -> None:
+    raise KeyboardInterrupt
+
+
+def _main(argv: list[str] | None) -> int:
     args = sys.argv[1:] if argv is None else argv
     # The app ends its flags with a bare `--`; nothing may follow it.
     if "--" in args:
@@ -86,8 +103,15 @@ def main(argv: list[str] | None = None) -> int:
     def report(pct: float) -> None:
         write_line(stdout, ProgressLine(event="progress", pct=pct))
 
+    previous = {sig: signal.signal(sig, _terminate) for sig in _STOP_SIGNALS}
     try:
         files = separate(request, report)
+    except KeyboardInterrupt:
+        _remove_partials(request.out)
+        return 130
+    except BrokenPipeError:
+        _remove_partials(request.out)
+        raise
     except SeparationFailure as failure:
         write_line(stdout, ErrorLine(event="error", code=failure.code, message=failure.message))
         return 1
@@ -95,5 +119,17 @@ def main(argv: list[str] | None = None) -> int:
         message = f"{type(error).__name__}: {error}"
         write_line(stdout, ErrorLine(event="error", code="internal_error", message=message))
         return 1
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
     write_line(stdout, DoneLine(event="done", files=files))
     return 0
+
+
+_STOP_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+
+
+def _remove_partials(out: Path) -> None:
+    if out.is_dir():
+        for path in out.glob(".partial-*"):
+            path.unlink(missing_ok=True)

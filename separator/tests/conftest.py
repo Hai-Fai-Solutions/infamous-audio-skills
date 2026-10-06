@@ -7,10 +7,9 @@ import types
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TypedDict
 
 import pytest
-
-SOURCES = ("drums", "bass", "other", "vocals")
 
 
 @dataclass
@@ -19,6 +18,13 @@ class FakeCalls:
     bag: list[object] = field(default_factory=list)
     saved: list[Path] = field(default_factory=list)
     fail_with: Exception | None = None
+
+
+class Stems(TypedDict):
+    drums: FakeStem
+    bass: FakeStem
+    other: FakeStem
+    vocals: FakeStem
 
 
 class FakeStem:
@@ -62,7 +68,7 @@ def _install(calls: FakeCalls) -> list[str]:
             # Like the real class, load the model through demucs.api.get_model
             self.bag = api.get_model(model, None)  # type: ignore[attr-defined]
 
-        def separate_audio_file(self, path: Path) -> tuple[object, dict[str, FakeStem]]:
+        def separate_audio_file(self, path: Path) -> tuple[object, Stems]:
             if calls.fail_with is not None:
                 raise calls.fail_with
             for offset in (0, 50, 100):
@@ -76,7 +82,12 @@ def _install(calls: FakeCalls) -> list[str]:
                 }
                 assert callable(self.callback)
                 self.callback(payload)
-            return None, {name: FakeStem((name,)) for name in SOURCES}
+            return None, Stems(
+                drums=FakeStem(("drums",)),
+                bass=FakeStem(("bass",)),
+                other=FakeStem(("other",)),
+                vocals=FakeStem(("vocals",)),
+            )
 
     def save_audio(wav: FakeStem, path: str | Path, samplerate: int, **_: object) -> None:
         assert samplerate == 44100

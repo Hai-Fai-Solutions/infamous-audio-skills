@@ -12,11 +12,19 @@ dependencies = ["pyyaml>=6"]
 dev = ["pytest>=8"]
 # Heavy dependencies of the real helper. Install with
 #   uv sync --project separator --group runtime --group build
-runtime = ["torch>=2.1", "demucs==4.1.0"]
+# numpy: demucs imports it at module level but only declares it for macOS x86_64.
+runtime = ["torch>=2.14.1", "demucs==4.1.0", "numpy>=2.4"]
 build = ["pyinstaller>=6.22"]
 
 [tool.uv]
 default-groups = ["dev"]
+# Only the platforms the release builds. This also drops the demucs macOS x86_64 fork
+# (torch<2.3, numpy<2), which would otherwise pin macOS arm64 to torch 2.2.2.
+environments = [
+    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "sys_platform == 'win32'",
+]
 
 # The default Linux and Windows torch wheels bundle CUDA (gigabytes). The helper runs on
 # the CPU there, so take the CPU wheels. macOS wheels from PyPI are already CPU/MPS only.
@@ -40,4 +48,4 @@ testpaths = ["tests"]
 pythonpath = ["src", "tests"]
 
 [tool.ruff]
-line-length = 100
+extend = "../pyproject.toml"

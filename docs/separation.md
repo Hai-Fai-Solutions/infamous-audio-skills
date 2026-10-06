@@ -15,7 +15,7 @@ the first time you use it, after a confirmation dialog that shows the sizes and 
 
 | Part | What it is | Size (about) | Source |
 |---|---|---|---|
-| **Separator helper** | `infamous-audio-separate`, a separate program that bundles PyTorch and Demucs. The app runs it for each job. | 170 MB (macOS arm64, measured); expect more on Linux and Windows | GitHub release assets of this repository |
+| **Separator helper** | `infamous-audio-separate`, a separate program that bundles PyTorch and Demucs. The app runs it for each job. | about 170 MB on macOS arm64, measured with the torch version of the build spike (2.14.1); other platforms are not measured yet | GitHub release assets of this repository |
 | **Model `htdemucs`** | The default 4-stem model: a small `htdemucs.yaml` plus a 84 MB `.safetensors` weights file | 84 MB | Hugging Face (`adefossez/HTDemucs`), pinned to one commit |
 
 Every file is checked against a SHA-256 value in a **signed manifest** before it is used. The

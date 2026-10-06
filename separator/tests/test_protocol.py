@@ -15,4 +15,4 @@ def test_protocol_matches_main_app_constant() -> None:
         r"^SEPARATION_PROTOCOL(?:: int)? = (\d+)$", APP_DOMAIN.read_text(), re.MULTILINE
     )
     assert match is not None, "SEPARATION_PROTOCOL not found in the main app"
-    assert PROTOCOL == int(match.group(1))
+    assert int(match.group(1)) == PROTOCOL

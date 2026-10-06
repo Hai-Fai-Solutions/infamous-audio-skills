@@ -262,3 +262,47 @@ def test_checked_in_models_json_is_valid_for_the_app() -> None:
     assert {f.name for f in parsed.models[0].files} == {"htdemucs.yaml", "955717e8.safetensors"}
     assert "REPLACE_ME" not in MODELS_JSON.read_text()
     assert json.loads(MODELS_JSON.read_text())["models"][0]["license"] == "unspecified (code: MIT)"
+
+
+def _assets(tmp_path: Path, *names: str) -> Path:
+    folder = tmp_path / "assets"
+    folder.mkdir()
+    for name in names:
+        (folder / name).write_bytes(b"x")
+    return folder
+
+
+def test_asset_version_must_equal_the_tag_version(tmp_path: Path) -> None:
+    folder = _assets(tmp_path, "infamous-audio-separate-1.0.0-linux-x86_64")
+    assert bm.scan_assets(folder, "https://x.y", 1, "1.0.0")[0].version == "1.0.0"
+    with pytest.raises(ValueError, match="version"):
+        bm.scan_assets(folder, "https://x.y", 1, "2.0.0")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "infamous-audio-separate-1.0.0-linux-x86_64.exe",
+        "infamous-audio-separate-1.0.0-macos-arm64.exe",
+        "infamous-audio-separate-1.0.0-windows-x86_64",
+        "infamous-audio-separate-1.0.0-freebsd-x86_64",
+    ],
+)
+def test_misnamed_helper_assets_are_rejected(tmp_path: Path, name: str) -> None:
+    folder = _assets(tmp_path, name)
+    with pytest.raises(ValueError, match="asset"):
+        bm.scan_assets(folder, "https://x.y", 1, "1.0.0")
+
+
+def test_cli_takes_the_tag_version_and_rejects_a_stale_asset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _assets(tmp_path, "infamous-audio-separate-1.0.0-linux-x86_64")
+    seed = os.urandom(32)
+    monkeypatch.setenv("SEPARATOR_SIGNING_KEY", _seed_b64(seed))
+    args = [
+        "--assets-dir", str(folder), "--base-url", "https://x.y", "--models", str(MODELS_JSON),
+        "--out", str(tmp_path / "o"), "--public-key-hex", _public(seed).hex(),
+    ]  # fmt: skip
+    assert bm.main([*args, "--version", "1.0.0"]) == 0
+    assert bm.main([*args, "--version", "1.0.1"]) != 0

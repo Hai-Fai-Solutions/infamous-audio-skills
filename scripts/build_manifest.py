@@ -31,9 +31,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 
 SECRET_ENV = "SEPARATOR_SIGNING_KEY"
 MANIFEST_NAME = "separation-manifest.json"
+ASSET_PREFIX = "infamous-audio-separate-"
 ASSET = re.compile(
     r"infamous-audio-separate-(?P<version>[0-9][0-9A-Za-z.-]*?)"
-    r"-(?P<platform>macos-arm64|linux-x86_64|windows-x86_64)(?:\.exe)?"
+    r"-(?P<platform>macos-arm64|linux-x86_64|windows-x86_64)(?P<exe>\.exe)?"
 )
 PROTOCOL_LINE = re.compile(r"^PROTOCOL(?:: int)? = (\d+)$", re.MULTILINE)
 PROTOCOL_FILE = (
@@ -172,12 +173,25 @@ def helper_protocol() -> int:
     return int(match.group(1))
 
 
-def scan_assets(assets_dir: Path, base_url: str, protocol: int) -> list[ArtifactInfo]:
+def scan_assets(
+    assets_dir: Path, base_url: str, protocol: int, version: str | None = None
+) -> list[ArtifactInfo]:
+    """Describe the helper binaries in ``assets_dir``.
+
+    Anything named like a helper asset must be well formed: a known platform, ``.exe``
+    on Windows only, and (when ``version`` is given) the release's version.
+    """
     found: list[ArtifactInfo] = []
     for path in sorted(assets_dir.iterdir()):
-        match = ASSET.fullmatch(path.name)
-        if match is None or not path.is_file():
+        if not path.is_file() or not path.name.startswith(ASSET_PREFIX):
             continue
+        match = ASSET.fullmatch(path.name)
+        if match is None or bool(match["exe"]) != (match["platform"] == "windows-x86_64"):
+            raise ValueError(f"unexpected helper asset name: {path.name}")
+        if version is not None and match["version"] != version:
+            raise ValueError(
+                f"asset {path.name} has version {match['version']}, the release is {version}"
+            )
         data = path.read_bytes()
         found.append(
             ArtifactInfo(
@@ -204,6 +218,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--base-url", required=True, help="URL the assets will be served under")
     parser.add_argument("--models", type=Path, required=True, help="separator/models.json")
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--version", help="the release version every helper asset must carry")
     parser.add_argument(
         "--public-key-hex",
         help="verify against this key instead of the app's committed one (tests, rotation)",
@@ -214,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
         if not secret:
             raise ValueError(f"{SECRET_ENV} is not set")
         seed = decode_signing_key(secret)
-        artifacts = scan_assets(args.assets_dir, args.base_url, helper_protocol())
+        artifacts = scan_assets(args.assets_dir, args.base_url, helper_protocol(), args.version)
         if not artifacts:
             raise ValueError(
                 f"no infamous-audio-separate-<version>-<platform> in {args.assets_dir}"

@@ -125,6 +125,8 @@ def _separate(
             _, stems = separator.separate_audio_file(request.input)
         except api.LoadAudioError as error:
             raise SeparationFailure("input_unreadable", str(error)) from error
+        except BrokenPipeError:
+            raise
         except Exception as error:
             raise SeparationFailure(
                 "separation_failed", f"{type(error).__name__}: {error}"

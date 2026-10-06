@@ -6,17 +6,35 @@ import sys
 from collections.abc import Iterator
 from contextlib import redirect_stdout
 from pathlib import Path
+from typing import TypedDict
 
 import pytest
-from conftest import FakeCalls
-
 from infamous_audio_separate.cli import main
 from infamous_audio_separate.protocol import PROTOCOL
+
+from conftest import FakeCalls
+
+
+class DoneFileLine(TypedDict):
+    kind: str
+    removed: bool
+    path: str
+
+
+class Line(TypedDict, total=False):
+    event: str
+    pct: float
+    code: str
+    message: str
+    files: list[DoneFileLine]
+    version: str
+    protocol: int
+
 
 KINDS = ("drums", "bass", "vocals", "other")
 
 
-def run_cli(*argv: str) -> tuple[int, list[dict[str, object]]]:
+def run_cli(*argv: str) -> tuple[int, list[Line]]:
     buffer = io.StringIO()
     with redirect_stdout(buffer):
         code = main(list(argv))
@@ -74,10 +92,9 @@ def test_run_emits_progress_then_exactly_one_done(
     events = [line["event"] for line in lines]
     assert events.count("done") == 1 and events[-1] == "done"
     assert events[:-1] and set(events[:-1]) == {"progress"}
-    pcts = [float(str(line["pct"])) for line in lines[:-1]]
-    assert pcts == sorted(pcts) and 0 <= pcts[0] and pcts[-1] <= 100
+    pcts = [float(line["pct"]) for line in lines[:-1]]
+    assert pcts == sorted(pcts) and pcts[0] >= 0 and pcts[-1] <= 100
     files = lines[-1]["files"]
-    assert isinstance(files, list)
     assert {(f["kind"], f["removed"]) for f in files} == {(k, False) for k in KINDS}
     for f in files:
         assert Path(str(f["path"])).is_absolute() and Path(str(f["path"])).is_file()
@@ -91,7 +108,6 @@ def test_two_stems_bass_emits_only_the_removed_output(
     code, lines = run_cli(*separate_args(audio, tmp_path / "out", models_dir, "--two-stems=bass"))
     assert code == 0
     files = lines[-1]["files"]
-    assert isinstance(files, list)
     # The app accepts exactly {(kind, removed=True)} for a removal (application/separation.py).
     assert [(f["kind"], f["removed"]) for f in files] == [("bass", True)]
     path = Path(str(files[0]["path"]))
@@ -183,3 +199,44 @@ def test_missing_demucs_reports_a_broken_helper(
     monkeypatch.setitem(sys.modules, "demucs", None)
     code, lines = run_cli(*separate_args(audio, tmp_path / "o", models_dir))
     assert code != 0 and lines[-1]["code"] == "helper_broken"
+
+
+class _BrokenPipe(io.StringIO):
+    def write(self, text: str) -> int:
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+def test_a_closed_stdout_exits_quietly_and_leaves_no_partial_files(
+    fake_demucs: FakeCalls,
+    audio: Path,
+    models_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "stdout", _BrokenPipe())
+    out = tmp_path / "o"
+    code = main(separate_args(audio, out, models_dir))
+    assert code != 0
+    assert not out.exists() or not list(out.iterdir())
+
+
+def test_sigterm_during_separation_cleans_up_and_exits_non_zero(
+    fake_demucs: FakeCalls, audio: Path, models_dir: Path, tmp_path: Path
+) -> None:
+    import signal
+
+    import demucs.api as api  # the fake
+
+    def killed(self: object, path: Path) -> object:
+        signal.raise_signal(signal.SIGTERM)
+        raise AssertionError("SIGTERM was not turned into an exit")
+
+    previous = signal.getsignal(signal.SIGTERM)
+    api.Separator.separate_audio_file = killed  # type: ignore[method-assign]
+    out = tmp_path / "o"
+    (out).mkdir()
+    (out / ".partial-bass.wav").write_text("half")
+    code, lines = run_cli(*separate_args(audio, out, models_dir))
+    assert code != 0 and not [line for line in lines if line["event"] == "done"]
+    assert signal.getsignal(signal.SIGTERM) is previous  # handler restored
+    assert not list(out.glob(".partial-*"))

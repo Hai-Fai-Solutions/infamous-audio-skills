@@ -80,6 +80,7 @@ Every external capability the use cases need is declared here as a `Protocol`:
 | `tempo.py` | `AnalyzeTake`, `CompareSpeed`, `WarpTake`, `ExportTempoMap`, `VerifyGrid` |
 | `transcription.py` | `TranscribeDrums`, `TranscribeBass` |
 | `skill_install.py` | `InstallSkills` |
+| `separation.py` | `SeparateMix` (separate or remove one stem, then store results and records) |
 
 ## adapters/
 
@@ -99,6 +100,7 @@ else changes.
 | `midi/drum_maps/ez.py` | — | `DrumMapper` (EZDrummer) |
 | `skills/package_source.py` | importlib | `SkillSource` |
 | `skills/claude_code.py` | stdlib | `SkillInstaller` |
+| `separation/layout.py` | pathlib | — (where helpers live on disk; shared by installer and runner) |
 | `separation/subprocess_separator.py` | subprocess | `StemSeparator` (runs the helper, reads its JSON lines) |
 | `separation/installer.py`, `manifest.py`, `public_key.py` | urllib, cryptography | `SeparationInstaller` (downloads, verifies the signed manifest and sha256) |
 | `separation/records_json.py` | stdlib json | `SeparationRecordStore` |
