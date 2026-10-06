@@ -405,6 +405,19 @@ def test_data_exposes_mono_pan_compensation(
     assert body["mono_pan_compensation"] is False
 
 
+def test_data_lanes_expose_source_channels(analyzed: Project, client: TestClient) -> None:
+    sf.write(
+        str(analyzed.stems_dir / "drums.wav"),
+        np.full((64, 2), 0.1, dtype=np.float32),
+        44100,
+    )
+    with patch.object(ui_container, "compute_waveform", return_value=FakeCompute()):
+        body = client.get("/projects/song/waveforms/data").json()
+    channels = {lane["stem"]: lane["channels"] for lane in body["lanes"]}
+    assert channels["drums.wav"] == 2
+    assert channels["bass.wav"] == 1
+
+
 def test_data_aif_falls_back_to_preview(
     analyzed: Project, client: TestClient, quality: _Quality
 ) -> None:

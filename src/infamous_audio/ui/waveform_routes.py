@@ -108,6 +108,7 @@ class Lane(BaseModel):
     normalize_gain_db: float
     normalize_method: NormalizeMethod
     normalize_limited: bool
+    channels: int = 1
 
 
 class SourceOption(BaseModel):
@@ -537,6 +538,8 @@ def _audio_url(project: Project, source: str, stem: str) -> str:
 
 @router.get("/projects/{name}/waveforms/data", response_model=WaveformData)
 def waveform_data(container: ContainerDep, name: str, source: str = "original") -> WaveformData:
+    import soundfile
+
     project = _project(container, name)
     beats = _beats(project)
     parsed, files = _resolve_source(project, source)
@@ -548,6 +551,11 @@ def waveform_data(container: ContainerDep, name: str, source: str = "original") 
         peaks = _peaks_for(project, parsed.token, item.file)
         duration = max(duration, peaks.duration)
         peak_db, gain_db, method, limited = _normalize_for(peaks, _current_settings)
+        channels = 1
+        try:
+            channels = soundfile.info(str(item.file)).channels
+        except Exception:
+            channels = 1
         lanes.append(
             Lane(
                 stem=item.stem.name,
@@ -561,6 +569,7 @@ def waveform_data(container: ContainerDep, name: str, source: str = "original") 
                 normalize_gain_db=gain_db,
                 normalize_method=method,
                 normalize_limited=limited,
+                channels=channels,
             )
         )
     timeline = _source_beats(beats, files)
