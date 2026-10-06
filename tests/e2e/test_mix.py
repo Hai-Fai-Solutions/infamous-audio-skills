@@ -197,3 +197,37 @@ def test_phone_width_header_column(page: Page, e2e_server: tuple[str, Path]) -> 
     assert header["width"] < 200
     assert _box(page, f".wf-volume[data-stem='{DRUMS}']")["width"] >= 30
     assert lane["x"] + lane["width"] <= 375 + 0.5
+
+
+def _lane(page: Page, stem: str) -> dict[str, float]:
+    lanes = _debug(page)["lanes"]
+    assert isinstance(lanes, list)
+    (lane,) = [lane for lane in lanes if lane["stem"] == stem]
+    return dict(lane)
+
+
+def test_player_set_pan_reaches_the_panner(page: Page, e2e_server: tuple[str, Path]) -> None:
+    base_url, root = e2e_server
+    _seed_audio_project(root, "mix-pan", warped=True)
+    _open_pb(page, base_url, "mix-pan")
+    _play(page)
+    assert _lane(page, DRUMS)["pan"] == 0
+    page.evaluate("waveformApp.player.setPan('drums.wav', -0.5)")
+    assert _lane(page, DRUMS)["pan"] == pytest.approx(-0.5)
+    assert _lane(page, BASS)["pan"] == 0
+    page.evaluate("waveformApp.player.setPan('drums.wav', 5)")
+    assert _lane(page, DRUMS)["pan"] == 1
+    page.evaluate("waveformApp.player.setPan('drums.wav', -9)")
+    assert _lane(page, DRUMS)["pan"] == -1
+
+
+def test_player_mono_compensation_node(page: Page, e2e_server: tuple[str, Path]) -> None:
+    base_url, root = e2e_server
+    _seed_audio_project(root, "mix-comp", warped=True)
+    _open_pb(page, base_url, "mix-comp")
+    _play(page)
+    assert _lane(page, DRUMS)["comp"] == pytest.approx(2**0.5)
+    page.evaluate("waveformApp.player.setMonoCompensation(false)")
+    assert _lane(page, DRUMS)["comp"] == 1
+    page.evaluate("waveformApp.player.setMonoCompensation(true)")
+    assert _lane(page, DRUMS)["comp"] == pytest.approx(2**0.5)
