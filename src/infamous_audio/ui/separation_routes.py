@@ -16,7 +16,7 @@ from infamous_audio.adapters.separation.records_json import JsonSeparationRecord
 from infamous_audio.application.jobs import JobAlreadyRunning, JobWork, ProgressFn
 from infamous_audio.application.ports import StemSeparator
 from infamous_audio.application.separation import SeparateMix
-from infamous_audio.domain.jobs import CancelToken
+from infamous_audio.domain.jobs import CancelToken, JobStatus
 from infamous_audio.domain.separation import (
     ModelRef,
     RemoveKind,
@@ -27,15 +27,12 @@ from infamous_audio.domain.separation import (
 from infamous_audio.ui.container import ContainerDep, UiContainer, separation_paths
 from infamous_audio.ui.job_ledger import JobOrigin
 from infamous_audio.ui.projects import Project, ProjectStore, _safe_child
+from infamous_audio.ui.separation_install_routes import consent_response
 
 router = APIRouter()
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
 
 _MODES = ("all", "remove")
-_NO_SEPARATOR = (
-    "The stem separator is not installed yet (or it needs an update), "
-    "so nothing was started. Install the separator, then try again."
-)
 
 
 def _project(container: UiContainer, name: str) -> Project:
@@ -65,6 +62,15 @@ def _job_partial(
             "outputs": status.message.splitlines() if status and status.state == "done" else [],
         },
     )
+
+
+def running_jobs(request: Request, project: Project) -> list[tuple[JobOrigin, JobStatus]]:
+    """This project's running separation (if any), so the Files page can show its card."""
+    container: UiContainer = request.app.state.container
+    job_id = container.jobs.active_for(f"sep:{project.name}")
+    origin = container.job_ledger.find(project.name, job_id) if job_id else None
+    status = container.jobs.status(job_id) if job_id else None
+    return [(origin, status)] if origin is not None and status is not None else []
 
 
 def _mode(mode: str, kind: str) -> SeparationMode:
@@ -104,6 +110,13 @@ def start_separation(
     if not is_safe_identifier(model):
         raise HTTPException(status_code=422, detail="Unknown model")
 
+    if container.jobs.active_for("install") is not None:
+        return _notice(
+            request,
+            "The separator is being installed or updated right now. "
+            "Try again when the install has finished.",
+            "info",
+        )
     # One separation per project: SeparateMix shares one work dir per project.
     key = f"sep:{name}"
     running = container.jobs.active_for(key)
@@ -116,7 +129,7 @@ def start_separation(
     separator = container.separator_factory(paths)
     model_ref = default_model_ref(paths.models_dir, model)
     if separator is None or model_ref is None:
-        return _notice(request, _NO_SEPARATOR)
+        return consent_response(request, container, model, paths)
 
     # The job thread outlives this request's workspace scope, so it gets plain paths.
     # That is only valid for local storage, which is all the UI supports today.
@@ -134,7 +147,7 @@ def start_separation(
 def _already_running(
     request: Request, container: UiContainer, project: Project, origin: JobOrigin
 ) -> HTMLResponse:
-    return templates.TemplateResponse(
+    response = templates.TemplateResponse(
         request,
         "_separation_job.html",
         {
@@ -145,6 +158,10 @@ def _already_running(
             "notice": f"A separation is already running for this project ({origin.source}).",
         },
     )
+    # Replace the card already on the page; appending would duplicate its id.
+    response.headers["HX-Retarget"] = f"#separation-job-{origin.job_id}"
+    response.headers["HX-Reswap"] = "outerHTML"
+    return response
 
 
 def _work(

@@ -23,10 +23,17 @@ POLL = 'hx-trigger="every 1s"'
 JOB_ID = re.compile(r"/jobs/([0-9a-f]{32})")
 
 
+def _go_offline(env: UiEnv) -> None:
+    """The not-installed paths offer a download; offline mode keeps these tests off the network."""
+    response = env.client.post("/settings/separation", data={"offline": "1"})
+    assert "alert-success" in response.text
+
+
 @pytest.fixture
 def env(ui_env: UiEnv) -> UiEnv:
     install_fake_helper(ui_env.container)
     install_model(ui_env.container)
+    _go_offline(ui_env)
     project = ProjectStore(ui_env.container.storage).create("band")
     project.stems_dir.mkdir(parents=True, exist_ok=True)
     (project.stems_dir / "mix.wav").write_bytes(b"RIFF")
@@ -188,6 +195,7 @@ def test_different_projects_can_separate_concurrently(
 
 
 def test_no_helper_installed_shows_install_message_not_500(ui_env: UiEnv) -> None:
+    _go_offline(ui_env)
     project = ProjectStore(ui_env.container.storage).create("band")
     project.stems_dir.mkdir(parents=True, exist_ok=True)
     (project.stems_dir / "mix.wav").write_bytes(b"RIFF")
@@ -195,8 +203,8 @@ def test_no_helper_installed_shows_install_message_not_500(ui_env: UiEnv) -> Non
         "/projects/band/separate", data={"stem": "mix.wav", "mode": "all", "model": "htdemucs"}
     )
     assert response.status_code == 200
-    assert "alert" in response.text
-    assert "separator" in response.text.lower()
+    assert "Offline mode is on" in response.text and "alert" in response.text
+    assert ui_env.container.jobs.active_for("sep:band") is None
 
 
 def test_incompatible_helper_counts_as_not_installed(
@@ -205,15 +213,15 @@ def test_incompatible_helper_counts_as_not_installed(
     monkeypatch.setenv("FAKE_HELPER_SCENARIO", "old_protocol")
     response = _start(env)
     assert response.status_code == 200
-    assert "/jobs/" not in response.text
-    assert "separator" in response.text.lower()
+    assert "Offline mode is on" in response.text and "/jobs/" not in response.text
+    assert env.container.jobs.active_for("sep:band") is None
 
 
 def test_missing_model_shows_install_message(env: UiEnv) -> None:
     response = _start(env, model="htdemucs_ft")
     assert response.status_code == 200
-    assert "/jobs/" not in response.text
-    assert "separator" in response.text.lower()
+    assert "Offline mode is on" in response.text and "/jobs/" not in response.text
+    assert env.container.jobs.active_for("sep:band") is None
 
 
 def test_cancel_shows_cancelling_then_cancelled_and_leaves_no_files(

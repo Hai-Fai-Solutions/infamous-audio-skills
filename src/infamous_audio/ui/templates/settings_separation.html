@@ -30,6 +30,18 @@
 <p class="text-xs text-warning mt-2">Set by environment variable INFAMOUS_AUDIO_SEPARATION_{{ name }}.</p>
 {% endmacro %}
 
+<div class="card bg-base-100 shadow mb-6" id="separation-versions-card">
+  <div class="card-body">
+    <h2 class="card-title mb-1">Separator versions</h2>
+    <div class="flex items-center gap-2 mb-2">
+      <button id="sep-check-updates" class="btn btn-sm" hx-post="/separation/check"
+              hx-target="#separation-banner" hx-swap="innerHTML">Check for updates</button>
+      <span class="text-xs text-base-content/60">Contacts the manifest URL below; never applies anything by itself.</span>
+    </div>
+    <div id="separation-versions" hx-get="/separation/versions" hx-trigger="load" hx-swap="outerHTML">Loading…</div>
+  </div>
+</div>
+
 <form hx-post="/settings/separation" hx-target="#separation-result">
   <div class="card bg-base-100 shadow mb-6">
     <div class="card-body space-y-3">

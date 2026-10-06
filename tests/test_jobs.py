@@ -265,3 +265,16 @@ def test_retention_age_boundary() -> None:
     assert runner.status(job_id) is not None
     now[0] = 3601.0
     assert runner.status(job_id) is None
+
+
+def test_any_active_matches_running_keys_by_prefix() -> None:
+    runner = JobRunner()
+    release = threading.Event()
+    assert not runner.any_active("sep:")
+    job_id = runner.start("sep:band", lambda _p, _c: release.wait(TIMEOUT) and "x" or "x")
+    runner.start("install", lambda _p, _c: release.wait(TIMEOUT) and "x" or "x")
+    assert runner.any_active("sep:") and runner.any_active("install")
+    assert not runner.any_active("other")
+    release.set()
+    assert runner.wait(job_id, TIMEOUT)
+    assert not runner.any_active("sep:")

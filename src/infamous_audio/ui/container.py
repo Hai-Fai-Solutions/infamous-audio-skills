@@ -10,14 +10,16 @@ from typing import Annotated, Protocol
 
 from fastapi import Depends, Request
 
+from infamous_audio.adapters.separation.installer import LocalSeparationInstaller
 from infamous_audio.adapters.separation.layout import resolve_active_helper
+from infamous_audio.adapters.separation.public_key import PUBLIC_KEY
 from infamous_audio.adapters.separation.subprocess_separator import (
     SubprocessStemSeparator,
     read_helper_version,
 )
 from infamous_audio.adapters.storage.local import LocalProjectStorage
 from infamous_audio.application.jobs import JobRunner
-from infamous_audio.application.ports import ProjectStorage, StemSeparator
+from infamous_audio.application.ports import ProjectStorage, SeparationInstaller, StemSeparator
 from infamous_audio.cli.container import (
     analyze_take,
     compute_waveform,
@@ -32,8 +34,14 @@ from infamous_audio.cli.container import (
 )
 from infamous_audio.domain.errors import AudioWorkflowError
 from infamous_audio.domain.projects import LOCAL_USER
-from infamous_audio.ui.config import SeparationPaths, ServerConfig, effective_separation_paths
+from infamous_audio.ui.config import (
+    SeparationPaths,
+    ServerConfig,
+    effective_separation,
+    effective_separation_paths,
+)
 from infamous_audio.ui.job_ledger import JobLedger
+from infamous_audio.ui.separation_consent import ConsentRegistry, InstallJobIds, UpdateCache
 from infamous_audio.ui.settings import LocalUserSettings, SettingsStore, UserSettingsRepository
 
 
@@ -43,8 +51,18 @@ class SeparatorFactory(Protocol):
     def __call__(self, paths: SeparationPaths | None = None) -> StemSeparator | None: ...
 
 
+class InstallerFactory(Protocol):
+    """Builds the installer; callers pass resolved paths to keep one request consistent."""
+
+    def __call__(self, paths: SeparationPaths | None = None) -> SeparationInstaller: ...
+
+
 def _no_separator(paths: SeparationPaths | None = None) -> StemSeparator | None:
     return None
+
+
+def _no_installer(paths: SeparationPaths | None = None) -> SeparationInstaller:
+    raise AudioWorkflowError("The separator installer is not configured.")
 
 
 @dataclass(frozen=True)
@@ -61,6 +79,10 @@ class UiContainer:
     jobs: JobRunner = field(default_factory=JobRunner)
     job_ledger: JobLedger = field(default_factory=JobLedger)
     separator_factory: SeparatorFactory = _no_separator
+    installer_factory: InstallerFactory = _no_installer
+    consents: ConsentRegistry = field(default_factory=ConsentRegistry)
+    install_jobs: InstallJobIds = field(default_factory=InstallJobIds)
+    update_cache: UpdateCache = field(default_factory=UpdateCache)
 
 
 def separation_paths(
@@ -88,6 +110,21 @@ def separator_factory_for(
         except AudioWorkflowError:
             return None
         return SubprocessStemSeparator(helper, paths.models_dir)
+
+    return make
+
+
+def installer_factory_for(
+    config: ServerConfig, user_settings: UserSettingsRepository
+) -> InstallerFactory:
+    """A factory for the installer; offline mode is read from the settings on every use."""
+
+    def offline() -> bool:
+        return effective_separation(config, user_settings.load(LOCAL_USER).separation).offline
+
+    def make(paths: SeparationPaths | None = None) -> SeparationInstaller:
+        paths = paths or separation_paths(config, user_settings)
+        return LocalSeparationInstaller(paths.separation_dir, paths.models_dir, PUBLIC_KEY, offline)
 
     return make
 
@@ -122,6 +159,7 @@ def local_container(config: ServerConfig) -> UiContainer:
         user_settings=user_settings,
         local_storage=local_storage,
         separator_factory=separator_factory_for(config, user_settings),
+        installer_factory=installer_factory_for(config, user_settings),
     )
 
 
