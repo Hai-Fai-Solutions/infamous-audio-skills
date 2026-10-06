@@ -30,8 +30,8 @@ DEFAULT_MANIFEST_URL = (
     "separator-latest/separation-manifest.json"
 )
 DEFAULT_SEPARATION_MODEL = "htdemucs"
-SeparationDevice = Literal["auto", "cpu", "mps", "cuda"]
-SEPARATION_DEVICES: tuple[SeparationDevice, ...] = ("auto", "cpu", "mps", "cuda")
+SeparationDevice = Literal["auto", "cpu", "mps"]
+SEPARATION_DEVICES: tuple[SeparationDevice, ...] = ("auto", "cpu", "mps")
 
 
 @dataclass(frozen=True)

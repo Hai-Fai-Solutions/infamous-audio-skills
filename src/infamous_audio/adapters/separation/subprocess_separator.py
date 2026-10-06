@@ -15,8 +15,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import IO, TypedDict
 
+from infamous_audio.adapters.separation.environment import AUTO_DEVICE, helper_environment
 from infamous_audio.application.ports import SeparationOutput, SeparationResult
-from infamous_audio.domain.errors import AudioWorkflowError
+from infamous_audio.domain.errors import AudioWorkflowError, JobCancelled
 from infamous_audio.domain.jobs import CancelToken
 from infamous_audio.domain.separation import (
     SEPARATION_PROTOCOL,
@@ -92,6 +93,7 @@ def read_helper_version(helper: Path, timeout: float = VERSION_TIMEOUT_SECONDS) 
             text=True,
             timeout=timeout,
             stdin=subprocess.DEVNULL,
+            env=helper_environment(),
         )
     except subprocess.TimeoutExpired as error:
         raise AudioWorkflowError(
@@ -167,11 +169,13 @@ class SubprocessStemSeparator:
         models_dir: Path,
         kill_grace_seconds: float = KILL_GRACE_SECONDS,
         version_timeout: float = VERSION_TIMEOUT_SECONDS,
+        device: str = AUTO_DEVICE,
     ):
         self._helper = helper
         self._models_dir = models_dir
         self._kill_grace = kill_grace_seconds
         self._version_timeout = version_timeout
+        self._device = device
 
     def separate(
         self,
@@ -192,6 +196,7 @@ class SubprocessStemSeparator:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                env=helper_environment(self._device),
                 **_new_group_options(),
             )
         except OSError as error:
@@ -220,7 +225,7 @@ class SubprocessStemSeparator:
                     watcher.join()
         tail = stderr.text()
         if cancel.cancelled:
-            raise AudioWorkflowError("The separation was cancelled.")
+            raise JobCancelled("The separation was cancelled.")
         if error_line is not None:
             raise AudioWorkflowError(
                 f"Separation failed ({error_line['code']}): {error_line['message']}"

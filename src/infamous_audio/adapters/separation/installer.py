@@ -20,6 +20,7 @@ from typing import IO, TypedDict
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
+from infamous_audio.adapters.separation.environment import helper_environment
 from infamous_audio.adapters.separation.layout import (
     ACTIVE_FILE,
     helper_executable_name,
@@ -32,7 +33,7 @@ from infamous_audio.adapters.separation.manifest import (
     parse_manifest,
 )
 from infamous_audio.application.ports import InstalledHelper, UpdateStatus
-from infamous_audio.domain.errors import AudioWorkflowError
+from infamous_audio.domain.errors import AudioWorkflowError, JobCancelled
 from infamous_audio.domain.jobs import CancelToken
 from infamous_audio.domain.separation import SEPARATION_PROTOCOL, HelperVersion
 from infamous_audio.domain.separation_manifest import (
@@ -66,7 +67,7 @@ class OfflineRefused(InstallError):
     """Offline mode is on, so nothing was fetched."""
 
 
-class InstallCancelled(InstallError):
+class InstallCancelled(InstallError, JobCancelled):
     """The install was cancelled; temporary files were removed."""
 
 
@@ -102,6 +103,7 @@ def probe_helper_version(path: Path) -> HelperVersion:
             capture_output=True,
             timeout=_PROBE_TIMEOUT,
             check=False,
+            env=helper_environment(),
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise InstallError(f"could not run the helper to check its version: {exc}") from exc
@@ -328,7 +330,8 @@ class LocalSeparationInstaller:
             message = "The separation helper is up to date."
         else:
             message = f"Helper {newer.version} is available."
-        return UpdateStatus(newer, missing, True, message)
+        up_to_date = best is not None and newer is None and active is not None
+        return UpdateStatus(newer, missing, True, message, up_to_date)
 
     # ---- installs ------------------------------------------------------
 

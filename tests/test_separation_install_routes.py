@@ -177,7 +177,7 @@ class Env:
         assert response.status_code == 200 and "alert-success" in response.text, response.text
 
     def consent(self) -> Response:
-        return self.client.get("/separation/consent")
+        return self.client.post("/separation/consent")
 
     def token(self) -> str:
         match = TOKEN.search(self.consent().text)
@@ -276,7 +276,7 @@ def test_consent_lists_size_source_license_and_location(env: Env) -> None:
     assert str(paths.separation_dir) in html and str(paths.models_dir) in html
     assert "Download" in html and "Cancel" in html
     assert response.headers["HX-Retarget"] == f"#{SLOT}"
-    assert response.headers["HX-Reswap"] == "innerHTML"
+    assert response.headers["HX-Reswap"] == "innerHTML show:top"
     assert TOKEN.search(html)
     assert env.count("/helper") == 0  # listing is not a download
 
@@ -365,7 +365,7 @@ def test_second_install_request_returns_running_card_without_duplicate_id(env: E
     assert second.status_code == 200
     assert second.text.count('id="separation-install-card"') == 1
     assert second.headers["HX-Retarget"] == f"#{SLOT}"
-    assert second.headers["HX-Reswap"] == "innerHTML"
+    assert second.headers["HX-Reswap"] == "innerHTML show:top"
     assert "already running" in second.text
     assert JOB.search(first.text).group(1) == JOB.search(second.text).group(1)  # type: ignore[union-attr]
     env.gate.set()
@@ -566,7 +566,10 @@ def test_protocol_mismatch_shows_which_side_needs_updating_and_disables_action(
     paths = separation_paths(env.config, env.container.user_settings)
     folder = paths.separation_dir / "0.5.0"
     folder.mkdir(parents=True)
-    helper_path(paths.separation_dir, "0.5.0").write_text("#!/bin/sh\n")
+    helper = helper_path(paths.separation_dir, "0.5.0")
+    reply = json.dumps({"version": "0.5.0", "protocol": protocol})
+    helper.write_text(f"#!/bin/sh\necho '{reply}'\n")
+    helper.chmod(0o755)  # a real, runnable helper that speaks another protocol
     (folder / "helper.json").write_text(json.dumps({"version": "0.5.0", "protocol": protocol}))
     (paths.separation_dir / ACTIVE_FILE).write_text("0.5.0")
     env.publish()  # nothing compatible is published
@@ -707,3 +710,121 @@ def test_installed_model_ids_agree_with_the_installer(env: Env) -> None:
     paths = separation_paths(env.config, env.container.user_settings)
     expected = tuple(sorted({m.id for m in env.installer().installed_models()}))
     assert installed_model_ids(paths.models_dir) == expected == ("htdemucs",)
+
+
+# ---- final review fixes ----------------------------------------------------
+
+
+def test_consent_is_post_only_and_origin_guarded(env: Env) -> None:
+    before = len(env.site.seen)
+    assert env.client.get("/separation/consent").status_code == 405
+    foreign = env.client.post("/separation/consent", headers={"Origin": "http://evil.example"})
+    assert foreign.status_code == 403
+    cross_site = env.client.post("/separation/consent", headers={"Sec-Fetch-Site": "cross-site"})
+    assert cross_site.status_code == 403
+    assert len(env.site.seen) == before  # no update check was made on anyone's behalf
+    assert env.client.post("/separation/consent").status_code == 200
+
+
+def test_banner_update_button_posts_to_consent_and_scrolls_the_slot_into_view(env: Env) -> None:
+    env.install_now("1.0.0", activate="1.0.0")
+    env.publish("1.0.0", "1.1.0")
+    banner = env.client.post("/separation/check").text
+    assert 'hx-post="/separation/consent"' in banner and "hx-get=" not in banner
+    assert 'hx-swap="innerHTML show:top"' in banner
+
+
+def test_unrunnable_active_helper_is_reported_not_called_installed(env: Env) -> None:
+    _project(env)
+    env.install_now("1.0.0", activate="1.0.0")
+    env.wait_install(env.install(env.token()))  # the model too, so only the helper is wrong
+    paths = separation_paths(env.config, env.container.user_settings)
+    broken = "#!/bin/sh\necho not-a-version\nexit 7\n"
+    helper_path(paths.separation_dir, "1.0.0").write_text(broken)
+    response = env.client.post(
+        "/projects/band/separate", data={"stem": "mix.wav", "mode": "all", "model": "htdemucs"}
+    )
+    assert response.status_code == 200
+    assert "unreadable version" in response.text
+    assert "Reinstall or activate another version in Settings" in response.text
+    assert "already installed" not in response.text.lower() and 'name="token"' not in response.text
+    assert response.headers["HX-Retarget"] == f"#{SLOT}"
+    assert env.container.jobs.active_for("sep:band") is None
+
+
+def test_missing_active_helper_file_offers_the_install_again(env: Env) -> None:
+    _project(env)
+    env.install_now("1.0.0", activate="1.0.0")
+    paths = separation_paths(env.config, env.container.user_settings)
+    helper_path(paths.separation_dir, "1.0.0").unlink()
+    response = env.client.post(
+        "/projects/band/separate", data={"stem": "mix.wav", "mode": "all", "model": "htdemucs"}
+    )
+    assert "already installed" not in response.text.lower()
+    assert 'name="token"' in response.text
+
+
+def test_check_says_why_it_is_not_up_to_date(env: Env) -> None:
+    env.publish("1.0.0", protocol=2)  # nothing compatible with this app
+    none_published = env.client.post("/separation/check").text
+    assert "No compatible helper is published" in none_published
+    assert "up to date" not in none_published
+    env.publish("1.0.0")
+    env.install_now("1.0.0")  # installed, never activated
+    inactive = env.client.post("/separation/check").text
+    assert "1.0.0 is installed but not active" in inactive and "up to date" not in inactive
+    env.installer().activate("1.0.0")
+    assert "up to date" in env.client.post("/separation/check").text
+
+
+def test_check_with_an_incompatible_active_helper_does_not_say_up_to_date(env: Env) -> None:
+    paths = separation_paths(env.config, env.container.user_settings)
+    folder = paths.separation_dir / "0.5.0"
+    folder.mkdir(parents=True)
+    helper_path(paths.separation_dir, "0.5.0").write_text("#!/bin/sh\n")
+    (folder / "helper.json").write_text(json.dumps({"version": "0.5.0", "protocol": 0}))
+    (paths.separation_dir / ACTIVE_FILE).write_text("0.5.0")
+    env.publish()
+    text = env.client.post("/separation/check").text
+    assert "separator needs updating" in text and "up to date" not in text
+
+
+def test_model_failure_after_the_helper_was_installed_says_what_was_installed(env: Env) -> None:
+    env.site.unavailable.append("/m/a.th")
+    response = env.install(env.token())
+    job_id = JOB.search(response.text).group(1)  # type: ignore[union-attr]
+    assert env.container.jobs.wait(job_id, 20)
+    final = env.client.get(f"/separation/install/{job_id}").text
+    assert "Failed:" in final and "503" in final
+    assert "Separator 1.0.0 was installed and activated" in final
+    assert "the model was not downloaded" in final
+    active = env.installer().active()
+    assert active is not None and active.version == "1.0.0"
+    assert env.installer().installed_models() == ()
+
+
+def test_cancelled_install_is_a_cancelled_job_with_the_truthful_summary(env: Env) -> None:
+    env.model_gate.clear()
+    job_id = JOB.search(env.install(env.token()).text).group(1)  # type: ignore[union-attr]
+    assert env.model_entered.wait(10)
+    env.client.post(f"/separation/install/{job_id}/cancel")
+    assert env.container.jobs.wait(job_id, 20)
+    status = env.container.jobs.status(job_id)
+    assert status is not None and status.state == "cancelled"
+    assert status.message == (
+        "Cancelled. Separator 1.0.0 was installed and activated; the model was not downloaded."
+    )
+
+
+def test_repeated_refusals_replace_the_notice_instead_of_stacking(env: Env) -> None:
+    _project(env)
+    env.gate.clear()
+    job_id = JOB.search(env.install(env.token()).text).group(1)  # type: ignore[union-attr]
+    form = {"stem": "mix.wav", "mode": "all", "model": "htdemucs"}
+    for _ in range(3):
+        response = env.client.post("/projects/band/separate", data=form)
+        assert "being installed" in response.text
+        assert response.headers["HX-Retarget"] == f"#{SLOT}"
+        assert response.headers["HX-Reswap"] == "innerHTML show:top"
+    env.gate.set()
+    assert env.container.jobs.wait(job_id, 20)

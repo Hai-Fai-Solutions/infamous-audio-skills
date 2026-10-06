@@ -315,3 +315,51 @@ def test_separator_version_timeout_is_injectable(
         separator.separate(
             tmp_path / "mix.wav", out_dir, MODEL, SeparateAll(), lambda _: None, CancelToken()
         )
+
+
+def _child_env(log: Path) -> dict[str, str]:
+    return dict(json.loads(log.read_text()))
+
+
+def test_device_setting_reaches_the_helper_environment(
+    helper: Path, out_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_HELPER_SCENARIO", "ok")
+    log = tmp_path / "env.json"
+    monkeypatch.setenv("FAKE_HELPER_ENV_LOG", str(log))
+    monkeypatch.setenv("INFAMOUS_AUDIO_SEPARATE_DEVICE", "stale-from-parent")
+    separator = SubprocessStemSeparator(helper, tmp_path / "models", device="mps")
+    separator.separate(
+        tmp_path / "mix.wav", out_dir, MODEL, SeparateAll(), lambda _: None, CancelToken()
+    )
+    assert _child_env(log)["INFAMOUS_AUDIO_SEPARATE_DEVICE"] == "mps"
+
+
+def test_auto_device_leaves_the_choice_to_the_helper(
+    helper: Path, out_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_HELPER_SCENARIO", "ok")
+    log = tmp_path / "env.json"
+    monkeypatch.setenv("FAKE_HELPER_ENV_LOG", str(log))
+    monkeypatch.setenv("INFAMOUS_AUDIO_SEPARATE_DEVICE", "stale-from-parent")
+    _separator(helper, tmp_path).separate(
+        tmp_path / "mix.wav", out_dir, MODEL, SeparateAll(), lambda _: None, CancelToken()
+    )
+    assert "INFAMOUS_AUDIO_SEPARATE_DEVICE" not in _child_env(log)
+
+
+def test_frozen_app_does_not_leak_its_library_path_to_the_helper(
+    helper: Path, out_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_HELPER_SCENARIO", "ok")
+    log = tmp_path / "env.json"
+    monkeypatch.setenv("FAKE_HELPER_ENV_LOG", str(log))
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setenv("LD_LIBRARY_PATH", "/tmp/_MEIxyz")
+    monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/usr/lib/real")
+    monkeypatch.setenv("PYTHONHOME", "/tmp/_MEIxyz")
+    _separator(helper, tmp_path).separate(
+        tmp_path / "mix.wav", out_dir, MODEL, SeparateAll(), lambda _: None, CancelToken()
+    )
+    child = _child_env(log)
+    assert child["LD_LIBRARY_PATH"] == "/usr/lib/real" and "PYTHONHOME" not in child

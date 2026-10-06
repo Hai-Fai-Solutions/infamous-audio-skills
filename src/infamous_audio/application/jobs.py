@@ -8,7 +8,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from infamous_audio.domain.errors import AudioWorkflowError
+from infamous_audio.domain.errors import AudioWorkflowError, JobCancelled
 from infamous_audio.domain.jobs import CancelToken, JobState, JobStatus
 
 ProgressFn = Callable[[float], None]
@@ -94,7 +94,8 @@ class JobRunner:
 
         The job keeps reporting "running" (message "Cancelling…") until its
         thread exits, so status() stays consistent with active_for()/start().
-        A cancel that lands after the work already returned has no effect.
+        The job ends as cancelled only if the work raises JobCancelled; a cancel that
+        arrives too late to stop it leaves the job done (or failed) as it really ended.
         """
         with self._lock:
             record = self._table.find(job_id)
@@ -135,14 +136,20 @@ class JobRunner:
 
         message = ""
         error: str | None = "Job did not complete"
+        cancelled = False
         try:
             message = work(progress, record.token)
             error = None
+        except JobCancelled as exc:
+            cancelled = True
+            message = str(exc)
         except BaseException as exc:
             error = str(exc) or type(exc).__name__
         finally:
             with self._lock:
-                if record.token.cancelled:
+                # Only work that stopped because of the cancel is "cancelled"; work that
+                # returned (or failed otherwise) reports what really happened.
+                if cancelled:
                     record.state = "cancelled"
                     record.message = message or "Cancelled"
                 elif error is not None:

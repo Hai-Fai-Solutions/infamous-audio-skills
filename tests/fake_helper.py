@@ -40,6 +40,9 @@ def main(argv: list[str]) -> int:
     argv_log = os.environ.get("FAKE_HELPER_ARGV_LOG")
     if argv_log:
         Path(argv_log).write_text(json.dumps(argv))
+    env_log = os.environ.get("FAKE_HELPER_ENV_LOG")
+    if env_log:
+        Path(env_log).write_text(json.dumps(sorted(os.environ.items())))
     out_dir = Path(flag(argv, "out") or ".")
     two_stems = flag(argv, "two-stems")
     if two_stems:

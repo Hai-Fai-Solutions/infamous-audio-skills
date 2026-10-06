@@ -240,3 +240,40 @@ def test_sigterm_during_separation_cleans_up_and_exits_non_zero(
     assert code != 0 and not [line for line in lines if line["event"] == "done"]
     assert signal.getsignal(signal.SIGTERM) is previous  # handler restored
     assert not list(out.glob(".partial-*"))
+
+
+def _fake_torch(*, mps: bool, cuda: bool) -> object:
+    import types
+
+    return types.SimpleNamespace(
+        cuda=types.SimpleNamespace(is_available=lambda: cuda),
+        backends=types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: mps)),
+    )
+
+
+@pytest.mark.parametrize(
+    ("mps", "cuda", "requested", "expected"),
+    [
+        (True, True, None, "mps"),
+        (True, True, "auto", "mps"),
+        (False, True, "auto", "cuda"),
+        (False, False, None, "cpu"),
+        (True, True, "cpu", "cpu"),
+        (False, False, "mps", "mps"),
+    ],
+)
+def test_select_device_prefers_mps_then_cuda_then_cpu(
+    mps: bool, cuda: bool, requested: str | None, expected: str
+) -> None:
+    from infamous_audio_separate.run import select_device
+
+    assert select_device(_fake_torch(mps=mps, cuda=cuda), requested) == expected
+
+
+def test_select_device_without_mps_backend_attribute() -> None:
+    import types
+
+    from infamous_audio_separate.run import select_device
+
+    torch = types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False))
+    assert select_device(torch, None) == "cpu"

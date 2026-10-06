@@ -12,3 +12,7 @@ class ProjectNotFound(AudioWorkflowError):
 
 class UnknownOrg(AudioWorkflowError):
     """Organization does not exist."""
+
+
+class JobCancelled(AudioWorkflowError):
+    """The work stopped because the user cancelled it; the message says what was left behind."""

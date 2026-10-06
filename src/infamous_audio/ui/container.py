@@ -93,10 +93,21 @@ def separation_paths(
     return effective_separation_paths(config, stored)
 
 
+class HelperUnusable(AudioWorkflowError):
+    """The active helper exists but cannot be run (it did not report a usable version)."""
+
+
+UNUSABLE_HINT = "Reinstall or activate another version in Settings → Separation."
+
+
 def separator_factory_for(
     config: ServerConfig, user_settings: UserSettingsRepository
 ) -> SeparatorFactory:
-    """A factory for the active, compatible separator helper; None when there is none."""
+    """A factory for the active, compatible separator helper.
+
+    None when no helper is active or the active one speaks another protocol (both are fixed
+    by installing). Raises HelperUnusable when the active helper cannot be run at all.
+    """
 
     def make(paths: SeparationPaths | None = None) -> StemSeparator | None:
         # Resolved on each call so a change on the Settings page applies without a restart.
@@ -105,11 +116,14 @@ def separator_factory_for(
         if helper is None:
             return None
         try:
-            if not read_helper_version(helper).is_compatible:
-                return None
-        except AudioWorkflowError:
+            version = read_helper_version(helper)
+        except AudioWorkflowError as exc:
+            raise HelperUnusable(f"{str(exc).rstrip('. ')}. {UNUSABLE_HINT}") from exc
+        if not version.is_compatible:
             return None
-        return SubprocessStemSeparator(helper, paths.models_dir)
+        stored = user_settings.load(LOCAL_USER).separation
+        device = effective_separation(config, stored).device
+        return SubprocessStemSeparator(helper, paths.models_dir, device=device)
 
     return make
 
@@ -183,6 +197,7 @@ __all__ = [
     "warp_take",
     "wav_metadata_writer",
     "UiContainer",
+    "HelperUnusable",
     "local_container",
     "get_container",
     "ContainerDep",

@@ -12,7 +12,7 @@ from infamous_audio.application.ports import (
     SeparationResult,
     StemSeparator,
 )
-from infamous_audio.domain.errors import AudioWorkflowError
+from infamous_audio.domain.errors import AudioWorkflowError, JobCancelled
 from infamous_audio.domain.jobs import CancelToken
 from infamous_audio.domain.separation import (
     ModelRef,
@@ -67,7 +67,7 @@ class SeparateMix:
             out_dir.mkdir(parents=True)
             result = self._separator.separate(source, out_dir, model, mode, on_progress, cancel)
             if cancel.cancelled:
-                raise AudioWorkflowError("Separation was cancelled.")
+                raise JobCancelled("Separation was cancelled.")
             return self._publish(source, project_dir, out_dir, model, mode, result)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)

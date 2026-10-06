@@ -6,7 +6,7 @@ import pytest
 
 from infamous_audio.application.ports import SeparationOutput, SeparationResult
 from infamous_audio.application.separation import SeparateMix
-from infamous_audio.domain.errors import AudioWorkflowError
+from infamous_audio.domain.errors import AudioWorkflowError, JobCancelled
 from infamous_audio.domain.jobs import CancelToken
 from infamous_audio.domain.separation import (
     HelperVersion,
@@ -168,11 +168,28 @@ def test_rerun_replaces_outputs_whole(tmp_path: Path) -> None:
 def test_cancel_removes_temp_output_and_raises(tmp_path: Path) -> None:
     project = _project(tmp_path)
     use_case, records = _use_case(FakeSeparator(cancel_during=True))
-    with pytest.raises(AudioWorkflowError):
+    with pytest.raises(JobCancelled):
         use_case.run(_source(tmp_path), project, MODEL, SeparateAll(), _noop, CancelToken())
     assert not (project / ".separation-work").exists()
     assert not (project / "stems").exists()
     assert records.saved == []
+
+
+def test_cancel_during_publish_window_still_completes(tmp_path: Path) -> None:
+    """Once publishing has started, files are replaced, so the run reports success."""
+    project = _project(tmp_path)
+    cancel = CancelToken()
+
+    class CancellingRecords(MemoryRecords):
+        def save(self, record: SeparationRecord, audio_path: Path) -> None:
+            super().save(record, audio_path)
+            cancel.cancel()
+
+    records = CancellingRecords()
+    use_case = SeparateMix(FakeSeparator(), records, lambda: NOW)
+    result = use_case.run(_source(tmp_path), project, MODEL, SeparateAll(), _noop, cancel)
+    assert len(result) == 4 and all(p.exists() for p in result)
+    assert len(records.saved) == 4
 
 
 def test_stale_workdir_from_crashed_run_is_cleared(tmp_path: Path) -> None:
