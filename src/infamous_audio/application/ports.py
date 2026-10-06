@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -13,10 +14,18 @@ import numpy as np
 from infamous_audio.domain.bass import PitchTrack
 from infamous_audio.domain.beats import DetectedBeats
 from infamous_audio.domain.drums.kit import DrumPiece
+from infamous_audio.domain.jobs import CancelToken
 from infamous_audio.domain.markers import Marker
 from infamous_audio.domain.midi import Song
 from infamous_audio.domain.pitch import Pitch
 from infamous_audio.domain.projects import OrgId, ProjectInfo, ProjectRef
+from infamous_audio.domain.separation import (
+    HelperVersion,
+    ModelRef,
+    SeparationMode,
+    SeparationRecord,
+    StemKind,
+)
 from infamous_audio.domain.signal import AudioClip, AudioInfo, MonoSignal
 from infamous_audio.domain.skill import Skill
 from infamous_audio.domain.spectrum import Spectrogram
@@ -148,6 +157,39 @@ class WarpRecordStore(Protocol):
     def save(self, record: WarpRecord, audio_path: Path) -> None: ...
 
     def load(self, audio_path: Path) -> WarpRecord | None: ...
+
+
+@dataclass(frozen=True)
+class SeparationOutput:
+    """One file a separator produced; `removed` marks a mix with `kind` taken out."""
+
+    kind: StemKind
+    removed: bool
+    path: Path
+
+
+@dataclass(frozen=True)
+class SeparationResult:
+    helper: HelperVersion
+    outputs: tuple[SeparationOutput, ...]
+
+
+class StemSeparator(Protocol):
+    def separate(
+        self,
+        source: Path,
+        out_dir: Path,
+        model: ModelRef,
+        mode: SeparationMode,
+        on_progress: Callable[[float], None],
+        cancel: CancelToken,
+    ) -> SeparationResult: ...
+
+
+class SeparationRecordStore(Protocol):
+    def save(self, record: SeparationRecord, audio_path: Path) -> None: ...
+
+    def load(self, audio_path: Path) -> SeparationRecord | None: ...
 
 
 class WavMetadataWriter(Protocol):
