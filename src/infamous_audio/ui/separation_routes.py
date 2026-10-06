@@ -104,7 +104,8 @@ def start_separation(
     if not is_safe_identifier(model):
         raise HTTPException(status_code=422, detail="Unknown model")
 
-    key = f"{name}/{stem}"
+    # One separation per project: SeparateMix shares one work dir per project.
+    key = f"sep:{name}"
     running = container.jobs.active_for(key)
     if running is not None:
         origin = container.job_ledger.find(name, running)
@@ -122,7 +123,7 @@ def start_separation(
     try:
         job_id = container.jobs.start(key, work)
     except JobAlreadyRunning:
-        return _notice(request, f"A separation of {stem} is already running.", "info")
+        return _notice(request, "A separation is already running for this project.", "info")
     origin = JobOrigin(job_id, name, stem, _label(separation))
     container.job_ledger.add(origin)
     return _job_partial(request, container, project, origin)
@@ -139,7 +140,7 @@ def _already_running(
             "origin": origin,
             "status": container.jobs.status(origin.job_id),
             "outputs": [],
-            "notice": f"A separation of {origin.source} is already running.",
+            "notice": f"A separation is already running for this project ({origin.source}).",
         },
     )
 
@@ -159,17 +160,25 @@ def _work(
     return run
 
 
-def _origin(container: UiContainer, name: str, job_id: str) -> tuple[Project, JobOrigin]:
+def _origin(container: UiContainer, name: str, job_id: str) -> tuple[Project, JobOrigin | None]:
+    """The project (404 if unknown) and the job's origin (None if unknown, e.g. after a restart)."""
     project = _project(container, name)
     origin = container.job_ledger.find(name, job_id)
     if origin is None or container.jobs.status(job_id) is None:
-        raise HTTPException(status_code=404, detail="Job not found")
+        return project, None
     return project, origin
+
+
+def _gone(request: Request) -> HTMLResponse:
+    """A card without a polling trigger, so a stale poller stops."""
+    return _notice(request, "This job is no longer available.", "info")
 
 
 @router.get("/projects/{name}/jobs/{job_id}", response_class=HTMLResponse, name="separate_job")
 def job_status(request: Request, container: ContainerDep, name: str, job_id: str) -> HTMLResponse:
     project, origin = _origin(container, name, job_id)
+    if origin is None:
+        return _gone(request)
     return _job_partial(request, container, project, origin)
 
 
@@ -178,5 +187,7 @@ def job_status(request: Request, container: ContainerDep, name: str, job_id: str
 )
 def cancel_job(request: Request, container: ContainerDep, name: str, job_id: str) -> HTMLResponse:
     project, origin = _origin(container, name, job_id)
+    if origin is None:
+        return _gone(request)
     container.jobs.cancel(job_id)
     return _job_partial(request, container, project, origin)

@@ -123,9 +123,68 @@ def test_job_ids_are_scoped_to_their_project(env: UiEnv) -> None:
     ProjectStore(env.container.storage).create("other")
     job_id = _job_id(_start(env).text)
     _finish(env, job_id)
-    assert env.client.get(f"/projects/other/jobs/{job_id}").status_code == 404
-    assert env.client.post(f"/projects/other/jobs/{job_id}/cancel").status_code == 404
-    assert env.client.get("/projects/band/jobs/" + "f" * 32).status_code == 404
+    for response in (
+        env.client.get(f"/projects/other/jobs/{job_id}"),
+        env.client.post(f"/projects/other/jobs/{job_id}/cancel"),
+        env.client.get("/projects/band/jobs/" + "f" * 32),
+    ):
+        assert response.status_code == 200
+        assert "no longer available" in response.text
+        assert "hx-trigger" not in response.text
+        assert job_id not in response.text
+
+
+def test_unknown_job_in_known_project_has_no_polling_trigger(env: UiEnv) -> None:
+    response = env.client.get("/projects/band/jobs/" + "a" * 32)
+    assert response.status_code == 200
+    assert "hx-trigger" not in response.text
+    assert env.client.get("/projects/ghost/jobs/" + "a" * 32).status_code == 404
+
+
+def test_different_stems_in_one_project_are_refused_while_one_runs(
+    env: UiEnv, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = env.projects_root / "band"
+    (project / "stems" / "alt.wav").write_bytes(b"RIFF")
+    gate = tmp_path / "gate"
+    monkeypatch.setenv("FAKE_HELPER_GATE", str(gate))
+    job_id = _job_id(_start(env).text)
+    second = _start(env, stem="alt.wav")
+    assert second.status_code == 200
+    assert "already running for this project" in second.text
+    assert "mix.wav" in second.text
+    assert job_id in second.text
+    gate.write_text("go")
+    _finish(env, job_id)
+    names = sorted(p.name for p in (project / "stems").glob("*.wav"))
+    assert names == sorted(
+        ["alt.wav", "mix.wav"]
+        + [f"mix__htdemucs__{k}.wav" for k in ("drums", "bass", "vocals", "other")]
+    )
+    assert (project / "stems" / "mix__htdemucs__drums.wav").read_bytes() == b"RIFF"
+    assert not (project / ".separation-work").exists()
+
+
+def test_different_projects_can_separate_concurrently(
+    env: UiEnv, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = ProjectStore(env.container.storage).create("other")
+    other.stems_dir.mkdir(parents=True, exist_ok=True)
+    (other.stems_dir / "mix.wav").write_bytes(b"RIFF")
+    gate = tmp_path / "gate"
+    monkeypatch.setenv("FAKE_HELPER_GATE", str(gate))
+    first = _job_id(_start(env).text)
+    response = env.client.post(
+        "/projects/other/separate",
+        data={"stem": "mix.wav", "mode": "all", "model": "htdemucs"},
+    )
+    second = _job_id(response.text)
+    assert first != second
+    gate.write_text("go")
+    _finish(env, first)
+    _finish(env, second)
+    assert (other.path / "stems" / "mix__htdemucs__bass.wav").is_file()
+    assert (env.projects_root / "band" / "stems" / "mix__htdemucs__bass.wav").is_file()
 
 
 def test_no_helper_installed_shows_install_message_not_500(ui_env: UiEnv) -> None:
