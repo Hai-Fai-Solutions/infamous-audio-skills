@@ -9,12 +9,13 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import urllib.request
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TypedDict
+from typing import IO, TypedDict
 from urllib.error import HTTPError
 
 from infamous_audio.adapters.separation.layout import (
@@ -48,6 +49,8 @@ _CHUNK = 1 << 20
 _TIMEOUT = 30
 _MANIFEST_LIMIT = 4 << 20
 _PROBE_TIMEOUT = 180
+_LOCK_PREFIX = "install lock "
+_PARTS = "parts"
 
 VersionProbe = Callable[[Path], HelperVersion]
 Progress = Callable[[float], None]
@@ -95,14 +98,14 @@ def probe_helper_version(path: Path) -> HelperVersion:
         done = subprocess.run(
             [str(path), "--version"],
             capture_output=True,
-            text=True,
             timeout=_PROBE_TIMEOUT,
             check=False,
         )
     except (OSError, subprocess.SubprocessError) as exc:
         raise InstallError(f"could not run the helper to check its version: {exc}") from exc
+    lines = done.stdout.decode("utf-8", errors="replace").strip().splitlines()
     try:
-        data: object = json.loads(done.stdout.strip().splitlines()[-1])
+        data: object = json.loads(lines[-1])
     except (ValueError, IndexError) as exc:
         raise InstallError("the helper did not report a version") from exc
     if not isinstance(data, dict):
@@ -111,6 +114,81 @@ def probe_helper_version(path: Path) -> HelperVersion:
     if not isinstance(version, str) or isinstance(protocol, bool) or not isinstance(protocol, int):
         raise InstallError("the helper reported an invalid version")
     return HelperVersion(version, protocol)
+
+
+class _StrictRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only to addresses the manifest rules would accept."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: IO[bytes],
+        code: int,
+        msg: str,
+        headers: http.client.HTTPMessage,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        if not is_acceptable_url(newurl):
+            raise InstallError(f"refused redirect to an unacceptable address: {newurl!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_StrictRedirects)
+
+
+def _fsync_dir(path: Path) -> None:
+    if sys.platform == "win32":
+        return
+    with contextlib.suppress(OSError):
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _write_durable(path: Path, text: str) -> None:
+    with path.open("w", encoding="utf-8") as handle:
+        handle.write(text)
+        handle.flush()
+        os.fsync(handle.fileno())
+
+
+def _try_lock(handle: IO[bytes]) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock(handle: IO[bytes]) -> None:
+    if sys.platform == "win32":
+        import msvcrt
+
+        with contextlib.suppress(OSError):
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+@contextlib.contextmanager
+def _exclusive(root: Path, name: str, label: str) -> Iterator[None]:
+    """Hold an exclusive lock for one install target; fail fast if another holds it."""
+    root.mkdir(parents=True, exist_ok=True)
+    handle = (root / f"{_LOCK_PREFIX}{name}").open("ab")
+    try:
+        try:
+            _try_lock(handle)
+        except OSError as exc:
+            raise InstallError(f"already installing {label}") from exc
+        try:
+            yield
+        finally:
+            _unlock(handle)
+    finally:
+        handle.close()
 
 
 @dataclass(frozen=True)
@@ -134,6 +212,8 @@ class LocalSeparationInstaller:
         self._public_key = public_key
         self._offline = offline
         self._probe = version_probe
+        with contextlib.suppress(OSError):
+            self._recover()
 
     # ---- queries -------------------------------------------------------
 
@@ -161,9 +241,16 @@ class LocalSeparationInstaller:
         return tuple(found)
 
     def prune_candidates(self) -> tuple[InstalledHelper, ...]:
-        """Versions beyond the active one and the newest other one. Never auto-removed."""
-        others = [h for h in self.installed() if not h.active]
-        return tuple(others[1:])
+        """Older versions beyond the rollback target. Never auto-removed.
+
+        Kept: the active version, every newer one, and the highest version below the active one.
+        """
+        active = self.active()
+        if active is None:
+            return ()
+        key = version_sort_key(active.version)
+        below = [h for h in self.installed() if version_sort_key(h.version) < key]
+        return tuple(below[1:])
 
     # ---- manifest ------------------------------------------------------
 
@@ -177,6 +264,8 @@ class LocalSeparationInstaller:
             signature = self._fetch(manifest_url + ".sig")
         except HTTPError as exc:
             return UpdateStatus(None, (), False, f"Update server answered {exc.code}.")
+        except InstallError as exc:
+            return UpdateStatus(None, (), False, f"Update server request refused: {exc}")
         except (OSError, http.client.HTTPException, ValueError) as exc:
             return UpdateStatus(None, (), False, f"Could not reach the update server: {exc}")
         try:
@@ -192,10 +281,18 @@ class LocalSeparationInstaller:
             and version_sort_key(best.version) <= version_sort_key(active.version)
         ):
             newer = None
+        if (
+            best is not None
+            and active is None
+            and best.version in {h.version for h in self.installed()}
+        ):
+            newer = None
         have = {(m.id, m.revision) for m in self.installed_models()}
         missing = tuple(m for m in manifest.models if (m.id, m.revision) not in have)
         if best is None:
             message = "No compatible helper is published for this platform."
+        elif newer is None and active is None:
+            message = f"Helper {best.version} is installed but not active."
         elif newer is None:
             message = "The separation helper is up to date."
         else:
@@ -212,36 +309,48 @@ class LocalSeparationInstaller:
             raise InstallError(f"unsafe helper version: {build.version!r}")
         self._check_source(build.url, build.size)
         final = self._contained(self._sep, self._sep / build.version)
-        staged = self._contained(self._sep, self._sep / PARTIAL_DIR / build.version)
-        exe = staged / helper_executable_name()
-        try:
-            staged.mkdir(parents=True, exist_ok=True)
-            done = self._download(
-                _Source(build.url, build.sha256, build.size),
-                exe,
-                0,
-                build.size,
-                on_progress,
-                cancel,
-            )
-            self._verify(exe, build.sha256, build.size, done)
-            if os.name != "nt":
-                exe.chmod(0o755)
-            reported = self._probe(exe)
-            if not reported.is_compatible:
-                raise InstallError(
-                    f"helper protocol {reported.protocol} is not compatible with this app "
-                    f"(needs {SEPARATION_PROTOCOL})"
+        partial = self._sep / PARTIAL_DIR
+        part = self._contained(
+            self._sep, partial / _PARTS / build.version / _part_name(build.sha256)
+        )
+        stage = self._contained(self._sep, partial / f"new-{uuid.uuid4().hex}")
+        with _exclusive(self._sep, build.version, build.version):
+            try:
+                self._fetch_verified(
+                    _Source(build.url, build.sha256, build.size),
+                    part,
+                    stage / helper_executable_name(),
+                    0,
+                    build.size,
+                    on_progress,
+                    cancel,
                 )
-            meta: _HelperMeta = {"version": build.version, "protocol": reported.protocol}
-            (staged / HELPER_META).write_text(json.dumps(meta), encoding="utf-8")
-            self._swap(staged, final)
-        except _KeepPartial:
-            raise
-        except BaseException:
-            self._discard(staged, self._sep)
-            raise
-        self._tidy(self._sep)
+                exe = stage / helper_executable_name()
+                if os.name != "nt":
+                    exe.chmod(0o755)
+                reported = self._run_probe(exe)
+                if reported.version != build.version:
+                    raise InstallError(
+                        f"helper reports version {reported.version}, expected {build.version}"
+                    )
+                if not reported.is_compatible:
+                    raise InstallError(
+                        f"helper protocol {reported.protocol} is not compatible with this app "
+                        f"(needs {SEPARATION_PROTOCOL})"
+                    )
+                meta: _HelperMeta = {"version": build.version, "protocol": reported.protocol}
+                _write_durable(stage / HELPER_META, json.dumps(meta))
+                self._swap(stage, final, partial)
+            except _KeepPartial:
+                self._discard(stage, self._sep)
+                raise
+            except OSError as exc:
+                self._discard(stage, self._sep)
+                raise InstallError(f"install failed: {exc}") from exc
+            except BaseException:
+                self._discard(stage, self._sep)
+                raise
+            self._tidy(self._sep)
         on_progress(1.0)
 
     def install_model(self, entry: ModelEntry, on_progress: Progress, cancel: CancelToken) -> None:
@@ -256,50 +365,73 @@ class LocalSeparationInstaller:
         for f in entry.files:
             self._check_source(f.url, f.size)
         final = self._contained(self._models, self._models / entry.id / entry.revision)
-        staged = self._contained(
-            self._models, self._models / PARTIAL_DIR / entry.id / entry.revision
-        )
+        partial = self._models / PARTIAL_DIR
+        stage = self._contained(self._models, partial / f"new-{uuid.uuid4().hex}")
+        parts = partial / _PARTS / entry.id / entry.revision
         total = sum(f.size for f in entry.files)
-        try:
-            staged.mkdir(parents=True, exist_ok=True)
-            base = 0
-            for f in entry.files:
-                target = self._contained(self._models, staged / f.name)
-                got = self._download(
-                    _Source(f.url, f.sha256, f.size), target, base, total, on_progress, cancel
+        label = f"{entry.id} {entry.revision}"
+        with _exclusive(self._models, f"{entry.id} {entry.revision}", label):
+            try:
+                base = 0
+                for f in entry.files:
+                    self._fetch_verified(
+                        _Source(f.url, f.sha256, f.size),
+                        self._contained(self._models, parts / f"{f.name}.{_part_name(f.sha256)}"),
+                        self._contained(self._models, stage / f.name),
+                        base,
+                        total,
+                        on_progress,
+                        cancel,
+                    )
+                    base += f.size
+                meta = _ModelMeta(
+                    id=entry.id,
+                    revision=entry.revision,
+                    license=entry.license,
+                    note=entry.note,
+                    files=[
+                        _ModelFileMeta(name=f.name, url=f.url, sha256=f.sha256, size=f.size)
+                        for f in entry.files
+                    ],
                 )
-                self._verify(target, f.sha256, f.size, got)
-                base += f.size
-            meta = _ModelMeta(
-                id=entry.id,
-                revision=entry.revision,
-                license=entry.license,
-                note=entry.note,
-                files=[
-                    _ModelFileMeta(name=f.name, url=f.url, sha256=f.sha256, size=f.size)
-                    for f in entry.files
-                ],
-            )
-            (staged / MODEL_META).write_text(json.dumps(meta), encoding="utf-8")
-            final.parent.mkdir(parents=True, exist_ok=True)
-            self._swap(staged, final)
-        except _KeepPartial:
-            raise
-        except BaseException:
-            self._discard(staged, self._models)
-            raise
-        self._tidy(self._models)
+                _write_durable(stage / MODEL_META, json.dumps(meta))
+                final.parent.mkdir(parents=True, exist_ok=True)
+                self._swap(stage, final, partial)
+            except _KeepPartial:
+                self._discard(stage, self._models)
+                raise
+            except OSError as exc:
+                self._discard(stage, self._models)
+                raise InstallError(f"install failed: {exc}") from exc
+            except BaseException:
+                self._discard(stage, self._models)
+                raise
+            self._tidy(self._models)
         on_progress(1.0)
 
     # ---- activation and removal ---------------------------------------
 
     def activate(self, version: str) -> None:
-        if not is_safe_identifier(version) or version not in {h.version for h in self.installed()}:
+        if not is_safe_identifier(version):
             raise InstallError(f"helper {version!r} is not installed")
-        self._sep.mkdir(parents=True, exist_ok=True)
+        found = next((h for h in self.installed() if h.version == version), None)
+        if found is None:
+            raise InstallError(f"helper {version!r} is not installed")
+        if found.protocol != SEPARATION_PROTOCOL:
+            raise InstallError(
+                f"helper {version} speaks protocol {found.protocol}, "
+                f"this app needs {SEPARATION_PROTOCOL}"
+            )
         temp = self._sep / f"{ACTIVE_FILE}.{uuid.uuid4().hex}.tmp"
-        temp.write_text(version + "\n", encoding="utf-8")
-        os.replace(temp, self._sep / ACTIVE_FILE)
+        try:
+            self._sep.mkdir(parents=True, exist_ok=True)
+            _write_durable(temp, version + "\n")
+            os.replace(temp, self._sep / ACTIVE_FILE)
+            _fsync_dir(self._sep)
+        except OSError as exc:
+            raise InstallError(f"could not activate helper {version}: {exc}") from exc
+        finally:
+            temp.unlink(missing_ok=True)
 
     def remove(self, version: str) -> None:
         if not is_safe_identifier(version):
@@ -341,7 +473,8 @@ class LocalSeparationInstaller:
     @staticmethod
     def _contained(root: Path, path: Path) -> Path:
         resolved_root = root.resolve()
-        if not path.resolve().is_relative_to(resolved_root):
+        resolved = path.resolve()
+        if resolved == resolved_root or not resolved.is_relative_to(resolved_root):
             raise InstallError("path escapes the install directory")
         return path
 
@@ -407,11 +540,41 @@ class LocalSeparationInstaller:
 
     @staticmethod
     def _fetch(url: str) -> bytes:
-        with urllib.request.urlopen(url, timeout=_TIMEOUT) as response:  # noqa: S310
+        with _OPENER.open(url, timeout=_TIMEOUT) as response:
             data: bytes = response.read(_MANIFEST_LIMIT + 1)
         if len(data) > _MANIFEST_LIMIT:
             raise ValueError("response is too large")
         return data
+
+    def _run_probe(self, exe: Path) -> HelperVersion:
+        try:
+            return self._probe(exe)
+        except InstallError:
+            raise
+        except Exception as exc:
+            raise InstallError(f"could not verify the helper: {exc}") from exc
+
+    def _fetch_verified(
+        self,
+        source: _Source,
+        part: Path,
+        dest: Path,
+        base: int,
+        total: int,
+        on_progress: Progress,
+        cancel: CancelToken,
+    ) -> None:
+        """Download to ``part`` (resumable), verify it, then move it to the unique ``dest``."""
+        try:
+            written = self._download(source, part, base, total, on_progress, cancel)
+            self._verify(part, source.sha256, source.size, written)
+        except _KeepPartial:
+            raise
+        except BaseException:
+            part.unlink(missing_ok=True)
+            raise
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(part, dest)
 
     def _download(
         self,
@@ -425,6 +588,7 @@ class LocalSeparationInstaller:
         """Stream ``source`` into ``target`` (resuming a partial file); returns bytes on disk."""
         if cancel.cancelled:
             raise InstallCancelled("install cancelled")
+        target.parent.mkdir(parents=True, exist_ok=True)
         offset = target.stat().st_size if target.exists() else 0
         if offset > source.size:
             target.unlink()
@@ -436,11 +600,10 @@ class LocalSeparationInstaller:
         try:
             if offset and not _resumes_at(response, offset):
                 offset = 0
-            mode = "ab" if offset else "wb"
             written = offset
             promised = _content_length(response)
             try:
-                with target.open(mode) as out:
+                with target.open("ab" if offset else "wb") as out:
                     while True:
                         chunk = response.read(_CHUNK)
                         if not chunk:
@@ -452,6 +615,8 @@ class LocalSeparationInstaller:
                             raise InstallCancelled("install cancelled")
                         if written > source.size:
                             break
+                    out.flush()
+                    os.fsync(out.fileno())
                 if promised is not None and written - offset < promised:
                     raise OSError("connection closed before the download finished")
             except (OSError, http.client.HTTPException) as exc:
@@ -466,9 +631,7 @@ class LocalSeparationInstaller:
         if offset:
             request.add_header("Range", f"bytes={offset}-")
         try:
-            response: http.client.HTTPResponse = urllib.request.urlopen(  # noqa: S310
-                request, timeout=_TIMEOUT
-            )
+            response: http.client.HTTPResponse = _OPENER.open(request, timeout=_TIMEOUT)
         except HTTPError as exc:
             raise InstallError(f"download failed: server answered {exc.code}") from exc
         except (OSError, http.client.HTTPException) as exc:
@@ -487,11 +650,12 @@ class LocalSeparationInstaller:
             raise InstallError(f"checksum mismatch for {path.name}")
 
     @staticmethod
-    def _swap(staged: Path, final: Path) -> None:
+    def _swap(staged: Path, final: Path, partial: Path) -> None:
         """Move ``staged`` to ``final``, replacing any existing directory."""
         old: Path | None = None
+        _fsync_dir(staged)
         if final.exists():
-            old = staged.parent / f"old-{uuid.uuid4().hex}"
+            old = partial / f"old-{uuid.uuid4().hex}"
             os.replace(final, old)
         try:
             final.parent.mkdir(parents=True, exist_ok=True)
@@ -500,8 +664,57 @@ class LocalSeparationInstaller:
             if old is not None:
                 os.replace(old, final)
             raise
+        _fsync_dir(final.parent)
         if old is not None:
             shutil.rmtree(old, ignore_errors=True)
+
+    def _recover(self) -> None:
+        """Restore or drop ``old-*`` directories left by a crash between the two replaces."""
+        for root, reader in (
+            (self._sep, self._helper_target),
+            (self._models, self._model_target),
+        ):
+            for orphan in sorted((root / PARTIAL_DIR).glob("old-*")):
+                target = reader(orphan)
+                if target is not None and not target.exists():
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(orphan, target)
+                else:
+                    shutil.rmtree(orphan, ignore_errors=True)
+            self._tidy(root)
+
+    def _helper_target(self, orphan: Path) -> Path | None:
+        meta = self._read_helper_meta_file(orphan)
+        return None if meta is None else self._sep / meta
+
+    def _model_target(self, orphan: Path) -> Path | None:
+        try:
+            data: object = json.loads((orphan / MODEL_META).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        ident, revision = data.get("id"), data.get("revision")
+        if (
+            isinstance(ident, str)
+            and isinstance(revision, str)
+            and is_safe_identifier(ident)
+            and is_safe_identifier(revision)
+        ):
+            return self._models / ident / revision
+        return None
+
+    @staticmethod
+    def _read_helper_meta_file(orphan: Path) -> str | None:
+        try:
+            data: object = json.loads((orphan / HELPER_META).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if isinstance(data, dict):
+            version = data.get("version")
+            if isinstance(version, str) and is_safe_identifier(version):
+                return version
+        return None
 
     @staticmethod
     def _discard(staged: Path, root: Path) -> None:
@@ -520,6 +733,10 @@ class LocalSeparationInstaller:
                     folder.rmdir()
         with contextlib.suppress(OSError):
             partial.rmdir()
+
+
+def _part_name(sha256: str) -> str:
+    return f"{sha256[:16]}.part"
 
 
 def _content_length(response: http.client.HTTPResponse) -> int | None:

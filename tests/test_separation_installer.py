@@ -3,9 +3,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
+import socket
 import sys
 import threading
-from collections.abc import Iterator
+import urllib.request
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -18,6 +21,7 @@ from infamous_audio.adapters.separation.installer import (
     InstallError,
     LocalSeparationInstaller,
     OfflineRefused,
+    probe_helper_version,
 )
 from infamous_audio.adapters.separation.layout import (
     helper_executable_name,
@@ -52,6 +56,8 @@ class _Site:
     seen: list[_Seen] = field(default_factory=list)
     cut_first_response_at: int | None = None
     cut_done: bool = False
+    ignore_range: bool = False
+    redirects: list[_Route] = field(default_factory=list)
     base: str = ""
 
     def add(self, path: str, body: bytes) -> str:
@@ -68,13 +74,20 @@ def _handler(site: _Site) -> type[BaseHTTPRequestHandler]:
         def do_GET(self) -> None:
             header = self.headers.get("Range")
             site.seen.append(_Seen(self.path, header))
+            jump = next((r for r in site.redirects if r.path == self.path), None)
+            if jump is not None:
+                self.send_response(302)
+                self.send_header("Location", jump.body.decode())
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
             route = next((r for r in site.routes if r.path == self.path), None)
             if route is None:
                 self.send_error(404)
                 return
             body = route.body
             start = 0
-            if header is not None:
+            if header is not None and not site.ignore_range:
                 start = int(header.removeprefix("bytes=").rstrip("-"))
                 self.send_response(206)
                 self.send_header("Content-Range", f"bytes {start}-{len(body) - 1}/{len(body)}")
@@ -110,14 +123,19 @@ def site() -> Iterator[_Site]:
     thread.join()
 
 
-HELPER_BODY = b"#!/bin/sh\necho helper\n" + b"x" * 300_000
+def _body(version: str = "1.0.0") -> bytes:
+    return b"#!/bin/sh\necho " + version.encode() + b"\n" + b"x" * 300_000
+
+
+HELPER_BODY = _body()
 
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _build(site: _Site, version: str = "1.0.0", body: bytes = HELPER_BODY) -> HelperBuild:
+def _build(site: _Site, version: str = "1.0.0", body: bytes | None = None) -> HelperBuild:
+    body = _body(version) if body is None else body
     url = site.add(f"/helper-{version}", body)
     return HelperBuild(version, 1, current_platform(), url, _sha(body), len(body))
 
@@ -146,14 +164,21 @@ class _Env:
     models: Path
     offline: list[bool]
     probed: list[Path]
+    entered: threading.Event
+    release: threading.Event
 
 
-def _probe_factory(protocol: int, probed: list[Path]):  # type: ignore[no-untyped-def]
+def _probe_factory(
+    protocol: int, probed: list[Path], entered: threading.Event, release: threading.Event
+) -> Callable[[Path], HelperVersion]:
     def probe(path: Path) -> HelperVersion:
         probed.append(path)
+        entered.set()
+        assert release.wait(10)
         assert path.is_file()
         assert sys.platform == "win32" or os.access(path, os.X_OK)
-        return HelperVersion("1.0.0", protocol)
+        first = path.read_bytes().split(b"\n")[1]
+        return HelperVersion(first.removeprefix(b"echo ").decode(), protocol)
 
     return probe
 
@@ -161,15 +186,17 @@ def _probe_factory(protocol: int, probed: list[Path]):  # type: ignore[no-untype
 def _make(tmp_path: Path, protocol: int = 1, public_key: bytes = b"") -> _Env:
     offline = [False]
     probed: list[Path] = []
+    entered, release = threading.Event(), threading.Event()
+    release.set()
     sep, models = tmp_path / "separation", tmp_path / "models"
     installer = LocalSeparationInstaller(
         sep,
         models,
         public_key,
         lambda: offline[0],
-        version_probe=_probe_factory(protocol, probed),
+        version_probe=_probe_factory(protocol, probed, entered, release),
     )
-    return _Env(installer, sep, models, offline, probed)
+    return _Env(installer, sep, models, offline, probed, entered, release)
 
 
 @pytest.fixture()
@@ -182,7 +209,11 @@ def _install(env: _Env, build: HelperBuild) -> None:
 
 
 def _tree(root: Path) -> list[str]:
-    return sorted(str(p.relative_to(root)) for p in root.rglob("*")) if root.exists() else []
+    if not root.exists():
+        return []
+    return sorted(
+        str(p.relative_to(root)) for p in root.rglob("*") if not p.name.startswith("install lock")
+    )
 
 
 def test_install_downloads_verifies_and_moves_into_place(env: _Env, site: _Site) -> None:
@@ -204,12 +235,7 @@ def test_install_downloads_verifies_and_moves_into_place(env: _Env, site: _Site)
     assert (folder / "a.th").read_bytes() == MODEL_A
     assert (folder / "b.json").read_bytes() == MODEL_B
     [model] = env.installer.installed_models()
-    assert model == entry or (model.id, model.revision, model.files) == (
-        entry.id,
-        entry.revision,
-        entry.files,
-    )
-    assert (model.license, model.note) == ("MIT", "default")
+    assert model == entry
 
 
 def test_checksum_mismatch_leaves_nothing_behind_and_keeps_active(env: _Env, site: _Site) -> None:
@@ -237,6 +263,7 @@ def test_checksum_mismatch_leaves_nothing_behind_and_keeps_active(env: _Env, sit
         env.installer.install_model(bad, lambda _: None, CancelToken())
     assert _tree(env.models) == []
     assert env.installer.installed_models() == ()
+    assert len(env.probed) == 1  # only the good install was ever probed
 
 
 def test_interrupted_download_resumes_with_range_request(env: _Env, site: _Site) -> None:
@@ -292,16 +319,17 @@ def test_remove_refuses_the_active_version(env: _Env, site: _Site) -> None:
         env.installer.remove("../escape")
 
 
-def test_remove_old_reports_freed_bytes(env: _Env, site: _Site) -> None:
+def test_remove_old_keeps_active_newer_and_the_rollback_target(env: _Env, site: _Site) -> None:
     for version in ("1.0.0", "1.1.0", "1.2.0", "1.10.0"):
         _install(env, _build(site, version))
+    assert env.installer.prune_candidates() == ()
     env.installer.activate("1.2.0")
     candidates = env.installer.prune_candidates()
-    assert [c.version for c in candidates] == ["1.1.0", "1.0.0"]
+    assert [c.version for c in candidates] == ["1.0.0"]
     assert len(env.installer.installed()) == 4
     freed = env.installer.remove_old()
-    assert freed >= 2 * len(HELPER_BODY)
-    assert {h.version for h in env.installer.installed()} == {"1.2.0", "1.10.0"}
+    assert freed >= len(HELPER_BODY)
+    assert {h.version for h in env.installer.installed()} == {"1.1.0", "1.2.0", "1.10.0"}
     assert env.installer.remove_old() == 0
 
 
@@ -321,11 +349,17 @@ def test_cancel_stops_download_and_cleans_temp(env: _Env, site: _Site) -> None:
 
 
 def test_offline_switch_makes_check_and_install_refuse_without_network_calls(
-    env: _Env, site: _Site
+    env: _Env, site: _Site, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     build = _build(site)
     entry = _entry(site)
     env.offline[0] = True
+
+    def boom(*args: object, **kwargs: object) -> None:
+        raise AssertionError("network touched")
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    monkeypatch.setattr(socket, "getaddrinfo", boom)
     status = env.installer.check(site.base + "/manifest.json")
     assert not status.reachable and "offline" in status.message.lower()
     with pytest.raises(OfflineRefused):
@@ -444,3 +478,192 @@ def test_layout_helpers(tmp_path: Path) -> None:
     assert resolve_active_helper(tmp_path) == helper_path(tmp_path, "1.2.3")
     (tmp_path / "active").write_text("../1.2.3")
     assert resolve_active_helper(tmp_path) is None
+
+
+def _hold_first_install(
+    env: _Env, start: Callable[[], None]
+) -> tuple[threading.Thread, list[BaseException]]:
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            start()
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    env.release.clear()
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert env.entered.wait(10)
+    return thread, errors
+
+
+def test_concurrent_helper_installs_of_one_version_are_serialised(env: _Env, site: _Site) -> None:
+    build = _build(site)
+    thread, errors = _hold_first_install(env, lambda: _install(env, build))
+    with pytest.raises(InstallError, match="already installing 1.0.0"):
+        _install(env, build)
+    env.release.set()
+    thread.join(10)
+    assert errors == []
+    assert helper_path(env.sep, "1.0.0").read_bytes() == HELPER_BODY
+    assert len(env.probed) == 1
+    assert [h.version for h in env.installer.installed()] == ["1.0.0"]
+
+
+def test_concurrent_model_installs_of_one_revision_are_serialised(env: _Env, site: _Site) -> None:
+    entry = _entry(site)
+    gate, go = threading.Event(), threading.Event()
+
+    def slow(fraction: float) -> None:
+        gate.set()
+        assert go.wait(10)
+
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            env.installer.install_model(entry, slow, CancelToken())
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert gate.wait(10)
+    with pytest.raises(InstallError, match="already installing"):
+        env.installer.install_model(entry, lambda _: None, CancelToken())
+    go.set()
+    thread.join(10)
+    assert errors == []
+    assert (env.models / "htdemucs" / "r1" / "a.th").read_bytes() == MODEL_A
+    assert env.installer.installed_models() == (entry,)
+
+
+def test_server_ignoring_range_restarts_cleanly(env: _Env, site: _Site) -> None:
+    build = _build(site)
+    site.cut_first_response_at = 100_000
+    with pytest.raises(InstallError):
+        _install(env, build)
+    site.ignore_range = True
+    _install(env, build)
+    assert site.seen[-1].range == "bytes=100000-"
+    assert helper_path(env.sep, "1.0.0").read_bytes() == HELPER_BODY
+
+
+def test_stale_partial_of_a_different_build_is_not_reused(env: _Env, site: _Site) -> None:
+    old = _build(site, "1.0.0", _body("1.0.0"))
+    site.cut_first_response_at = 100_000
+    with pytest.raises(InstallError):
+        _install(env, old)
+    other = b"#!/bin/sh\necho 1.0.0\n" + b"y" * 300_000
+    _install(env, _build(site, "1.0.0", other))
+    assert site.seen[-1].range is None
+    assert helper_path(env.sep, "1.0.0").read_bytes() == other
+
+
+def test_redirect_to_an_insecure_host_is_refused(env: _Env, site: _Site) -> None:
+    build = _build(site)
+    site.redirects.append(_Route("/jump", b"http://example.invalid/helper"))
+    jumped = HelperBuild(
+        "1.0.0", 1, current_platform(), site.base + "/jump", build.sha256, build.size
+    )
+    with pytest.raises(InstallError, match="redirect"):
+        _install(env, jumped)
+    assert env.installer.installed() == ()
+    site.redirects.append(_Route("/manifest.json", b"http://example.invalid/m"))
+    status = env.installer.check(site.base + "/manifest.json")
+    assert not status.reachable and "redirect" in status.message
+
+
+def test_redirect_to_loopback_is_followed(env: _Env, site: _Site) -> None:
+    build = _build(site)
+    site.redirects.append(_Route("/jump", build.url.encode()))
+    jumped = HelperBuild(
+        "1.0.0", 1, current_platform(), site.base + "/jump", build.sha256, build.size
+    )
+    _install(env, jumped)
+    assert helper_path(env.sep, "1.0.0").read_bytes() == HELPER_BODY
+
+
+def test_helper_reporting_a_different_version_is_not_installed(env: _Env, site: _Site) -> None:
+    build = _build(site, "1.0.0")
+    wrong = HelperBuild("1.0.1", 1, build.platform, build.url, build.sha256, build.size)
+    with pytest.raises(InstallError, match="version"):
+        _install(env, wrong)
+    assert env.installer.installed() == ()
+    assert _tree(env.sep) == []
+
+
+def test_probe_failures_surface_as_install_errors(tmp_path: Path, site: _Site) -> None:
+    def broken(path: Path) -> HelperVersion:
+        raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad")
+
+    installer = LocalSeparationInstaller(
+        tmp_path / "s", tmp_path / "m", b"", lambda: False, version_probe=broken
+    )
+    with pytest.raises(InstallError):
+        installer.install_helper(_build(site), lambda _: None, CancelToken())
+    assert _tree(tmp_path / "s") == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses a shell script")
+@pytest.mark.parametrize(
+    "script",
+    [
+        "#!/bin/sh\nprintf '\\377\\376 not json'\n",
+        "#!/bin/sh\necho '[1]'\n",
+        "#!/bin/sh\n",
+        '#!/bin/sh\necho \'{"version": "1", "protocol": true}\'\n',
+        "not executable format",
+    ],
+)
+def test_default_probe_wraps_bad_output(tmp_path: Path, script: str) -> None:
+    path = tmp_path / "h"
+    path.write_text(script)
+    path.chmod(0o755)
+    with pytest.raises(InstallError):
+        probe_helper_version(path)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses a shell script")
+def test_default_probe_reads_version_json(tmp_path: Path) -> None:
+    path = tmp_path / "h"
+    path.write_text('#!/bin/sh\necho \'{"version": "1.2.3", "protocol": 1}\'\n')
+    path.chmod(0o755)
+    assert probe_helper_version(path) == HelperVersion("1.2.3", 1)
+
+
+def test_check_does_not_offer_an_installed_but_inactive_build(tmp_path: Path, site: _Site) -> None:
+    build = _build(site, "1.0.0")
+    env = _signed_site(tmp_path, site, [build])
+    _install(env, build)
+    status = env.installer.check(site.base + "/manifest.json")
+    assert status.reachable and status.helper is None
+    assert "not active" in status.message
+
+
+def test_activate_refuses_a_helper_with_the_wrong_recorded_protocol(env: _Env, site: _Site) -> None:
+    _install(env, _build(site))
+    meta = env.sep / "1.0.0" / "helper.json"
+    meta.write_text(json.dumps({"version": "1.0.0", "protocol": 99}))
+    with pytest.raises(InstallError, match="protocol"):
+        env.installer.activate("1.0.0")
+    assert not (env.sep / "active").exists()
+
+
+def test_active_file_leaves_no_temp_and_orphaned_swap_is_recovered(env: _Env, site: _Site) -> None:
+    _install(env, _build(site, "1.0.0"))
+    env.installer.activate("1.0.0")
+    assert [p.name for p in env.sep.iterdir() if p.name.endswith(".tmp")] == []
+    # Simulate a crash between the two replaces of a swap: the old install sits aside.
+    partial = env.sep / "partial downloads"
+    partial.mkdir(exist_ok=True)
+    (env.sep / "1.0.0").rename(partial / "old-abc123")
+    again = LocalSeparationInstaller(env.sep, env.models, b"", lambda: False)
+    assert [h.version for h in again.installed()] == ["1.0.0"]
+    assert not (partial / "old-abc123").exists()
+    # An orphan whose target exists again is just removed.
+    shutil.copytree(env.sep / "1.0.0", partial / "old-def456")
+    LocalSeparationInstaller(env.sep, env.models, b"", lambda: False)
+    assert not (partial / "old-def456").exists()
+    assert [h.version for h in again.installed()] == ["1.0.0"]

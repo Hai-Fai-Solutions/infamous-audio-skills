@@ -337,3 +337,19 @@ def test_urls_with_whitespace_or_controls_are_rejected(url: str) -> None:
     helper = _helper()
     helper["url"] = url
     _rejects(helpers=[helper])
+
+
+@pytest.mark.parametrize(
+    "bad", ["CON", "nul", "Com1", "lpt9", "aux.txt", "prn.tar.gz", "a.", "1.0.0."]
+)
+def test_windows_reserved_and_trailing_dot_identifiers_are_rejected(bad: str) -> None:
+    _rejects(helpers=[_helper(version=bad)])
+    model = _model()
+    model["id"] = bad
+    _rejects(models=[model])
+
+
+@pytest.mark.parametrize("good", ["console", "com10", "1.0.0", "a.th", "v1.0.0-rc1"])
+def test_near_reserved_identifiers_are_accepted(good: str) -> None:
+    raw, sig, pub = _sign(_doc(helpers=[_helper(version=good)]))
+    assert parse_manifest(raw, sig, pub).helpers[0].version == good

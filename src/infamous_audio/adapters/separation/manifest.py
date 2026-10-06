@@ -19,6 +19,11 @@ _T = TypeVar("_T")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _IDENT = re.compile(r"[A-Za-z0-9._-]+")
 _URL_FORBIDDEN = re.compile(r"[\s\x00-\x1f\x7f]")
+_WINDOWS_RESERVED = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{n}" for n in range(1, 10)}
+    | {f"lpt{n}" for n in range(1, 10)}
+)
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
@@ -69,7 +74,9 @@ def _text(entry: dict[object, object], key: str) -> str:
 
 def is_safe_identifier(value: str) -> bool:
     """True if ``value`` may be used as a single path component."""
-    return _IDENT.fullmatch(value) is not None and value not in {".", ".."}
+    if _IDENT.fullmatch(value) is None or value in {".", ".."} or value.endswith("."):
+        return False
+    return value.split(".")[0].lower() not in _WINDOWS_RESERVED
 
 
 def _ident(entry: dict[object, object], key: str) -> str:
