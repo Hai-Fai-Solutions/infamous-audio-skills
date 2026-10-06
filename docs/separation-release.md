@@ -79,6 +79,20 @@ You cannot read a secret back, so check the pieces you can:
    stale secret therefore fails the release job and publishes nothing. You can rehearse it by
    pushing a tag such as `separator-v0.1.0` for a version you intend to release anyway.
 
+## Tag and version format
+
+The tag is `separator-v<version>`, and `<version>` must be the same text as `__version__` in
+`separator/src/infamous_audio_separate/__init__.py` and `version` in `separator/pyproject.toml`.
+The app orders versions as `X.Y.Z` (digits separated by dots), optionally followed by a
+pre-release part after a hyphen, such as `0.2.0-rc.1`. A pre-release ranks below its release
+(`0.2.0-rc.1` < `0.2.0`), and numeric parts compare as numbers (`rc.10` > `rc.2`).
+
+Python's PEP 440 spellings such as `0.2.0rc1` or `0.2.0.dev1` are **not** valid: the app could
+not order them, so a helper with that version would never be offered as an update.
+`scripts/build_manifest.py` refuses them, so the release fails at the signing job and
+publishes nothing. Write the hyphen form in the tag and in both files, so the workflow's
+string comparison of the three still holds.
+
 ## Releasing a new version
 
 1. Bump the version in `separator/pyproject.toml` and

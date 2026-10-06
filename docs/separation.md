@@ -55,6 +55,17 @@ The helper reads weights only from the `models/` folder; it never downloads anyt
 The helper has a start-up cost of several seconds each time it launches, because it unpacks
 itself; this is normal.
 
+## Choosing the device
+
+Settings, Separation has a **Device** choice: *auto* (the default: Apple's GPU, `mps`, when
+the helper finds it, otherwise the CPU), *cpu*, or *mps*. The helper ships a CPU build of
+PyTorch, so CUDA is not offered. Pick *cpu* if *mps* gives errors on your Mac.
+
+## Models
+
+Only the models published in the signed manifest can be selected; the first release publishes
+`htdemucs`. The higher-quality `htdemucs_ft` is a planned follow-up and is not available yet.
+
 ## Offline use
 
 Once the helper and model are installed, separation needs no network at all. To prevent any
@@ -84,7 +95,9 @@ Updates are never automatic and never run while a job is running.
 The app keeps the active helper plus one previous version and **never deletes anything on its
 own**. To free space, remove old versions from Settings, Separation; the dialog shows how much
 space each removal frees. You can also delete a `separation/<version>/` or
-`models/<id>/<revision>/` folder by hand, as long as it is not the active one.
+`models/<id>/<revision>/` folder by hand. Helper versions have an active one, so do not
+remove the version named in `separation/active`; models have no active state, and a removed
+model is simply offered for download again the next time it is needed.
 
 ## Mirrors and the manifest URL
 

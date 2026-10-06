@@ -20,7 +20,7 @@
 - Helper accepted iff `helper.protocol == SEPARATION_PROTOCOL` (an int constant in the main app). Changing the JSON line format or CLI flags bumps it.
 - Install layout: `<data_dir>/separation/<version>/` (helpers), `<data_dir>/models/<id>/<revision>/` (weights). Keep the active version plus one previous. Never delete automatically.
 - Downloads: temp path, sha256 verified against the signed manifest, then moved into place; activation only after verification.
-- Default model `htdemucs`; `htdemucs_ft` selectable per run.
+- Default model `htdemucs`, the only model of the first release; `htdemucs_ft` is a planned follow-up (only manifest-published models are selectable).
 - Output naming: `<source-stem>__<model-id>__<kind>.wav` in `stems/`; removal gives `<source-stem>__<model-id>__no_<kind>.wav` in `mixdowns/`. Records go in `<output>.separation.json` (not `.json`, which warp records use).
 - Originals are never modified. Conventional commits (commitizen hook). Work on a feature branch, never `main`.
 
@@ -254,7 +254,7 @@ git commit -m "docs(spike): record separator PyInstaller findings"
 - Create: `src/infamous_audio/ui/templates/settings_separation.html`, `tests/test_separation_settings.py`
 
 **Interfaces:**
-- Produces: `SeparationSettings(auto_check: bool = False, manifest_url: str = DEFAULT_MANIFEST_URL, install_dir: Path | None = None, default_model: str = "htdemucs", device: Literal["auto","cpu","mps","cuda"] = "auto", offline: bool = False)` added to `AppSettings` and `UserSettings` and round-tripped by `SettingsStore` and `LocalUserSettings` with the existing lenient parsing (bad values fall back to defaults). `ServerConfig` gains `separation_offline: bool | None`, `separation_manifest_url: str | None`, `separation_dir_override: Path | None`, read in `from_env` from `INFAMOUS_AUDIO_SEPARATION_OFFLINE`, `INFAMOUS_AUDIO_SEPARATION_MANIFEST_URL`, `INFAMOUS_AUDIO_SEPARATION_DIR`; `effective_separation(config, settings) -> SeparationSettings` applies env over stored values. Route `GET/POST /settings/separation`.
+- Produces: `SeparationSettings(auto_check: bool = False, manifest_url: str = DEFAULT_MANIFEST_URL, install_dir: Path | None = None, default_model: str = "htdemucs", device: Literal["auto","cpu","mps"] = "auto", offline: bool = False)` added to `AppSettings` and `UserSettings` and round-tripped by `SettingsStore` and `LocalUserSettings` with the existing lenient parsing (bad values fall back to defaults). `ServerConfig` gains `separation_offline: bool | None`, `separation_manifest_url: str | None`, `separation_dir_override: Path | None`, read in `from_env` from `INFAMOUS_AUDIO_SEPARATION_OFFLINE`, `INFAMOUS_AUDIO_SEPARATION_MANIFEST_URL`, `INFAMOUS_AUDIO_SEPARATION_DIR`; `effective_separation(config, settings) -> SeparationSettings` applies env over stored values. Route `GET/POST /settings/separation`.
 - Behaviour: the page lists what is contacted and when, and states that no audio or project data is sent. No separate notify-only switch: updates are never applied automatically, so notify-only is the only mode.
 
 - [ ] **Step 1:** Write failing tests:
@@ -278,7 +278,7 @@ git commit -m "docs(spike): record separator PyInstaller findings"
 
 **Interfaces:**
 - Consumes: Tasks 5, 8, 9.
-- Produces routes: `GET /separation/consent` (partial: what is downloaded, sizes, source URL, license, location; **Download** and **Cancel**), `POST /separation/install` (starts an install job via `JobRunner`, key `"install"`), `POST /separation/check` (updates banner partial), `POST /separation/activate`, `POST /separation/remove-old`, `GET /separation/versions`.
+- Produces routes: `POST /separation/consent` (partial: what is downloaded, sizes, source URL, license, location; **Download** and **Cancel**), `POST /separation/install` (starts an install job via `JobRunner`, key `"install"`), `POST /separation/check` (updates banner partial), `POST /separation/activate`, `POST /separation/remove-old`, `GET /separation/versions`.
 - Rules: `POST /separation/install` must come from the consent form (a hidden token echoed from the consent partial), so a click is always required. The banner shows "Separator X available, you have Y" and is never shown while offline. Install and activate are refused while any separation job is running.
 
 - [ ] **Step 1:** Write failing tests with the Task 8 local server:

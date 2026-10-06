@@ -17,8 +17,15 @@ on:
 permissions:
   contents: read
 
+# One release at a time: two tags pushed close together must not race for the stable
+# separator-latest manifest. A running release is never cancelled half way.
+concurrency:
+  group: separator-release
+  cancel-in-progress: false
+
 jobs:
   build:
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -103,6 +110,7 @@ jobs:
   sign:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     # Holds SEPARATOR_SIGNING_KEY (a secret of this environment, not of the repository).
     # Restrict the environment to the separator-v* tags; see docs/separation-release.md.
     environment: separator-release
@@ -121,7 +129,8 @@ jobs:
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
 
       - name: Install the main project (the manifest is verified with the app's own parser)
-        run: uv sync --locked
+        # Runtime dependencies only: the signing job needs no test or lint tooling next to the key.
+        run: uv sync --locked --no-dev
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -137,7 +146,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          uv run --locked python scripts/build_manifest.py \
+          uv run --locked --no-dev python scripts/build_manifest.py \
             --assets-dir dist \
             --base-url "https://github.com/${REPOSITORY}/releases/download/${TAG}" \
             --version "${TAG#separator-v}" \
@@ -154,6 +163,7 @@ jobs:
   publish:
     needs: sign
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
 
@@ -174,6 +184,8 @@ jobs:
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           generate_release_notes: true
+          # Helper releases must not become the repository's "Latest" release (the app's).
+          make_latest: false
           files: |
             dist/infamous-audio-separate-*
             dist/separation-manifest.json

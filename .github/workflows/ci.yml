@@ -55,6 +55,23 @@ jobs:
           MINIMUM_GREEN: 95
           MINIMUM_ORANGE: 70
 
+  separator:
+    # The helper's tests use a fake torch and demucs, so this needs neither; it catches drift
+    # between the helper and the app's protocol before a release tag does.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: jdx/mise-action@v2
+
+      - name: Test the separator helper
+        run: mise run separator-test
+
   e2e:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest

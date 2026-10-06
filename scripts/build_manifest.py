@@ -173,6 +173,17 @@ def helper_protocol() -> int:
     return int(match.group(1))
 
 
+def _require_valid_version(version: str, what: str) -> None:
+    """The app orders versions as X.Y.Z[-pre]; anything else would never be offered as an update."""
+    from infamous_audio.domain.separation_manifest import is_valid_version
+
+    if not is_valid_version(version):
+        raise ValueError(
+            f"{what} has version {version!r}, which the app cannot order. Use X.Y.Z, or "
+            "X.Y.Z-rc.N for a pre-release (for example 0.2.0-rc.1, not 0.2.0rc1)."
+        )
+
+
 def scan_assets(
     assets_dir: Path, base_url: str, protocol: int, version: str | None = None
 ) -> list[ArtifactInfo]:
@@ -188,6 +199,7 @@ def scan_assets(
         match = ASSET.fullmatch(path.name)
         if match is None or bool(match["exe"]) != (match["platform"] == "windows-x86_64"):
             raise ValueError(f"unexpected helper asset name: {path.name}")
+        _require_valid_version(match["version"], f"asset {path.name}")
         if version is not None and match["version"] != version:
             raise ValueError(
                 f"asset {path.name} has version {match['version']}, the release is {version}"
@@ -229,6 +241,8 @@ def main(argv: list[str] | None = None) -> int:
         if not secret:
             raise ValueError(f"{SECRET_ENV} is not set")
         seed = decode_signing_key(secret)
+        if args.version is not None:
+            _require_valid_version(args.version, "the release")
         artifacts = scan_assets(args.assets_dir, args.base_url, helper_protocol(), args.version)
         if not artifacts:
             raise ValueError(
