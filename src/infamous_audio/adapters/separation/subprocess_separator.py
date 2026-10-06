@@ -210,11 +210,14 @@ class SubprocessStemSeparator:
             code = process.wait()
         finally:
             finished.set()
-            if process.poll() is None:
+            try:
                 _signal_group(process, force=True)
-                process.wait()
-            process.stdout.close()
-            watcher.join()
+            finally:
+                try:
+                    process.wait()
+                finally:
+                    process.stdout.close()
+                    watcher.join()
         tail = stderr.text()
         if cancel.cancelled:
             raise AudioWorkflowError("The separation was cancelled.")
@@ -258,7 +261,7 @@ class SubprocessStemSeparator:
                 _signal_group(process, force=False)
                 # The direct child may exit on SIGTERM while a forked worker lingers
                 # and keeps the pipe open, so `finished` (pipe closed) is what we wait for.
-                if not finished.wait(self._kill_grace):
+                if not finished.wait(self._kill_grace) and not finished.is_set():
                     _signal_group(process, force=True)
                 return
 
@@ -334,5 +337,9 @@ def _signal_group(process: subprocess.Popen[bytes], force: bool) -> None:
     if sys.platform == "win32":
         process.kill() if force else process.terminate()
         return
-    with contextlib.suppress(ProcessLookupError):
+    if process.returncode is not None:
+        return
+    # macOS raises PermissionError instead of ProcessLookupError when every
+    # member of the group is an unreaped zombie.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)

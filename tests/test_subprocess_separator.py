@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import signal
 import stat
 import sys
+import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -207,24 +211,71 @@ def _alive(pid: int) -> bool:
     return True
 
 
-def test_cancel_kills_the_whole_process_group_after_the_grace_period(
-    helper: Path, out_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("FAKE_HELPER_SCENARIO", "orphan")
+@pytest.fixture
+def grandchild_pid_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     pid_file = tmp_path / "child.pid"
     monkeypatch.setenv("FAKE_HELPER_PID_FILE", str(pid_file))
+    yield pid_file
+    if pid_file.exists():
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(pid_file.read_text()), signal.SIGKILL)
+
+
+def test_cancel_kills_the_whole_process_group_after_the_grace_period(
+    helper: Path,
+    out_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    grandchild_pid_file: Path,
+) -> None:
+    monkeypatch.setenv("FAKE_HELPER_SCENARIO", "orphan")
     cancel = CancelToken()
-    started = time.monotonic()
-    with pytest.raises(AudioWorkflowError, match="cancelled"):
-        _separator(helper, tmp_path).separate(
-            tmp_path / "mix.wav", out_dir, MODEL, SeparateAll(), lambda _: cancel.cancel(), cancel
-        )
-    assert time.monotonic() - started < 10
-    child = int(pid_file.read_text())
+    errors: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            _separator(helper, tmp_path).separate(
+                tmp_path / "mix.wav",
+                out_dir,
+                MODEL,
+                SeparateAll(),
+                lambda _: cancel.cancel(),
+                cancel,
+            )
+        except BaseException as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(timeout=15)
+    assert not thread.is_alive(), "cancel did not end the call"
+    assert len(errors) == 1 and "cancelled" in str(errors[0])
+    child = int(grandchild_pid_file.read_text())
     deadline = time.monotonic() + 5
     while _alive(child) and time.monotonic() < deadline:
         time.sleep(0.02)
     assert not _alive(child)
+
+
+def test_permission_error_from_killpg_is_tolerated(
+    helper: Path, out_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_HELPER_SCENARIO", "slow")
+    real_killpg = os.killpg
+
+    def killpg_then_deny(pgid: int, sig: int) -> None:
+        real_killpg(pgid, sig)
+        raise PermissionError("group is all zombies")
+
+    monkeypatch.setattr(os, "killpg", killpg_then_deny)
+    thread_errors: list[threading.ExceptHookArgs] = []
+    monkeypatch.setattr(threading, "excepthook", thread_errors.append)
+    cancel = CancelToken()
+    with pytest.raises(AudioWorkflowError, match="cancelled"):
+        _separator(helper, tmp_path).separate(
+            tmp_path / "mix.wav", out_dir, MODEL, SeparateAll(), lambda _: cancel.cancel(), cancel
+        )
+    assert thread_errors == []
 
 
 def test_non_finite_progress_is_ignored(
