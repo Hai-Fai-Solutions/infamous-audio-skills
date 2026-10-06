@@ -1255,3 +1255,55 @@ def test_bounce_mixes_mono_and_stereo_with_pan(analyzed: Project, client: TestCl
     )[0]
     assert data.shape[1] == 2
     assert data[:, 1] == pytest.approx(bass[:, 1], abs=1e-4)
+
+
+def _mixdown(client: TestClient, analyzed: Project, mix: list[dict[str, object]]) -> Path:
+    region = client.post("/projects/song/regions", json={"start_beat": 0, "end_beat": 4})
+    resp = client.post(
+        f"/projects/song/regions/{region.json()['id']}/mixdown",
+        json={"mix": mix, "embed_markers": False},  # markers carry ids and timestamps
+    )
+    assert resp.status_code == 200, resp.text
+    return analyzed.regions_dir / resp.json()["files"][0]["name"]
+
+
+def test_mixdown_pan_zero_matches_no_pan_output(analyzed: Project, client: TestClient) -> None:
+    _bounce_stems(analyzed)
+    without = _mixdown(client, analyzed, [{"stem": "drums.wav", "gain": 1.0}])
+    first = without.read_bytes()
+    panned = _mixdown(client, analyzed, [{"stem": "drums.wav", "gain": 1.0, "pan": 0.0}])
+    assert panned.read_bytes() == first
+    assert sf.info(panned).channels == 1
+
+
+def test_mixdown_hard_left_mono_pans_left(analyzed: Project, client: TestClient) -> None:
+    _bounce_stems(analyzed)
+    path = _mixdown(client, analyzed, [{"stem": "drums.wav", "gain": 1.0, "pan": -1.0}])
+    data = sf.read(path, dtype="float32", always_2d=True)[0][:441]
+    assert data.shape[1] == 2
+    assert (data[:, 1] == 0).all()
+    assert data[:, 0] == pytest.approx(np.sqrt(2) * 0.4, abs=1e-4)
+
+
+def test_mixdown_mono_center_follows_compensation_setting(
+    analyzed: Project, client: TestClient, quality: _Quality
+) -> None:
+    _bounce_stems(analyzed)
+    mix: list[dict[str, object]] = [{"stem": "drums.wav", "gain": 1.0}]
+    data = sf.read(_mixdown(client, analyzed, mix), dtype="float32", always_2d=True)[0][:441]
+    assert data == pytest.approx(0.4, abs=1e-4)
+    quality.mono_pan_comp = False
+    data = sf.read(_mixdown(client, analyzed, mix), dtype="float32", always_2d=True)[0][:441]
+    assert data == pytest.approx(0.4 * np.sqrt(0.5), abs=1e-4)
+
+
+def test_mixdown_rejects_pan_out_of_range(analyzed: Project, client: TestClient) -> None:
+    _bounce_stems(analyzed)
+    region_id = client.post("/projects/song/regions", json={"start_beat": 0, "end_beat": 4}).json()[
+        "id"
+    ]
+    resp = client.post(
+        f"/projects/song/regions/{region_id}/mixdown",
+        json={"mix": [{"stem": "drums.wav", "gain": 1.0, "pan": 1.5}]},
+    )
+    assert resp.status_code == 422

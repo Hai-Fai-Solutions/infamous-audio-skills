@@ -1041,9 +1041,10 @@ def mixdown_region(
         raise HTTPException(status_code=404, detail="Region not found.")
     beats = _beats(project)
     parsed, files = _resolve_source(project, body.source)
+    _current_settings = container.user_settings.load(LOCAL_USER)
 
-    gain_map = {m.stem: m.gain for m in body.mix if m.gain != 0.0}
-    chosen = [f for f in files if f.stem.name in gain_map]
+    mix_map = {m.stem: m for m in body.mix if m.gain != 0.0}
+    chosen = [f for f in files if f.stem.name in mix_map]
     if not chosen:
         raise HTTPException(status_code=400, detail="No audible stems in mix.")
 
@@ -1074,7 +1075,11 @@ def mixdown_region(
             data = np.vstack(
                 [data, np.zeros((n_frames - data.shape[0], data.shape[1]), dtype=np.float32)]
             )
-        arrays.append(data * np.float32(gain_map[item.stem.name]))
+        mix = mix_map[item.stem.name]
+        arrays.append(
+            apply_pan(data, mix.pan, compensate_mono=_current_settings.mono_pan_compensation)
+            * np.float32(mix.gain)
+        )
 
     out_ch = max(a.shape[1] for a in arrays)
     mixed: np.ndarray = arrays[0].copy()
