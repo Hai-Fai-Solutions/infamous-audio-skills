@@ -57,10 +57,12 @@ def test_header_column_left_of_lanes(page: Page, e2e_server: tuple[str, Path]) -
         centre = header["y"] + header["height"] / 2
         assert lane["y"] <= centre <= lane["y"] + lane["height"]
         assert abs(header["y"] - lane["y"]) <= 1.5
-        for cls in ("wf-mute", "wf-solo", "wf-volume"):
+        for cls in ("wf-mute", "wf-solo", "wf-volume", "wf-pan", "wf-normalize"):
             b = _box(page, f".{cls}[data-stem='{stem}']")
             assert b["x"] + b["width"] <= lane["x"] + 0.5
             assert b["x"] >= header["x"] - 0.5
+            assert header["y"] - 0.5 <= b["y"]
+            assert b["y"] + b["height"] <= header["y"] + header["height"] + 0.5
     assert abs(_box(page, "canvas.wf-lane[data-stem='drums.wav']")["x"] - ruler["x"]) <= 0.5
     assert page.locator("#wf-lanes .wf-mute, #wf-lanes .wf-solo, #wf-lanes .wf-volume").count() == 0
     spacer = _box(page, ".wf-header-spacer")
@@ -231,3 +233,86 @@ def test_player_mono_compensation_node(page: Page, e2e_server: tuple[str, Path])
     assert _lane(page, DRUMS)["comp"] == 1
     page.evaluate("waveformApp.player.setMonoCompensation(true)")
     assert _lane(page, DRUMS)["comp"] == pytest.approx(2**0.5)
+
+
+def _pan_slider(page: Page, stem: str = DRUMS) -> Locator:
+    return page.locator(f".wf-pan[data-stem='{stem}']")
+
+
+def _pan_label(page: Page, stem: str = DRUMS) -> Locator:
+    return page.locator(f".wf-pan-label[data-stem='{stem}']")
+
+
+def _set_pan(page: Page, stem: str, value: int) -> None:
+    page.evaluate(
+        """([stem, v]) => {
+            const el = document.querySelector(`.wf-pan[data-stem='${stem}']`);
+            el.value = String(v);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+        }""",
+        [stem, value],
+    )
+
+
+def test_pan_slider_updates_label_and_player(page: Page, e2e_server: tuple[str, Path]) -> None:
+    base_url, root = e2e_server
+    _seed_audio_project(root, "mix-panui", warped=True)
+    _open_pb(page, base_url, "mix-panui")
+    expect(_pan_slider(page)).to_have_value("0")
+    expect(_pan_slider(page)).to_have_attribute("aria-label", f"Pan {DRUMS}")
+    expect(_pan_label(page)).to_have_text("C")
+    _play(page)
+    _set_pan(page, DRUMS, -60)
+    expect(_pan_label(page)).to_have_text("L60")
+    assert _lane(page, DRUMS)["pan"] == pytest.approx(-0.6, abs=1e-6)
+    assert _lane(page, BASS)["pan"] == 0
+    _set_pan(page, DRUMS, 17)
+    expect(_pan_label(page)).to_have_text("R17")
+
+
+def test_pan_recenters_on_double_click(page: Page, e2e_server: tuple[str, Path]) -> None:
+    base_url, root = e2e_server
+    _seed_audio_project(root, "mix-pancenter", warped=True)
+    _open_pb(page, base_url, "mix-pancenter")
+    _set_pan(page, DRUMS, -50)
+    expect(_pan_label(page)).to_have_text("L50")
+    _pan_slider(page).dblclick()
+    expect(_pan_slider(page)).to_have_value("0")
+    expect(_pan_label(page)).to_have_text("C")
+    assert page.evaluate("waveformApp.getMix().pan.length") == 0
+    _set_pan(page, BASS, 30)
+    _pan_label(page, BASS).dblclick()
+    expect(_pan_slider(page, BASS)).to_have_value("0")
+
+
+def test_pan_persists_across_reload(page: Page, e2e_server: tuple[str, Path]) -> None:
+    base_url, root = e2e_server
+    _seed_audio_project(root, "mix-panpersist", warped=True)
+    _open_pb(page, base_url, "mix-panpersist")
+    _set_pan(page, DRUMS, -50)
+    _open_pb(page, base_url, "mix-panpersist")
+    expect(_pan_slider(page)).to_have_value("-50")
+    expect(_pan_label(page)).to_have_text("L50")
+    _play(page)
+    assert _lane(page, DRUMS)["pan"] == pytest.approx(-0.5, abs=1e-6)
+
+
+def test_pan_restores_from_legacy_and_corrupt_storage(
+    page: Page, e2e_server: tuple[str, Path]
+) -> None:
+    base_url, root = e2e_server
+    _seed_audio_project(root, "mix-pancorrupt", warped=True)
+    errors: list[str] = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    _open_pb(page, base_url, "mix-pancorrupt")
+    key = "ia-wf-mix:mix-pancorrupt"
+    page.evaluate("k => localStorage.setItem(k, JSON.stringify({muted: [], solo: []}))", key)
+    _open_pb(page, base_url, "mix-pancorrupt")
+    expect(_pan_slider(page)).to_have_value("0")
+    expect(_pan_slider(page, BASS)).to_have_value("0")
+    corrupt = '{"pan": [{"stem": "drums.wav", "pan": 999}, {"stem": 9, "pan": 5}]}'
+    page.evaluate("([k, v]) => localStorage.setItem(k, v)", [key, corrupt])
+    _open_pb(page, base_url, "mix-pancorrupt")
+    expect(_pan_slider(page)).to_have_value("100")
+    expect(_pan_slider(page, BASS)).to_have_value("0")
+    assert errors == []
