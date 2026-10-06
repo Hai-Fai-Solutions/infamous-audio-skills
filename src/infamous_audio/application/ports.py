@@ -26,6 +26,7 @@ from infamous_audio.domain.separation import (
     SeparationRecord,
     StemKind,
 )
+from infamous_audio.domain.separation_manifest import HelperBuild, ModelEntry
 from infamous_audio.domain.signal import AudioClip, AudioInfo, MonoSignal
 from infamous_audio.domain.skill import Skill
 from infamous_audio.domain.spectrum import Spectrogram
@@ -216,3 +217,43 @@ class ProjectStorage(Protocol):
     def delete_project(self, ref: ProjectRef) -> None: ...
 
     def open_workspace(self, ref: ProjectRef) -> AbstractContextManager[Workspace]: ...
+
+
+@dataclass(frozen=True)
+class InstalledHelper:
+    version: str
+    protocol: int
+    path: Path
+    active: bool
+
+
+@dataclass(frozen=True)
+class UpdateStatus:
+    """Result of a manifest check. `helper` is a newer compatible build, if any."""
+
+    helper: HelperBuild | None
+    models: tuple[ModelEntry, ...]
+    reachable: bool
+    message: str
+
+
+class SeparationInstaller(Protocol):
+    def installed(self) -> tuple[InstalledHelper, ...]: ...
+
+    def active(self) -> InstalledHelper | None: ...
+
+    def check(self, manifest_url: str) -> UpdateStatus: ...
+
+    def install_helper(
+        self, build: HelperBuild, on_progress: Callable[[float], None], cancel: CancelToken
+    ) -> None: ...
+
+    def install_model(
+        self, entry: ModelEntry, on_progress: Callable[[float], None], cancel: CancelToken
+    ) -> None: ...
+
+    def activate(self, version: str) -> None: ...
+
+    def remove(self, version: str) -> None: ...
+
+    def installed_models(self) -> tuple[ModelEntry, ...]: ...

@@ -12,12 +12,18 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from infamous_audio.domain.errors import AudioWorkflowError
-from infamous_audio.domain.separation_manifest import HelperBuild, Manifest, ModelEntry
+from infamous_audio.domain.separation_manifest import HelperBuild, Manifest, ModelEntry, ModelFile
 
 _T = TypeVar("_T")
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _IDENT = re.compile(r"[A-Za-z0-9._-]+")
+_URL_FORBIDDEN = re.compile(r"[\s\x00-\x1f\x7f]")
+_WINDOWS_RESERVED = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{n}" for n in range(1, 10)}
+    | {f"lpt{n}" for n in range(1, 10)}
+)
 _LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
@@ -66,10 +72,17 @@ def _text(entry: dict[object, object], key: str) -> str:
     return value
 
 
+def is_safe_identifier(value: str) -> bool:
+    """True if ``value`` may be used as a single path component."""
+    if _IDENT.fullmatch(value) is None or value in {".", ".."} or value.endswith("."):
+        return False
+    return value.split(".")[0].lower() not in _WINDOWS_RESERVED
+
+
 def _ident(entry: dict[object, object], key: str) -> str:
     """A string that becomes a single path component."""
     value = _text(entry, key)
-    if _IDENT.fullmatch(value) is None or value in {".", ".."}:
+    if not is_safe_identifier(value):
         raise ManifestInvalid(f"manifest field '{key}' is not a safe identifier: {value!r}")
     return value
 
@@ -81,17 +94,26 @@ def _sha256(entry: dict[object, object], key: str) -> str:
     return value
 
 
-def _url(entry: dict[object, object], key: str) -> str:
-    value = _text(entry, key)
+def is_acceptable_url(value: str) -> bool:
+    """True for an https URL, or http to a loopback host, without whitespace or controls."""
+    if _URL_FORBIDDEN.search(value):
+        return False
     try:
         parts = urlsplit(value)
         host = parts.hostname
-    except ValueError as exc:
-        raise ManifestInvalid(f"manifest field '{key}' is not a valid URL") from exc
+    except ValueError:
+        return False
     secure = parts.scheme == "https"
     local = parts.scheme == "http" and host in _LOOPBACK
-    if not host or not (secure or local):
-        raise ManifestInvalid(f"manifest field '{key}' must be an https URL (or loopback http)")
+    return bool(host) and (secure or local)
+
+
+def _url(entry: dict[object, object], key: str) -> str:
+    value = _text(entry, key)
+    if not is_acceptable_url(value):
+        raise ManifestInvalid(
+            f"manifest field '{key}' must be an https URL (or loopback http) without whitespace"
+        )
     return value
 
 
@@ -115,13 +137,26 @@ def _helper(entry: dict[object, object]) -> HelperBuild:
     )
 
 
-def _model(entry: dict[object, object]) -> ModelEntry:
-    return ModelEntry(
-        id=_ident(entry, "id"),
-        revision=_ident(entry, "revision"),
+def _model_file(entry: dict[object, object]) -> ModelFile:
+    return ModelFile(
+        name=_ident(entry, "name"),
         url=_url(entry, "url"),
         sha256=_sha256(entry, "sha256"),
         size=_count(entry, "size"),
+    )
+
+
+def _model(entry: dict[object, object]) -> ModelEntry:
+    files = _array(entry, "files", _model_file)
+    if not files:
+        raise ManifestInvalid("manifest model must list at least one file")
+    names = [f.name for f in files]
+    if len(set(names)) != len(names):
+        raise ManifestInvalid("manifest model lists a file name twice")
+    return ModelEntry(
+        id=_ident(entry, "id"),
+        revision=_ident(entry, "revision"),
+        files=files,
         license=_text(entry, "license"),
         note=_text(entry, "note"),
     )

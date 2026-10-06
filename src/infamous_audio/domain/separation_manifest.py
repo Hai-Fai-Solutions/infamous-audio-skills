@@ -19,12 +19,18 @@ class HelperBuild:
 
 
 @dataclass(frozen=True)
-class ModelEntry:
-    id: str
-    revision: str
+class ModelFile:
+    name: str
     url: str
     sha256: str
     size: int
+
+
+@dataclass(frozen=True)
+class ModelEntry:
+    id: str
+    revision: str
+    files: tuple[ModelFile, ...]
     license: str
     note: str
 
@@ -47,6 +53,11 @@ def _version_key(version: str) -> tuple[tuple[int, ...], int, tuple[_PreId, ...]
     for part in pre.split("."):
         ids.append((0, int(part), "") if re.fullmatch(r"[0-9]+", part) else (1, 0, part))
     return numbers, 0, tuple(ids)
+
+
+def version_sort_key(version: str) -> tuple[tuple[int, ...], int, tuple[_PreId, ...]]:
+    """Ordering key where larger means newer; unparseable versions rank lowest."""
+    return _version_key(version) or ((), -1, ())
 
 
 @dataclass(frozen=True)
