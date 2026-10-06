@@ -56,23 +56,79 @@ def test_exception_becomes_failed_with_message() -> None:
     assert "boom" in final.message
 
 
-def test_cancel_sets_token_and_state_cancelled() -> None:
+def test_cancel_reports_cancelling_until_thread_exits_then_cancelled() -> None:
     runner = JobRunner()
     started = threading.Event()
+    cancel_called = threading.Event()
+    release = threading.Event()
     seen: list[bool] = []
 
     def work(progress: Callable[[float], None], token: CancelToken) -> str:
         started.set()
-        assert token._event.wait(TIMEOUT)
+        assert cancel_called.wait(TIMEOUT)
         seen.append(token.cancelled)
+        assert release.wait(TIMEOUT)
         return "stopped"
 
     job_id = runner.start("a", work)
     assert started.wait(TIMEOUT)
     runner.cancel(job_id)
+    cancel_called.set()
+    mid = runner.status(job_id)
+    assert mid is not None
+    assert mid.state == "running"
+    assert mid.message == "Cancelling\u2026"
+    assert runner.active_for("a") == job_id
+    with pytest.raises(JobAlreadyRunning):
+        runner.start("a", work)
+    release.set()
     final = _wait_done(runner, job_id)
     assert seen == [True]
     assert final.state == "cancelled"
+    assert runner.active_for("a") is None
+
+
+def test_base_exception_does_not_leave_key_busy() -> None:
+    runner = JobRunner()
+
+    def work(progress: Callable[[float], None], token: CancelToken) -> str:
+        raise SystemExit(3)
+
+    job_id = runner.start("a", work)
+    final = _wait_done(runner, job_id)
+    assert final.state == "failed"
+    assert runner.active_for("a") is None
+    runner.start("a", lambda p, t: "ok")
+
+
+def test_thread_start_failure_frees_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = JobRunner()
+
+    def boom(self: threading.Thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", boom)
+    with pytest.raises(RuntimeError):
+        runner.start("a", lambda p, t: "ok")
+    assert runner.active_for("a") is None
+    monkeypatch.undo()
+    _wait_done(runner, runner.start("a", lambda p, t: "ok"))
+
+
+def test_progress_after_finish_is_ignored() -> None:
+    runner = JobRunner()
+    saved: list[Callable[[float], None]] = []
+
+    def work(progress: Callable[[float], None], token: CancelToken) -> str:
+        saved.append(progress)
+        return "ok"
+
+    job_id = runner.start("a", work)
+    _wait_done(runner, job_id)
+    saved[0](0.2)
+    status = runner.status(job_id)
+    assert status is not None
+    assert status.progress == 1.0
 
 
 def test_same_key_refused_while_running() -> None:
@@ -129,30 +185,83 @@ def test_unknown_job_id_returns_none() -> None:
     runner.cancel("nope")
 
 
-def test_retention_keeps_only_last_50_finished_jobs() -> None:
-    runner = JobRunner()
+def _ok(progress: Callable[[float], None], token: CancelToken) -> str:
+    return "ok"
 
-    def work(progress: Callable[[float], None], token: CancelToken) -> str:
-        return "ok"
 
+def test_retention_keeps_exactly_50_and_evicts_oldest_finished() -> None:
+    now = [0.0]
+
+    def clock() -> float:
+        now[0] += 0.001
+        return now[0]
+
+    runner = JobRunner(clock=clock)
     ids = []
-    for i in range(55):
-        job_id = runner.start(f"k{i}", work)
+    for i in range(50):
+        job_id = runner.start(f"k{i}", _ok)
         _wait_done(runner, job_id)
         ids.append(job_id)
-    runner.start("last", work)
+    assert all(runner.status(i) is not None for i in ids)
+    extra = runner.start("extra", _ok)
+    _wait_done(runner, extra)
     assert runner.status(ids[0]) is None
-    assert runner.status(ids[-1]) is not None
+    assert all(runner.status(i) is not None for i in ids[1:])
+    assert runner.status(extra) is not None
 
 
-def test_retention_drops_finished_jobs_after_one_hour() -> None:
+def test_retention_orders_by_finish_time_not_start_time() -> None:
     now = [0.0]
-    runner = JobRunner(clock=lambda: now[0])
 
-    def work(progress: Callable[[float], None], token: CancelToken) -> str:
+    def clock() -> float:
+        now[0] += 0.001
+        return now[0]
+
+    runner = JobRunner(clock=clock)
+    release = threading.Event()
+
+    def slow(progress: Callable[[float], None], token: CancelToken) -> str:
+        assert release.wait(TIMEOUT)
         return "ok"
 
-    job_id = runner.start("a", work)
+    first = runner.start("slow", slow)
+    others = []
+    for i in range(50):
+        job_id = runner.start(f"k{i}", _ok)
+        _wait_done(runner, job_id)
+        others.append(job_id)
+    release.set()
+    _wait_done(runner, first)
+    assert runner.status(first) is not None
+    assert runner.status(others[0]) is None
+    assert runner.status(others[1]) is not None
+
+
+def test_running_job_survives_pruning() -> None:
+    now = [0.0]
+    runner = JobRunner(clock=lambda: now[0])
+    release = threading.Event()
+
+    def slow(progress: Callable[[float], None], token: CancelToken) -> str:
+        assert release.wait(TIMEOUT)
+        return "ok"
+
+    running = runner.start("slow", slow)
+    now[0] = 10_000.0
+    runner.start("other", _ok)
+    status = runner.status(running)
+    assert status is not None
+    assert status.state == "running"
+    release.set()
+    _wait_done(runner, running)
+
+
+def test_retention_age_boundary() -> None:
+    now = [0.0]
+    runner = JobRunner(clock=lambda: now[0])
+    job_id = runner.start("a", _ok)
     _wait_done(runner, job_id)
+    now[0] = 3599.0
+    assert runner.status(job_id) is not None
     now[0] = 3601.0
     assert runner.status(job_id) is None

@@ -74,7 +74,12 @@ class JobRunner:
                 raise JobAlreadyRunning(f"A job for '{key}' is already running")
             record = _JobRecord(id=uuid.uuid4().hex, key=key, token=CancelToken())
             self._table.records.append(record)
-        threading.Thread(target=self._run, args=(record, work), daemon=True).start()
+        try:
+            threading.Thread(target=self._run, args=(record, work), daemon=True).start()
+        except BaseException:
+            with self._lock:
+                self._table.records.remove(record)
+            raise
         return record.id
 
     def status(self, job_id: str) -> JobStatus | None:
@@ -85,15 +90,18 @@ class JobRunner:
             return record.snapshot() if record is not None else None
 
     def cancel(self, job_id: str) -> None:
-        """Request cancellation; unknown ids are ignored."""
+        """Request cancellation; unknown ids are ignored.
+
+        The job keeps reporting "running" (message "Cancelling…") until its
+        thread exits, so status() stays consistent with active_for()/start().
+        A cancel that lands after the work already returned has no effect.
+        """
         with self._lock:
             record = self._table.find(job_id)
-            if record is None:
+            if record is None or record.finished_at is not None:
                 return
             record.token.cancel()
-            if record.state == "running":
-                record.state = "cancelled"
-                record.message = "Cancelled"
+            record.message = "Cancelling…"
 
     def active_for(self, key: str) -> str | None:
         """Return the id of the running job for `key`, if any."""
@@ -102,7 +110,10 @@ class JobRunner:
             return record.id if record is not None else None
 
     def wait(self, job_id: str, timeout: float | None = None) -> bool:
-        """Block until the job's thread has finished; False on timeout/unknown."""
+        """Block until the job's thread has finished; False on timeout/unknown.
+
+        Primarily for tests; the UI polls status() instead.
+        """
         with self._lock:
             record = self._table.find(job_id)
         if record is None:
@@ -112,27 +123,30 @@ class JobRunner:
     def _run(self, record: _JobRecord, work: JobWork) -> None:
         def progress(value: float) -> None:
             with self._lock:
-                record.progress = max(0.0, min(1.0, value))
+                if record.finished_at is None:
+                    record.progress = max(0.0, min(1.0, value))
 
+        message = ""
+        error: str | None = "Job did not complete"
         try:
             message = work(progress, record.token)
-            error: str | None = None
-        except Exception as exc:  # noqa: BLE001 - job boundary: report any failure
-            message = ""
+            error = None
+        except BaseException as exc:
             error = str(exc) or type(exc).__name__
-        with self._lock:
-            if record.token.cancelled:
-                record.state = "cancelled"
-                record.message = message or "Cancelled"
-            elif error is not None:
-                record.state = "failed"
-                record.message = error
-            else:
-                record.state = "done"
-                record.progress = 1.0
-                record.message = message
-            record.finished_at = self._clock()
-            record.thread_done.set()
+        finally:
+            with self._lock:
+                if record.token.cancelled:
+                    record.state = "cancelled"
+                    record.message = message or "Cancelled"
+                elif error is not None:
+                    record.state = "failed"
+                    record.message = error
+                else:
+                    record.state = "done"
+                    record.progress = 1.0
+                    record.message = message
+                record.finished_at = self._clock()
+                record.thread_done.set()
 
     def _prune(self) -> None:
         """Drop finished jobs older than an hour or beyond the last 50. Lock held."""
@@ -144,6 +158,7 @@ class JobRunner:
                 continue
             kept.append(record)
         finished_records = [r for r in kept if r.finished_at is not None]
+        finished_records.sort(key=lambda r: r.finished_at or 0.0)
         excess = len(finished_records) - RETENTION_COUNT
         if excess > 0:
             drop = {r.id for r in finished_records[:excess]}
