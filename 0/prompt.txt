@@ -1,0 +1,742 @@
+<agent-message from="a0b23ab15fc0e79d4">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  Commit: fc976b4 fix(separation): single-source the record suffix and tighten result validation
+  Tests: 33 passed (use case, records, architecture); full non-e2e suite 820 passed; lint and mypy --strict clean.
+  Concerns: a failure partway through the move loop (now surfaced as AudioWorkflowError) can still leave some outputs replaced, because the moves are per-file renames. Fix report appended to /Users/chris/development/repos/infamous-audio-skills/.superpowers/sdd/2026-10-06-stem-separation/task-3-report.md
+</agent-message>
+
+---
+
+<task-notification>
+<task-id>a0b23ab15fc0e79d4</task-id>
+<tool-use-id>toolu_018u2MQoLbpGsigcmYyj2mWg</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-chris-development-repos-infamous-audio-skills/31344405-938c-4b22-b416-017299be54b6/tasks/a0b23ab15fc0e79d4.output</output-file>
+<status>completed</status>
+<summary>Agent "Task 3: ports, records, use case" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>This agent's report was delivered to you as a message from "a0b23ab15fc0e79d4" (its SubagentHandback call). Read it there; it is not repeated here.
+</result>
+<usage><subagent_tokens>76674</subagent_tokens><tool_uses>6</tool_uses><duration_ms>47682</duration_ms></usage>
+<worktree><worktreePath>/Users/chris/development/repos/infamous-audio-skills/.claude/worktrees/agent-a0b23ab15fc0e79d4</worktreePath><worktreeBranch>worktree-agent-a0b23ab15fc0e79d4</worktreeBranch></worktree>
+</task-notification>
+
+---
+
+<agent-message from="a5f60bf48200d7473">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  Commit: f6e85fa docs(spike): add reproduction steps and caveats. Only the spike doc changed.
+  All seven doc fixes are in. `separator/spike/` is deleted, and I did not touch `~/.cache/huggingface`.
+  Concerns:
+  - Item 3: I sourced the Intel claim instead of marking it unverified. demucs 4.1.0's wheel METADATA declares `torch<2.3,>=2.1` and `numpy<2` for darwin/x86_64. The doc says it was not tested.
+  - The ruff-format hook reformatted the embedded fixture snippet. The committed doc has the reformatted version.
+  - The weights license is still unspecified, and the doc records the owner's plan to ask the author.
+</agent-message>
+
+---
+
+<task-notification>
+<task-id>a5f60bf48200d7473</task-id>
+<tool-use-id>toolu_01J6yAJ2LaSULUttzyDobVaM</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-chris-development-repos-infamous-audio-skills/31344405-938c-4b22-b416-017299be54b6/tasks/a5f60bf48200d7473.output</output-file>
+<status>completed</status>
+<summary>Agent "Task 1: separator spike" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>This agent's report was delivered to you as a message from "a5f60bf48200d7473" (its SubagentHandback call). Read it there; it is not repeated here.
+</result>
+<usage><subagent_tokens>72474</subagent_tokens><tool_uses>10</tool_uses><duration_ms>37712</duration_ms></usage>
+<worktree><worktreePath>/Users/chris/development/repos/infamous-audio-skills/.claude/worktrees/agent-a5f60bf48200d7473</worktreePath><worktreeBranch>worktree-agent-a5f60bf48200d7473</worktreeBranch></worktree>
+</task-notification>
+
+---
+
+<agent-message from="afd0fafbd08e95e36">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Finding Verdicts (file:line)
+  1. **ADDRESSED.** `adapters/separation/records_json.py:10` imports `RECORD_SUFFIX` from `application.separation`, and `:52` builds the sidecar path from it. `application/separation.py:29` defines it and the application layer imports nothing from adapters. The new test is at `tests/test_separation_records.py:52-54`. `tests/test_architecture.py` passes, so there is no import cycle and no layer violation.
+  2. **ADDRESSED for exact duplicates only.** `application/separation.py:102-103` rejects shared paths before any move, and `tests/test_separation_use_case.py` has `test_rejects_two_outputs_sharing_one_path`. The check compares raw, unresolved `Path`s, so aliases slip through (see New Issues).
+  3. **ADDRESSED.** `application/separation.py:93-98` checks `is_symlink()`, then `is_file()`, then `parent.resolve() == out_root`. Tests: `test_rejects_symlink_outside_out_dir_pointing_inside`, plus a symlink inside out_dir that points at the source.
+  4. **ADDRESSED.** `test_rejects_three_of_four_stems_in_all_mode` and `test_rejects_removed_output_in_all_mode` both go through `_reject`, which asserts nothing was touched.
+  5. **ADDRESSED in code, but untested.** `application/separation.py:106-109` uses `except OSError as error: raise AudioWorkflowError(...) from error`, so the original cause is kept (my probe showed `__cause__` set to the `FileNotFoundError`). The catch is limited to `OSError`. `AudioWorkflowError` subclasses `Exception`, not `OSError`, and the cancel check happens before `_publish`, so nothing raised on purpose gets swallowed. `records_json.py:71-76` deletes the `.tmp` and re-raises. No test makes a move or `records.save` fail, and none checks that the `.tmp` file is removed.
+  
+  ### New Issues In The Fix Diff
+  - **Minor: the shared-path check can be bypassed with an alias.** `application/separation.py:102` compares raw paths. A separator can return `out/sub/../a.wav` for one stem and `out/a.wav` for another; both pass the parent check, since `parent.resolve() == out_root`. I confirmed this with a probe in the scratchpad: the first `replace` succeeds and the second raises `FileNotFoundError`, which becomes `AudioWorkflowError`. The result is a partial publish: `stems/song__m__drums.wav` is written with no record. That breaks the brief's "validated as a whole before any move" promise. It needs a misbehaving helper, so the impact is low. Fix: compare `output.path.resolve()` for uniqueness, or require `output.path.parent == out_dir` without resolving (or both).
+  - **Minor: finding 5 has no regression test.** Nothing simulates a failed replace/save or checks that `*.separation.json.tmp` files are gone afterwards.
+  - Otherwise no problems found. The focused tests (use case, records and architecture: 33 passed) and `mypy --strict` on both changed files are clean. The pytest exit shows a global coverage failure only because I ran a subset.
+  
+  ### Out-of-Scope Observations
+  - A failure partway through `_move_and_record` (the move loop or a later `records.save`) still leaves outputs partly replaced, and some may have no record. The docstring states this and the fix report admits it. It's acceptable as documented, but note it: a failed save on target N leaves target N+1 already replaced with no record.
+  - `tests/test_separation_records.py:29-30` still hardcodes `"a.wav.separation.json"`. That's fine as a pin on the format, but it duplicates the new suffix test.
+  
+  ### Assessment
+  Findings 1, 3 and 4 are fully addressed. Findings 2 and 5 are addressed but leave the two Minor gaps above: the `..` alias bypass and the missing publish-failure test. **All findings addressed? Yes**, with Minor follow-ups recommended. Nothing Critical or Important.
+</agent-message>
+
+---
+
+<agent-message from="a93b1e333110a7c5a">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  Branch: worktree-agent-a93b1e333110a7c5a. Commit d786c37 "feat(separation): run the separator helper as a subprocess".
+  Tests: RED was a collection ModuleNotFoundError. GREEN is 13 passed in tests/test_subprocess_separator.py. The full non-e2e suite has 890 passed. Lint, ruff format and mypy --strict are clean.
+  Concerns, none blocking:
+  - The helper's `pct` is a percent. The adapter converts it to a 0..1 fraction (clamped) before calling `on_progress`. Tell me if you wanted the raw value passed through.
+  - A cancel raises AudioWorkflowError("The separation was cancelled.") and the adapter does not delete partial files in out_dir. Nothing is reported from them, and SeparateMix removes the work dir. The brief's test name said "removes partial output"; I named the test for what it checks, which is termination and the raise.
+  - The argv uses `--flag=value` for every flag, ends with `--`, and passes `--two-stems=<kind>` only for RemoveKind.
+  - The constructor takes an extra `kill_grace_seconds` parameter, so tests can use a short grace period.
+  - I added three tests beyond the brief: version caching with invalidation when the file changes, garbage `--version` output, and `--two-stems` argv.
+  - All tests are skipped on Windows because the fake helper is a shebang script.
+  Report: /Users/chris/development/repos/infamous-audio-skills/.superpowers/sdd/2026-10-06-stem-separation/task-4-report.md
+</agent-message>
+
+---
+
+<task-notification>
+<task-id>a93b1e333110a7c5a</task-id>
+<tool-use-id>REDACTED</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-chris-development-repos-infamous-audio-skills/31344405-938c-4b22-b416-017299be54b6/tasks/a93b1e333110a7c5a.output</output-file>
+<status>completed</status>
+<summary>Agent "Task 4: subprocess separator adapter" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>This agent's report was delivered to you as a message from "a93b1e333110a7c5a" (its SubagentHandback call). Read it there; it is not repeated here.
+</result>
+<usage><subagent_tokens>66542</subagent_tokens><tool_uses>14</tool_uses><duration_ms>155533</duration_ms></usage>
+<worktree><worktreePath>/Users/chris/development/repos/infamous-audio-skills/.claude/worktrees/agent-a93b1e333110a7c5a</worktreePath><worktreeBranch>worktree-agent-a93b1e333110a7c5a</worktreeBranch></worktree>
+</task-notification>
+
+---
+
+<agent-message from="aa6d4e880f545dafb">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE_WITH_CONCERNS
+  Branch: worktree-agent-aa6d4e880f545dafb
+  Commits: 6635678 refactor(separation): model entries list their files; 447aa39 feat(separation): download, verify and manage helper installs
+  Tests: new tests/test_separation_installer.py 15 passed, manifest tests 45 passed, full non-e2e suite 877 passed; mypy --strict and ruff clean.
+  Concerns:
+  - Step 0 had no separate RED run. I wrote its implementation and tests together. The installer tests did have a captured RED (ModuleNotFoundError on collection).
+  - Helper is installed as a single raw executable, not an archive. The helper metadata file `helper.json` records version and protocol.
+  - Default `version_probe` parses the last stdout line of `<helper> --version` as JSON `{version, protocol}`. No real helper exists yet, so this is untested against one.
+  - `UpdateStatus.helper` is set only when the manifest has a newer compatible build than the active one. `models` lists only manifest models that are not installed.
+  - Additions beyond the brief: `version_sort_key` in domain/separation_manifest.py, and `is_safe_identifier` and `is_acceptable_url` in adapters/separation/manifest.py. Installer exceptions are `InstallError`, `OfflineRefused` and `InstallCancelled`.
+  - The `ports.py` block is at the end of the file, but three imports were added at the top: `Callable`, `CancelToken`, and `HelperBuild`/`ModelEntry`. Expect a small merge conflict there.
+  Report: /Users/chris/development/repos/infamous-audio-skills/.superpowers/sdd/2026-10-06-stem-separation/task-8-report.md
+</agent-message>
+
+---
+
+<task-notification>
+<task-id>aa6d4e880f545dafb</task-id>
+<tool-use-id>REDACTED</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-chris-development-repos-infamous-audio-skills/31344405-938c-4b22-b416-017299be54b6/tasks/aa6d4e880f545dafb.output</output-file>
+<status>completed</status>
+<summary>Agent "Task 8: installer adapter" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>This agent's report was delivered to you as a message from "aa6d4e880f545dafb" (its SubagentHandback call). Read it there; it is not repeated here.
+</result>
+<usage><subagent_tokens>91966</subagent_tokens><tool_uses>29</tool_uses><duration_ms>295425</duration_ms></usage>
+<worktree><worktreePath>/Users/chris/development/repos/infamous-audio-skills/.claude/worktrees/agent-aa6d4e880f545dafb</worktreePath><worktreeBranch>worktree-agent-aa6d4e880f545dafb</worktreeBranch></worktree>
+</task-notification>
+
+---
+
+<agent-message from="a3e518efab7f6e384">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Spec Compliance
+  ✅ Overall compliant with the brief and the controller's refinements.
+  - ✅ `SubprocessStemSeparator(helper, models_dir)` (plus an optional `kill_grace_seconds`), `read_helper_version`, and `HelperIncompatible(.helper, .app_protocol)` are all present. `separate()` checks `helper_version.is_compatible` before `Popen`, and the test confirms the argv log is never written.
+  - ✅ The command is a list argv with no `shell=True`. Every flag uses `--flag=value` (input, out, model, revision, models-dir, `--two-stems=<kind>` from `RemoveKind`) and the command ends with `--`. Because the source is fused into `--input=...`, a name like `-rf x.wav` cannot be read as a flag. The parametrised test checks `-rf x.wav`, `mix é 1.wav` and `a b.wav`.
+  - ✅ Stdout is read line by line on the calling thread. Stderr is drained by a daemon thread into a buffer of about 4 KB. A cancel watcher calls terminate, waits the injected grace period, then kills. Lines that are not JSON, non-object JSON (`[1, 2]`) and unknown events are ignored. An exit without `done` raises `AudioWorkflowError` that includes the exit code and the stderr tail.
+  - ✅ Version: 60 s timeout, garbage output raises `AudioWorkflowError`. The cache key is (resolved path, mtime_ns, size) and the test shows it is invalidated when the file changes.
+  - ✅ Reported paths are `.resolve()`d, and relative paths are resolved against `out_dir`. An unknown `kind` raises `AudioWorkflowError` (not a raw `ValueError`). Missing keys or wrong types also raise `AudioWorkflowError`.
+  - ⚠️ Cancel deviation (test renamed from "removes partial output" to `..._raises_cancelled`): **acceptable, not Misunderstood.** Step 4 of the brief asks only for terminate-then-kill; it never asks the adapter to delete files. The only caller of `StemSeparator.separate` in `src/` is `SeparateMix.run` (`application/separation.py:68`). It wipes the work dir before the run and in `finally` (`:66`, `:73`), so partial output never leaks. `SeparateMix._publish` also checks that each path is a regular file, is not a symlink and sits in `out_dir`, so the adapter does not need its own containment check.
+  - ⚠️ `VersionLine` and `ProgressLine` TypedDicts are declared but never used (see Minor).
+  
+  ### Strengths
+  - Teardown is sound on every path. `finally` sets `finished`, kills and waits if the process is still alive (this covers `on_progress` raising, a malformed `done` raising, and KeyboardInterrupt), closes stdout and joins the watcher. The process is always reaped.
+  - No pipe deadlock. Stderr is drained continuously, so a helper that floods stderr cannot block. Cancelling while blocked on stdout works because the watcher's terminate/kill produces EOF.
+  - Precedence is sensible:
+    - A cancel beats an `error` event, which beats a missing `done` or a non-zero exit.
+    - An `error` followed by `done` still raises.
+    - A `done` followed by a non-zero exit raises.
+    - With duplicate `done` lines, the last one wins.
+    - A partial final line at EOF is still parsed.
+  - Progress is converted from percent to a 0..1 fraction. Negative values clamp to 0, values above 100 and `Infinity` clamp to 1, and `bool` values are rejected.
+  - `bool` is also rejected as a protocol int. `stdin=DEVNULL` is used for both subprocess calls.
+  - The tests run real subprocesses against a scenario-driven fake helper and are deterministic: I ran `tests/test_subprocess_separator.py` 5 times and got 13 passed each time (about 2.3 s). The Windows skip is module-level with a clear reason.
+  
+  ### Issues
+  **Critical:** none.
+  
+  **Important:** none.
+  
+  **Minor**
+  1. `subprocess_separator.py:286-287`: NaN progress is not clamped. `json.loads` accepts `NaN`, and `min(max(nan, 0.0), 1.0)` returns `nan`. I confirmed this with a probe: `[NaN, -5, 1e9]` became `[nan, 0.0, 1.0]`. The job runner's own clamp (`application/jobs.py:127`) happens to turn it into 1.0, so nothing crashes, but the adapter breaks its 0..1 contract and the progress bar would jump to 100%. Fix: `if math.isfinite(pct)` (or skip non-finite values) before clamping.
+  2. `subprocess_separator.py:215/229`: `process.stderr` is never closed. The drain thread reaches EOF, but the file object stays open until garbage collection, which leaks an fd and raises a ResourceWarning on every run. Fix: close `process.stderr` after `stderr.text()`, or in `finally` after the join.
+  3. `subprocess_separator.py:204/226-228`: only the direct child is killed. The spike shows the helper ships as a PyInstaller `--onefile` binary, whose bootloader forks the real Python process. SIGTERM is forwarded to that child, but SIGKILL to the bootloader is not. If the child ignores or outlives SIGTERM, it keeps the stdout pipe open, so the read loop blocks and the work carries on after "cancel". Fix: `start_new_session=True` plus `os.killpg` for both terminate and kill (POSIX), with a Windows fallback.
+  4. The kill-after-grace path is never exercised: the `slow` scenario dies on SIGTERM. Neither is the 60 s version timeout path. Fix: add a fake scenario that ignores SIGTERM, and a version test with a small injected `timeout`.
+  5. `subprocess_separator.py:238-242`: when `done` arrives but the exit code is non-zero, the error says "stopped without finishing", which is misleading. Fix: word it differently for that case.
+  6. `subprocess_separator.py:49-57`: `VersionLine` and `ProgressLine` are dead code. Either use them or remove them. `_json_object` returns `dict[object, object]`, which does not break the "no `dict[str, ...]`" rule and is reasonable for raw JSON at the trust boundary, but `Mapping[object, object]` would read as more deliberate.
+  7. `subprocess_separator.py:279`: `for raw in stdout` buffers one line of any length with no limit. A helper that writes a huge line with no newline grows memory without bound. This is low risk because we ship the helper; a `readline(limit)` would cap it.
+  
+  ### Assessment
+  **Task quality:** Approved. Process lifecycle, argv safety, protocol parsing and trust-boundary validation are correct and well tested, and the cancel deviation is acceptable because `SeparateMix` cleans up its work dir. The NaN clamp, the unclosed stderr fd and the process-group kill for the onefile build are worth fixing in a follow-up, but none of them makes the adapter untrustworthy now.
+</agent-message>
+
+---
+
+<agent-message from="a8777ddb7e809c572">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Spec Compliance
+  ✅ Overall. Paths below are relative to the worktree `/Users/chris/development/repos/infamous-audio-skills/.claude/worktrees/agent-aa6d4e880f545dafb`.
+  
+  - ✅ **Step 0** is its own commit (6635678). `ModelEntry.files: tuple[ModelFile, ...]`; each name must pass the identifier rule, sizes must be > 0, at least one file is required and duplicate names are rejected. URLs containing whitespace or control characters are rejected. Step 0's new tests would fail on the old code: the old parser has no `files` key, and the old `_url` accepted space, tab and NUL after `urlsplit`. So the missing captured RED run is a process gap only.
+  - ✅ **Layout module.** `layout.py` has all five names. `resolve_active_helper` rejects `..` and anything containing a path separator.
+  - ✅ **Model install.** All files go to a temp dir, each is checked for sha256 and size, then the whole set is swapped into `<id>/<revision>/` with `model.json` (a TypedDict). A mismatch leaves nothing behind (tested).
+  - ✅ **Downloads.** urllib only, Range-based resume, streaming sha256.
+  - ✅ **`check()`** fetches `<url>` and `<url>.sig` and returns a status instead of raising on HTTP errors, network errors or a bad signature. It returns early when offline, before touching the network.
+  - ✅ **Activation and removal.** `activate` only accepts an installed version and writes the `active` file via temp file plus `os.replace`. `remove` refuses the active version. `prune_candidates` and `remove_old` run only when called, and `remove_old` returns freed bytes.
+  - ✅ **Helper checks.** The helper gets `chmod 0o755` and the version probe checks `.is_compatible`; an incompatible helper is discarded (tested).
+  - ✅ **Path checks.** Path components from the manifest are re-checked and passed through `_contained`.
+  - ✅ **ports.py.** One contiguous block at the end, plus the imports at the top. The report says "3 imports", but four names are added (`Callable`, `CancelToken`, `HelperBuild`, `ModelEntry`) in three import lines. Fine.
+  - ✅ **Conventions.** No `dict[str, ...]`. Layer rules hold: the adapter uses urllib, subprocess and json, and imports nothing from typer or cli.
+  - ⚠️ **"Keep active plus one previous."** "Previous" is taken as the highest-version non-active install, not the version that was active before. See Minor 1.
+  - ⚠️ **Writes are not crash-safe.** `active` and the swap are not fsync'd. See Minor 2.
+  
+  ### Strengths
+  - **Order of checks is right** (installer.py:215-238). The file is downloaded to `separation_dir/"partial downloads"/<version>/`, then size and sha256 are checked over the whole file (`_verify` re-reads the whole file from disk). Only then is it chmod'd (229), probed (230) and swapped in (238). The final path never holds an unverified file in the single-installer case, and the probe never runs before verification. I checked this: a sha mismatch leaves `probed == []`.
+  - **Resume is safe.**
+    - A resumed file is always verified over its whole content.
+    - If the server returns 200 instead of 206, or a mismatched `Content-Range`, the code drops back to `offset=0` and `"wb"` (truncate), never append. I probed this with a server that ignores Range: the install ended up byte-identical.
+    - A partial longer than the expected size is deleted.
+  - **Error handling is sound.** Cancel, mismatch and probe failure all go through `except BaseException`, which discards staged files. Only transport failures (`_KeepPartial`) keep the partial for a later resume.
+  - **Path containment** resolves the path, so a symlinked `<version>` dir pointing outside the root is refused.
+  - **Additions beyond the brief are justified.** `version_sort_key` is needed by `check` and prune, `is_safe_identifier` and `is_acceptable_url` share the manifest rules, the exception classes are used, and the injectable `version_probe` is what makes the probe testable.
+  - **Tests.** The 15 tests use a real local HTTP server and assert observable behaviour (directory trees, request Range headers, exec bit, `probed` count). The installer and manifest tests (60) passed in 0.34s, with no flakiness seen in my probe runs.
+  
+  ### Issues
+  
+  **Critical:** none.
+  
+  **Important**
+  
+  1. **Concurrent installs of the same version share one staging file, with no lock** (installer.py:215, 428, 439).
+     - **Failure scenario:** two installs of the same version run at once (double-click, two tabs, or the UI plus a separation-start check). Both write `partial downloads/<v>/infamous-audio-separate`, and the second one appends from the first one's current size using Range plus `"ab"`.
+     - **What my probes showed:**
+       - Started together: one install succeeds; the other fails with a raw `FileNotFoundError`, which is not an `InstallError`, so callers that catch `InstallError` miss it. The probe sometimes ran twice on the same shared file.
+       - Started 0.3s apart: both fail, one with a size mismatch and one with `FileNotFoundError`.
+     - **The worse case (theoretical, not reproduced):** A verifies and swaps the staging dir into `separation/<v>/` while B still holds an append handle on the same inode. B's later, unverified bytes then land in the installed, executable helper.
+     - **Why Important:** this is the one path where unverified bytes can reach the executed file.
+     - **Fix:**
+       - Take an exclusive per-target lock file (`fcntl.flock` / `msvcrt.locking`) around download, verify, probe and swap. Fail fast with `InstallError("already installing")`.
+       - Also stage the verified file under a unique name (e.g. `os.replace(partial, staged/f"verified-{uuid}")`) before verify, chmod and probe, so nothing else can hold a write handle on the file that gets executed.
+       - Add a test that runs two installs of one version in threads.
+  
+  **Minor**
+  
+  1. **"Previous" is ordered by version, not activation history** (installer.py:163-166). With 1.10.0 installed but not active and 1.2.0 active, the code keeps 1.10.0 and deletes 1.1.0, the real rollback target; the test locks this behaviour in. Consider keeping the highest version below the active one (and leaving pending newer installs alone), or recording the previous active version when `activate` runs.
+  2. **No fsync before rename** (installer.py:296-302, 490-504). On power loss `active` may come back empty. That reads as "no active helper", which is safe but surprising. A crash between the two `os.replace` calls in `_swap` (reinstalling an existing version) leaves `<v>/` missing and an `old-<hex>` dir that `_tidy` never removes. Also, the `active.*.tmp` file leaks if `write_text` fails. Fix: fsync the file and the directory, and unlink the temp file in a `finally`.
+  3. **Redirect downgrade** (installer.py:409-414, 464-476). The default `HTTPRedirectHandler` follows https to plain `http://` on any host, and to `ftp://`; it blocks `file:`. Integrity still holds because of the signature and sha256 checks, but a downgrade leaks which versions are being fetched and bypasses the https-only rule `is_acceptable_url` enforces. Fix: subclass `HTTPRedirectHandler.redirect_request` to reject a `newurl` that fails `is_acceptable_url`, and build an opener with it.
+  4. **A stale partial from a different build of the same version is reused** (installer.py:428). The staging dir is keyed by version only. I confirmed the first attempt fails with "checksum mismatch" and the retry succeeds, so it is safe but gives a confusing error. Fix: key the partial by sha256, or store a url+sha sidecar.
+  5. **Probe failure modes leak non-`InstallError` exceptions** (installer.py:102-105). Non-UTF-8 output from `probe_helper_version` raises `UnicodeDecodeError`, which is not caught. The helper-reported `version` is also never compared to `build.version`. Fix: use `errors="replace"` and add a mismatch check.
+  6. **Transport failures never clean up.** A `_KeepPartial` failure (installer.py:239-240, 286-287) skips `_tidy`, so empty or abandoned partial dirs (possibly hundreds of MB of model weights) accumulate with no cleanup API. Consider a `discard_partials()` method.
+  7. **`_contained` accepts `path == root`** (installer.py:342-346). Require a strict child. On Windows, names like `...`, `CON` and `a.` also pass `is_safe_identifier`; reject reserved names and trailing dots or spaces as defence in depth. The manifest is signed, so this is low risk.
+  8. **`check()` details** (installer.py:186-194):
+     - When nothing is active, it offers `best` even when that version is already installed.
+     - `activate` does not re-check the installed helper's protocol against `SEPARATION_PROTOCOL`, which matters after an app upgrade.
+  9. **The offline test only counts requests on the local server.** It cannot see DNS lookups or calls to other hosts. The code is correct by inspection; to make the test stronger, monkeypatch `urllib.request.urlopen` and `socket.getaddrinfo` to fail.
+  10. **Test nits** (tests/test_separation_installer.py):
+      - Line 207, `model == entry or (...)`, is a redundant disjunction; assert `model == entry`.
+      - Line 151 uses `# type: ignore[no-untyped-def]` where `-> Callable[[Path], HelperVersion]` would do.
+      - The mismatch test should assert `env.probed == []`.
+      - No test covers a server that ignores Range; the behaviour works per my probe.
+  
+  ### Assessment
+  **Task quality:** Needs fixes. The core path is correct and well tested for one installer at a time: everything is verified before chmod, probe and move, resume and Range fallback are safe, and paths are re-checked. The one fix needed is a per-target lock plus a verify-then-execute file nobody else is writing (Important 1), because concurrent same-version installs share a staging file the executed helper is built from.
+</agent-message>
+
+---
+
+<agent-message from="a93b1e333110a7c5a">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  Commit: e80b775 fix(separation): kill the helper's whole process group on cancel (on branch worktree-agent-a93b1e333110a7c5a)
+  Tests: the module's 18 tests passed in 3 runs, also under -W error::ResourceWarning; the full non-e2e suite has 895 passed; lint and mypy --strict are clean. RED was 4 failures before the fix.
+  Concerns, none blocking:
+  - The cancel watcher waits for the pipe to close and not for the direct child to exit, so a forked worker that outlives the parent still gets SIGKILL after the grace period.
+  - Windows uses CREATE_NEW_PROCESS_GROUP and terminate()/kill(), which only reach the direct child. That path is untested.
+  - The readline limit is deferred, as you said.
+  Report appended to /Users/chris/development/repos/infamous-audio-skills/.superpowers/sdd/2026-10-06-stem-separation/task-4-report.md
+</agent-message>
+
+---
+
+<task-notification>
+<task-id>a93b1e333110a7c5a</task-id>
+<tool-use-id>REDACTED</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-chris-development-repos-infamous-audio-skills/31344405-938c-4b22-b416-017299be54b6/tasks/a93b1e333110a7c5a.output</output-file>
+<status>completed</status>
+<summary>Agent "Task 4: subprocess separator adapter" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>This agent's report was delivered to you as a message from "a93b1e333110a7c5a" (its SubagentHandback call). Read it there; it is not repeated here.
+</result>
+<usage><subagent_tokens>80365</subagent_tokens><tool_uses>13</tool_uses><duration_ms>162356</duration_ms></usage>
+<worktree><worktreePath>/Users/chris/development/repos/infamous-audio-skills/.claude/worktrees/agent-a93b1e333110a7c5a</worktreePath><worktreeBranch>worktree-agent-a93b1e333110a7c5a</worktreeBranch></worktree>
+</task-notification>
+
+---
+
+<agent-message from="a8777ddb7e809c572">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Spec Compliance
+  ✅ Overall. Paths below are relative to the worktree `/Users/chris/development/repos/infamous-audio-skills/.claude/worktrees/agent-aa6d4e880f545dafb`.
+  
+  - ✅ **Step 0** is its own commit (6635678). `ModelEntry.files: tuple[ModelFile, ...]`; each name must pass the identifier rule, sizes must be > 0, at least one file is required and duplicate names are rejected. URLs containing whitespace or control characters are rejected. Step 0's new tests would fail on the old code: the old parser has no `files` key, and the old `_url` accepted space, tab and NUL. So the missing captured RED run is a process gap only.
+  - ✅ **Layout module.** `layout.py` has all five names. `resolve_active_helper` rejects `..` and anything containing a path separator.
+  - ✅ **Model install.** All files go to a temp dir, each is checked for sha256 and size, then the whole set is swapped into `<id>/<revision>/` with `model.json` (a TypedDict). A mismatch leaves nothing behind (tested).
+  - ✅ **Downloads.** urllib only, Range-based resume, streaming sha256.
+  - ✅ **`check()`** fetches `<url>` and `<url>.sig` and returns a status instead of raising on HTTP errors, network errors or a bad signature. It returns early when offline, before touching the network.
+  - ✅ **Activation and removal.** `activate` only accepts an installed version and writes the `active` file via temp file plus `os.replace`. `remove` refuses the active version. `prune_candidates` and `remove_old` run only when called, and `remove_old` returns freed bytes.
+  - ✅ **Helper checks.** The helper gets `chmod 0o755` and the version probe checks `.is_compatible`; an incompatible helper is discarded (tested).
+  - ✅ **Path checks.** Manifest-derived path components are re-checked and passed through `_contained`.
+  - ✅ **ports.py.** One contiguous block at the end, plus the imports at the top.
+  - ✅ **Conventions.** No `dict[str, ...]`. Layer rules hold.
+  - ⚠️ **"Keep active plus one previous."** "Previous" is taken as the highest-version non-active install, not the version that was active before (Minor 1).
+  - ⚠️ **Writes are not crash-safe.** No fsync on `active` or in the swap (Minor 2).
+  
+  ### Strengths
+  - **Order of checks is right** (installer.py:215-238). The file is downloaded to `partial downloads/<version>/`, then size and sha256 are checked over the whole file. Only then is it chmod'd (229), probed (230) and swapped in (238). The final path never holds an unverified file in the single-installer case, and the probe never runs before verification. I checked this: a sha mismatch leaves `probed == []`.
+  - **Resume is safe.**
+    - A resumed file is always verified over its whole content.
+    - If the server returns 200 instead of 206, or a mismatched `Content-Range`, the code restarts from offset 0 and truncates, never appends. I probed this with a server that ignores Range: the install ended up byte-identical.
+    - A partial longer than the expected size is deleted.
+  - **Error handling is sound.** Cancel, mismatch and probe failure all discard staged files. Only transport failures keep the partial for a later resume.
+  - **Path containment** resolves the path, so a symlinked `<version>` dir pointing outside the root is refused.
+  - **Additions beyond the brief are justified.** `version_sort_key`, `is_safe_identifier`, `is_acceptable_url`, the exception classes and the injectable `version_probe` are all used.
+  - **Tests.** The 15 tests use a real local HTTP server and assert observable behaviour. The installer and manifest tests (60) passed in 0.34s, with no flakiness seen.
+  
+  ### Issues
+  
+  **Critical:** none.
+  
+  **Important**
+  
+  1. **Concurrent installs of the same version share one staging file, with no lock** (installer.py:215, 428, 439).
+     - **Failure scenario:** two installs of the same version run at once (double-click, two tabs, or the UI plus a separation-start check). Both write `partial downloads/<v>/infamous-audio-separate`, and the second one appends from the first one's current size using Range plus `"ab"`.
+     - **What my probes showed:**
+       - Started together: one install succeeds; the other fails with a raw `FileNotFoundError`, which is not an `InstallError`, so callers that catch `InstallError` miss it. The probe sometimes ran twice on the same shared file.
+       - Started 0.3s apart: both fail, one with a size mismatch and one with `FileNotFoundError`.
+     - **The worse case (theoretical, not reproduced):** A verifies and swaps the staging dir into `separation/<v>/` while B still holds an append handle on the same inode. B's later, unverified bytes then land in the installed, executable helper.
+     - **Fix:**
+       - Take an exclusive per-target lock file (`fcntl.flock` / `msvcrt.locking`) around download, verify, probe and swap. Fail fast with `InstallError("already installing")`.
+       - Also rename the finished partial to a unique name before verify, chmod and probe, so nothing else can hold a write handle on the file that gets executed.
+       - Add a test that runs two installs of one version in threads.
+  
+  **Minor**
+  
+  1. **"Previous" is ordered by version, not activation history** (installer.py:163-166). With 1.10.0 installed but not active and 1.2.0 active, the code keeps 1.10.0 and deletes 1.1.0, the real rollback target; the test locks this in. Consider keeping the highest version below the active one, or recording the previously active version.
+  2. **No fsync before rename** (installer.py:296-302, 490-504). On power loss `active` may come back empty, which reads as "no active helper". A crash mid-`_swap` leaves `<v>/` missing and an orphaned `old-<hex>` dir. The `active.*.tmp` file leaks if `write_text` fails.
+  3. **Redirect downgrade** (installer.py:409-414, 464-476). urllib follows https to plain `http://` on any host, and to `ftp://`. Integrity still holds because of the signature and sha256 checks, but this bypasses the https-only rule. Fix: a `redirect_request` override that rejects a `newurl` failing `is_acceptable_url`.
+  4. **A stale partial from a different build of the same version is reused** (installer.py:428). The staging dir is keyed by version only. I confirmed the first attempt fails with "checksum mismatch" and the retry succeeds. Fix: key the partial by sha256.
+  5. **Probe failure modes leak non-`InstallError` exceptions** (installer.py:102-105). Non-UTF-8 probe output raises an uncaught `UnicodeDecodeError`. The helper-reported version is also never compared to `build.version`.
+  6. **Transport failures never clean up.** `_KeepPartial` paths skip `_tidy`, so abandoned partials accumulate with no cleanup API.
+  7. **`_contained` accepts `path == root`** (installer.py:342-346). Require a strict child. Windows reserved names and names with trailing dots also pass `is_safe_identifier`.
+  8. **`check()` and `activate` details.** When nothing is active, `check()` offers a version that may already be installed. `activate` does not re-check the installed helper's protocol after an app upgrade.
+  9. **The offline test only counts requests on the local server**, so it cannot see DNS lookups or other hosts. The code is correct by inspection.
+  10. **Test nits** (tests/test_separation_installer.py):
+      - Line 207 `model == entry or (...)` is redundant.
+      - Line 151 uses a `type: ignore` where a proper return type would do.
+      - The mismatch test should assert `env.probed == []`.
+      - No test covers a server that ignores Range; the behaviour works per my probe.
+  
+  ### Assessment
+  **Task quality:** Needs fixes. The core path is correct and well tested for one installer at a time: everything is verified before chmod, probe and move, resume and Range fallback are safe, and paths are re-checked. The one fix needed is a per-target lock plus a verify-then-execute file nobody else is writing (Important 1), because concurrent same-version installs share a staging file the executed helper is built from.
+</agent-message>
+
+---
+
+<agent-message from="a11ad5f6a25021007">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Finding Verdicts (file:line)
+  
+  Paths are relative to `/Users/chris/development/repos/infamous-audio-skills/.claude/worktrees/agent-a93b1e333110a7c5a`. Head is e80b775.
+  
+  1. **Process-tree cancel: ADDRESSED.**
+     - Code: `src/infamous_audio/adapters/separation/subprocess_separator.py`. The helper starts in its own session (`_new_group_options`, ~l.334, used at ~l.121). On cancel, `_watch_cancel` (~l.251) sends SIGTERM to the whole group with `killpg`, waits the grace period for `finished`, then sends SIGKILL. `_signal_group` (~l.341) guards ProcessLookupError, and Windows falls back to terminate()/kill().
+     - Fake helper: the `orphan` scenario in `tests/fake_helper.py` (~l.53) starts a child that ignores SIGTERM and holds the pipe open.
+     - Test: `tests/test_subprocess_separator.py:210` uses a 0.2 s grace, checks the run ends in under 10 s, then polls up to 5 s until the child is gone. It is deterministic.
+     - The implementer's reasoning holds. Waiting for the pipe to close instead of the direct child's exit is correct. I confirmed on Darwin that `killpg(SIGKILL)` succeeds when the group leader is an unreaped zombie and another member is still alive. So a worker that outlives its parent is still killed.
+     - The Windows path only reaches the direct child and is untested (see out-of-scope notes). That fits the ruling.
+  2. **Non-finite progress: ADDRESSED.** `math.isfinite` is checked at ~l.206. The `nan` scenario sends NaN and Infinity, and the test at ~l.230 asserts the progress values are `[0.5, 1.0]`.
+  3. **stderr closed after the drain: ADDRESSED.** `_StderrTail.text` (l.155-158) closes the stream once the drain thread has stopped. The module passes 3 of 3 runs under `-W error::ResourceWarning -W error::pytest.PytestUnhandledThreadExceptionWarning` (18 passed each time).
+     - If the drain thread is still alive after the 2 s join, the stream stays open. That only happens if something outlives the kill, so it is acceptable.
+  4. **Version-timeout test: ADDRESSED.** There is a `version_timeout` constructor parameter, the `slow_version` scenario, and two tests at ~l.250 and ~l.256, both with a 0.3 s timeout.
+  5. **Separate wording for "done" with a non-zero exit: ADDRESSED.** The error is raised at ~l.153. The `done_bad_exit` test checks the new wording and that "without finishing" does not appear.
+  6. **Unused TypedDicts: ADDRESSED.** `VersionLine` and `ProgressLine` are gone; grep finds no references in src/ or tests/. The new `NewGroupOptions` is used. mypy --strict on the file is clean.
+  
+  ### New Issues In The Fix Diff
+  
+  **Important: `killpg` raises PermissionError on macOS when every member of the group is an unreaped zombie. It is not caught.** `_signal_group` only suppresses ProcessLookupError.
+  - I checked this on this machine (Darwin 24.6):
+    - `killpg` on an exited but unreaped group leader with no other members gives `PermissionError [Errno 1]`.
+    - The same call after reaping gives ProcessLookupError.
+  - **Watcher path:** this happens when cancel lands after the helper has exited but before the main thread's `process.wait()` reaps it, for example when a cancel coincides with a natural finish.
+    - I widened that window in a scratch probe by delaying `Popen.wait` by 150 ms. With the `ok` scenario plus a cancel at 100%, 3 of 5 runs raised `PermissionError` in the watcher thread.
+    - The effect is an unhandled thread exception: a traceback on server stderr, and a `PytestUnhandledThreadExceptionWarning` in tests (a possible flake). The caller still gets "cancelled".
+  - **`finally` path:** the race is narrow, between `process.poll() is None` and `killpg`.
+    - If it hits, the PermissionError replaces the original exception.
+    - It also skips `process.wait()` (leaving a zombie), `stdout.close()` and `watcher.join()`.
+  - **Fix:** `contextlib.suppress(ProcessLookupError, PermissionError)`. Optionally also skip the call when `process.returncode is not None`.
+  
+  **Minor: pid/group-id reuse.**
+  - In the `finally` path the reuse cannot happen: it only signals when `poll()` returned None, so the pid has not been reaped and still belongs to us.
+  - In the watcher path, the SIGKILL after the grace period can land after the main thread's `process.wait()` but before `finished.set()`. Only then could a recycled pid that is itself a session or group leader receive a signal.
+  - The window is microseconds and the risk is negligible. Re-checking `finished.is_set()` or `process.returncode` immediately before the SIGKILL would narrow it further.
+  
+  **Minor: the `orphan` test has no cleanup if it fails.** If the assertion fails, the grandchild is left behind. It is bounded, because it exits on its own after `time.sleep(60)`. There is no fixture finalizer that SIGKILLs the pid from the pid file.
+  - Separately, without the fix this test would hang (blocked reading the pipe) rather than fail. It has no pytest timeout.
+  - After the runs, `pgrep` found no leftover sleepers.
+  
+  **Watcher thread and `finished`:** no leak or race found.
+  - `finished.set()` comes before `join()`, and `finished.wait(grace)` returns immediately once it is set.
+  - The child is reaped on the normal path (`wait`) and on the exception path (`killpg` then `wait`), apart from the PermissionError issue above.
+  
+  **Flakiness:** none seen (3 of 3 runs, about 4 s each).
+  
+  ### Out-of-Scope Observations
+  - **Windows:** `CREATE_NEW_PROCESS_GROUP` together with terminate()/kill() does not reach a forked worker. A worker that holds stdout would block `_read_events` forever, so cancel would hang. A Job Object, or `taskkill /T`, would be the real fix later.
+  - **Hang without cancel:** if the helper exits or crashes while a forked worker keeps stdout open and no cancel ever comes, `_read_events` blocks with no limit. This was there before the fix; only cancel recovers it.
+  - **Workers that release the pipe:** a worker in the group that does not hold the pipes is not killed when the leader exits normally. Low risk.
+  
+  ### Assessment
+  Yes, all six findings are addressed. One new Important issue should be fixed before merge: PermissionError from `killpg` is not caught on macOS, a one-line change.
+</agent-message>
+
+---
+
+<agent-message from="a93b1e333110a7c5a">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  Commit: e4c9622 fix(separation): tolerate PermissionError when signalling an exited process group (branch worktree-agent-a93b1e333110a7c5a)
+  Tests: the module's 19 tests passed in 3 runs and once more with -W error::ResourceWarning -W error::pytest.PytestUnhandledThreadExceptionWarning; full non-e2e suite 896 passed; lint and mypy --strict are clean. RED was one failure on the new regression test: the watcher thread's PermissionError was captured.
+  Concerns, none blocking:
+  - Windows has no Job Object, so grandchildren of the direct child are not killed there. This is a note only, as you said.
+  - A helper that hangs without cancel is not bounded. Also a note only.
+  - The regression test patches os.killpg to run the real kill and then raise PermissionError, so it forces the race without needing zombies.
+  - The finally path no longer calls poll() before signalling, so a lingering grandchild is still killed when an exception interrupts the run.
+  Report appended to /Users/chris/development/repos/infamous-audio-skills/.superpowers/sdd/2026-10-06-stem-separation/task-4-report.md
+</agent-message>
+
+---
+
+<task-notification>
+<task-id>a93b1e333110a7c5a</task-id>
+<tool-use-id>REDACTED</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-chris-development-repos-infamous-audio-skills/31344405-938c-4b22-b416-017299be54b6/tasks/a93b1e333110a7c5a.output</output-file>
+<status>completed</status>
+<summary>Agent "Task 4: subprocess separator adapter" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>This agent's report was delivered to you as a message from "a93b1e333110a7c5a" (its SubagentHandback call). Read it there; it is not repeated here.
+</result>
+<usage><subagent_tokens>88674</subagent_tokens><tool_uses>10</tool_uses><duration_ms>86300</duration_ms></usage>
+<worktree><worktreePath>/Users/chris/development/repos/infamous-audio-skills/.claude/worktrees/agent-a93b1e333110a7c5a</worktreePath><worktreeBranch>worktree-agent-a93b1e333110a7c5a</worktreeBranch></worktree>
+</task-notification>
+
+---
+
+<agent-message from="aa6d4e880f545dafb">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE_WITH_CONCERNS
+  Commit: 11f348c fix(separation): lock installs, refuse redirect downgrades and harden activation
+  Tests: installer, manifest and architecture suites 102 passed on each of 3 runs; full non-e2e suite 907 passed; typecheck and lint clean. The new tests failed first (11 installer, 8 manifest).
+  Concerns:
+  - Recovery of orphaned `old-*` directories runs in the constructor without a lock. A second process constructed in the middle of another's swap could restore the old directory and make the first swap fail with a retryable InstallError. The case is rare and no data is lost.
+  - The cross-thread lock tests are deterministic: they use blocking events in the probe and progress callbacks, with no sleeps.
+  - I did not add a dedicated test for the strict-child `_contained` rule. The existing path-escape test covers the other cases.
+  Fix report appended to /Users/chris/development/repos/infamous-audio-skills/.superpowers/sdd/2026-10-06-stem-separation/task-8-report.md
+</agent-message>
+
+---
+
+<task-notification>
+<task-id>aa6d4e880f545dafb</task-id>
+<tool-use-id>REDACTED</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-chris-development-repos-infamous-audio-skills/31344405-938c-4b22-b416-017299be54b6/tasks/aa6d4e880f545dafb.output</output-file>
+<status>completed</status>
+<summary>Agent "Task 8: installer adapter" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>This agent's report was delivered to you as a message from "aa6d4e880f545dafb" (its SubagentHandback call). Read it there; it is not repeated here.
+</result>
+<usage><subagent_tokens>131548</subagent_tokens><tool_uses>16</tool_uses><duration_ms>436171</duration_ms></usage>
+<worktree><worktreePath>/Users/chris/development/repos/infamous-audio-skills/.claude/worktrees/agent-aa6d4e880f545dafb</worktreePath><worktreeBranch>worktree-agent-aa6d4e880f545dafb</worktreeBranch></worktree>
+</task-notification>
+
+---
+
+<agent-message from="a74b632ae8a44189e">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Finding Verdicts (file:line)
+  
+  **1. [Important] PermissionError race in `_signal_group` / `finally`: ADDRESSED**
+  - `src/infamous_audio/adapters/separation/subprocess_separator.py:333-345` (`_signal_group`). It returns early when `process.returncode is not None`. It suppresses both `ProcessLookupError` and `PermissionError` around `os.killpg`. On win32 the early-return check comes after the win32 branch, which is fine: CPython's Windows `terminate()`/`kill()` already ignores a process that has exited (it checks `returncode` and handles `PermissionError`).
+  - `:262`: the watcher checks `finished.is_set()` again before SIGKILL. The `_signal_group` returncode check then covers the case where the process has already been reaped. The recheck right after `finished.wait()` returns False adds very little, but it is harmless, and together with the returncode guard it meets what the finding asked for.
+  - `:210-219`: `finally` is now nested try/finally (signal, then `wait()`, then `stdout.close()` + `watcher.join()`). A signalling exception can no longer skip `wait()`, `close()` or `join()`.
+  - `tests/test_subprocess_separator.py:~283` (`test_permission_error_from_killpg_is_tolerated`). A monkeypatched `os.killpg` sends the real signal and then raises `PermissionError`. `threading.excepthook` is captured and the test asserts it saw nothing. This is deterministic, and the report says it went RED before the fix. The `excepthook` monkeypatch is safe with pytest 9.1.1, which installs its hook once per session in configure, so monkeypatch restores the right object.
+    - Small gaps, not blocking:
+      - "Process is reaped" is only implied, because `separate()` has to get past `wait()` before it raises "cancelled". There is no explicit assertion.
+      - Only the watcher path raises `PermissionError`. On the `finally` path `returncode` is already set, so signalling is skipped and suppression is never exercised there.
+  - Verified: 19 passed, 3 of 3 runs, with `-W error::pytest.PytestUnhandledThreadExceptionWarning`.
+  
+  **2. [Minor] Orphan test cleanup and hard bound: ADDRESSED**
+  - `tests/test_subprocess_separator.py:~216-224`: the `grandchild_pid_file` fixture's teardown SIGKILLs the recorded grandchild pid. Teardown runs even when an assertion fails.
+  - `~240-245`: the call runs in a daemon thread with `join(timeout=15)` and `assert not thread.is_alive()`, so a hang becomes a failure.
+  
+  **On the implementer's note (signalling the group unconditionally in `finally`): safe.**
+  - `finally` now signals only when `returncode is None`, meaning this `Popen` has not reaped the leader. An unreaped leader, live or zombie, keeps its pid. POSIX does not reuse a pid while a process group with that ID exists, so `killpg(pid)` can only reach our own group. If every member is a zombie, the resulting `PermissionError` is suppressed.
+  - On the normal path, `code = process.wait()` sets `returncode`, so `finally` skips signalling. That is exactly what the old `poll()` guard did, and `returncode` is a stricter guard than `poll()` was.
+  - The `poll()` call was the only thing that reaped as a side effect, so dropping it removes no protection.
+  - One residual time-of-check/time-of-use window is the same as before. The watcher reads `returncode is None`, then the main thread's `wait()` reaps the leader. If the group is completely empty, the pid could be freed and reused before the watcher's `killpg`. Reaching the wrong target would also need the reused pid to have become a process group leader within microseconds. That is practically impossible, and the old `poll()` design had the same exposure.
+  
+  ### New Issues In The Fix Diff
+  None.
+  
+  ### Out-of-Scope Observations
+  - If anything in the host process sets `SIGCHLD` to `SIG_IGN` (auto-reap), the "unreaped ⇒ pid held" argument fails. `wait()` would then get ECHILD after the pid was released. Nothing in the repo does this as far as I know; noting it only as an assumption.
+  - These remain open from the report's own notes, unchanged by this diff: on Windows there is no Job Object, so the helper's grandchildren survive; a helper that hangs with no cancel has no time bound; and `finally`'s `process.wait()` after SIGKILL has no timeout.
+  
+  ### Assessment
+  All findings addressed: yes.
+</agent-message>
+
+---
+
+<agent-message from="a615756cb6e8e2eb7">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Finding Verdicts (file:line)
+  Line numbers are from `src/infamous_audio/adapters/separation/installer.py` at 11f348c unless noted. `tests/test_separation_installer.py` passed 32/32 on all 5 runs, at about 1.2 s each, so I saw no flakiness. The concurrency tests use Events and have no sleeps.
+  
+  1. **Concurrent installs: ADDRESSED, with one gap.**
+     - **Lock:** `_exclusive` (diff around line 160) opens a fresh handle on each call. flock works per open-file-description, so two threads in the same process are excluded as well. On msvcrt, an "ab" handle locks byte 0 of an empty file in both callers, so that path also conflicts.
+     - **Fail fast and staging:** a second caller gets `InstallError("already installing …")` before touching anything. The verified file goes through `os.replace` into a unique `new-<hex>` stage before chmod and probe (`_fetch_verified`). The tests cover helpers (probe count 1, bytes equal) and models.
+     - **Gap:** the lock file's `mkdir`/`open` sits outside the try. With a read-only separation dir my probe got a raw `PermissionError` ("install lock 1.0.0"), not `InstallError`. A related and more serious problem is listed below.
+  2. **Redirect downgrade: ADDRESSED.** `_StrictRedirects.redirect_request` checks every hop, including the last, through the shared `_OPENER`. Manifest, `.sig`, helper and model downloads all use it. https→https across hosts is still allowed, which is fine because the manifest is signed and every artifact is checked by sha256. The tests cover a refused insecure redirect and a followed loopback redirect.
+  3. **Stale partial keyed by sha256: ADDRESSED.** `_part_name` uses the first 16 hex characters of the sha256, and the full sha is still verified. Covered by `test_stale_partial_of_a_different_build_is_not_reused`.
+  4. **Probe: ADDRESSED.** It decodes with `errors="replace"`, `_run_probe` wraps any `Exception`, and the reported version must equal `build.version`. Tests cover the default probe's bad output, a version mismatch and a probe that raises.
+  5. **`previous` / prune: ADDRESSED.** `prune_candidates` keeps the active version, every newer one and the highest one below it, and returns nothing when no version is active. This relies on `installed()` being sorted newest first, which it is. The old test was updated.
+  6. **Crash safety: ADDRESSED.** The `active` file and its directory are fsynced, the `.tmp` file is unlinked in `finally`, and the swap fsyncs the stage directory and the final parent. `_recover` restores or drops `old-*` directories. Tested.
+  7. **`_contained` / identifiers: ADDRESSED.** `_contained` now rejects the root itself. `is_safe_identifier` rejects Windows reserved names (also with an extension) and trailing dots. Trailing spaces can't get past `_IDENT` anyway. Manifest tests were added, including near-misses such as "console" and "com10".
+  8. **check() and activate: ADDRESSED.** `check()` no longer offers `best` when that version is installed and nothing is active. `activate` refuses a recorded protocol other than `SEPARATION_PROTOCOL`. Both tested.
+  9. **Offline test: ADDRESSED.** `socket.getaddrinfo` is the patch that actually guards the code, since the installer now calls `_OPENER.open`, not `urlopen`. `check`, `install_helper` and `install_model` still raise `OfflineRefused`.
+  10. **Test nits: ADDRESSED.** `model == entry`, the factory is typed and the Range-ignoring server test exists. The mismatch test asserts `len(env.probed) == 1` after one good install, which means no mismatched build was probed, so it is equivalent to `probed == []`.
+  
+  **Concern (a), the unlocked `_recover`: acceptable.** I reproduced it by building a second installer between the two replaces of a reinstall. The first install failed with `InstallError` ("install failed: … old-… -> …/1.0.0"). The previously verified build was restored, `active` was intact, no orphans were left, and `installed()` was consistent. Recovery only restores when the target is missing, so it can never replace a verified new install. The worst outcome is a retryable failure plus a re-download.
+  
+  **Concern (b), no dedicated test for strict-child `_contained`: Minor gap.** It can't be reached through the public API, because identifiers can never be "", "." or "..". A one-line unit test on `_contained(root, root)` would pin the rule down.
+  
+  ### New Issues In The Fix Diff
+  - **Important: installs of different targets in the same root are not serialised, and the shared `_tidy`/`_discard` breaks them.**
+    - **Cause:** the per-target lock deliberately allows two models, or two helper versions, to install at once. `_tidy` then runs `partial.rglob("*")` (installer.py:730) and `rmdir` over the shared `partial downloads` tree with no guard.
+    - **Reproduced:** four threads each installed 20 different models. 79 of 80 were actually installed, but 36 calls raised a raw `FileNotFoundError` from `_tidy`, most of them after a successful swap (line 353 and the model equivalent), and 1 got a spurious `InstallError`. Four threads installing different helper versions hit the same raw error.
+    - **Also possible (code reading, not reproduced):** `_tidy` can remove another install's freshly created empty `parts/…` or `new-…` directory before it is used, which gives a spurious `InstallError`. When `_tidy` raises inside `_discard`, it replaces the original exception, which would turn `_KeepPartial` or `InstallCancelled` into a raw `FileNotFoundError`.
+    - **Possible fix:** make `_tidy` tolerate disappearing paths by suppressing `OSError` around the walk, and move the `_tidy` call after a successful swap out of the failure path. Ideally tidy only the caller's own subtree, or take a root-level lock just for tidy.
+    - Concurrent installs of different models are plausible from the UI.
+  - **Minor:** `_exclusive`'s `root.mkdir` and lock-file `open` are not wrapped, so a raw `OSError`/`PermissionError` escapes (reproduced). This conflicts with finding 1's "all failure paths raise InstallError".
+  - **Minor:** after a different build of the same version installs, the earlier build's stale `parts/<version>/<sha16>.part` stays on disk forever (reproduced: `partial downloads/parts/1.0.0/9c183876007df13f.part` left behind).
+  - **Minor:** a crash during download or probe leaves `new-<hex>` stage directories and `active.*.tmp` files that `_recover` never cleans up; it only handles `old-*`.
+  - **Minor:** the `install lock <name>` files are never removed. Leaving them is the correct, race-free choice, and `_children` ignores them; they are just clutter.
+  - **Note:** the lock is held during the probe, which can take up to 180 s (`_PROBE_TIMEOUT`, not 60). That is acceptable and in fact required so that unverified bytes can't change under the probe. An exception while the lock is held can't deadlock, because `close()` in `finally` releases flock and Windows calls `_unlock` explicitly.
+  - **Note:** `_fsync_dir` is not applied to `partial` after `replace(final, old)`, nor to a newly created `models/<id>` parent. This is a durability nit only.
+  
+  ### Out-of-Scope Observations
+  - `activate`, `remove` and `remove_old` take no lock. `remove()` can `rmtree` a target that a concurrent install is swapping, which is benign but racy. `remove()` can also leak a raw `OSError` from `rmtree`; that predates this fix.
+  - `check()` still offers `best` when that version is installed but inactive and an older version is active. Installing it again triggers a needless re-download.
+  - `is_acceptable_url` accepts a redirect from a remote https server to `http://127.0.0.1:…`. Integrity still holds through sha256, but a remote server can make the client request local services.
+  - `probe_helper_version` ignores the return code (pre-existing).
+  
+  ### Assessment
+  Mostly yes. All 10 findings are ADDRESSED except that finding 1's "no raw OSError" has the small lock-open gap. The fix adds one Important issue: concurrent installs of different targets in the same root raise raw `FileNotFoundError` from the unguarded `_tidy`, often after the install already succeeded. That should be fixed before approval. Nothing I found lets unverified bytes reach the executed helper, or lose or replace a verified install.
+  
+  Probe scripts are in the scratchpad: `/private/tmp/claude-501/-Users-chris-development-repos-infamous-audio-skills/f3b7758e-8ea5-4142-942d-ee63f39b99f5/scratchpad/probe_t8.py` and `probe_t8b.py`.
+</agent-message>
+
+---
+
+<agent-message from="aa6d4e880f545dafb">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE_WITH_CONCERNS
+  Commit: eb7d61c fix(separation): keep concurrent installs from sweeping each other's staging
+  Tests: the installer, manifest and architecture suites pass (111) on each of 3 runs. The full non-e2e suite passes (916), and typecheck and lint are clean. The new tests failed first (8 failed before the fix).
+  Concerns:
+  - `activate` has no lock, as you decided. Startup recovery could in theory delete the `active.*.tmp` file of an `activate` running at that moment. That `activate` would then fail with a retryable InstallError. Recovery only runs when no install lock is held in that root.
+  - Empty shell directories (`partial downloads/parts/...`) are left behind after installs. They are harmless, and the tests ignore them.
+  Fix report appended to /Users/chris/development/repos/infamous-audio-skills/.superpowers/sdd/2026-10-06-stem-separation/task-8-report.md
+</agent-message>
+
+---
+
+<task-notification>
+<task-id>aa6d4e880f545dafb</task-id>
+<tool-use-id>REDACTED</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-chris-development-repos-infamous-audio-skills/31344405-938c-4b22-b416-017299be54b6/tasks/aa6d4e880f545dafb.output</output-file>
+<status>completed</status>
+<summary>Agent "Task 8: installer adapter" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>This agent's report was delivered to you as a message from "aa6d4e880f545dafb" (its SubagentHandback call). Read it there; it is not repeated here.
+</result>
+<usage><subagent_tokens>159259</subagent_tokens><tool_uses>21</tool_uses><duration_ms>220003</duration_ms></usage>
+<worktree><worktreePath>/Users/chris/development/repos/infamous-audio-skills/.claude/worktrees/agent-aa6d4e880f545dafb</worktreePath><worktreeBranch>worktree-agent-aa6d4e880f545dafb</worktreeBranch></worktree>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>bl848zun5</task-id>
+<tool-use-id>1abcc3d5-908e-4701-90fa-36c5b6dff908:inner</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-chris-development-repos-infamous-audio-skills/31344405-938c-4b22-b416-017299be54b6/tasks/bl848zun5.output</output-file>
+<status>completed</status>
+<summary>Background command "mise run ui" completed (exit code 0)</summary>
+</task-notification>
+
+---
+
+<agent-message from="a461062c7e04d501e">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Finding Verdicts (file:line)
+  Worktree `agent-aa6d4e880f545dafb`, head eb7d61c. Line numbers refer to `src/infamous_audio/adapters/separation/installer.py`.
+  
+  1. **[Important] Concurrent installs of different targets: ADDRESSED.**
+     - The rglob-based `_tidy` is gone. `_discard(stage, leaf)` (~758) only does two things: `rmtree(own new-<uuid>, ignore_errors=True)` and a suppressed `leaf.rmdir()` on its own `parts/<version>` or `parts/<id>/<rev>`.
+     - Every call runs inside the caller's `_exclusive` lock, both on the success path (~380, ~440) and in all three except branches. It cannot raise, so it never replaces the in-flight exception, and cleanup after a successful swap cannot fail the install.
+     - No code path removes the shared `partial downloads`, `parts` or `parts/<id>` directories any more, so the race with a concurrent `mkdir(parents=True)` is gone.
+     - Re-running the previous probes: `probe_t8b.py` (4 threads × 20 model installs) gave `{'ok': 80}`, 80 installed, three runs out of three. Probe 4 of `probe_t8.py` gave 0 spurious failures.
+     - New tests cover 24 models and 16 helper versions installed concurrently, cancel and transport errors still surfacing when cleanup hits missing paths, and post-swap cleanup that fails. Small weakness: the tests monkeypatch `Path.rglob`, which the code no longer calls, so only the `rmdir` patch matters.
+  
+  2. **[Minor] `_exclusive` OSError → InstallError: ADDRESSED** (~182-186). The probe now reports `InstallError cannot prepare the install directory: [Errno 13]`. The read-only-root test covers both the helper and the model path.
+  
+  3. **[Minor] Stale parts of other builds: ADDRESSED.** `_drop_stale(leaf, keep)` (~767) runs under the target lock and iterates only that target's own leaf. Probe 2 leftovers no longer contain any `.part` file. Covered by `test_other_builds_stale_parts_are_removed`.
+  
+  4. **[Minor] `_recover` removes orphan `new-*` and `active.*.tmp` only when idle: ADDRESSED, with a residual race** (see New Issues). `_idle` (~199) takes a non-blocking flock on every existing `install lock *` file and skips the root if any is held.
+     - No fd leak: every opened handle is appended before it is locked and closed in `finally`, including on the break paths and when the body raises.
+     - flock is per open file description, so it also detects a live install in the same process. `test_recovery_removes_orphan_stages_and_active_temps_only_when_idle` exercises this.
+     - The old unlocked mid-swap recovery problem (probe 3) is fixed: the install now succeeds and the tree is clean.
+  
+  5. **[Minor] `_contained(root, root)` rejected: ADDRESSED** (~510 `resolved == resolved_root`). There is a unit test.
+  
+  6. **[Minor] Redirect from remote to loopback http: ADDRESSED** (~135). Any hop to `http` is refused unless the previous hop was already `http`. Because every hop is checked, an `http` hop can only follow an unbroken chain of `http` hops back to the original request, and that original must pass `is_acceptable_url` (loopback only for http). `urlsplit` lowercases the scheme, so `HTTP://` cannot bypass the check. The test covers https→http loopback (refused), https→https (allowed) and loopback→loopback (allowed).
+  
+  **Implementer concerns:**
+  - **`activate` vs startup `_recover`: acceptable.** The worst case is that `os.replace(temp, active)` hits FileNotFoundError and raises a retryable `InstallError("could not activate…")`. The `active` file is never left torn. Note that `_idle` gives `activate` no protection at all, because `activate` takes no lock; the failure is safe only because the error is retryable.
+  - **Empty shell directories under `partial downloads/parts/...`: acceptable.** They are cosmetic, and leaving them is what removed the race. However, `_tree()` in the tests now ignores every directory under `partial downloads`, so leftover-file assertions still catch stray files but would no longer catch a stray `new-*`/`old-*` directory that is empty.
+  
+  ### New Issues In The Fix Diff
+  - **Minor: `_recover` can still delete a live stage in a cross-process race.** `_idle` looks for lock files once, at the start (~203). If another process starts installing a target that has never been installed (so its lock file does not exist yet), creates its lock and `new-<hex>` stage after that check, and the stage exists by the time the `new-*` sweep runs (~722), the sweep deletes that live stage.
+    - I forced this interleaving deterministically with a new probe, `probe_t8c.py`, in the scratchpad: the stage existed before the sweep and was gone after it. The other install then failed with `InstallError("could not verify the helper: [Errno 2] No such file … new-…/infamous-audio-separate")`.
+    - It fails safe: the error is retryable, nothing unverified is executed and nothing is half-installed. The `old-*` branch is effectively not exposed, because an `old-*` directory only exists when reinstalling a target, whose lock file already exists.
+    - The window is only as long as the recovery body runs, in the constructor. Possible fixes: re-check the lock files after the sweep, take a root-level lock, or only remove stage directories older than some age.
+  - **Minor: concurrent installs can fail spuriously while recovery runs.** While `_idle` holds every lock, an install starting in another process (or thread) fails with "already installing X". The window is equally brief. It is not a problem today because nothing in `src/` constructs `LocalSeparationInstaller` yet, but it matters if it ends up being constructed per request.
+  - **Minor (tests): thread joins are not checked.** `_run_threads` uses `t.join(60)` and the recovery test uses `thread.join(10)`, but neither asserts `not t.is_alive()`. A thread that hangs would leave `errors == []` and the test would only fail later on an indirect assertion. Otherwise the tests are deterministic: events gate the held install and nothing depends on sleeps. 41 passed in five out of five runs (about 1.4 s each).
+  
+  ### Out-of-Scope Observations
+  - `_recover` stops at its first unexpected OSError (for example, `os.replace` restoring an orphan) and the constructor suppresses it, so the models root may not get cleaned on that start. This was already the case before the fix.
+  - On Windows, `_try_lock` and `_idle` use `msvcrt.locking` on byte 0 of handles opened in `"ab"` mode, consistently in both places, so they should agree. I did not test this on Windows.
+  
+  ### Assessment
+  Yes, all six findings are addressed. The one residual issue is the narrow cross-process race in `_recover`'s check-then-sweep (Minor): it is reproducible only with a forced interleaving and always ends in a retryable InstallError, never a broken or unverified install. No Critical or Important issues came out of the fix diff.
+  
+</agent-message>
+
+---
+
+<agent-message from="a6c3061618f8acd17">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  Branch: worktree-agent-a6c3061618f8acd17
+  Commit: 84c3970 feat(ui): separate stems and remove instruments from the Files page
+  Tests: new tests/test_separation_routes.py 20 passed (RED was the ImportError for default_model_ref); full non-e2e suite 976 passed; mypy --strict clean; ruff check and format clean.
+  Concerns, none blocking:
+  - Job-to-project mapping is a new in-memory ledger (ui/job_ledger.py, bounded to 200). Job ids from before a server restart return 404.
+  - The already-running check runs before the separator and model checks. It re-renders the existing job card with an "already running" notice.
+  - A missing model returns the same alert partial as no helper installed. Task 10 should replace both.
+  - tests/fake_helper.py gained FAKE_HELPER_GATE (waits for a file) so tests can observe the running state. tests/helpers.py gained install_fake_helper and install_model.
+  - The test httpx module in this env is `httpx2`.
+  - The report is at /Users/chris/development/repos/infamous-audio-skills/.claude/worktrees/agent-a6c3061618f8acd17/.superpowers/sdd/2026-10-06-stem-separation/task-6-report.md. The shared path was blocked for worktree agents, and the file is untracked, not committed.
+</agent-message>
+
+---
+
+<task-notification>
+<task-id>a6c3061618f8acd17</task-id>
+<tool-use-id>REDACTED</tool-use-id>
+<output-file>/private/tmp/claude-501/-Users-chris-development-repos-infamous-audio-skills/31344405-938c-4b22-b416-017299be54b6/tasks/a6c3061618f8acd17.output</output-file>
+<status>completed</status>
+<summary>Agent "Task 6: separate action on Files page" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>This agent's report was delivered to you as a message from "a6c3061618f8acd17" (its SubagentHandback call). Read it there; it is not repeated here.
+</result>
+<usage><subagent_tokens>107367</subagent_tokens><tool_uses>43</tool_uses><duration_ms>256183</duration_ms></usage>
+<worktree><worktreePath>/Users/chris/development/repos/infamous-audio-skills/.claude/worktrees/agent-a6c3061618f8acd17</worktreePath><worktreeBranch>worktree-agent-a6c3061618f8acd17</worktreeBranch></worktree>
+</task-notification>
+
+---
+
+<agent-message from="a445be5d083f60b28">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Spec Compliance
+  ✅ Mostly compliant with the brief and the controller's decisions:
+  - `ServerConfig.separation_dir` and `models_dir` are added.
+  - `UiContainer` gains `jobs` and `separator_factory` with defaults (plus an extra `job_ledger`). `local_container` wires `separator_factory_for(config)`, which returns None when there is no helper, when the helper is incompatible (via the `is_compatible` property) or on `AudioWorkflowError`.
+  - `default_model_ref` is in place: it picks the newest revision by mtime that has a `model.json`, and only accepts safe identifiers.
+  - The three routes are in `ui/separation_routes.py`.
+  - The job key is `f"{name}/{stem}"`.
+  - The project path and source are resolved before the thread starts. `SeparateMix` is built inside the job.
+  - The stem must exactly match `project.stems()` and pass `_safe_child`. Mode, kind and model are validated (422). Unknown project or stem gives 404.
+  - Job ids are scoped to their project through the ledger.
+  - `JobAlreadyRunning` and the "already running" check both return a friendly 200.
+  - Polling happens only while running. The finished partial lists the files produced and links to the Files page.
+  - Each stem row has a DaisyUI dropdown, and `#separation-jobs` exists.
+  - All six tests named in the brief are present, plus eight extras, and they make real assertions. The module is marked as skipped on Windows (`skipif win32`). The waits use the `FAKE_HELPER_GATE` file and are capped (`wait(job, 20)`).
+  - I ran the route tests twice: 20/20 passed both times. `mypy --strict` is clean on the new modules. There are no `dict[str, ...]`.
+  
+  ⚠️ The controller's job key (per stem) conflicts with `SeparateMix`'s own contract ("The work dir is per project: the caller must serialise runs per project"). See Important #1.
+  
+  ⚠️ The test named in the brief, `test_unknown_stem_or_project_is_404_and_path_traversal_rejected`, is split into `test_unknown_or_traversing_stem_is_404` and `test_unknown_project_is_404`. Same coverage, so this is fine.
+  
+  ### Strengths
+  - **Global origin guard:** `HostOriginGuard` is app-wide middleware, so the new POST routes get the same cross-site / Origin protection as delete and upload without extra work.
+  - **Escaping:** autoescaping (on by default in Starlette's `Jinja2Templates`) covers every string that comes from the user or the filesystem. I confirmed it with a probe using the stem name `<img src=x onerror=alert(1)>'".wav`: it is escaped in both the Files page and the job card. `hx-vals` uses `|tojson` inside single quotes, which escapes `'`, `<` and `>`, so it is safe. The helper's stderr shown in "Failed: …" is escaped too.
+  - **Thread inputs:** the job thread only captures plain values (`separator`, `source`, `project_dir`, `model_ref`, `mode`). It holds no reference to the request or to `WorkspaceScope`, and the code comment states this limit honestly.
+  - **Ledger:** `JobLedger` is small, protected by a lock and capped at 200 (`del self._origins[:-LEDGER_LIMIT]`). It does not duplicate `JobRunner`'s state: it only stores project, source and label, and `JobRunner` stays the source of truth (`_origin` requires both).
+  - **Cancel flow:** it shows "Cancelling…" while still running, then "Cancelled", and leaves no files or `.separation-work` behind (tested).
+  - **Changes to existing files are minimal:** `UiContainer`'s new fields all have defaults, so every existing construction still works; `app.py` only gains one `include_router`.
+  
+  ### Issues
+  
+  **Critical:** none.
+  
+  **Important**
+  1. **`src/infamous_audio/ui/separation_routes.py:428` (job key `f"{name}/{stem}"`) together with `application/separation.py:62-73`: two separations on different stems of the same project run at the same time and destroy each other's work dir.**
+     - Why: `SeparateMix.run` uses a single `project_dir/.separation-work`. It deletes that folder at the start and again in its `finally`, and its docstring says callers must serialise runs per project.
+     - I reproduced it: I started stem `a.wav` (held by the gate), then `b.wav` in the same project. Job b failed with "The separator returned an unusable file: …/.separation-work/out/drums.wav".
+     - With other timings it can be worse than a failure. Both helpers write `drums.wav` and the other output names into the same `out/`, so one job can publish the other source's audio under its own name (e.g. `a__htdemucs__drums.wav` containing b's audio). That is silently wrong output.
+     - Fix (pick one):
+       - Use the key `f"sep:{name}"` (one separation per project). Keep the stem in the ledger and in the "already running" message, and add a test that starts two stems in the same project and asserts the second is refused.
+       - Or make the work dir per job/source in the use case, e.g. `.separation-work/<job-or-source-token>/`.
+     - The controller's key decision has to be revisited either way.
+  
+  **Minor**
+  1. **`separation_routes.py:483-488` combined with htmx default behaviour:** after a server restart, or if a job record disappears, an open page's running card keeps polling. It gets a 404 every second; htmx does not swap error responses, so the stale "running" card polls forever. The template's `{% if not status %}` "no longer available" branch is never reached.
+     - Fix: when the project matches but the job is unknown, return 200 with that partial (no `hx-trigger`), or answer with status 286, htmx's stop-polling code.
+  2. **Project deleted or recreated during a job** (`application/separation.py:121`, `target.parent.mkdir(parents=True)`): if the project is deleted after the helper finishes but before publishing, the stems dir is recreated, bringing the project folder back with orphan files. If a project with the same name is recreated mid-job, the results land in the new project.
+     - The window is narrow (deletion during the run makes the helper fail, which is safe).
+     - Fix: refuse to delete a project while a job for it is running (`jobs.active_for`), or have publishing check that `project_dir` still exists without creating it.
+  3. **`project_files.html:585`:** job cards only exist in the DOM that started them. Leaving the page or refreshing loses sight of running jobs, even though the ledger could list them. Acceptable for this task; worth a follow-up.
+  4. **`separation_routes.py:446`:** the `except JobAlreadyRunning` branch is reachable only in a narrow race (between `start` and `ledger.add`). That is fine, but it returns a plain notice with no job card, unlike the main "already running" path. Cosmetic.
+  5. **`separator_factory` spawns `read_helper_version` (a subprocess) on every POST.** That is acceptable because it happens when a separation starts.
+  
+  **Extras beyond the brief:**
+  - **Justified:** `job_ledger.py` (needed for project scoping); `_separation_notice.html`; the `FAKE_HELPER_GATE` support in `fake_helper.py` (needed for deterministic tests); the `install_fake_helper` / `install_model` test helpers; the tests for incompatible helper, missing model and cancel.
+  - **Not a scope creep problem:** a missing model gives the same install message, which is reasonable.
+  
+  ### Assessment
+  **Task quality:** Needs fixes. The routes are well secured and escaped, the cancel and poll flows are correct, and the tests are deterministic and meaningful. But the per-stem job key lets two separations in one project run at once on the shared `.separation-work` folder, which I reproduced as a failed job and which can publish the wrong audio under the wrong name. Serialise per project, or isolate the work dir, and add a test for it.
+</agent-message>
