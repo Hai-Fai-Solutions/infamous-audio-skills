@@ -75,7 +75,7 @@ def apply_pan(samples: np.ndarray, pan: float, *, compensate_mono: bool = False)
     channels = samples.shape[1]
     if position == 0.0:
         if channels == 1 and not compensate_mono:
-            return (samples * float(1 / np.sqrt(2))).astype(np.float32)
+            return (samples.astype(np.float64) * float(1 / np.sqrt(2))).astype(np.float32)
         return samples.astype(np.float32, copy=False)
     work = samples.astype(np.float64)
     if channels == 1:
