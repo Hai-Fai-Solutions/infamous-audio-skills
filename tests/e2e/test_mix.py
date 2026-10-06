@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from collections.abc import Iterator
 from pathlib import Path
 
+import numpy as np
 import pytest
+import soundfile as sf
 from playwright.sync_api import Locator, Page, expect
 
 from .test_playback import _debug, _gain, _gains, _open_pb, _play
-from .test_waveforms import _seed_audio_project
+from .test_waveforms import SR, _seed_audio_project
 
 DRUMS = "drums.wav"
 BASS = "bass.wav"
@@ -316,3 +319,36 @@ def test_pan_restores_from_legacy_and_corrupt_storage(
     expect(_pan_slider(page)).to_have_value("100")
     expect(_pan_slider(page, BASS)).to_have_value("0")
     assert errors == []
+
+
+def _chip(page: Page, stem: str) -> Locator:
+    return page.locator(f".wf-header .wf-channels[data-stem='{stem}']")
+
+
+def test_channel_badge_reads_mono_for_seed_lanes(page: Page, e2e_server: tuple[str, Path]) -> None:
+    base_url, root = e2e_server
+    _seed_audio_project(root, "mix-badge", warped=True)
+    _open_pb(page, base_url, "mix-badge")
+    for stem in (DRUMS, BASS):
+        expect(_chip(page, stem)).to_have_text("mono")
+        expect(_chip(page, stem)).to_have_attribute("title", re.compile("equal-power"))
+
+
+def test_channel_badge_follows_source_and_quality(page: Page, e2e_server: tuple[str, Path]) -> None:
+    base_url, root = e2e_server
+    proj = _seed_audio_project(root, "mix-badge-q", warped=True)
+    wide = np.full((SR, 2), 0.1, dtype=np.float32)
+    sf.write(str(proj / "stems" / "wide.wav"), wide, SR)
+    settings = {"projects_root": str(root), "mono_pan_compensation": "1"}
+    try:
+        _open_pb(page, base_url, "mix-badge-q")
+        expect(_chip(page, "wide.wav")).to_have_text("mono")
+        expect(_chip(page, "wide.wav")).to_have_attribute("title", re.compile("preview"))
+        page.request.post(f"{base_url}/settings", form={**settings, "playback_quality": "full"})
+        _open_pb(page, base_url, "mix-badge-q")
+        assert page.evaluate("waveformApp.state.playbackQuality") == "full"
+        expect(_chip(page, "wide.wav")).to_have_text("stereo")
+        expect(_chip(page, "wide.wav")).to_have_attribute("title", re.compile("balance control"))
+        expect(_chip(page, DRUMS)).to_have_text("mono")
+    finally:
+        page.request.post(f"{base_url}/settings", form={**settings, "playback_quality": "preview"})

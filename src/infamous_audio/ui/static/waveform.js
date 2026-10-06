@@ -476,6 +476,7 @@
       }, [
         h("div", { class: "flex items-center gap-1 min-w-0" }, [
           h("span", { class: "wf-name text-xs font-mono flex-1 min-w-0 truncate", title: l.stem, text: l.stem }),
+          channelChip(l),
           mute,
           solo,
         ]),
@@ -734,6 +735,22 @@
     if (player) player.setGain(stem, effectiveGain(stem));
     syncStemButtons();
     saveMix();
+  }
+
+  // What the lane auditions: preview audio is always mono, full quality keeps the source channels.
+  function channelChip(l) {
+    const source = l.channels || 1;
+    const channels = l.audio_quality === "preview" ? 1 : source;
+    let title;
+    if (channels > 2) title = channels + " channels — pan applies to the first two";
+    else if (source > 1 && channels === 1) {
+      title = "Mono preview of a stereo source — full quality pans the stereo image";
+    } else if (channels === 1) title = "Mono source — pan uses equal-power";
+    else title = "Stereo source — pan is a balance control";
+    return h("span", {
+      class: "wf-channels badge badge-xs badge-outline", "data-stem": l.stem, title: title,
+      text: channels === 1 ? "mono" : channels === 2 ? "stereo" : channels + "ch",
+    });
   }
 
   function panOf(stem) {
