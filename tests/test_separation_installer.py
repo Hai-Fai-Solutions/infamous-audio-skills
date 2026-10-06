@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
+import io
 import json
 import os
 import shutil
@@ -21,6 +23,7 @@ from infamous_audio.adapters.separation.installer import (
     InstallError,
     LocalSeparationInstaller,
     OfflineRefused,
+    _StrictRedirects,
     probe_helper_version,
 )
 from infamous_audio.adapters.separation.layout import (
@@ -211,8 +214,12 @@ def _install(env: _Env, build: HelperBuild) -> None:
 def _tree(root: Path) -> list[str]:
     if not root.exists():
         return []
+    # Empty bookkeeping directories under "partial downloads" are harmless and ignored.
     return sorted(
-        str(p.relative_to(root)) for p in root.rglob("*") if not p.name.startswith("install lock")
+        str(p.relative_to(root))
+        for p in root.rglob("*")
+        if not p.name.startswith("install lock")
+        and not (p.is_dir() and p.relative_to(root).parts[0] == "partial downloads")
     )
 
 
@@ -492,6 +499,7 @@ def _hold_first_install(
             errors.append(exc)
 
     env.release.clear()
+    env.entered.clear()
     thread = threading.Thread(target=run)
     thread.start()
     assert env.entered.wait(10)
@@ -667,3 +675,181 @@ def test_active_file_leaves_no_temp_and_orphaned_swap_is_recovered(env: _Env, si
     LocalSeparationInstaller(env.sep, env.models, b"", lambda: False)
     assert not (partial / "old-def456").exists()
     assert [h.version for h in again.installed()] == ["1.0.0"]
+
+
+def _run_threads(jobs: list[Callable[[], None]]) -> list[BaseException]:
+    errors: list[BaseException] = []
+
+    def wrap(job: Callable[[], None]) -> Callable[[], None]:
+        def run() -> None:
+            try:
+                job()
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        return run
+
+    threads = [threading.Thread(target=wrap(job)) for job in jobs]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(60)
+    return errors
+
+
+def test_many_concurrent_installs_of_different_models_do_not_disturb_each_other(
+    env: _Env, site: _Site
+) -> None:
+    entries = [
+        ModelEntry(
+            f"m{n}",
+            "r1",
+            (
+                ModelFile(
+                    "a.th",
+                    site.add(f"/m{n}/a.th", MODEL_A + bytes([n])),
+                    _sha(MODEL_A + bytes([n])),
+                    len(MODEL_A) + 1,
+                ),
+            ),
+            "MIT",
+            "n",
+        )
+        for n in range(24)
+    ]
+
+    def job(e: ModelEntry) -> Callable[[], None]:
+        return lambda: env.installer.install_model(e, lambda _: None, CancelToken())
+
+    jobs = [job(e) for e in entries]
+    assert _run_threads(jobs) == []
+    assert {m.id for m in env.installer.installed_models()} == {e.id for e in entries}
+    for n in range(24):
+        assert (env.models / f"m{n}" / "r1" / "a.th").read_bytes() == MODEL_A + bytes([n])
+    assert not list(env.models.rglob("*.part"))
+
+
+def test_many_concurrent_installs_of_different_helper_versions(env: _Env, site: _Site) -> None:
+    builds = [_build(site, f"1.{n}.0") for n in range(16)]
+
+    def job(b: HelperBuild) -> Callable[[], None]:
+        return lambda: _install(env, b)
+
+    jobs = [job(b) for b in builds]
+    assert _run_threads(jobs) == []
+    assert {h.version for h in env.installer.installed()} == {b.version for b in builds}
+    for b in builds:
+        assert helper_path(env.sep, b.version).read_bytes() == _body(b.version)
+
+
+def test_cancel_and_transport_errors_survive_cleanup_hitting_missing_paths(
+    env: _Env, site: _Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def vanished(self: Path, *args: object, **kwargs: object) -> object:
+        raise FileNotFoundError(str(self))
+
+    token = CancelToken()
+
+    def cancel_and_break(fraction: float) -> None:
+        token.cancel()
+        monkeypatch.setattr(Path, "rmdir", vanished)
+        monkeypatch.setattr(Path, "rglob", vanished)
+
+    with pytest.raises(InstallError, match="cancel"):
+        env.installer.install_helper(_build(site), cancel_and_break, token)
+    monkeypatch.undo()
+    site.cut_first_response_at = 100_000
+    monkeypatch.setattr(Path, "rmdir", vanished)
+    monkeypatch.setattr(Path, "rglob", vanished)
+    with pytest.raises(InstallError, match="interrupted"):
+        _install(env, _build(site, "1.1.0"))
+    monkeypatch.undo()
+    assert env.installer.installed() == ()
+
+
+def test_cleanup_after_a_successful_swap_cannot_fail_the_install(
+    env: _Env, site: _Site, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def vanished(self: Path, *args: object, **kwargs: object) -> object:
+        raise FileNotFoundError(str(self))
+
+    build = _build(site)
+    monkeypatch.setattr(Path, "rmdir", vanished)
+    monkeypatch.setattr(Path, "rglob", vanished)
+    _install(env, build)
+    monkeypatch.undo()
+    assert helper_path(env.sep, "1.0.0").read_bytes() == HELPER_BODY
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="needs POSIX permissions")
+def test_unwritable_install_root_is_an_install_error(tmp_path: Path, site: _Site) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    locked.chmod(0o500)
+    try:
+        installer = LocalSeparationInstaller(
+            locked / "sep", locked / "models", b"", lambda: False, version_probe=_never_probe
+        )
+        with pytest.raises(InstallError):
+            installer.install_helper(_build(site), lambda _: None, CancelToken())
+        with pytest.raises(InstallError):
+            installer.install_model(_entry(site), lambda _: None, CancelToken())
+    finally:
+        locked.chmod(0o700)
+
+
+def _never_probe(path: Path) -> HelperVersion:
+    raise AssertionError("not reached")
+
+
+def test_other_builds_stale_parts_are_removed(env: _Env, site: _Site) -> None:
+    site.cut_first_response_at = 100_000
+    with pytest.raises(InstallError):
+        _install(env, _build(site, "1.0.0"))
+    assert len(list(env.sep.rglob("*.part"))) == 1
+    other = b"#!/bin/sh\necho 1.0.0\n" + b"y" * 300_000
+    _install(env, _build(site, "1.0.0", other))
+    assert list(env.sep.rglob("*.part")) == []
+
+
+def test_recovery_removes_orphan_stages_and_active_temps_only_when_idle(
+    env: _Env, site: _Site
+) -> None:
+    _install(env, _build(site, "1.0.0"))
+    partial = env.sep / "partial downloads"
+    partial.mkdir(exist_ok=True)
+    (partial / "new-deadbeef").mkdir()
+    (partial / "new-deadbeef" / "x").write_bytes(b"x")
+    (env.sep / "active.cafe.tmp").write_text("1.0.0")
+
+    thread, errors = _hold_first_install(env, lambda: _install(env, _build(site, "1.1.0")))
+    LocalSeparationInstaller(env.sep, env.models, b"", lambda: False)
+    assert (partial / "new-deadbeef").exists()  # an install is running: touch nothing
+    env.release.set()
+    thread.join(10)
+    assert errors == []
+
+    LocalSeparationInstaller(env.sep, env.models, b"", lambda: False)
+    assert not (partial / "new-deadbeef").exists()
+    assert not (env.sep / "active.cafe.tmp").exists()
+    assert {h.version for h in env.installer.installed()} == {"1.0.0", "1.1.0"}
+
+
+def test_contained_rejects_the_root_itself(tmp_path: Path) -> None:
+    with pytest.raises(InstallError):
+        LocalSeparationInstaller._contained(tmp_path, tmp_path)
+    assert LocalSeparationInstaller._contained(tmp_path, tmp_path / "a") == tmp_path / "a"
+
+
+def test_redirect_from_a_remote_host_to_loopback_http_is_refused() -> None:
+    handler = _StrictRedirects()
+    headers = http.client.HTTPMessage()
+
+    def follow(origin: str, target: str) -> object:
+        request = urllib.request.Request(origin)
+        return handler.redirect_request(request, io.BytesIO(), 302, "Found", headers, target)
+
+    with pytest.raises(InstallError, match="redirect"):
+        follow("https://example.org/a", "http://127.0.0.1/x")
+    assert follow("https://example.org/a", "https://example.net/x") is not None
+    assert follow("http://127.0.0.1:9/a", "http://localhost:9/x") is not None

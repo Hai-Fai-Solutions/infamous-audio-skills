@@ -14,9 +14,11 @@ import urllib.request
 import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from io import BufferedWriter
 from pathlib import Path
 from typing import IO, TypedDict
 from urllib.error import HTTPError
+from urllib.parse import urlsplit
 
 from infamous_audio.adapters.separation.layout import (
     ACTIVE_FILE,
@@ -128,7 +130,8 @@ class _StrictRedirects(urllib.request.HTTPRedirectHandler):
         headers: http.client.HTTPMessage,
         newurl: str,
     ) -> urllib.request.Request | None:
-        if not is_acceptable_url(newurl):
+        downgrade = urlsplit(newurl).scheme == "http" and urlsplit(req.full_url).scheme != "http"
+        if downgrade or not is_acceptable_url(newurl):
             raise InstallError(f"refused redirect to an unacceptable address: {newurl!r}")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -176,8 +179,11 @@ def _unlock(handle: IO[bytes]) -> None:
 @contextlib.contextmanager
 def _exclusive(root: Path, name: str, label: str) -> Iterator[None]:
     """Hold an exclusive lock for one install target; fail fast if another holds it."""
-    root.mkdir(parents=True, exist_ok=True)
-    handle = (root / f"{_LOCK_PREFIX}{name}").open("ab")
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+        handle = (root / f"{_LOCK_PREFIX}{name}").open("ab")
+    except OSError as exc:
+        raise InstallError(f"cannot prepare the install directory: {exc}") from exc
     try:
         try:
             _try_lock(handle)
@@ -189,6 +195,31 @@ def _exclusive(root: Path, name: str, label: str) -> Iterator[None]:
             _unlock(handle)
     finally:
         handle.close()
+
+
+@contextlib.contextmanager
+def _idle(root: Path) -> Iterator[bool]:
+    """Yield True only while no install lock under ``root`` is held by anyone."""
+    handles: list[BufferedWriter] = []
+    free = True
+    try:
+        for lock in sorted(root.glob(f"{_LOCK_PREFIX}*")):
+            try:
+                handle = lock.open("ab")
+            except OSError:
+                free = False
+                break
+            handles.append(handle)
+            try:
+                _try_lock(handle)
+            except OSError:
+                free = False
+                break
+        yield free
+    finally:
+        for handle in handles:
+            _unlock(handle)
+            handle.close()
 
 
 @dataclass(frozen=True)
@@ -310,12 +341,12 @@ class LocalSeparationInstaller:
         self._check_source(build.url, build.size)
         final = self._contained(self._sep, self._sep / build.version)
         partial = self._sep / PARTIAL_DIR
-        part = self._contained(
-            self._sep, partial / _PARTS / build.version / _part_name(build.sha256)
-        )
+        leaf = self._contained(self._sep, partial / _PARTS / build.version)
+        part = leaf / _part_name(build.sha256)
         stage = self._contained(self._sep, partial / f"new-{uuid.uuid4().hex}")
         with _exclusive(self._sep, build.version, build.version):
             try:
+                self._drop_stale(leaf, {part})
                 self._fetch_verified(
                     _Source(build.url, build.sha256, build.size),
                     part,
@@ -342,15 +373,15 @@ class LocalSeparationInstaller:
                 _write_durable(stage / HELPER_META, json.dumps(meta))
                 self._swap(stage, final, partial)
             except _KeepPartial:
-                self._discard(stage, self._sep)
+                self._discard(stage, leaf)
                 raise
             except OSError as exc:
-                self._discard(stage, self._sep)
+                self._discard(stage, leaf)
                 raise InstallError(f"install failed: {exc}") from exc
             except BaseException:
-                self._discard(stage, self._sep)
+                self._discard(stage, leaf)
                 raise
-            self._tidy(self._sep)
+            self._discard(stage, leaf)
         on_progress(1.0)
 
     def install_model(self, entry: ModelEntry, on_progress: Progress, cancel: CancelToken) -> None:
@@ -367,16 +398,18 @@ class LocalSeparationInstaller:
         final = self._contained(self._models, self._models / entry.id / entry.revision)
         partial = self._models / PARTIAL_DIR
         stage = self._contained(self._models, partial / f"new-{uuid.uuid4().hex}")
-        parts = partial / _PARTS / entry.id / entry.revision
+        leaf = self._contained(self._models, partial / _PARTS / entry.id / entry.revision)
+        keep = {leaf / f"{f.name}.{_part_name(f.sha256)}" for f in entry.files}
         total = sum(f.size for f in entry.files)
         label = f"{entry.id} {entry.revision}"
         with _exclusive(self._models, f"{entry.id} {entry.revision}", label):
             try:
+                self._drop_stale(leaf, keep)
                 base = 0
                 for f in entry.files:
                     self._fetch_verified(
                         _Source(f.url, f.sha256, f.size),
-                        self._contained(self._models, parts / f"{f.name}.{_part_name(f.sha256)}"),
+                        self._contained(self._models, leaf / f"{f.name}.{_part_name(f.sha256)}"),
                         self._contained(self._models, stage / f.name),
                         base,
                         total,
@@ -398,15 +431,15 @@ class LocalSeparationInstaller:
                 final.parent.mkdir(parents=True, exist_ok=True)
                 self._swap(stage, final, partial)
             except _KeepPartial:
-                self._discard(stage, self._models)
+                self._discard(stage, leaf)
                 raise
             except OSError as exc:
-                self._discard(stage, self._models)
+                self._discard(stage, leaf)
                 raise InstallError(f"install failed: {exc}") from exc
             except BaseException:
-                self._discard(stage, self._models)
+                self._discard(stage, leaf)
                 raise
-            self._tidy(self._models)
+            self._discard(stage, leaf)
         on_progress(1.0)
 
     # ---- activation and removal ---------------------------------------
@@ -669,19 +702,32 @@ class LocalSeparationInstaller:
             shutil.rmtree(old, ignore_errors=True)
 
     def _recover(self) -> None:
-        """Restore or drop ``old-*`` directories left by a crash between the two replaces."""
+        """Clean up after crashes, but only while no install is running in that root.
+
+        Restores or drops ``old-*`` directories left between the two replaces of a swap,
+        and removes orphaned ``new-*`` stages and ``active.*.tmp`` files.
+        """
         for root, reader in (
             (self._sep, self._helper_target),
             (self._models, self._model_target),
         ):
-            for orphan in sorted((root / PARTIAL_DIR).glob("old-*")):
-                target = reader(orphan)
-                if target is not None and not target.exists():
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(orphan, target)
-                else:
-                    shutil.rmtree(orphan, ignore_errors=True)
-            self._tidy(root)
+            if not root.is_dir():
+                continue
+            with _idle(root) as idle:
+                if not idle:
+                    continue
+                partial = root / PARTIAL_DIR
+                for orphan in sorted(partial.glob("old-*")):
+                    target = reader(orphan)
+                    if target is not None and not target.exists():
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        os.replace(orphan, target)
+                    else:
+                        shutil.rmtree(orphan, ignore_errors=True)
+                for stale in sorted(partial.glob("new-*")):
+                    shutil.rmtree(stale, ignore_errors=True)
+                for temp in root.glob(f"{ACTIVE_FILE}.*.tmp"):
+                    temp.unlink(missing_ok=True)
 
     def _helper_target(self, orphan: Path) -> Path | None:
         meta = self._read_helper_meta_file(orphan)
@@ -717,22 +763,20 @@ class LocalSeparationInstaller:
         return None
 
     @staticmethod
-    def _discard(staged: Path, root: Path) -> None:
-        shutil.rmtree(staged, ignore_errors=True)
-        LocalSeparationInstaller._tidy(root)
+    def _discard(stage: Path, leaf: Path) -> None:
+        """Best-effort cleanup of this install's own staging; never raises."""
+        shutil.rmtree(stage, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            leaf.rmdir()  # succeeds only when empty, so a kept partial stays
 
     @staticmethod
-    def _tidy(root: Path) -> None:
-        """Remove now-empty bookkeeping directories under the partial area."""
-        partial = root / PARTIAL_DIR
-        if not partial.is_dir():
-            return
-        for folder in sorted(partial.rglob("*"), key=lambda p: len(p.parts), reverse=True):
-            if folder.is_dir():
-                with contextlib.suppress(OSError):
-                    folder.rmdir()
+    def _drop_stale(leaf: Path, keep: set[Path]) -> None:
+        """Remove partial files of other builds from this target's own directory."""
         with contextlib.suppress(OSError):
-            partial.rmdir()
+            for entry in leaf.iterdir():
+                if entry not in keep:
+                    with contextlib.suppress(OSError):
+                        entry.unlink()
 
 
 def _part_name(sha256: str) -> str:
