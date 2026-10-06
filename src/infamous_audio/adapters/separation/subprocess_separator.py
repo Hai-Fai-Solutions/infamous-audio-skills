@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import math
+import os
+import signal
 import subprocess
+import sys
 import threading
 from collections import deque
 from collections.abc import Callable
@@ -28,14 +33,9 @@ STDERR_TAIL_BYTES = 4096
 CANCEL_POLL_SECONDS = 0.05
 
 
-class VersionLine(TypedDict):
-    version: str
-    protocol: int
-
-
-class ProgressLine(TypedDict):
-    event: str
-    pct: float
+class NewGroupOptions(TypedDict, total=False):
+    creationflags: int
+    start_new_session: bool
 
 
 class DoneFile(TypedDict):
@@ -154,6 +154,8 @@ class _StderrTail:
 
     def text(self) -> str:
         self._thread.join(timeout=2.0)
+        if not self._thread.is_alive():
+            self._stream.close()
         data = b"".join(self._chunks)[-STDERR_TAIL_BYTES:]
         return data.decode("utf-8", errors="replace").strip()
 
@@ -164,10 +166,12 @@ class SubprocessStemSeparator:
         helper: Path,
         models_dir: Path,
         kill_grace_seconds: float = KILL_GRACE_SECONDS,
+        version_timeout: float = VERSION_TIMEOUT_SECONDS,
     ):
         self._helper = helper
         self._models_dir = models_dir
         self._kill_grace = kill_grace_seconds
+        self._version_timeout = version_timeout
 
     def separate(
         self,
@@ -178,7 +182,7 @@ class SubprocessStemSeparator:
         on_progress: Callable[[float], None],
         cancel: CancelToken,
     ) -> SeparationResult:
-        helper_version = read_helper_version(self._helper)
+        helper_version = read_helper_version(self._helper, self._version_timeout)
         if not helper_version.is_compatible:
             raise HelperIncompatible(helper_version, SEPARATION_PROTOCOL)
         command = self._command(source, out_dir, model, mode)
@@ -188,6 +192,7 @@ class SubprocessStemSeparator:
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
+                **_new_group_options(),
             )
         except OSError as error:
             raise AudioWorkflowError(
@@ -206,7 +211,7 @@ class SubprocessStemSeparator:
         finally:
             finished.set()
             if process.poll() is None:
-                process.kill()
+                _signal_group(process, force=True)
                 process.wait()
             process.stdout.close()
             watcher.join()
@@ -217,7 +222,12 @@ class SubprocessStemSeparator:
             raise AudioWorkflowError(
                 f"Separation failed ({error_line['code']}): {error_line['message']}"
             )
-        if done is None or code != 0:
+        if done is not None and code != 0:
+            raise AudioWorkflowError(
+                f"The separator helper exited with code {code} after reporting it was done."
+                + (f" {tail}" if tail else "")
+            )
+        if done is None:
             raise AudioWorkflowError(
                 f"The separator helper stopped without finishing (exit {code})."
                 + (f" {tail}" if tail else "")
@@ -245,11 +255,11 @@ class SubprocessStemSeparator:
     ) -> None:
         while not finished.wait(CANCEL_POLL_SECONDS):
             if cancel.cancelled:
-                process.terminate()
-                try:
-                    process.wait(timeout=self._kill_grace)
-                except subprocess.TimeoutExpired:
-                    process.kill()
+                _signal_group(process, force=False)
+                # The direct child may exit on SIGTERM while a forked worker lingers
+                # and keeps the pipe open, so `finished` (pipe closed) is what we wait for.
+                if not finished.wait(self._kill_grace):
+                    _signal_group(process, force=True)
                 return
 
     @staticmethod
@@ -265,7 +275,11 @@ class SubprocessStemSeparator:
             event = document.get("event")
             if event == "progress":
                 pct = document.get("pct")
-                if isinstance(pct, (int, float)) and not isinstance(pct, bool):
+                if (
+                    isinstance(pct, (int, float))
+                    and not isinstance(pct, bool)
+                    and math.isfinite(pct)
+                ):
                     on_progress(min(max(float(pct) / 100.0, 0.0), 1.0))
             elif event == "done":
                 files = document.get("files")
@@ -306,3 +320,19 @@ def _done_files(files: list[object]) -> list[DoneFile]:
             raise AudioWorkflowError("The separator reported a malformed file entry.")
         result.append(DoneFile(kind=kind, removed=removed, path=path))
     return result
+
+
+def _new_group_options() -> NewGroupOptions:
+    """Popen options that put the helper (and whatever it forks) in its own group."""
+    if sys.platform == "win32":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+    return {"start_new_session": True}
+
+
+def _signal_group(process: subprocess.Popen[bytes], force: bool) -> None:
+    """Stop the helper and its forked workers (a onefile bootloader forks the real process)."""
+    if sys.platform == "win32":
+        process.kill() if force else process.terminate()
+        return
+    with contextlib.suppress(ProcessLookupError):
+        os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)

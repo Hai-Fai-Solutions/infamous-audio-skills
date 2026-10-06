@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -195,3 +197,70 @@ def test_garbage_version_output_raises(tmp_path: Path) -> None:
     helper.chmod(0o755)
     with pytest.raises(AudioWorkflowError, match="version"):
         read_helper_version(helper)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def test_cancel_kills_the_whole_process_group_after_the_grace_period(
+    helper: Path, out_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_HELPER_SCENARIO", "orphan")
+    pid_file = tmp_path / "child.pid"
+    monkeypatch.setenv("FAKE_HELPER_PID_FILE", str(pid_file))
+    cancel = CancelToken()
+    started = time.monotonic()
+    with pytest.raises(AudioWorkflowError, match="cancelled"):
+        _separator(helper, tmp_path).separate(
+            tmp_path / "mix.wav", out_dir, MODEL, SeparateAll(), lambda _: cancel.cancel(), cancel
+        )
+    assert time.monotonic() - started < 10
+    child = int(pid_file.read_text())
+    deadline = time.monotonic() + 5
+    while _alive(child) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert not _alive(child)
+
+
+def test_non_finite_progress_is_ignored(
+    helper: Path, out_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_HELPER_SCENARIO", "nan")
+    progress: list[float] = []
+    _separator(helper, tmp_path).separate(
+        tmp_path / "mix.wav", out_dir, MODEL, SeparateAll(), progress.append, CancelToken()
+    )
+    assert progress == [0.5, 1.0]
+
+
+def test_done_with_nonzero_exit_has_its_own_message(
+    helper: Path, out_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_HELPER_SCENARIO", "done_bad_exit")
+    with pytest.raises(AudioWorkflowError, match="exited with code 3 after reporting") as raised:
+        _separator(helper, tmp_path).separate(
+            tmp_path / "mix.wav", out_dir, MODEL, SeparateAll(), lambda _: None, CancelToken()
+        )
+    assert "without finishing" not in str(raised.value)
+
+
+def test_version_timeout_raises(helper: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FAKE_HELPER_SCENARIO", "slow_version")
+    with pytest.raises(AudioWorkflowError, match="did not report its version"):
+        read_helper_version(helper, timeout=0.3)
+
+
+def test_separator_version_timeout_is_injectable(
+    helper: Path, out_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_HELPER_SCENARIO", "slow_version")
+    separator = SubprocessStemSeparator(helper, tmp_path / "m", version_timeout=0.3)
+    with pytest.raises(AudioWorkflowError, match="did not report its version"):
+        separator.separate(
+            tmp_path / "mix.wav", out_dir, MODEL, SeparateAll(), lambda _: None, CancelToken()
+        )

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import os
+import signal
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -30,6 +32,8 @@ def flag(argv: list[str], name: str) -> str | None:
 def main(argv: list[str]) -> int:
     scenario = os.environ.get("FAKE_HELPER_SCENARIO", "ok")
     if argv == ["--version"]:
+        if scenario == "slow_version":
+            time.sleep(60)
         protocol = 99 if scenario == "old_protocol" else PROTOCOL
         emit({"version": "9.9.9", "protocol": protocol})
         return 0
@@ -48,6 +52,25 @@ def main(argv: list[str]) -> int:
     if scenario == "error":
         emit({"event": "error", "code": "model_missing", "message": "weights not installed"})
         return 2
+    if scenario == "orphan":
+        # Like a PyInstaller onefile bootloader: the real worker is a child that
+        # ignores SIGTERM and holds the stdout pipe; the parent ignores it too.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        child = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                "import signal,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)",
+            ]
+        )
+        Path(os.environ["FAKE_HELPER_PID_FILE"]).write_text(str(child.pid))
+        emit({"event": "progress", "pct": 1.0})
+        while True:
+            time.sleep(0.05)
+    if scenario == "nan":
+        sys.stdout.write('{"event": "progress", "pct": NaN}\n')
+        sys.stdout.write('{"event": "progress", "pct": Infinity}\n')
+        sys.stdout.flush()
     if scenario == "slow":
         (out_dir / "partial.wav").write_bytes(b"partial")
         emit({"event": "progress", "pct": 1.0})
@@ -70,7 +93,7 @@ def main(argv: list[str]) -> int:
         (out_dir / str(item["path"])).write_bytes(b"RIFF")
     emit({"event": "progress", "pct": 100.0})
     emit({"event": "done", "files": files})
-    return 0
+    return 3 if scenario == "done_bad_exit" else 0
 
 
 if __name__ == "__main__":
