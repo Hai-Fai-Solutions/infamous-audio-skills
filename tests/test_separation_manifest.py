@@ -30,12 +30,17 @@ class _HelperJson(TypedDict, total=False):
     future: object
 
 
-class _ModelJson(TypedDict, total=False):
-    id: str
-    revision: str
+class _FileJson(TypedDict, total=False):
+    name: str
     url: str
     sha256: str
     size: object
+
+
+class _ModelJson(TypedDict, total=False):
+    id: str
+    revision: str
+    files: list[_FileJson]
     license: str
     note: str
 
@@ -51,13 +56,20 @@ def _helper(version: str = "1.0.0", protocol: int = 1) -> _HelperJson:
     }
 
 
+def _model_file(name: str = "m.th") -> _FileJson:
+    return {
+        "name": name,
+        "url": f"https://example.invalid/{name}",
+        "sha256": "b" * 64,
+        "size": 5000,
+    }
+
+
 def _model() -> _ModelJson:
     return {
         "id": "htdemucs",
         "revision": "r1",
-        "url": "https://example.invalid/m.th",
-        "sha256": "b" * 64,
-        "size": 5000,
+        "files": [_model_file()],
         "license": "MIT",
         "note": "default",
     }
@@ -118,7 +130,7 @@ def test_missing_field_or_negative_size_is_rejected() -> None:
     bad_helper = _helper()
     del bad_helper["sha256"]
     neg = _model()
-    neg["size"] = -1
+    neg["files"] = [{**_model_file(), "size": -1}]
     wrong_type = _helper()
     wrong_type["protocol"] = "1"
     for doc in (
@@ -291,3 +303,37 @@ def test_placeholder_public_key_is_undecodable_and_reported() -> None:
     raw, sig, _ = _sign(_doc())
     with pytest.raises(ManifestInvalid, match="signature"):
         parse_manifest(raw, sig, PUBLIC_KEY)
+
+
+def test_model_lists_its_files() -> None:
+    model = _model()
+    model["files"] = [_model_file("a.th"), _model_file("b.json")]
+    raw, sig, pub = _sign(_doc(models=[model]))
+    files = parse_manifest(raw, sig, pub).models[0].files
+    assert [f.name for f in files] == ["a.th", "b.json"]
+    assert files[0].size == 5000
+
+
+def test_model_without_files_or_with_bad_file_is_rejected() -> None:
+    empty = _model()
+    empty["files"] = []
+    _rejects(models=[empty])
+    missing = _model()
+    del missing["files"]
+    _rejects(models=[missing])
+    for bad in ({"name": "../x"}, {"size": 0}, {"url": "http://example.com/x"}):
+        model = _model()
+        model["files"] = [{**_model_file(), **bad}]  # type: ignore[typeddict-item]
+        _rejects(models=[model])
+    twice = _model()
+    twice["files"] = [_model_file("a"), _model_file("a")]
+    _rejects(models=[twice])
+
+
+@pytest.mark.parametrize(
+    "url", ["https://x.org/a b", "https://x.org/a\tb", "https://x.org/a\nb", "https://x.org/a\x00"]
+)
+def test_urls_with_whitespace_or_controls_are_rejected(url: str) -> None:
+    helper = _helper()
+    helper["url"] = url
+    _rejects(helpers=[helper])

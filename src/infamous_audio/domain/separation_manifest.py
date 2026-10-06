@@ -19,12 +19,18 @@ class HelperBuild:
 
 
 @dataclass(frozen=True)
-class ModelEntry:
-    id: str
-    revision: str
+class ModelFile:
+    name: str
     url: str
     sha256: str
     size: int
+
+
+@dataclass(frozen=True)
+class ModelEntry:
+    id: str
+    revision: str
+    files: tuple[ModelFile, ...]
     license: str
     note: str
 
