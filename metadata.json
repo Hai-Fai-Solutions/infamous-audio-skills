@@ -1,0 +1,26 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M49J3RGP9AW5CSDF9SZX3F0K",
+  "strategy": "manual-commit",
+  "branch": "feat/stem-panning",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "tests/e2e/test_mix.py"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 3664,
+    "cache_read_tokens": 497889,
+    "output_tokens": 1287,
+    "api_call_count": 4
+  }
+}
