@@ -6,6 +6,7 @@ from infamous_audio.domain.signal import (
     AudioClip,
     AudioInfo,
     MonoSignal,
+    apply_pan,
     average_signals,
     sum_signals,
     to_db,
@@ -57,3 +58,96 @@ def test_average_signals_trims_to_shortest():
 def test_to_db_converts_amplitude():
     assert to_db(1.0) == pytest.approx(0.0, abs=0.1)
     assert to_db(0.5) == pytest.approx(-6.0, abs=0.2)
+
+
+def test_pan_zero_leaves_stereo_unchanged():
+    right = np.linspace(-1.0, 1.0, 8, dtype=np.float32)
+    stereo = np.column_stack([np.zeros(8, dtype=np.float32), right])
+    result = apply_pan(stereo, 0.0)
+    assert np.array_equal(result, stereo)
+    assert result.shape == (8, 2)
+    assert result.dtype == np.float32
+    quad = np.column_stack([np.zeros(8, dtype=np.float32), right, right, right])
+    result_quad = apply_pan(quad, 0.0)
+    assert np.array_equal(result_quad, quad)
+    assert result_quad.shape == (8, 4)
+    assert result_quad.dtype == np.float32
+
+
+def test_pan_zero_leaves_compensated_mono_mono():
+    data = np.full((8, 1), 0.5, dtype=np.float32)
+    result = apply_pan(data, 0.0, compensate_mono=True)
+    assert np.array_equal(result, data)
+    assert result.shape == (8, 1)
+
+
+def test_pan_zero_uncompensated_mono_scales_by_equal_power():
+    data = np.ones((8, 1), dtype=np.float32)
+    result = apply_pan(data, 0.0, compensate_mono=False)
+    assert result.shape == (8, 1)
+    assert result == pytest.approx(np.sqrt(0.5))
+
+
+def test_mono_expands_to_stereo_at_nonzero_pan():
+    data = np.ones((8, 1), dtype=np.float32)
+    compensated = apply_pan(data, -0.5, compensate_mono=True)
+    assert compensated.shape == (8, 2)
+    assert compensated[:, 0] == pytest.approx(np.sqrt(2) * np.cos(np.pi / 8))
+    assert compensated[:, 1] == pytest.approx(np.sqrt(2) * np.sin(np.pi / 8))
+    plain = apply_pan(data, -0.5, compensate_mono=False)
+    assert plain.shape == (8, 2)
+    assert plain[:, 0] == pytest.approx(np.cos(np.pi / 8))
+    assert plain[:, 1] == pytest.approx(np.sin(np.pi / 8))
+
+
+def test_hard_left_mono_compensated_puts_signal_left():
+    data = np.full((8, 1), 0.25, dtype=np.float32)
+    result = apply_pan(data, -1.0, compensate_mono=True)
+    assert result.shape == (8, 2)
+    assert result[:, 0] == pytest.approx(np.sqrt(2) * 0.25)
+    assert (result[:, 1] == 0).all()
+
+
+def test_hard_left_stereo_balance():
+    left = np.linspace(-1.0, 1.0, 8, dtype=np.float32)
+    right = np.linspace(1.0, -1.0, 8, dtype=np.float32)
+    data = np.column_stack([left, right])
+    result = apply_pan(data, -1.0)
+    assert result[:, 0] == pytest.approx(left + right)
+    assert (result[:, 1] == 0).all()
+
+
+def test_hard_right_stereo_balance():
+    left = np.linspace(-1.0, 1.0, 8, dtype=np.float32)
+    right = np.linspace(1.0, -1.0, 8, dtype=np.float32)
+    data = np.column_stack([left, right])
+    result = apply_pan(data, 1.0)
+    assert result[:, 1] == pytest.approx(right + left)
+    assert np.abs(result[:, 0]).max() < 1e-6
+
+
+def test_pan_is_clamped():
+    data = np.column_stack(
+        [np.linspace(-1.0, 1.0, 8, dtype=np.float32), np.linspace(1.0, -1.0, 8, dtype=np.float32)]
+    )
+    assert np.array_equal(apply_pan(data, 2.0), apply_pan(data, 1.0))
+    assert np.array_equal(apply_pan(data, -3.0), apply_pan(data, -1.0))
+
+
+def test_extra_channels_pass_through():
+    base = np.linspace(-1.0, 1.0, 8, dtype=np.float32)
+    extra = np.linspace(0.25, -0.25, 8, dtype=np.float32)
+    data = np.column_stack([base, extra, base, extra])
+    result = apply_pan(data, -1.0)
+    assert result[:, 0] == pytest.approx(data[:, 0] + data[:, 1])
+    assert (result[:, 1] == 0).all()
+    assert np.array_equal(result[:, 2:], data[:, 2:])
+
+
+def test_output_is_float32():
+    stereo64 = np.ones((8, 2), dtype=np.float64)
+    assert apply_pan(stereo64, 0.25).dtype == np.float32
+    assert apply_pan(stereo64, 0.0).dtype == np.float32
+    mono64 = np.ones((8, 1), dtype=np.float64)
+    assert apply_pan(mono64, 0.0).dtype == np.float32
+    assert apply_pan(mono64, 0.0, compensate_mono=True).dtype == np.float32
