@@ -61,7 +61,7 @@ class UiEnv:
 
 def install_fake_helper(container: UiContainer, version: str = "1.0.0") -> Path:
     """Install tests/fake_helper.py as the active separation helper (POSIX only)."""
-    separation_dir = container.config.separation_dir
+    separation_dir = container.config.default_separation_dir
     path = helper_path(separation_dir, version)
     path.parent.mkdir(parents=True, exist_ok=True)
     source = Path(__file__).with_name("fake_helper.py").read_text()
@@ -75,7 +75,7 @@ def install_model(
     container: UiContainer, model_id: str = "htdemucs", revision: str = "rev1"
 ) -> Path:
     """Create a model directory with a model.json under models_dir."""
-    folder = container.config.models_dir / model_id / revision
+    folder = container.config.default_models_dir / model_id / revision
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "model.json").write_text("{}", encoding="utf-8")
     return folder

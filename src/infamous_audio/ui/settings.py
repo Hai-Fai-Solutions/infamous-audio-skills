@@ -5,13 +5,13 @@ from __future__ import annotations
 import json
 import math
 import os
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal, Protocol, TypedDict, TypeVar
-from urllib.parse import urlsplit
 
-from infamous_audio.adapters.separation.manifest import is_safe_identifier
+from infamous_audio.adapters.separation.manifest import is_acceptable_url, is_safe_identifier
 from infamous_audio.domain.projects import UserId
 from infamous_audio.ui.shortcuts import ShortcutBinding, is_known_action, normalize_key
 
@@ -57,12 +57,20 @@ class AppSettings:
     separation: SeparationSettings = SeparationSettings()
 
 
+def _expand_home(text: str) -> Path:
+    """``Path(text).expanduser()``, turning an unknown ``~user`` into a ValueError."""
+    try:
+        return Path(text).expanduser()
+    except RuntimeError:
+        raise ValueError(f"Cannot resolve the home directory in {text!r}: unknown user.") from None
+
+
 def validate_projects_root(text: str) -> Path:
     """Return a usable absolute projects folder (created if missing) or raise ValueError."""
     stripped = text.strip()
     if not stripped:
         raise ValueError("Projects folder is required.")
-    path = Path(stripped).expanduser()
+    path = _expand_home(stripped)
     if not path.is_absolute():
         raise ValueError("Projects folder must be an absolute path.")
     if path.exists() and not path.is_dir():
@@ -88,7 +96,7 @@ def validate_export_roots(text: str) -> tuple[Path, ...]:
             continue
         if "\x00" in entry:
             raise ValueError("Export folders must not contain NUL characters.")
-        path = Path(entry).expanduser()
+        path = _expand_home(entry)
         if not path.is_absolute():
             raise ValueError(f"Export folder must be an absolute path: {entry}")
         if path not in roots:
@@ -120,11 +128,10 @@ def validate_playback_quality(text: str) -> PlaybackQuality:
 
 
 def validate_manifest_url(text: str) -> str:
-    """Return an http(s) manifest URL or raise ValueError."""
+    """Return a manifest URL the installer will accept (https, or http to localhost)."""
     url = text.strip()
-    parts = urlsplit(url) if url and url.isprintable() and " " not in url else None
-    if parts is None or parts.scheme not in ("http", "https") or not parts.netloc:
-        raise ValueError("Manifest URL must be an http:// or https:// address.")
+    if not is_acceptable_url(url):
+        raise ValueError("Manifest URL must be https, or http to localhost.")
     return url
 
 
@@ -135,7 +142,7 @@ def validate_install_dir(text: str) -> Path | None:
         return None
     if "\x00" in stripped:
         raise ValueError("Install folder must not contain NUL characters.")
-    path = Path(stripped).expanduser()
+    path = _expand_home(stripped)
     if not path.is_absolute():
         raise ValueError("Install folder must be an absolute path.")
     return path
@@ -266,7 +273,7 @@ class SettingsStore:
     def load(self) -> AppSettings:
         try:
             doc = json.loads(self._path.read_text())
-            root = Path(str(doc["projects_root"])).expanduser()
+            root = _expand_home(str(doc["projects_root"]))
             quality_str = str(doc.get("playback_quality", "preview"))
             quality: PlaybackQuality = "preview"
             if quality_str == "full":
@@ -304,7 +311,14 @@ class SettingsStore:
             "export_roots": [str(p) for p in settings.export_roots],
             "separation": _separation_doc(settings.separation),
         }
-        self._path.write_text(json.dumps(data, indent=2))
+        fd, temp_name = tempfile.mkstemp(dir=self._path.parent, prefix=".settings-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as handle:
+                handle.write(json.dumps(data, indent=2))
+            os.replace(temp_name, self._path)
+        except BaseException:
+            Path(temp_name).unlink(missing_ok=True)
+            raise
 
 
 @dataclass(frozen=True)

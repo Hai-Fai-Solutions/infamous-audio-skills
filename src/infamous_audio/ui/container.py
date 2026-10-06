@@ -5,9 +5,8 @@ Mirrors cli/container.py: UI routes import from here, not directly from cli/cont
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Annotated
+from typing import Annotated, Protocol
 
 from fastapi import Depends, Request
 
@@ -32,12 +31,19 @@ from infamous_audio.cli.container import (
     wav_metadata_writer,
 )
 from infamous_audio.domain.errors import AudioWorkflowError
+from infamous_audio.domain.projects import LOCAL_USER
 from infamous_audio.ui.config import SeparationPaths, ServerConfig, effective_separation_paths
 from infamous_audio.ui.job_ledger import JobLedger
 from infamous_audio.ui.settings import LocalUserSettings, SettingsStore, UserSettingsRepository
 
 
-def _no_separator() -> StemSeparator | None:
+class SeparatorFactory(Protocol):
+    """Builds the active separator; callers pass resolved paths to keep one request consistent."""
+
+    def __call__(self, paths: SeparationPaths | None = None) -> StemSeparator | None: ...
+
+
+def _no_separator(paths: SeparationPaths | None = None) -> StemSeparator | None:
     return None
 
 
@@ -54,21 +60,25 @@ class UiContainer:
     local_storage: LocalProjectStorage | None = None
     jobs: JobRunner = field(default_factory=JobRunner)
     job_ledger: JobLedger = field(default_factory=JobLedger)
-    separator_factory: Callable[[], StemSeparator | None] = _no_separator
+    separator_factory: SeparatorFactory = _no_separator
 
 
-def separation_paths(config: ServerConfig) -> SeparationPaths:
+def separation_paths(
+    config: ServerConfig, user_settings: UserSettingsRepository
+) -> SeparationPaths:
     """Current separation folders from stored settings plus environment overrides."""
-    stored = SettingsStore(config.settings_path).load().separation
+    stored = user_settings.load(LOCAL_USER).separation
     return effective_separation_paths(config, stored)
 
 
-def separator_factory_for(config: ServerConfig) -> Callable[[], StemSeparator | None]:
+def separator_factory_for(
+    config: ServerConfig, user_settings: UserSettingsRepository
+) -> SeparatorFactory:
     """A factory for the active, compatible separator helper; None when there is none."""
 
-    def make() -> StemSeparator | None:
+    def make(paths: SeparationPaths | None = None) -> StemSeparator | None:
         # Resolved on each call so a change on the Settings page applies without a restart.
-        paths = separation_paths(config)
+        paths = paths or separation_paths(config, user_settings)
         helper = resolve_active_helper(paths.separation_dir)
         if helper is None:
             return None
@@ -111,7 +121,7 @@ def local_container(config: ServerConfig) -> UiContainer:
         storage=local_storage,
         user_settings=user_settings,
         local_storage=local_storage,
-        separator_factory=separator_factory_for(config),
+        separator_factory=separator_factory_for(config, user_settings),
     )
 
 

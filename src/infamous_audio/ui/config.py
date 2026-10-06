@@ -40,13 +40,13 @@ class ServerConfig:
         return self.data_dir / "projects"
 
     @property
-    def separation_dir(self) -> Path:
-        """Where installed separator helpers live."""
+    def default_separation_dir(self) -> Path:
+        """Default helper folder; see effective_separation_paths for the effective one."""
         return self.data_dir / "separation"
 
     @property
-    def models_dir(self) -> Path:
-        """Where separation model weights live."""
+    def default_models_dir(self) -> Path:
+        """Default model folder; see effective_separation_paths for the effective one."""
         return self.data_dir / "models"
 
     @classmethod

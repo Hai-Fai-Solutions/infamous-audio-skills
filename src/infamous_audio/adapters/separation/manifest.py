@@ -105,7 +105,7 @@ def is_acceptable_url(value: str) -> bool:
         return False
     secure = parts.scheme == "https"
     local = parts.scheme == "http" and host in _LOOPBACK
-    return bool(host) and (secure or local)
+    return bool(host) and (secure or local) and parts.username is None and parts.password is None
 
 
 def _url(entry: dict[object, object], key: str) -> str:

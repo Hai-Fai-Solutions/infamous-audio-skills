@@ -111,8 +111,10 @@ def start_separation(
         origin = container.job_ledger.find(name, running)
         if origin is not None:
             return _already_running(request, container, project, origin)
-    separator = container.separator_factory()
-    model_ref = default_model_ref(separation_paths(container.config).models_dir, model)
+    # Resolve the folders once so the helper and the models come from the same install folder.
+    paths = separation_paths(container.config, container.user_settings)
+    separator = container.separator_factory(paths)
+    model_ref = default_model_ref(paths.models_dir, model)
     if separator is None or model_ref is None:
         return _notice(request, _NO_SEPARATOR)
 

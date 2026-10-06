@@ -13,10 +13,12 @@
   <div class="card-body">
     <h2 class="card-title mb-1">What this feature contacts</h2>
     <ul class="list-disc ml-6 space-y-1 text-sm">
-      <li><strong>What:</strong> only the manifest URL below and the download URLs that manifest
-        lists. Nothing else is contacted.</li>
-      <li><strong>When:</strong> only when you click "Check for updates", when you start a
-        separation without an installed separator, or at launch if automatic checking is on.</li>
+      <li><strong>What:</strong> these are the only network contacts the app makes for
+        separation: the manifest URL below, its <code>.sig</code> file next to it (manifest URL +
+        ".sig"), and the download URLs listed in the signed manifest (redirects are accepted only
+        for https or http to localhost).</li>
+      <li><strong>When:</strong> when you ask it to check for updates, when you start a
+        separation and no separator is installed, and at launch if auto-check is on.</li>
       <li><strong>Your data:</strong> no audio or project data is ever sent. Requests only download
         the manifest, its signature and the separator and model files.</li>
       <li>Updates are never applied automatically; you always confirm an install.</li>

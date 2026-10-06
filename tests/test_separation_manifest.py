@@ -353,3 +353,12 @@ def test_windows_reserved_and_trailing_dot_identifiers_are_rejected(bad: str) ->
 def test_near_reserved_identifiers_are_accepted(good: str) -> None:
     raw, sig, pub = _sign(_doc(helpers=[_helper(version=good)]))
     assert parse_manifest(raw, sig, pub).helpers[0].version == good
+
+
+@pytest.mark.parametrize(
+    "bad", ["https://u:p@example.org/x", "https://:80/x", "http://example.org/x"]
+)
+def test_acceptable_url_rejects_userinfo_hostless_and_remote_http(bad: str) -> None:
+    from infamous_audio.adapters.separation.manifest import is_acceptable_url
+
+    assert not is_acceptable_url(bad)
