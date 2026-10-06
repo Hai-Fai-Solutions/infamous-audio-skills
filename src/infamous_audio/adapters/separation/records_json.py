@@ -46,7 +46,10 @@ class JsonSeparationRecordStore:
             "model_revision": record.model.revision,
             "created": record.created.isoformat(),
         }
-        separation_sidecar_path(audio_path).write_text(json.dumps(document))
+        target = separation_sidecar_path(audio_path)
+        temp = target.with_name(target.name + ".tmp")
+        temp.write_text(json.dumps(document))
+        temp.replace(target)
 
     def load(self, audio_path: Path) -> SeparationRecord | None:
         try:

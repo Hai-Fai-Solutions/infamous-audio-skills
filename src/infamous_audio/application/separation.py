@@ -16,21 +16,30 @@ from infamous_audio.domain.errors import AudioWorkflowError
 from infamous_audio.domain.jobs import CancelToken
 from infamous_audio.domain.separation import (
     ModelRef,
+    SeparateAll,
     SeparationMode,
     SeparationRecord,
+    StemKind,
     output_name,
 )
 
 STEMS_DIR = "stems"
 MIXDOWNS_DIR = "mixdowns"
 WORK_DIR = ".separation-work"
+RECORD_SUFFIX = ".separation.json"
 
 
 class SeparateMix:
-    """Run a separator into a scratch folder, then replace the outputs in one go.
+    """Run a separator into a scratch folder, then move the results into place.
 
-    Nothing in `stems/` or `mixdowns/` is touched until every file is finished,
-    so a failed or cancelled run leaves earlier results as they were.
+    The separator's result is validated as a whole first. Nothing in `stems/` or
+    `mixdowns/` is touched until the separator has finished and the result is
+    accepted, so a failed, cancelled or rejected run leaves earlier results as
+    they were. The final moves are per-file renames, not one atomic step; each
+    target's old record is removed before its audio is replaced, so a record
+    never describes audio it was not made from.
+
+    The work dir is per project: the caller must serialise runs per project.
     """
 
     def __init__(
@@ -59,7 +68,7 @@ class SeparateMix:
             result = self._separator.separate(source, out_dir, model, mode, on_progress, cancel)
             if cancel.cancelled:
                 raise AudioWorkflowError("Separation was cancelled.")
-            return self._publish(source, project_dir, model, mode, result)
+            return self._publish(source, project_dir, out_dir, model, mode, result)
         finally:
             shutil.rmtree(workdir, ignore_errors=True)
 
@@ -67,18 +76,31 @@ class SeparateMix:
         self,
         source: Path,
         project_dir: Path,
+        out_dir: Path,
         model: ModelRef,
         mode: SeparationMode,
         result: SeparationResult,
     ) -> tuple[Path, ...]:
+        out_root = out_dir.resolve()
+        expected = (
+            {(k, False) for k in StemKind} if isinstance(mode, SeparateAll) else {(mode.kind, True)}
+        )
+        got = [(o.kind, o.removed) for o in result.outputs]
+        if len(got) != len(set(got)) or set(got) != expected:
+            raise AudioWorkflowError("The separator returned the wrong set of stems.")
         moves: list[tuple[Path, Path]] = []
         for output in result.outputs:
+            if not output.path.is_file() or not output.path.resolve().is_relative_to(out_root):
+                raise AudioWorkflowError(f"The separator returned an unusable file: {output.path}")
             folder = project_dir / (MIXDOWNS_DIR if output.removed else STEMS_DIR)
             name = output_name(source.stem, model, output.kind, output.removed)
             moves.append((output.path, folder / f"{name}.wav"))
+        if len({target for _, target in moves}) != len(moves):
+            raise AudioWorkflowError("The separator returned two files for one output.")
         for _, target in moves:
             target.parent.mkdir(parents=True, exist_ok=True)
         for temp, target in moves:
+            target.with_name(target.name + RECORD_SUFFIX).unlink(missing_ok=True)
             temp.replace(target)
         record = SeparationRecord(
             source=source.name,

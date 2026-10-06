@@ -24,9 +24,15 @@ NOW = datetime(2026, 1, 1)
 
 
 class FakeSeparator:
-    def __init__(self, fail_after: int | None = None, cancel_during: bool = False) -> None:
+    def __init__(
+        self,
+        fail_after: int | None = None,
+        cancel_during: bool = False,
+        bogus: Callable[[Path, Path], tuple[SeparationOutput, ...]] | None = None,
+    ) -> None:
         self.fail_after = fail_after
         self.cancel_during = cancel_during
+        self.bogus = bogus
 
     def separate(
         self,
@@ -37,6 +43,8 @@ class FakeSeparator:
         on_progress: Callable[[float], None],
         cancel: CancelToken,
     ) -> SeparationResult:
+        if self.bogus is not None:
+            return SeparationResult(HELPER, self.bogus(out_dir, source))
         if isinstance(mode, SeparateAll):
             plan = [(k, False) for k in StemKind]
         else:
@@ -94,6 +102,10 @@ def test_separate_all_moves_stems_into_stems_dir_with_names(tmp_path: Path) -> N
         project / "stems" / f"mix__htdemucs__{k}.wav" for k in ("drums", "bass", "vocals", "other")
     }
     assert set(result) == expected
+    for kind in StemKind:
+        assert (project / "stems" / f"mix__htdemucs__{kind.value}.wav").read_bytes() == (
+            b"new-" + kind.value.encode()
+        )
     assert all(p.exists() for p in expected)
     assert not (project / ".separation-work").exists()
 
@@ -105,7 +117,7 @@ def test_remove_writes_no_kind_into_mixdowns(tmp_path: Path) -> None:
         _source(tmp_path), project, MODEL, RemoveKind(StemKind.BASS), _noop, CancelToken()
     )
     assert result == (project / "mixdowns" / "mix__htdemucs__no_bass.wav",)
-    assert result[0].exists()
+    assert result[0].read_bytes() == b"new-bass"
     assert not (project / "stems").exists()
 
 
@@ -161,3 +173,91 @@ def test_cancel_removes_temp_output_and_raises(tmp_path: Path) -> None:
     assert not (project / ".separation-work").exists()
     assert not (project / "stems").exists()
     assert records.saved == []
+
+
+def test_stale_workdir_from_crashed_run_is_cleared(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    leftover = project / ".separation-work" / "out" / "junk.wav"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_bytes(b"junk")
+    use_case, _ = _use_case(FakeSeparator())
+    result = use_case.run(
+        _source(tmp_path), project, MODEL, RemoveKind(StemKind.BASS), _noop, CancelToken()
+    )
+    assert len(result) == 1
+    assert not (project / ".separation-work").exists()
+    assert not (project / "mixdowns" / "junk.wav").exists()
+
+
+def test_stale_record_is_removed_before_replacing(tmp_path: Path) -> None:
+    project = _project(tmp_path)
+    target = project / "mixdowns" / "mix__htdemucs__no_bass.wav"
+    target.parent.mkdir()
+    target.write_bytes(b"old")
+    sidecar = target.with_name(target.name + ".separation.json")
+    sidecar.write_text("{}")
+    use_case, _ = _use_case(FakeSeparator())
+    use_case.run(_source(tmp_path), project, MODEL, RemoveKind(StemKind.BASS), _noop, CancelToken())
+    assert not sidecar.exists()
+
+
+def _reject(
+    tmp_path: Path,
+    bogus: Callable[[Path, Path], tuple[SeparationOutput, ...]],
+    mode: SeparationMode,
+) -> None:
+    project = _project(tmp_path)
+    source = _source(tmp_path)
+    mixdowns = project / "mixdowns"
+    mixdowns.mkdir()
+    old = mixdowns / "mix__htdemucs__no_bass.wav"
+    old.write_bytes(b"old")
+    use_case, records = _use_case(FakeSeparator(bogus=bogus))
+    with pytest.raises(AudioWorkflowError):
+        use_case.run(source, project, MODEL, mode, _noop, CancelToken())
+    assert old.read_bytes() == b"old"
+    assert source.read_bytes() == b"src"
+    assert not (project / ".separation-work").exists()
+    assert [p.name for p in mixdowns.iterdir()] == [old.name]
+    assert records.saved == []
+
+
+BASS = RemoveKind(StemKind.BASS)
+
+
+def test_rejects_output_outside_out_dir(tmp_path: Path) -> None:
+    _reject(tmp_path, lambda out, src: (SeparationOutput(StemKind.BASS, True, src),), BASS)
+
+
+def test_rejects_missing_file(tmp_path: Path) -> None:
+    _reject(
+        tmp_path, lambda out, src: (SeparationOutput(StemKind.BASS, True, out / "nope.wav"),), BASS
+    )
+
+
+def _write(path: Path) -> Path:
+    path.write_bytes(b"x")
+    return path
+
+
+def test_rejects_wrong_kind(tmp_path: Path) -> None:
+    _reject(
+        tmp_path,
+        lambda out, src: (SeparationOutput(StemKind.DRUMS, True, _write(out / "a.wav")),),
+        BASS,
+    )
+
+
+def test_rejects_zero_outputs(tmp_path: Path) -> None:
+    _reject(tmp_path, lambda out, src: (), BASS)
+
+
+def test_rejects_duplicate_target(tmp_path: Path) -> None:
+    _reject(
+        tmp_path,
+        lambda out, src: (
+            SeparationOutput(StemKind.BASS, True, _write(out / "a.wav")),
+            SeparationOutput(StemKind.BASS, True, _write(out / "b.wav")),
+        ),
+        BASS,
+    )
