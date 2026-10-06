@@ -50,6 +50,7 @@ class SeparationSettings:
 class AppSettings:
     projects_root: Path = DEFAULT_PROJECTS_ROOT
     playback_quality: PlaybackQuality = "preview"
+    mono_pan_compensation: bool = True
     shortcuts: tuple[ShortcutBinding, ...] = ()
     normalize_target_lufs: float = DEFAULT_NORMALIZE_TARGET_LUFS
     normalize_peak_ceiling_db: float = DEFAULT_NORMALIZE_PEAK_CEILING_DB
@@ -286,6 +287,7 @@ class SettingsStore:
         return AppSettings(
             projects_root=root,
             playback_quality=quality,
+            mono_pan_compensation=_stored_bool(doc, "mono_pan_compensation", True),
             shortcuts=shortcuts,
             normalize_target_lufs=_stored_number(
                 doc, "normalize_target_lufs", *NORMALIZE_TARGET_RANGE, DEFAULT_NORMALIZE_TARGET_LUFS
@@ -305,6 +307,7 @@ class SettingsStore:
         data = {
             "projects_root": str(settings.projects_root),
             "playback_quality": settings.playback_quality,
+            "mono_pan_compensation": settings.mono_pan_compensation,
             "shortcuts": [{"action": b.action, "key": b.key} for b in settings.shortcuts],
             "normalize_target_lufs": settings.normalize_target_lufs,
             "normalize_peak_ceiling_db": settings.normalize_peak_ceiling_db,
@@ -326,6 +329,7 @@ class UserSettings:
     """Per-user preferences: everything in AppSettings except the storage location."""
 
     playback_quality: PlaybackQuality = "preview"
+    mono_pan_compensation: bool = True
     shortcuts: tuple[ShortcutBinding, ...] = ()
     normalize_target_lufs: float = DEFAULT_NORMALIZE_TARGET_LUFS
     normalize_peak_ceiling_db: float = DEFAULT_NORMALIZE_PEAK_CEILING_DB
@@ -349,6 +353,7 @@ class LocalUserSettings:
         app = self._store.load()
         return UserSettings(
             playback_quality=app.playback_quality,
+            mono_pan_compensation=app.mono_pan_compensation,
             shortcuts=app.shortcuts,
             normalize_target_lufs=app.normalize_target_lufs,
             normalize_peak_ceiling_db=app.normalize_peak_ceiling_db,
@@ -361,6 +366,7 @@ class LocalUserSettings:
             replace(
                 self._store.load(),
                 playback_quality=settings.playback_quality,
+                mono_pan_compensation=settings.mono_pan_compensation,
                 shortcuts=settings.shortcuts,
                 normalize_target_lufs=settings.normalize_target_lufs,
                 normalize_peak_ceiling_db=settings.normalize_peak_ceiling_db,

@@ -252,6 +252,7 @@ def save_settings(
     container: ContainerDep,
     projects_root: Annotated[str, Form()] = "",
     playback_quality: Annotated[str, Form()] = "",
+    mono_pan_compensation: Annotated[str, Form()] = "",
     normalize_target_lufs: Annotated[str, Form()] = "",
     normalize_peak_ceiling_db: Annotated[str, Form()] = "",
     export_roots: Annotated[str | None, Form()] = None,
@@ -283,6 +284,7 @@ def save_settings(
                 export_roots=extra_roots,
                 projects_root=root,
                 playback_quality=quality,
+                mono_pan_compensation=mono_pan_compensation == "1",
                 normalize_target_lufs=target,
                 normalize_peak_ceiling_db=ceiling,
             )

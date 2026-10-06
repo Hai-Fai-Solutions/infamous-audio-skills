@@ -130,6 +130,7 @@ class WaveformData(BaseModel):
     lanes: list[Lane]
     normalize_target_lufs: float = -23.0
     normalize_peak_ceiling_db: float = -1.0
+    mono_pan_compensation: bool = True
 
 
 class LocatorBody(BaseModel):
@@ -575,6 +576,7 @@ def waveform_data(container: ContainerDep, name: str, source: str = "original") 
         lanes=lanes,
         normalize_target_lufs=_current_settings.normalize_target_lufs,
         normalize_peak_ceiling_db=_current_settings.normalize_peak_ceiling_db,
+        mono_pan_compensation=_current_settings.mono_pan_compensation,
     )
 
 

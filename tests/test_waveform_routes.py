@@ -95,6 +95,7 @@ class _Quality:
         self.value = value
         self.target = -23.0
         self.ceiling = -1.0
+        self.mono_pan_comp = True
 
     def load(self, user: object = None) -> SimpleNamespace:
         return SimpleNamespace(
@@ -102,6 +103,7 @@ class _Quality:
             normalize_target_lufs=self.target,
             normalize_peak_ceiling_db=self.ceiling,
             export_roots=(),
+            mono_pan_compensation=self.mono_pan_comp,
         )
 
 
@@ -389,6 +391,18 @@ def test_data_lane_audio_fields(
     lane = body["lanes"][1]
     assert lane["audio_quality"] == setting
     assert lane["audio_url"] == "/projects/song/waveforms/audio?source=original&stem=drums.wav"
+
+
+def test_data_exposes_mono_pan_compensation(
+    analyzed: Project, client: TestClient, quality: _Quality
+) -> None:
+    with patch.object(ui_container, "compute_waveform", return_value=FakeCompute()):
+        body = client.get("/projects/song/waveforms/data").json()
+    assert body["mono_pan_compensation"] is True
+    quality.mono_pan_comp = False
+    with patch.object(ui_container, "compute_waveform", return_value=FakeCompute()):
+        body = client.get("/projects/song/waveforms/data").json()
+    assert body["mono_pan_compensation"] is False
 
 
 def test_data_aif_falls_back_to_preview(
