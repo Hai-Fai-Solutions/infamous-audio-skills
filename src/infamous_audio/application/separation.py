@@ -90,13 +90,32 @@ class SeparateMix:
             raise AudioWorkflowError("The separator returned the wrong set of stems.")
         moves: list[tuple[Path, Path]] = []
         for output in result.outputs:
-            if not output.path.is_file() or not output.path.resolve().is_relative_to(out_root):
+            if (
+                output.path.is_symlink()
+                or not output.path.is_file()
+                or output.path.parent.resolve() != out_root
+            ):
                 raise AudioWorkflowError(f"The separator returned an unusable file: {output.path}")
             folder = project_dir / (MIXDOWNS_DIR if output.removed else STEMS_DIR)
             name = output_name(source.stem, model, output.kind, output.removed)
             moves.append((output.path, folder / f"{name}.wav"))
+        if len({temp for temp, _ in moves}) != len(moves):
+            raise AudioWorkflowError("The separator returned one file for two outputs.")
         if len({target for _, target in moves}) != len(moves):
             raise AudioWorkflowError("The separator returned two files for one output.")
+        try:
+            return self._move_and_record(source, moves, model, mode, result)
+        except OSError as error:
+            raise AudioWorkflowError(f"Could not store the separation results: {error}") from error
+
+    def _move_and_record(
+        self,
+        source: Path,
+        moves: list[tuple[Path, Path]],
+        model: ModelRef,
+        mode: SeparationMode,
+        result: SeparationResult,
+    ) -> tuple[Path, ...]:
         for _, target in moves:
             target.parent.mkdir(parents=True, exist_ok=True)
         for temp, target in moves:

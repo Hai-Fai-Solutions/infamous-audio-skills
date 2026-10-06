@@ -223,6 +223,7 @@ def _reject(
 
 
 BASS = RemoveKind(StemKind.BASS)
+ALL = SeparateAll()
 
 
 def test_rejects_output_outside_out_dir(tmp_path: Path) -> None:
@@ -261,3 +262,44 @@ def test_rejects_duplicate_target(tmp_path: Path) -> None:
         ),
         BASS,
     )
+
+
+def _all(out: Path, kinds: list[StemKind], removed: bool = False) -> tuple[SeparationOutput, ...]:
+    return tuple(SeparationOutput(k, removed, _write(out / f"{k.value}.wav")) for k in kinds)
+
+
+def test_rejects_three_of_four_stems_in_all_mode(tmp_path: Path) -> None:
+    _reject(
+        tmp_path, lambda out, src: _all(out, [StemKind.DRUMS, StemKind.BASS, StemKind.VOCALS]), ALL
+    )
+
+
+def test_rejects_removed_output_in_all_mode(tmp_path: Path) -> None:
+    _reject(tmp_path, lambda out, src: _all(out, list(StemKind), removed=True), ALL)
+
+
+def test_rejects_two_outputs_sharing_one_path(tmp_path: Path) -> None:
+    def shared(out: Path, src: Path) -> tuple[SeparationOutput, ...]:
+        same = _write(out / "same.wav")
+        return tuple(SeparationOutput(k, False, same) for k in StemKind)
+
+    _reject(tmp_path, shared, ALL)
+
+
+def test_rejects_symlink_outside_out_dir_pointing_inside(tmp_path: Path) -> None:
+    def linked(out: Path, src: Path) -> tuple[SeparationOutput, ...]:
+        real = _write(out / "a.wav")
+        link = out.parent.parent.parent / "link.wav"
+        link.symlink_to(real)
+        return (SeparationOutput(StemKind.BASS, True, link),)
+
+    _reject(tmp_path, linked, BASS)
+
+
+def test_rejects_symlink_inside_out_dir_pointing_at_source(tmp_path: Path) -> None:
+    def linked(out: Path, src: Path) -> tuple[SeparationOutput, ...]:
+        link = out / "a.wav"
+        link.symlink_to(src)
+        return (SeparationOutput(StemKind.BASS, True, link),)
+
+    _reject(tmp_path, linked, BASS)

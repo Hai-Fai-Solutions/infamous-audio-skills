@@ -5,6 +5,7 @@ from infamous_audio.adapters.separation.records_json import (
     JsonSeparationRecordStore,
     separation_sidecar_path,
 )
+from infamous_audio.application.separation import RECORD_SUFFIX
 from infamous_audio.domain.separation import (
     HelperVersion,
     ModelRef,
@@ -46,3 +47,8 @@ def test_record_store_returns_none_for_missing_or_corrupt(tmp_path: Path) -> Non
     assert store.load(audio) is None
     separation_sidecar_path(audio).write_text('{"source": "x"}')
     assert store.load(audio) is None
+
+
+def test_sidecar_name_uses_the_application_suffix(tmp_path: Path) -> None:
+    p = tmp_path / "a.wav"
+    assert separation_sidecar_path(p).name == p.name + RECORD_SUFFIX

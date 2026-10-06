@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TypedDict
 
+from infamous_audio.application.separation import RECORD_SUFFIX
 from infamous_audio.domain.separation import (
     HelperVersion,
     ModelRef,
@@ -30,7 +31,7 @@ class _Document(TypedDict):
 
 
 def separation_sidecar_path(audio_path: Path) -> Path:
-    return audio_path.with_name(audio_path.name + ".separation.json")
+    return audio_path.with_name(audio_path.name + RECORD_SUFFIX)
 
 
 class JsonSeparationRecordStore:
@@ -48,8 +49,12 @@ class JsonSeparationRecordStore:
         }
         target = separation_sidecar_path(audio_path)
         temp = target.with_name(target.name + ".tmp")
-        temp.write_text(json.dumps(document))
-        temp.replace(target)
+        try:
+            temp.write_text(json.dumps(document))
+            temp.replace(target)
+        except OSError:
+            temp.unlink(missing_ok=True)
+            raise
 
     def load(self, audio_path: Path) -> SeparationRecord | None:
         try:
