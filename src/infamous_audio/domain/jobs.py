@@ -32,5 +32,5 @@ class JobStatus:
 
     id: str
     state: JobState
-    progress: float
+    progress: float  # Fraction from 0.0 to 1.0 indicating job completion
     message: str

@@ -33,9 +33,10 @@ class HelperVersion:
     version: str
     protocol: int
 
-    def is_compatible(self, protocol: int) -> bool:
-        """Check if this helper version is compatible with the given protocol."""
-        return self.protocol == protocol
+    @property
+    def is_compatible(self) -> bool:
+        """Check if this helper version is compatible with the app's protocol."""
+        return self.protocol == SEPARATION_PROTOCOL
 
 
 @dataclass(frozen=True)
