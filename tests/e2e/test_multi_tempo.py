@@ -610,3 +610,53 @@ def test_outputs_tree_zip_and_copy(
     copied = sorted(p.name for p in dest.rglob("*") if p.is_file())
     assert copied == sorted([*warped_files, *all_regions, *sidecars])
     assert errors == []
+
+
+def test_outputs_download_all_buttons_live_on_collapsed_headers(
+    page: Page, e2e_server: tuple[str, Path], errors: list[str]
+) -> None:
+    base_url, root = e2e_server
+    name = "mt-header-buttons"
+    _seed_two_tempos(root, name)
+    region_id = str(_post_region(page, base_url, name, START, END, name="Verse")["id"])
+    for source in IDS:
+        res = page.request.post(
+            f"{base_url}/projects/{name}/regions/{region_id}/export", data={"source": source}
+        )
+        assert res.ok, res.text()
+
+    page.goto(f"{base_url}/projects/{name}/outputs")
+    groups = page.locator("details.artifact-group")
+    expect(groups).not_to_have_count(0)
+    # Collapse innermost groups first so the outer summaries stay put.
+    for group in reversed(groups.all()):
+        group.locator("> summary .artifact-group-label").click()
+    for group in groups.all():
+        assert group.evaluate("(e) => e.open") is False
+
+    # Tempo groups and the region header keep their buttons reachable while collapsed.
+    top = page.locator("details.artifact-tempo > summary [data-testid=download-group-zip]")
+    top = top.or_(
+        page.locator("details.artifact-region > summary [data-testid=download-group-zip]")
+    )
+    expect(top).to_have_count(3)
+    for button in top.all():
+        expect(button).to_be_visible()
+        expect(button).to_be_enabled()
+
+    # Source sub-groups: open the (collapsed) region, source groups stay collapsed.
+    page.locator("details.artifact-region > summary .artifact-group-label").click()
+    sources = page.locator("details.artifact-source > summary [data-testid=download-group-zip]")
+    expect(sources).to_have_count(3)
+    for button in sources.all():
+        expect(button).to_be_visible()
+    for group in page.locator("details.artifact-source").all():
+        assert group.evaluate("(e) => e.open") is False
+
+    tempo_group = page.locator("details.artifact-tempo").first
+    button = tempo_group.locator("> summary [data-testid=download-group-zip]")
+    with page.expect_download() as info:
+        button.click()
+    assert info.value.suggested_filename.endswith(".zip")
+    assert tempo_group.evaluate("(e) => e.open") is False
+    assert errors == []

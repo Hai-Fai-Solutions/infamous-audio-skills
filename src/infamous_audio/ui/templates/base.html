@@ -17,6 +17,11 @@
   <style>
     .htmx-indicator { display: none; }
     .htmx-request .htmx-indicator, .htmx-request.htmx-indicator { display: inline-block; }
+    /* flex summaries lose the native ::marker, so group headers draw their own caret */
+    summary.artifact-summary::-webkit-details-marker { display: none; }
+    .artifact-caret { display: inline-block; transition: transform 0.15s; }
+    details[open] > summary > .artifact-caret { transform: rotate(90deg); }
+    @media (prefers-reduced-motion: reduce) { .artifact-caret { transition: none; } }
   </style>
   <script>
     (function () {
@@ -75,6 +80,15 @@
 </main>
 
 <script>
+  // A "Download all" link inside a <summary>: Space acts like on a button (follows the link)
+  // instead of toggling the section and scrolling the page.
+  document.addEventListener("keydown", function (e) {
+    if (e.key === " " && e.target.closest && e.target.closest("summary a")) e.preventDefault();
+  });
+  document.addEventListener("keyup", function (e) {
+    var a = e.key === " " && e.target.closest && e.target.closest("summary a");
+    if (a) { e.preventDefault(); a.click(); }
+  });
   function setTheme(t) {
     document.documentElement.setAttribute("data-theme", t);
     try { localStorage.setItem("ia-theme", t); } catch (_) {}
