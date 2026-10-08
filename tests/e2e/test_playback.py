@@ -545,7 +545,11 @@ def test_playback_quality_preview_and_full(page: Page, e2e_server: tuple[str, Pa
     finally:
         page.request.post(
             f"{base_url}/settings",
-            form={"projects_root": str(root), "playback_quality": "preview"},
+            form={
+                "projects_root": str(root),
+                "playback_quality": "preview",
+                "mono_pan_compensation": "1",
+            },
         )
     page.goto(f"{base_url}/settings")
     expect(page.locator("input[name=playback_quality][value=preview]")).to_be_checked()

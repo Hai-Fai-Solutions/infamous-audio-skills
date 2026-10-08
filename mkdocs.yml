@@ -34,6 +34,9 @@ markdown_extensions:
 
 nav:
   - Home: index.md
+  - Stem separation:
+      - Using separation: separation.md
+      - Releasing the separator: separation-release.md
   - Web UI deployment:
       - Overview: deployment/index.md
       - Constraints: deployment/constraints.md

@@ -211,6 +211,67 @@ def test_save_settings_route_rejects_invalid_quality(
 
 
 # ---------------------------------------------------------------------------
+# Mono pan compensation
+# ---------------------------------------------------------------------------
+
+
+def test_mono_pan_compensation_defaults_on() -> None:
+    assert AppSettings().mono_pan_compensation is True
+
+
+def test_mono_pan_compensation_missing_key_loads_on(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"projects_root": str(tmp_path)}))
+    assert SettingsStore(path).load().mono_pan_compensation is True
+
+
+def test_mono_pan_compensation_non_bool_falls_back_on(tmp_path: Path) -> None:
+    path = tmp_path / "s.json"
+    path.write_text(json.dumps({"projects_root": str(tmp_path), "mono_pan_compensation": "yes"}))
+    assert SettingsStore(path).load().mono_pan_compensation is True
+
+
+def test_mono_pan_compensation_round_trip(tmp_path: Path) -> None:
+    store = SettingsStore(tmp_path / "cfg" / "s.json")
+    store.save(AppSettings(projects_root=tmp_path / "mine", mono_pan_compensation=False))
+    assert store.load().mono_pan_compensation is False
+
+
+def test_settings_page_has_mono_pan_compensation_checkbox(
+    client: TestClient, ui_env: UiEnv
+) -> None:
+    SettingsStore(ui_env.settings_path).save(
+        AppSettings(projects_root=ui_env.projects_root, mono_pan_compensation=True)
+    )
+    html = client.get("/settings").text
+    assert 'name="mono_pan_compensation"' in html
+    assert (
+        '<input type="checkbox" name="mono_pan_compensation" value="1" '
+        'class="checkbox checkbox-sm" checked' in html
+    )
+
+
+def test_save_settings_route_toggles_mono_pan_compensation(
+    client: TestClient, tmp_path: Path, ui_env: UiEnv
+) -> None:
+    root = str(tmp_path / "proj")
+    resp = client.post("/settings", data={"projects_root": root, "mono_pan_compensation": "1"})
+    assert resp.status_code == 200
+    assert "alert-success" in resp.text
+    assert _saved(ui_env).mono_pan_compensation is True
+    client.post("/settings", data={"projects_root": root})
+    assert _saved(ui_env).mono_pan_compensation is False
+
+
+def test_local_user_settings_forwards_mono_pan_compensation(tmp_path: Path) -> None:
+    repo = LocalUserSettings(SettingsStore(tmp_path / "s.json"))
+    settings = UserSettings(mono_pan_compensation=False)
+    repo.save(LOCAL_USER, settings)
+    assert repo.load(LOCAL_USER) == settings
+    assert repo.load(LOCAL_USER).mono_pan_compensation is False
+
+
+# ---------------------------------------------------------------------------
 # Shortcuts
 # ---------------------------------------------------------------------------
 
@@ -507,10 +568,12 @@ def test_written_file_keeps_format(tmp_path: Path) -> None:
     assert set(json.loads(path.read_text())) == {
         "projects_root",
         "playback_quality",
+        "mono_pan_compensation",
         "shortcuts",
         "normalize_target_lufs",
         "normalize_peak_ceiling_db",
         "export_roots",
+        "separation",
     }
 
 

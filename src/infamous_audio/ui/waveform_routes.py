@@ -40,6 +40,7 @@ from infamous_audio.domain.regions import (
     timecode_token,
     warped_beat_times,
 )
+from infamous_audio.domain.signal import apply_pan
 from infamous_audio.ui import container as ui_container
 from infamous_audio.ui.container import ContainerDep, UiContainer
 from infamous_audio.ui.locator import LocatorStore
@@ -108,6 +109,7 @@ class Lane(BaseModel):
     normalize_gain_db: float
     normalize_method: NormalizeMethod
     normalize_limited: bool
+    channels: int = 1
 
 
 class SourceOption(BaseModel):
@@ -130,6 +132,7 @@ class WaveformData(BaseModel):
     lanes: list[Lane]
     normalize_target_lufs: float = -23.0
     normalize_peak_ceiling_db: float = -1.0
+    mono_pan_compensation: bool = True
 
 
 class LocatorBody(BaseModel):
@@ -155,6 +158,7 @@ class ExportRequest(BaseModel):
 class StemMix(BaseModel):
     stem: str
     gain: float = 1.0
+    pan: float = Field(0.0, ge=-1, le=1)
 
 
 class RegionMixRequest(BaseModel):
@@ -536,6 +540,8 @@ def _audio_url(project: Project, source: str, stem: str) -> str:
 
 @router.get("/projects/{name}/waveforms/data", response_model=WaveformData)
 def waveform_data(container: ContainerDep, name: str, source: str = "original") -> WaveformData:
+    import soundfile
+
     project = _project(container, name)
     beats = _beats(project)
     parsed, files = _resolve_source(project, source)
@@ -547,6 +553,11 @@ def waveform_data(container: ContainerDep, name: str, source: str = "original") 
         peaks = _peaks_for(project, parsed.token, item.file)
         duration = max(duration, peaks.duration)
         peak_db, gain_db, method, limited = _normalize_for(peaks, _current_settings)
+        channels = 1
+        try:
+            channels = soundfile.info(str(item.file)).channels
+        except Exception:
+            channels = 1
         lanes.append(
             Lane(
                 stem=item.stem.name,
@@ -560,6 +571,7 @@ def waveform_data(container: ContainerDep, name: str, source: str = "original") 
                 normalize_gain_db=gain_db,
                 normalize_method=method,
                 normalize_limited=limited,
+                channels=channels,
             )
         )
     timeline = _source_beats(beats, files)
@@ -575,6 +587,7 @@ def waveform_data(container: ContainerDep, name: str, source: str = "original") 
         lanes=lanes,
         normalize_target_lufs=_current_settings.normalize_target_lufs,
         normalize_peak_ceiling_db=_current_settings.normalize_peak_ceiling_db,
+        mono_pan_compensation=_current_settings.mono_pan_compensation,
     )
 
 
@@ -1028,9 +1041,10 @@ def mixdown_region(
         raise HTTPException(status_code=404, detail="Region not found.")
     beats = _beats(project)
     parsed, files = _resolve_source(project, body.source)
+    _current_settings = container.user_settings.load(LOCAL_USER)
 
-    gain_map = {m.stem: m.gain for m in body.mix if m.gain != 0.0}
-    chosen = [f for f in files if f.stem.name in gain_map]
+    mix_map = {m.stem: m for m in body.mix if m.gain != 0.0}
+    chosen = [f for f in files if f.stem.name in mix_map]
     if not chosen:
         raise HTTPException(status_code=400, detail="No audible stems in mix.")
 
@@ -1061,7 +1075,11 @@ def mixdown_region(
             data = np.vstack(
                 [data, np.zeros((n_frames - data.shape[0], data.shape[1]), dtype=np.float32)]
             )
-        arrays.append(data * np.float32(gain_map[item.stem.name]))
+        mix = mix_map[item.stem.name]
+        arrays.append(
+            apply_pan(data, mix.pan, compensate_mono=_current_settings.mono_pan_compensation)
+            * np.float32(mix.gain)
+        )
 
     out_ch = max(a.shape[1] for a in arrays)
     mixed: np.ndarray = arrays[0].copy()
@@ -1238,17 +1256,18 @@ def bounce_mix(container: ContainerDep, name: str, body: BounceRequest) -> Bounc
 
     project = _project(container, name)
     parsed, files = _resolve_source(project, body.source)
+    _current_settings = container.user_settings.load(LOCAL_USER)
 
-    gain_map = {m.stem: m.gain for m in body.mix if m.gain != 0.0}
-    if not gain_map:
+    mix_map = {m.stem: m for m in body.mix if m.gain != 0.0}
+    if not mix_map:
         raise HTTPException(status_code=400, detail="No audible stems in mix.")
 
     arrays: list[np.ndarray] = []
     rate: int | None = None
 
     for item in files:
-        gain = gain_map.get(item.stem.name)
-        if gain is None:
+        mix = mix_map.get(item.stem.name)
+        if mix is None:
             continue
         src = item.file
         try:
@@ -1266,7 +1285,10 @@ def bounce_mix(container: ContainerDep, name: str, body: BounceRequest) -> Bounc
                 status_code=400,
                 detail=f"Sample rate mismatch: {item.file.name} is {sr} Hz, expected {rate} Hz.",
             )
-        arrays.append(data * np.float32(gain))
+        arrays.append(
+            apply_pan(data, mix.pan, compensate_mono=_current_settings.mono_pan_compensation)
+            * np.float32(mix.gain)
+        )
 
     if not arrays or rate is None:
         raise HTTPException(status_code=400, detail="No audio loaded for bounce.")

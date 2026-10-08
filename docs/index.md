@@ -11,6 +11,7 @@ local web UI.
 
 | Section | What it covers |
 |---|---|
+| [Stem separation](separation.md) | What the optional separator downloads, where it lives, offline use, updates and mirrors; [releasing it](separation-release.md) for maintainers |
 | [Web UI deployment](deployment/index.md) | Where and how the web UI could be hosted, what it would cost, and what has to change in the code first |
 
 !!! info "Status"

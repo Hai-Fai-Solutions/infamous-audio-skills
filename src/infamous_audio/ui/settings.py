@@ -5,13 +5,17 @@ from __future__ import annotations
 import json
 import math
 import os
+import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, Protocol, TypedDict, TypeVar
 
+from infamous_audio.adapters.separation.manifest import is_acceptable_url, is_safe_identifier
 from infamous_audio.domain.projects import UserId
 from infamous_audio.ui.shortcuts import ShortcutBinding, is_known_action, normalize_key
 
+_T = TypeVar("_T")
 SETTINGS_PATH = Path.home() / ".infamous-audio" / "settings.json"
 DEFAULT_PROJECTS_ROOT = Path.home() / ".infamous-audio" / "projects"
 
@@ -21,15 +25,45 @@ DEFAULT_NORMALIZE_PEAK_CEILING_DB = -1.0
 NORMALIZE_TARGET_RANGE = (-40.0, -6.0)
 PEAK_CEILING_RANGE = (-12.0, 0.0)
 
+DEFAULT_MANIFEST_URL = (
+    "https://github.com/Hai-Fai-Solutions/infamous-audio-skills/releases/download/"
+    "separator-latest/separation-manifest.json"
+)
+DEFAULT_SEPARATION_MODEL = "htdemucs"
+SeparationDevice = Literal["auto", "cpu", "mps"]
+SEPARATION_DEVICES: tuple[SeparationDevice, ...] = ("auto", "cpu", "mps")
+
+
+@dataclass(frozen=True)
+class SeparationSettings:
+    """Stem separation preferences. Updates are never applied automatically."""
+
+    auto_check: bool = False
+    manifest_url: str = DEFAULT_MANIFEST_URL
+    install_dir: Path | None = None
+    default_model: str = DEFAULT_SEPARATION_MODEL
+    device: SeparationDevice = "auto"
+    offline: bool = False
+
 
 @dataclass(frozen=True)
 class AppSettings:
     projects_root: Path = DEFAULT_PROJECTS_ROOT
     playback_quality: PlaybackQuality = "preview"
+    mono_pan_compensation: bool = True
     shortcuts: tuple[ShortcutBinding, ...] = ()
     normalize_target_lufs: float = DEFAULT_NORMALIZE_TARGET_LUFS
     normalize_peak_ceiling_db: float = DEFAULT_NORMALIZE_PEAK_CEILING_DB
     export_roots: tuple[Path, ...] = ()
+    separation: SeparationSettings = SeparationSettings()
+
+
+def _expand_home(text: str) -> Path:
+    """``Path(text).expanduser()``, turning an unknown ``~user`` into a ValueError."""
+    try:
+        return Path(text).expanduser()
+    except RuntimeError:
+        raise ValueError(f"Cannot resolve the home directory in {text!r}: unknown user.") from None
 
 
 def validate_projects_root(text: str) -> Path:
@@ -37,7 +71,7 @@ def validate_projects_root(text: str) -> Path:
     stripped = text.strip()
     if not stripped:
         raise ValueError("Projects folder is required.")
-    path = Path(stripped).expanduser()
+    path = _expand_home(stripped)
     if not path.is_absolute():
         raise ValueError("Projects folder must be an absolute path.")
     if path.exists() and not path.is_dir():
@@ -63,7 +97,7 @@ def validate_export_roots(text: str) -> tuple[Path, ...]:
             continue
         if "\x00" in entry:
             raise ValueError("Export folders must not contain NUL characters.")
-        path = Path(entry).expanduser()
+        path = _expand_home(entry)
         if not path.is_absolute():
             raise ValueError(f"Export folder must be an absolute path: {entry}")
         if path not in roots:
@@ -92,6 +126,77 @@ def validate_playback_quality(text: str) -> PlaybackQuality:
     if text in ("preview", "full"):
         return text  # type: ignore
     raise ValueError(f"Invalid playback quality: {text}")
+
+
+def validate_manifest_url(text: str) -> str:
+    """Return a manifest URL the installer will accept (https, or http to localhost)."""
+    url = text.strip()
+    if not is_acceptable_url(url):
+        raise ValueError("Manifest URL must be https, or http to localhost.")
+    return url
+
+
+def validate_install_dir(text: str) -> Path | None:
+    """Return an absolute install folder, or None (the default) for blank text."""
+    stripped = text.strip()
+    if not stripped:
+        return None
+    if "\x00" in stripped:
+        raise ValueError("Install folder must not contain NUL characters.")
+    path = _expand_home(stripped)
+    if not path.is_absolute():
+        raise ValueError("Install folder must be an absolute path.")
+    return path
+
+
+def validate_model_id(text: str) -> str:
+    """Return a model id usable as a single folder name or raise ValueError."""
+    model = text.strip()
+    if not is_safe_identifier(model):
+        raise ValueError(
+            "Model id may only contain letters, digits, '.', '_' and '-' (no path separators)."
+        )
+    return model
+
+
+def validate_device(text: str) -> SeparationDevice:
+    """Return a known compute device or raise ValueError."""
+    for device in SEPARATION_DEVICES:
+        if text.strip() == device:
+            return device
+    raise ValueError(f"Device must be one of: {', '.join(SEPARATION_DEVICES)}.")
+
+
+def _stored_bool(doc: object, key: str, default: bool) -> bool:
+    raw = doc.get(key) if isinstance(doc, dict) else None
+    return raw if isinstance(raw, bool) else default
+
+
+def _valid_or(validate: Callable[[str], _T], text: str, default: _T) -> _T:
+    try:
+        return validate(text)
+    except ValueError:
+        return default
+
+
+def _parse_separation(raw: object) -> SeparationSettings:
+    """Lenient parse of the persisted block: each bad field falls back to its default."""
+    defaults = SeparationSettings()
+    if not isinstance(raw, dict):
+        return defaults
+
+    def text(key: str) -> str:
+        value = raw.get(key)
+        return value if isinstance(value, str) else ""
+
+    return SeparationSettings(
+        auto_check=_stored_bool(raw, "auto_check", defaults.auto_check),
+        manifest_url=_valid_or(validate_manifest_url, text("manifest_url"), defaults.manifest_url),
+        install_dir=_valid_or(validate_install_dir, text("install_dir"), defaults.install_dir),
+        default_model=_valid_or(validate_model_id, text("default_model"), defaults.default_model),
+        device=_valid_or(validate_device, text("device"), defaults.device),
+        offline=_stored_bool(raw, "offline", defaults.offline),
+    )
 
 
 def _validate_number(text: str, label: str, low: float, high: float, unit: str) -> float:
@@ -142,6 +247,26 @@ def _parse_shortcuts(raw: object) -> tuple[ShortcutBinding, ...]:
     return tuple(result)
 
 
+class _SeparationDoc(TypedDict):
+    auto_check: bool
+    manifest_url: str
+    install_dir: str | None
+    default_model: str
+    device: str
+    offline: bool
+
+
+def _separation_doc(settings: SeparationSettings) -> _SeparationDoc:
+    return _SeparationDoc(
+        auto_check=settings.auto_check,
+        manifest_url=settings.manifest_url,
+        install_dir=None if settings.install_dir is None else str(settings.install_dir),
+        default_model=settings.default_model,
+        device=settings.device,
+        offline=settings.offline,
+    )
+
+
 class SettingsStore:
     def __init__(self, path: Path = SETTINGS_PATH) -> None:
         self._path = path
@@ -149,7 +274,7 @@ class SettingsStore:
     def load(self) -> AppSettings:
         try:
             doc = json.loads(self._path.read_text())
-            root = Path(str(doc["projects_root"])).expanduser()
+            root = _expand_home(str(doc["projects_root"]))
             quality_str = str(doc.get("playback_quality", "preview"))
             quality: PlaybackQuality = "preview"
             if quality_str == "full":
@@ -162,6 +287,7 @@ class SettingsStore:
         return AppSettings(
             projects_root=root,
             playback_quality=quality,
+            mono_pan_compensation=_stored_bool(doc, "mono_pan_compensation", True),
             shortcuts=shortcuts,
             normalize_target_lufs=_stored_number(
                 doc, "normalize_target_lufs", *NORMALIZE_TARGET_RANGE, DEFAULT_NORMALIZE_TARGET_LUFS
@@ -173,6 +299,7 @@ class SettingsStore:
                 DEFAULT_NORMALIZE_PEAK_CEILING_DB,
             ),
             export_roots=_parse_export_roots(doc.get("export_roots")),
+            separation=_parse_separation(doc.get("separation")),
         )
 
     def save(self, settings: AppSettings) -> None:
@@ -180,12 +307,21 @@ class SettingsStore:
         data = {
             "projects_root": str(settings.projects_root),
             "playback_quality": settings.playback_quality,
+            "mono_pan_compensation": settings.mono_pan_compensation,
             "shortcuts": [{"action": b.action, "key": b.key} for b in settings.shortcuts],
             "normalize_target_lufs": settings.normalize_target_lufs,
             "normalize_peak_ceiling_db": settings.normalize_peak_ceiling_db,
             "export_roots": [str(p) for p in settings.export_roots],
+            "separation": _separation_doc(settings.separation),
         }
-        self._path.write_text(json.dumps(data, indent=2))
+        fd, temp_name = tempfile.mkstemp(dir=self._path.parent, prefix=".settings-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w") as handle:
+                handle.write(json.dumps(data, indent=2))
+            os.replace(temp_name, self._path)
+        except BaseException:
+            Path(temp_name).unlink(missing_ok=True)
+            raise
 
 
 @dataclass(frozen=True)
@@ -193,10 +329,12 @@ class UserSettings:
     """Per-user preferences: everything in AppSettings except the storage location."""
 
     playback_quality: PlaybackQuality = "preview"
+    mono_pan_compensation: bool = True
     shortcuts: tuple[ShortcutBinding, ...] = ()
     normalize_target_lufs: float = DEFAULT_NORMALIZE_TARGET_LUFS
     normalize_peak_ceiling_db: float = DEFAULT_NORMALIZE_PEAK_CEILING_DB
     export_roots: tuple[Path, ...] = ()
+    separation: SeparationSettings = SeparationSettings()
 
 
 class UserSettingsRepository(Protocol):
@@ -215,10 +353,12 @@ class LocalUserSettings:
         app = self._store.load()
         return UserSettings(
             playback_quality=app.playback_quality,
+            mono_pan_compensation=app.mono_pan_compensation,
             shortcuts=app.shortcuts,
             normalize_target_lufs=app.normalize_target_lufs,
             normalize_peak_ceiling_db=app.normalize_peak_ceiling_db,
             export_roots=app.export_roots,
+            separation=app.separation,
         )
 
     def save(self, user: UserId, settings: UserSettings) -> None:
@@ -226,9 +366,11 @@ class LocalUserSettings:
             replace(
                 self._store.load(),
                 playback_quality=settings.playback_quality,
+                mono_pan_compensation=settings.mono_pan_compensation,
                 shortcuts=settings.shortcuts,
                 normalize_target_lufs=settings.normalize_target_lufs,
                 normalize_peak_ceiling_db=settings.normalize_peak_ceiling_db,
                 export_roots=settings.export_roots,
+                separation=settings.separation,
             )
         )

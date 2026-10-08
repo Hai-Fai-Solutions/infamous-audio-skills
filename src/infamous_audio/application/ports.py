@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime
@@ -13,10 +14,19 @@ import numpy as np
 from infamous_audio.domain.bass import PitchTrack
 from infamous_audio.domain.beats import DetectedBeats
 from infamous_audio.domain.drums.kit import DrumPiece
+from infamous_audio.domain.jobs import CancelToken
 from infamous_audio.domain.markers import Marker
 from infamous_audio.domain.midi import Song
 from infamous_audio.domain.pitch import Pitch
 from infamous_audio.domain.projects import OrgId, ProjectInfo, ProjectRef
+from infamous_audio.domain.separation import (
+    HelperVersion,
+    ModelRef,
+    SeparationMode,
+    SeparationRecord,
+    StemKind,
+)
+from infamous_audio.domain.separation_manifest import HelperBuild, ModelEntry
 from infamous_audio.domain.signal import AudioClip, AudioInfo, MonoSignal
 from infamous_audio.domain.skill import Skill
 from infamous_audio.domain.spectrum import Spectrogram
@@ -150,6 +160,39 @@ class WarpRecordStore(Protocol):
     def load(self, audio_path: Path) -> WarpRecord | None: ...
 
 
+@dataclass(frozen=True)
+class SeparationOutput:
+    """One file a separator produced; `removed` marks a mix with `kind` taken out."""
+
+    kind: StemKind
+    removed: bool
+    path: Path
+
+
+@dataclass(frozen=True)
+class SeparationResult:
+    helper: HelperVersion
+    outputs: tuple[SeparationOutput, ...]
+
+
+class StemSeparator(Protocol):
+    def separate(
+        self,
+        source: Path,
+        out_dir: Path,
+        model: ModelRef,
+        mode: SeparationMode,
+        on_progress: Callable[[float], None],
+        cancel: CancelToken,
+    ) -> SeparationResult: ...
+
+
+class SeparationRecordStore(Protocol):
+    def save(self, record: SeparationRecord, audio_path: Path) -> None: ...
+
+    def load(self, audio_path: Path) -> SeparationRecord | None: ...
+
+
 class WavMetadataWriter(Protocol):
     def embed(self, path: Path, metadata: WavMetadata) -> None: ...
 
@@ -174,3 +217,48 @@ class ProjectStorage(Protocol):
     def delete_project(self, ref: ProjectRef) -> None: ...
 
     def open_workspace(self, ref: ProjectRef) -> AbstractContextManager[Workspace]: ...
+
+
+@dataclass(frozen=True)
+class InstalledHelper:
+    version: str
+    protocol: int
+    path: Path
+    active: bool
+
+
+@dataclass(frozen=True)
+class UpdateStatus:
+    """Result of a manifest check. `helper` is a newer compatible build, if any."""
+
+    helper: HelperBuild | None
+    models: tuple[ModelEntry, ...]
+    reachable: bool
+    message: str
+    up_to_date: bool = False  # an active helper is already the best one published
+
+
+class SeparationInstaller(Protocol):
+    def installed(self) -> tuple[InstalledHelper, ...]: ...
+
+    def active(self) -> InstalledHelper | None: ...
+
+    def check(self, manifest_url: str) -> UpdateStatus: ...
+
+    def install_helper(
+        self, build: HelperBuild, on_progress: Callable[[float], None], cancel: CancelToken
+    ) -> None: ...
+
+    def install_model(
+        self, entry: ModelEntry, on_progress: Callable[[float], None], cancel: CancelToken
+    ) -> None: ...
+
+    def activate(self, version: str) -> None: ...
+
+    def remove(self, version: str) -> None: ...
+
+    def installed_models(self) -> tuple[ModelEntry, ...]: ...
+
+    def prune_candidates(self) -> tuple[InstalledHelper, ...]: ...
+
+    def remove_old(self) -> int: ...

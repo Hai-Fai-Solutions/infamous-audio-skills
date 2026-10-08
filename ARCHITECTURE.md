@@ -44,6 +44,8 @@ here so they can be tested without touching the filesystem.
 | `speed.py` | Sample-rate mismatch detection logic |
 | `skill.py` | `Skill` value type (name + content bytes) |
 | `errors.py` | `AudioWorkflowError` — the one expected-failure type |
+| `separation.py` | `StemKind`, `ModelRef`, `SeparationMode`, `SeparationRecord`, `SEPARATION_PROTOCOL` and output naming |
+| `separation_manifest.py` | Signed-manifest value types (`HelperBuild`, `ModelEntry`, `ModelFile`) and helper selection by platform and protocol |
 
 ## application/
 
@@ -67,6 +69,9 @@ Every external capability the use cases need is declared here as a `Protocol`:
 | `DrumMapper` | `adapters/midi/drum_maps/*.py` |
 | `SkillSource` | `adapters/skills/package_source.py` |
 | `SkillInstaller` | `adapters/skills/claude_code.py` |
+| `StemSeparator` | `adapters/separation/subprocess_separator.py` |
+| `SeparationInstaller` | `adapters/separation/installer.py` |
+| `SeparationRecordStore` | `adapters/separation/records_json.py` |
 
 ### Use cases
 
@@ -75,6 +80,7 @@ Every external capability the use cases need is declared here as a `Protocol`:
 | `tempo.py` | `AnalyzeTake`, `CompareSpeed`, `WarpTake`, `ExportTempoMap`, `VerifyGrid` |
 | `transcription.py` | `TranscribeDrums`, `TranscribeBass` |
 | `skill_install.py` | `InstallSkills` |
+| `separation.py` | `SeparateMix` (separate or remove one stem, then store results and records) |
 
 ## adapters/
 
@@ -94,6 +100,10 @@ else changes.
 | `midi/drum_maps/ez.py` | — | `DrumMapper` (EZDrummer) |
 | `skills/package_source.py` | importlib | `SkillSource` |
 | `skills/claude_code.py` | stdlib | `SkillInstaller` |
+| `separation/layout.py` | pathlib | — (where helpers live on disk; shared by installer and runner) |
+| `separation/subprocess_separator.py` | subprocess | `StemSeparator` (runs the helper, reads its JSON lines) |
+| `separation/installer.py`, `manifest.py`, `public_key.py` | urllib, cryptography | `SeparationInstaller` (downloads, verifies the signed manifest and sha256) |
+| `separation/records_json.py` | stdlib json | `SeparationRecordStore` |
 
 ## cli/
 
@@ -136,6 +146,36 @@ Composition roots:
 
 `tests/test_architecture.py` also guarantees `ui/` and `cli/` never import
 `infamous_audio.adapters.cloud`, so the local path cannot depend on a hosted backend.
+
+## The separator helper boundary
+
+Stem separation needs PyTorch and Demucs, which the base app must not carry (it ships as a small
+PyInstaller binary and `docs/deployment/constraints.md` promises it stays ML-free). They live in
+a second program, `separator/` (`infamous-audio-separate`), with its own `pyproject.toml`, tests
+and release workflow. The two sides meet at one narrow, versioned seam:
+
+```
+ app (this package)                                  helper (separator/, optional download)
+ ┌────────────────────────────┐   argv + JSON lines   ┌──────────────────────────────────┐
+ │ StemSeparator port         │ ───────────────────▶ │ infamous_audio_separate.cli      │
+ │  └ SubprocessStemSeparator │  stdout: progress,    │  └ run.py (lazy torch + demucs)  │
+ │ SeparationInstaller port   │          done, error  │ weights: <models-dir>/<id>/<rev>/│
+ │  └ downloads + verifies    │                       └──────────────────────────────────┘
+ └────────────────────────────┘
+```
+
+- The contract is the CLI flags plus the JSON line format, identified by an integer
+  `SEPARATION_PROTOCOL` (`domain/separation.py`). The helper reports its own `PROTOCOL`
+  (`separator/src/infamous_audio_separate/protocol.py`); the app accepts only an equal number, and a
+  test keeps the two constants equal. Changing a flag or a line format bumps both.
+- The helper never downloads weights. The app's `SeparationInstaller` fetches the helper and the
+  model files named in `separation-manifest.json`, verifies the Ed25519 signature (public key in
+  `adapters/separation/public_key.py`) and each file's sha256, and only then activates them.
+- `scripts/build_manifest.py` builds and signs the manifest in the release workflow
+  (`.github/workflows/separator-release.yml`); `scripts/separator_keys.py` manages the key pair. See
+  [Releasing the separator](docs/separation-release.md).
+- Helper tests inject a fake `demucs`, so neither `mise run check` nor `mise run separator-test`
+  installs torch. User docs: [Stem separation](docs/separation.md).
 
 ## Adding a new feature
 

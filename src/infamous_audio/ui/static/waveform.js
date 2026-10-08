@@ -76,6 +76,9 @@
     volume: [],
     // Per-stem trim in dB as a list of {stem, db}; an absent stem is at 0 dB.
     trim: [],
+    // Per-stem pan in percent (-100..100) as {stem, pan}; absent = center.
+    pan: [],
+    monoPanComp: true,
     audioKey: "",
   };
 
@@ -393,6 +396,7 @@
     state.suspects = d.suspects || [];
     state.playbackQuality = d.playback_quality === "full" ? "full" : "preview";
     qualityEl.textContent = state.playbackQuality;
+    state.monoPanComp = d.mono_pan_compensation !== false;
     state.locator = clamp(state.locator, 0, Math.max(0, state.beats.length - 1));
     d.lanes.forEach((l) => {
       if (state.stems.indexOf(l.stem) < 0) state.stems.push(l.stem);
@@ -441,6 +445,18 @@
       });
       vol.addEventListener("input", () => setVolume(l.stem, Number(vol.value)));
       vol.addEventListener("dblclick", () => setVolume(l.stem, 100));
+      const panEl = h("input", {
+        type: "range", class: "wf-pan range range-xs flex-1 min-w-0", "data-stem": l.stem,
+        min: "-100", max: "100", step: "1", value: String(panOf(l.stem)),
+        "aria-label": "Pan " + l.stem, title: "Pan (double-click to center)",
+      });
+      const panLabel = h("span", {
+        class: "wf-pan-label text-xs font-mono tabular-nums text-right", "data-stem": l.stem,
+        style: "min-width:2.8em", title: "Double-click to center", text: panText(l.stem),
+      });
+      panEl.addEventListener("input", () => setPan(l.stem, Number(panEl.value)));
+      panEl.addEventListener("dblclick", () => setPan(l.stem, 0));
+      panLabel.addEventListener("dblclick", () => setPan(l.stem, 0));
       const norm = h("button", {
         type: "button", class: "wf-normalize btn btn-xs", "data-stem": l.stem,
         "aria-label": "Normalize " + l.stem, style: "padding:0 6px", text: "Norm",
@@ -460,10 +476,12 @@
       }, [
         h("div", { class: "flex items-center gap-1 min-w-0" }, [
           h("span", { class: "wf-name text-xs font-mono flex-1 min-w-0 truncate", title: l.stem, text: l.stem }),
+          channelChip(l),
           mute,
           solo,
         ]),
         h("div", { class: "flex items-center gap-1 min-w-0" }, [vol, volLabel]),
+        h("div", { class: "flex items-center gap-1 min-w-0" }, [panEl, panLabel]),
         h("div", { class: "flex items-center gap-1 min-w-0" }, [norm, trimEl]),
       ]));
       content.appendChild(h("div", { class: "wf-row", style: "margin-top:2px" }, [canvas]));
@@ -471,6 +489,7 @@
         stem: l.stem, file: l.file, pps: l.peaks_per_second, levels: buildLevels(l.peaks), canvas: canvas,
         audioUrl: l.audio_url || "", quality: l.audio_quality || state.playbackQuality,
         muteBtn: mute, soloBtn: solo, volInput: vol, volLabel: volLabel,
+        panInput: panEl, panLabel: panLabel,
         normBtn: norm, trimEl: trimEl, suggestion: suggestionOf(l),
       };
     });
@@ -516,6 +535,13 @@
     return !muted;
   }
 
+  // The render payload shared by the project bounce and the region mixdown.
+  function buildMix() {
+    return state.lanes
+      .filter((lane) => isAudible(lane.stem))
+      .map((lane) => ({ stem: lane.stem, gain: effectiveGain(lane.stem), pan: panOf(lane.stem) / 100 }));
+  }
+
   function syncStemButtons() {
     state.lanes.forEach((lane) => {
       const m = state.muted.indexOf(lane.stem) >= 0;
@@ -527,6 +553,8 @@
       const vol = volumeOf(lane.stem);
       lane.volInput.value = String(vol);
       lane.volLabel.textContent = vol + "%";
+      lane.panInput.value = String(panOf(lane.stem));
+      lane.panLabel.textContent = panText(lane.stem);
       lane.trimEl.textContent = trimText(lane.stem);
     });
   }
@@ -670,9 +698,7 @@
     if (btn) btn.disabled = true;
     setStatus("Bouncing mix…");
     try {
-      const mix = state.lanes
-        .filter((lane) => isAudible(lane.stem))
-        .map((lane) => ({ stem: lane.stem, gain: effectiveGain(lane.stem) }));
+      const mix = buildMix();
       if (!mix.length) { setStatus("Nothing audible to bounce.", true); return; }
       const result = await api(
         base + "/waveforms/bounce", jsonOpts("POST", { source: state.source, mix: mix }),
@@ -716,11 +742,50 @@
     saveMix();
   }
 
+  // What the lane auditions: preview audio is always mono, full quality keeps the source channels.
+  function channelChip(l) {
+    const source = l.channels || 1;
+    const channels = l.audio_quality === "preview" ? 1 : source;
+    let title;
+    if (channels > 2) title = channels + " channels — pan applies to the first two";
+    else if (source > 1 && channels === 1) {
+      title = "Mono preview of a stereo source — full quality pans the stereo image";
+    } else if (channels === 1) title = "Mono source — pan uses equal-power";
+    else title = "Stereo source — pan is a balance control";
+    return h("span", {
+      class: "wf-channels badge badge-xs badge-outline", "data-stem": l.stem, title: title,
+      text: channels === 1 ? "mono" : channels === 2 ? "stereo" : channels + "ch",
+    });
+  }
+
+  function panOf(stem) {
+    const e = state.pan.find((p) => p.stem === stem);
+    return e ? e.pan : 0;
+  }
+
+  function panText(stem) {
+    const p = panOf(stem);
+    return p === 0 ? "C" : (p < 0 ? "L" : "R") + Math.abs(p);
+  }
+
+  function setPan(stem, percent) {
+    let v = clamp(Math.round(Number(percent)), -100, 100);
+    if (!isFinite(v)) v = 0;
+    const e = state.pan.find((p) => p.stem === stem);
+    if (v === 0) state.pan = state.pan.filter((p) => p.stem !== stem);
+    else if (e) e.pan = v;
+    else state.pan.push({ stem: stem, pan: v });
+    if (player) player.setPan(stem, v / 100);
+    syncStemButtons();
+    saveMix();
+  }
+
   function getMix() {
     return {
       muted: state.muted.slice(), solo: state.solo.slice(),
       volume: state.volume.map((v) => ({ stem: v.stem, value: v.value })),
       trim: state.trim.map((t) => ({ stem: t.stem, db: t.db })),
+      pan: state.pan.map((p) => ({ stem: p.stem, pan: p.pan })),
     };
   }
 
@@ -745,6 +810,10 @@
       state.trim = (Array.isArray(m.trim) ? m.trim : [])
         .filter((t) => t && typeof t.stem === "string" && isFinite(Number(t.db)) && Number(t.db) !== 0)
         .map((t) => ({ stem: t.stem, db: clamp(Number(t.db), TRIM_MIN, TRIM_MAX) }));
+      state.pan = (Array.isArray(m.pan) ? m.pan : [])
+        .filter((p) => p && typeof p.stem === "string" && isFinite(Number(p.pan)))
+        .map((p) => ({ stem: p.stem, pan: clamp(Math.round(Number(p.pan)), -100, 100) }))
+        .filter((p) => p.pan !== 0);
     } catch (_) { /* storage unavailable or corrupt */ }
   }
 
@@ -1423,10 +1492,12 @@
   }
 
   function syncPlayerMix() {
+    player.setMonoCompensation(state.monoPanComp !== false);
     state.stems.forEach((stem) => {
       player.setMuted(stem, state.muted.indexOf(stem) >= 0);
       player.setSolo(stem, state.solo.indexOf(stem) >= 0);
       player.setGain(stem, effectiveGain(stem));
+      player.setPan(stem, panOf(stem) / 100);
     });
   }
 
@@ -1842,9 +1913,7 @@
           );
           setStatus("Exported " + state.exports[r.id].files.length + " file(s).");
         } else {
-          const mix = state.lanes
-            .filter((lane) => isAudible(lane.stem))
-            .map((lane) => ({ stem: lane.stem, gain: effectiveGain(lane.stem) }));
+          const mix = buildMix();
           if (!mix.length) { setStatus("Nothing audible to mix down.", true); dlBtn.disabled = false; cancelBtn.disabled = false; return; }
           state.exports[r.id] = await api(
             base + "/regions/" + r.id + "/mixdown",
@@ -2422,6 +2491,7 @@
     reload: () => load(state.source),
     setSource: setSource,
     setVolume: setVolume,
+    setPan: setPan,
     setTrim: setTrim,
     normalize: normalize,
     normalizeAll: normalizeAll,

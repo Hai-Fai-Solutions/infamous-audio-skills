@@ -46,9 +46,10 @@
       this.state = "idle";
       this.duration = 0;
       this._ctx = null;
-      this._lanes = []; // {stem, url, buffer, gain, source}
+      this._lanes = []; // {stem, url, buffer, gain, panner, comp, input, source}
       this._cache = new Map(); // url -> Promise<AudioBuffer>
-      this._mix = new Map(); // stem -> {muted, solo, vol}
+      this._mix = new Map(); // stem -> {muted, solo, vol, pan}
+      this._monoComp = true; // mono lanes get a sqrt(2) node ahead of the panner
       this._pos = 0;
       this._run = null; // {t0, from, loop} while playing
       this._raf = 0;
@@ -139,8 +140,18 @@
         if (!r.buffer) continue;
         const gain = ctx.createGain();
         gain.connect(ctx.destination);
+        // comp -> panner -> gain: the fader node stays "user volume"; the sqrt(2) of the
+        // server's mono compensation sits ahead of the panner so center level is unity.
+        const panner = typeof ctx.createStereoPanner === "function" ? ctx.createStereoPanner() : null;
+        const comp = panner && r.buffer.numberOfChannels === 1 ? ctx.createGain() : null;
+        if (panner) panner.connect(gain);
+        if (comp) {
+          comp.gain.value = this._monoComp ? Math.SQRT2 : 1;
+          comp.connect(panner);
+        }
         this._lanes.push({
-          stem: r.lane.stem, url: r.lane.url, buffer: r.buffer, gain: gain, source: null,
+          stem: r.lane.stem, url: r.lane.url, buffer: r.buffer, gain: gain, panner: panner,
+          comp: comp, input: comp || panner || gain, source: null,
         });
       }
       this.duration = this._lanes.reduce((m, l) => Math.max(m, l.buffer.duration), 0);
@@ -187,7 +198,7 @@
           src.loopStart = lp.start;
           src.loopEnd = Math.min(lp.end, lane.buffer.duration);
         }
-        src.connect(lane.gain);
+        src.connect(lane.input);
         src.start(t0, Math.min(from, lane.buffer.duration));
         lane.source = src;
       }
@@ -274,7 +285,7 @@
     _mixOf(stem) {
       let m = this._mix.get(stem);
       if (!m) {
-        m = { muted: false, solo: false, vol: 1 };
+        m = { muted: false, solo: false, vol: 1, pan: 0 };
         this._mix.set(stem, m);
       }
       return m;
@@ -286,6 +297,7 @@
         const m = this._mixOf(lane.stem);
         const audible = anySolo ? m.solo && !m.muted : !m.muted;
         lane.gain.gain.value = audible ? m.vol : 0;
+        if (lane.panner) lane.panner.pan.value = m.pan;
       }
     }
 
@@ -296,6 +308,18 @@
     setGain(stem, value) {
       this._mixOf(stem).vol = Math.min(16, Math.max(0, Number(value) || 0));
       this._applyGains();
+    }
+
+    setPan(stem, value) {
+      this._mixOf(stem).pan = Math.min(1, Math.max(-1, Number(value) || 0));
+      this._applyGains();
+    }
+
+    setMonoCompensation(on) {
+      this._monoComp = !!on;
+      for (const lane of this._lanes) {
+        if (lane.comp) lane.comp.gain.value = on ? Math.SQRT2 : 1;
+      }
     }
 
     // ---- metronome -------------------------------------------------------
@@ -421,7 +445,13 @@
         ctxTime: this._ctx ? this._ctx.currentTime : 0,
         t0: this._run ? this._run.t0 : null,
         lanes: this._lanes.map(function (l) {
-          return { stem: l.stem, gain: l.gain.gain.value, playing: !!l.source };
+          return {
+            stem: l.stem,
+            gain: l.gain.gain.value,
+            pan: l.panner ? l.panner.pan.value : 0,
+            comp: l.comp ? l.comp.gain.value : 1,
+            playing: !!l.source,
+          };
         }),
         liveClicks: this._clicks.length,
         clicks: this._clickLog.slice(),

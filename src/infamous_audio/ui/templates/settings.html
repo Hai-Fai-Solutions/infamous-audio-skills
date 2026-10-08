@@ -56,6 +56,13 @@
               cannot decode them</p>
           </span>
         </label>
+        <label class="flex items-center gap-3">
+          <input type="checkbox" name="mono_pan_compensation" value="1" class="checkbox checkbox-sm" {% if settings.mono_pan_compensation %}checked{% endif %} />
+          <span class="flex-1">
+            <span class="font-medium">Mono pan compensation</span>
+            <p class="text-sm text-base-content/60">Match mono preview loudness when panning</p>
+          </span>
+        </label>
       </div>
       <div class="divider my-1"></div>
       <h3 class="font-medium">Normalize</h3>

@@ -1,0 +1,16 @@
+{% if state == "available" %}
+<div class="alert alert-info text-sm mb-4" id="separation-update-banner">
+  <span>Separator {{ status.helper.version }} available, you have {{ have or "none" }}
+    ({{ status.helper.size | size }}). Nothing is downloaded until you confirm.</span>
+  <button class="btn btn-sm btn-primary" hx-post="/separation/consent"
+          hx-target="#separation-consent-slot" hx-swap="innerHTML show:top">Update</button>
+</div>
+{% elif state == "current" %}
+<div class="alert alert-success text-sm mb-4"><span>{{ message }}</span></div>
+{% elif state == "problem" %}
+<div class="alert alert-warning text-sm mb-4"><span>{{ message }}</span></div>
+{% elif state == "unreachable" %}
+<div class="alert alert-warning text-sm mb-4"><span>Couldn't reach the update server. {{ message }}</span></div>
+{% else %}
+<div class="alert alert-warning text-sm mb-4"><span>{{ message }}</span></div>
+{% endif %}

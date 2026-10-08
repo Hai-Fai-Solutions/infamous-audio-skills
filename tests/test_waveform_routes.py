@@ -95,6 +95,7 @@ class _Quality:
         self.value = value
         self.target = -23.0
         self.ceiling = -1.0
+        self.mono_pan_comp = True
 
     def load(self, user: object = None) -> SimpleNamespace:
         return SimpleNamespace(
@@ -102,6 +103,7 @@ class _Quality:
             normalize_target_lufs=self.target,
             normalize_peak_ceiling_db=self.ceiling,
             export_roots=(),
+            mono_pan_compensation=self.mono_pan_comp,
         )
 
 
@@ -389,6 +391,31 @@ def test_data_lane_audio_fields(
     lane = body["lanes"][1]
     assert lane["audio_quality"] == setting
     assert lane["audio_url"] == "/projects/song/waveforms/audio?source=original&stem=drums.wav"
+
+
+def test_data_exposes_mono_pan_compensation(
+    analyzed: Project, client: TestClient, quality: _Quality
+) -> None:
+    with patch.object(ui_container, "compute_waveform", return_value=FakeCompute()):
+        body = client.get("/projects/song/waveforms/data").json()
+    assert body["mono_pan_compensation"] is True
+    quality.mono_pan_comp = False
+    with patch.object(ui_container, "compute_waveform", return_value=FakeCompute()):
+        body = client.get("/projects/song/waveforms/data").json()
+    assert body["mono_pan_compensation"] is False
+
+
+def test_data_lanes_expose_source_channels(analyzed: Project, client: TestClient) -> None:
+    sf.write(
+        str(analyzed.stems_dir / "drums.wav"),
+        np.full((64, 2), 0.1, dtype=np.float32),
+        44100,
+    )
+    with patch.object(ui_container, "compute_waveform", return_value=FakeCompute()):
+        body = client.get("/projects/song/waveforms/data").json()
+    channels = {lane["stem"]: lane["channels"] for lane in body["lanes"]}
+    assert channels["drums.wav"] == 2
+    assert channels["bass.wav"] == 1
 
 
 def test_data_aif_falls_back_to_preview(
@@ -1135,3 +1162,148 @@ def test_parse_warped_name_ignores_pitched_outputs() -> None:
     assert parse_warped_name(Path("kick_120bpm_+2st+15c.wav")) is None
     assert parse_warped_name(Path("kick_-1st+0c.wav")) is None
     assert warped_file_for(Path("kick.wav"), [Path("kick_120bpm_+2st+15c.wav")]) is None
+
+
+def _bounce_stems(analyzed: Project) -> None:
+    drums = analyzed.stems_dir / "drums.wav"
+    bass = analyzed.stems_dir / "bass.wav"
+    stereo = np.column_stack([np.full(441, 0.3), np.full(441, 0.1)]).astype(np.float32)
+    sf.write(drums, np.full(441, 0.4, dtype=np.float32), 44100)
+    sf.write(bass, stereo, 44100)
+
+
+def _bounce(client: TestClient, analyzed: Project, mix: list[dict[str, object]]) -> Path:
+    resp = client.post("/projects/song/waveforms/bounce", json={"mix": mix})
+    assert resp.status_code == 200, resp.text
+    return sorted(analyzed.mixdowns_dir.glob("*.wav"))[-1]
+
+
+def test_bounce_pan_zero_matches_no_pan_output(analyzed: Project, client: TestClient) -> None:
+    _bounce_stems(analyzed)
+    without = _bounce(client, analyzed, [{"stem": "drums.wav", "gain": 1.0}])
+    first = without.read_bytes()
+    panned = _bounce(client, analyzed, [{"stem": "drums.wav", "gain": 1.0, "pan": 0.0}])
+    assert panned.read_bytes() == first
+    assert sf.info(panned).channels == 1  # compensated mono stays mono at pan 0
+
+
+def test_bounce_hard_left_mono_pans_left(analyzed: Project, client: TestClient) -> None:
+    _bounce_stems(analyzed)
+    data = sf.read(
+        _bounce(client, analyzed, [{"stem": "drums.wav", "gain": 1.0, "pan": -1.0}]),
+        dtype="float32",
+        always_2d=True,
+    )[0]
+    assert data.shape[1] == 2
+    assert (data[:, 1] == 0).all()
+    assert data[:, 0] == pytest.approx(np.sqrt(2) * 0.4, abs=1e-4)
+
+
+def test_bounce_mono_center_follows_compensation_setting(
+    analyzed: Project, client: TestClient, quality: _Quality
+) -> None:
+    _bounce_stems(analyzed)
+    mix: list[dict[str, object]] = [{"stem": "drums.wav", "gain": 1.0}]
+    data = sf.read(_bounce(client, analyzed, mix), dtype="float32", always_2d=True)[0]
+    assert data == pytest.approx(0.4, abs=1e-4)
+    quality.mono_pan_comp = False
+    data = sf.read(_bounce(client, analyzed, mix), dtype="float32", always_2d=True)[0]
+    assert data == pytest.approx(0.4 * np.sqrt(0.5), abs=1e-4)
+
+
+def test_bounce_stereo_hard_right_keeps_right_sum(analyzed: Project, client: TestClient) -> None:
+    _bounce_stems(analyzed)
+    bass = sf.read(analyzed.stems_dir / "bass.wav", dtype="float32")[0]
+    data = sf.read(
+        _bounce(client, analyzed, [{"stem": "bass.wav", "gain": 1.0, "pan": 1.0}]),
+        dtype="float32",
+        always_2d=True,
+    )[0]
+    assert np.abs(data[:, 0]).max() < 1e-6
+    assert data[:, 1] == pytest.approx(bass[:, 0] + bass[:, 1], abs=1e-5)
+
+
+def test_bounce_rejects_pan_out_of_range(analyzed: Project, client: TestClient) -> None:
+    _bounce_stems(analyzed)
+    for pan in (1.5, -1.5):
+        resp = client.post(
+            "/projects/song/waveforms/bounce",
+            json={"mix": [{"stem": "drums.wav", "gain": 1.0, "pan": pan}]},
+        )
+        assert resp.status_code == 422
+    silent = client.post(
+        "/projects/song/waveforms/bounce",
+        json={"mix": [{"stem": "drums.wav", "gain": 0.0, "pan": -1.0}]},
+    )
+    assert silent.status_code == 400  # gain 0 still excludes the stem even with pan set
+
+
+def test_bounce_mixes_mono_and_stereo_with_pan(analyzed: Project, client: TestClient) -> None:
+    _bounce_stems(analyzed)
+    bass = sf.read(analyzed.stems_dir / "bass.wav", dtype="float32")[0]
+    data = sf.read(
+        _bounce(
+            client,
+            analyzed,
+            [
+                {"stem": "drums.wav", "gain": 1.0, "pan": -1.0},
+                {"stem": "bass.wav", "gain": 1.0, "pan": 0.0},
+            ],
+        ),
+        dtype="float32",
+        always_2d=True,
+    )[0]
+    assert data.shape[1] == 2
+    assert data[:, 1] == pytest.approx(bass[:, 1], abs=1e-4)
+
+
+def _mixdown(client: TestClient, analyzed: Project, mix: list[dict[str, object]]) -> Path:
+    region = client.post("/projects/song/regions", json={"start_beat": 0, "end_beat": 4})
+    resp = client.post(
+        f"/projects/song/regions/{region.json()['id']}/mixdown",
+        json={"mix": mix, "embed_markers": False},  # markers carry ids and timestamps
+    )
+    assert resp.status_code == 200, resp.text
+    return analyzed.regions_dir / resp.json()["files"][0]["name"]
+
+
+def test_mixdown_pan_zero_matches_no_pan_output(analyzed: Project, client: TestClient) -> None:
+    _bounce_stems(analyzed)
+    without = _mixdown(client, analyzed, [{"stem": "drums.wav", "gain": 1.0}])
+    first = without.read_bytes()
+    panned = _mixdown(client, analyzed, [{"stem": "drums.wav", "gain": 1.0, "pan": 0.0}])
+    assert panned.read_bytes() == first
+    assert sf.info(panned).channels == 1
+
+
+def test_mixdown_hard_left_mono_pans_left(analyzed: Project, client: TestClient) -> None:
+    _bounce_stems(analyzed)
+    path = _mixdown(client, analyzed, [{"stem": "drums.wav", "gain": 1.0, "pan": -1.0}])
+    data = sf.read(path, dtype="float32", always_2d=True)[0][:441]
+    assert data.shape[1] == 2
+    assert (data[:, 1] == 0).all()
+    assert data[:, 0] == pytest.approx(np.sqrt(2) * 0.4, abs=1e-4)
+
+
+def test_mixdown_mono_center_follows_compensation_setting(
+    analyzed: Project, client: TestClient, quality: _Quality
+) -> None:
+    _bounce_stems(analyzed)
+    mix: list[dict[str, object]] = [{"stem": "drums.wav", "gain": 1.0}]
+    data = sf.read(_mixdown(client, analyzed, mix), dtype="float32", always_2d=True)[0][:441]
+    assert data == pytest.approx(0.4, abs=1e-4)
+    quality.mono_pan_comp = False
+    data = sf.read(_mixdown(client, analyzed, mix), dtype="float32", always_2d=True)[0][:441]
+    assert data == pytest.approx(0.4 * np.sqrt(0.5), abs=1e-4)
+
+
+def test_mixdown_rejects_pan_out_of_range(analyzed: Project, client: TestClient) -> None:
+    _bounce_stems(analyzed)
+    region_id = client.post("/projects/song/regions", json={"start_beat": 0, "end_beat": 4}).json()[
+        "id"
+    ]
+    resp = client.post(
+        f"/projects/song/regions/{region_id}/mixdown",
+        json={"mix": [{"stem": "drums.wav", "gain": 1.0, "pan": 1.5}]},
+    )
+    assert resp.status_code == 422

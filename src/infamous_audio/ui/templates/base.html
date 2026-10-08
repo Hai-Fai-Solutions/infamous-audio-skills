@@ -69,6 +69,8 @@
 </div>
 
 <main class="{% block main_class %}container mx-auto max-w-3xl px-4 py-8{% endblock %}">
+  <div id="separation-banner"{% if separation_launch_check(request) %} hx-get="/separation/banner" hx-trigger="load" hx-swap="innerHTML"{% endif %}></div>
+  <div id="separation-consent-slot"></div>
   {% block content %}{% endblock %}
 </main>
 

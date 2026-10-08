@@ -1,0 +1,24 @@
+{
+  "models": [
+    {
+      "id": "htdemucs",
+      "revision": "cbc8a9b1a87023b7fd74e7b3412e6321c0eab003",
+      "license": "unspecified (code: MIT)",
+      "note": "Default 4-stem model (drums, bass, vocals, other), about 80 MB.",
+      "files": [
+        {
+          "name": "htdemucs.yaml",
+          "url": "https://huggingface.co/adefossez/HTDemucs/resolve/cbc8a9b1a87023b7fd74e7b3412e6321c0eab003/htdemucs.yaml",
+          "sha256": "239c445d0b14454d541ad8bd9bb271c9e536d267e8a4625208744cbb2e7bb66c",
+          "size": 21
+        },
+        {
+          "name": "955717e8.safetensors",
+          "url": "https://huggingface.co/adefossez/HTDemucs/resolve/cbc8a9b1a87023b7fd74e7b3412e6321c0eab003/955717e8.safetensors",
+          "sha256": "d9fa14133cfcc034a6758923bb3a8ca9f8dfd0b582134643bbf83f72c17576dd",
+          "size": 84025440
+        }
+      ]
+    }
+  ]
+}
