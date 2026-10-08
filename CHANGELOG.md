@@ -1,3 +1,10 @@
+## v0.9.0 (2026-10-08)
+
+### Feat
+
+- **ui**: custom caret and touch-size buttons on group headers
+- **ui**: put the download-all buttons on the group header rows
+
 ## v0.8.0 (2026-10-08)
 
 ### Feat
