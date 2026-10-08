@@ -1,3 +1,56 @@
+## v0.8.0 (2026-10-08)
+
+### Feat
+
+- **waveforms**: build bounce and mixdown payloads from one helper
+- **waveforms**: show auditioned channel count per lane
+- **waveforms**: pan slider with localStorage persistence
+- **player**: per-lane stereo panner with mono compensation
+- **waveforms**: apply stem pan in the region mixdown
+- **waveforms**: apply stem pan in the project bounce
+- **waveforms**: report source channel count per lane
+- **settings**: add mono_pan_compensation and expose it to the mixer
+- **domain**: add W3C stereo panner curve as apply_pan
+- **ui**: download all button on region and per-tempo groups
+- **ui**: download all button on each tempo group in outputs
+- **ui**: consent-based helper install, update banner and version management
+- **separation**: add the separator release workflow
+- **separation**: sign the separator manifest with the real public key
+- **separation**: add the infamous-audio-separate helper package
+- **ui**: configure stem separation in settings
+- **ui**: separate stems and remove instruments from the Files page
+- **separation**: download, verify and manage helper installs
+- **separation**: run the separator helper as a subprocess
+- **separation**: add separator port, records and SeparateMix use case
+- **separation**: verify a signed separator manifest
+- **jobs**: add a small background job runner
+- **domain**: add stem separation types
+
+### Fix
+
+- **domain**: compute the pan-zero mono gain in float64
+- **ui**: keep group zip names ascii and cover the download-all routes
+- **separation**: never replace a file the separation did not make
+- **separation**: honest job outcomes, device setting, helper env and consent guard
+- **separation**: trust the owner's actual signing key
+- **ui**: tell the truth about cancelled installs and never activate during a separation
+- **separation**: lock numpy and torch for every platform and harden the signing job
+- **ui**: harden separation settings parsing and share the manifest url rule
+- **ui**: allow one separation per project at a time
+- **separation**: keep concurrent installs from sweeping each other's staging
+- **separation**: lock installs, refuse redirect downgrades and harden activation
+- **separation**: tolerate PermissionError when signalling an exited process group
+- **separation**: kill the helper's whole process group on cancel
+- **separation**: single-source the record suffix and tighten result validation
+- **separation**: validate the separator result before publishing
+- **separation**: validate manifest fields and harden version ordering
+- **jobs**: never leave a key busy and report cancelling until the thread exits
+- **domain**: make HelperVersion.is_compatible a property
+
+### Refactor
+
+- **separation**: model entries list their files
+
 ## v0.7.0 (2026-10-06)
 
 ### Feat
