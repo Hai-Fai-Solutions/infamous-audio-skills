@@ -36,3 +36,7 @@ src/infamous_audio/ui/manual/
 
 # CodeGraph index (local, rebuilt with `codegraph init`)
 .codegraph/
+
+# Agent scratch
+.superpowers/
+.playwright-mcp/
