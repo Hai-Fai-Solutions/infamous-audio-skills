@@ -1,0 +1,24 @@
+{
+  "cli_version": "0.11.3",
+  "checkpoint_id": "01M4DFANAFE03SBG4QE61NPA1K",
+  "strategy": "manual-commit",
+  "branch": "chore/untrack-sdd-reports",
+  "checkpoints_count": 8,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 46,
+    "cache_creation_tokens": 147088,
+    "cache_read_tokens": 3040467,
+    "output_tokens": 8629,
+    "api_call_count": 22
+  }
+}

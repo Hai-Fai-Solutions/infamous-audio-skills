@@ -1,0 +1,21 @@
+what exactly did we now implement?
+
+---
+
+but i do not see a pan on the webui? can you use playwright on a debug browser?
+
+---
+
+i cant see it in the dev server?
+
+---
+
+isa this feature bound to the cloud version?
+
+---
+
+i think we should merge to main. is a PR open?
+
+---
+
+1
