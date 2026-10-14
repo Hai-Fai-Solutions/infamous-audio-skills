@@ -10,6 +10,7 @@ from infamous_audio.domain.signal import (
     average_signals,
     sum_signals,
     to_db,
+    true_peak,
 )
 
 
@@ -151,3 +152,25 @@ def test_output_is_float32():
     mono64 = np.ones((8, 1), dtype=np.float64)
     assert apply_pan(mono64, 0.0).dtype == np.float32
     assert apply_pan(mono64, 0.0, compensate_mono=True).dtype == np.float32
+
+
+def test_true_peak_dc_matches_sample_peak() -> None:
+    # abs=1e-3: edge-padded resample_poly leaves ~0.0005 of passband ripple on DC
+    assert true_peak(np.full((441, 1), 0.5, dtype=np.float32)) == pytest.approx(0.5, abs=1e-3)
+
+
+def test_true_peak_catches_inter_sample_peaks() -> None:
+    # 0.3 cycles/sample: samples top out at sin(108°)=0.951 of the crest
+    t = np.arange(4800) / 48000.0
+    sine = (0.9 * np.sin(2 * np.pi * 0.3 * 48000 * t)).astype(np.float32).reshape(-1, 1)
+    assert true_peak(sine) > float(np.abs(sine).max()) + 1e-3
+
+
+def test_true_peak_maxes_channels() -> None:
+    loud = np.full((64, 1), 0.7, dtype=np.float32)
+    stereo = np.column_stack([loud, np.full((64, 1), 0.2, dtype=np.float32)])
+    assert true_peak(stereo) == pytest.approx(0.7, abs=1e-3)
+
+
+def test_true_peak_empty_returns_zero() -> None:
+    assert true_peak(np.zeros((0, 2), dtype=np.float32)) == 0.0

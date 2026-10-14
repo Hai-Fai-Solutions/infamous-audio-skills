@@ -7,6 +7,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import numpy.typing as npt
+from scipy.signal import resample_poly
 
 from infamous_audio.domain.errors import AudioWorkflowError
 
@@ -103,3 +104,11 @@ def average_signals(signals: Sequence[MonoSignal]) -> MonoSignal:
     sample_rate = _common_sample_rate(signals)
     length = min(len(signal.samples) for signal in signals)
     return MonoSignal(np.mean([signal.samples[:length] for signal in signals], axis=0), sample_rate)
+
+
+def true_peak(samples: np.ndarray) -> float:
+    """Inter-sample peak: max |x| over a 4x oversampled copy (all channels). 0.0 when empty."""
+    if samples.size == 0:
+        return 0.0
+    up = resample_poly(samples.astype(np.float32), 4, 1, axis=0, padtype="edge")
+    return float(np.max(np.abs(up)))
