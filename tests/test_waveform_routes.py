@@ -1307,3 +1307,24 @@ def test_mixdown_rejects_pan_out_of_range(analyzed: Project, client: TestClient)
         json={"mix": [{"stem": "drums.wav", "gain": 1.0, "pan": 1.5}]},
     )
     assert resp.status_code == 422
+
+
+# -- Task 9: Browser playback media types -----------------------------------
+
+
+def test_media_type_for_mpeg_family() -> None:
+    from infamous_audio.ui.waveform_routes import _media_type
+
+    assert _media_type(Path("a.mpeg")) == "audio/mpeg"
+    assert _media_type(Path("a.mpg")) == "audio/mpeg"
+    assert _media_type(Path("a.mpga")) == "audio/mpeg"
+    assert _media_type(Path("a.mp2")) == "audio/mpeg"
+    assert _media_type(Path("a.wave")) == "audio/wav"
+
+
+def test_undecodable_suffixes_for_preview() -> None:
+    from infamous_audio.ui.waveform_routes import _UNDECODABLE
+
+    assert ".mp2" in _UNDECODABLE
+    assert ".caf" in _UNDECODABLE
+    assert ".aifc" in _UNDECODABLE

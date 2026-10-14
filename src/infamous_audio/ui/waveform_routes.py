@@ -54,7 +54,7 @@ SourceKind = Literal["original", "warped"]
 Quality = Literal["preview", "full"]
 PEAKS_PER_SECOND = 100
 LOUDNESS_VERSION = 1  # bump (or a cache file lacking it) forces peaks + loudness to recompute
-_UNDECODABLE = frozenset({".aif", ".aiff"})
+_UNDECODABLE = frozenset({".aif", ".aiff", ".mp2", ".caf", ".aifc"})
 _WARPED_NAME = re.compile(r"^(?P<stem>.+)_(?P<bpm>\d+(?:\.\d+)?)bpm$")
 _SOURCE_TEXT = re.compile(
     r"^(?:(?P<original>original)|(?P<warped>warped)(?:@(?P<bpm>\d+(?:\.\d+)?))?)$"
@@ -523,8 +523,24 @@ def _normalize_for(
 
 def _media_type(file: Path) -> str:
     ext = file.suffix.lower()
-    known = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".flac": "audio/flac"}
-    known.update({".ogg": "audio/ogg", ".m4a": "audio/mp4"})
+    known: dict[str, str] = {
+        ".wav": "audio/wav",
+        ".mp3": "audio/mpeg",
+        ".flac": "audio/flac",
+        ".ogg": "audio/ogg",
+        ".m4a": "audio/mp4",
+        ".mpeg": "audio/mpeg",
+        ".mpg": "audio/mpeg",
+        ".mpga": "audio/mpeg",
+        ".mp2": "audio/mpeg",
+        ".wave": "audio/wav",
+        ".aac": "audio/aac",
+        ".wma": "audio/mpeg",
+        ".ra": "audio/x-pn-realaudio",
+        ".opus": "audio/opus",
+        ".webm": "audio/webm",
+        ".amr": "audio/amr",
+    }
     return known.get(ext) or mimetypes.guess_type(file.name)[0] or "application/octet-stream"
 
 
