@@ -19,7 +19,8 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from helpers import UiEnv, local_store
-from infamous_audio.domain.loudness import LoudnessStats
+from infamous_audio.domain.loudness import LoudnessStats, measure_loudness
+from infamous_audio.domain.signal import true_peak
 from infamous_audio.ui import container as ui_container
 from infamous_audio.ui.projects import Project
 from infamous_audio.ui.waveform_routes import (
@@ -96,6 +97,7 @@ class _Quality:
         self.target = -23.0
         self.ceiling = -1.0
         self.mono_pan_comp = True
+        self.mix_render_mode = "loudness"
 
     def load(self, user: object = None) -> SimpleNamespace:
         return SimpleNamespace(
@@ -104,6 +106,7 @@ class _Quality:
             normalize_peak_ceiling_db=self.ceiling,
             export_roots=(),
             mono_pan_compensation=self.mono_pan_comp,
+            mix_render_mode=self.mix_render_mode,
         )
 
 
@@ -1276,8 +1279,12 @@ def test_mixdown_pan_zero_matches_no_pan_output(analyzed: Project, client: TestC
     assert sf.info(panned).channels == 1
 
 
-def test_mixdown_hard_left_mono_pans_left(analyzed: Project, client: TestClient) -> None:
+def test_mixdown_hard_left_mono_pans_left(
+    analyzed: Project, client: TestClient, quality: _Quality
+) -> None:
     _bounce_stems(analyzed)
+    # peak mode: the padded DC bus stays under the ceiling, so pan geometry is exact
+    quality.mix_render_mode = "peak"
     path = _mixdown(client, analyzed, [{"stem": "drums.wav", "gain": 1.0, "pan": -1.0}])
     data = sf.read(path, dtype="float32", always_2d=True)[0][:441]
     assert data.shape[1] == 2
@@ -1289,6 +1296,7 @@ def test_mixdown_mono_center_follows_compensation_setting(
     analyzed: Project, client: TestClient, quality: _Quality
 ) -> None:
     _bounce_stems(analyzed)
+    quality.mix_render_mode = "peak"  # keep the render policy out of the pan-geometry check
     mix: list[dict[str, object]] = [{"stem": "drums.wav", "gain": 1.0}]
     data = sf.read(_mixdown(client, analyzed, mix), dtype="float32", always_2d=True)[0][:441]
     assert data == pytest.approx(0.4, abs=1e-4)
@@ -1328,3 +1336,82 @@ def test_undecodable_suffixes_for_preview() -> None:
     assert ".mp2" in _UNDECODABLE
     assert ".caf" in _UNDECODABLE
     assert ".aifc" in _UNDECODABLE
+
+
+def _sine_stems(analyzed: Project) -> None:
+    t = np.arange(96000) / 48000.0
+    sf.write(
+        analyzed.stems_dir / "drums.wav",
+        (0.5 * np.sin(2 * np.pi * 440 * t)).astype(np.float32),
+        48000,
+    )
+    sf.write(
+        analyzed.stems_dir / "bass.wav",
+        (0.4 * np.sin(2 * np.pi * 220 * t)).astype(np.float32),
+        48000,
+    )
+
+
+def test_bounce_loudness_mode_normalizes_to_target(
+    analyzed: Project, client: TestClient, quality: _Quality
+) -> None:
+    _sine_stems(analyzed)
+    out = _bounce(
+        client, analyzed, [{"stem": "drums.wav", "gain": 1.0}, {"stem": "bass.wav", "gain": 1.0}]
+    )
+    y, sr = sf.read(out, dtype="float64", always_2d=True)
+    stats = measure_loudness(y, sr)
+    assert stats.lufs == pytest.approx(quality.target, abs=0.3)
+    assert true_peak(y) <= 10 ** (quality.ceiling / 20) * 1.001  # read-back honors the ceiling
+
+
+def test_bounce_peak_mode_scales_to_ceiling(
+    analyzed: Project, client: TestClient, quality: _Quality
+) -> None:
+    _sine_stems(analyzed)
+    quality.mix_render_mode = "peak"
+    out = _bounce(client, analyzed, [{"stem": "drums.wav", "gain": 4.0}])  # hot: 2.0 peak
+    y, sr = sf.read(out, dtype="float64", always_2d=True)
+    assert true_peak(y) == pytest.approx(10 ** (quality.ceiling / 20), rel=1e-3)
+
+
+def test_bounce_peak_mode_ceiling_zero(
+    analyzed: Project, client: TestClient, quality: _Quality
+) -> None:
+    _sine_stems(analyzed)
+    quality.mix_render_mode, quality.ceiling = "peak", 0.0
+    out = _bounce(client, analyzed, [{"stem": "drums.wav", "gain": 4.0}])
+    y, _ = sf.read(out, dtype="float64", always_2d=True)
+    assert float(np.abs(y).max()) <= 1.0
+
+
+def test_mixdown_loudness_mode_normalizes_to_target(
+    analyzed: Project, client: TestClient, quality: _Quality
+) -> None:
+    _sine_stems(analyzed)
+    out = _mixdown(
+        client, analyzed, [{"stem": "drums.wav", "gain": 1.0}, {"stem": "bass.wav", "gain": 1.0}]
+    )
+    y, sr = sf.read(out, dtype="float64", always_2d=True)
+    stats = measure_loudness(y, sr)
+    assert stats.lufs == pytest.approx(quality.target, abs=0.3)
+
+
+def test_mixdown_loudness_mode_with_loop_count(
+    analyzed: Project, client: TestClient, quality: _Quality
+) -> None:
+    _sine_stems(analyzed)
+    region = client.post("/projects/song/regions", json={"start_beat": 0, "end_beat": 4}).json()
+    resp = client.post(
+        f"/projects/song/regions/{region['id']}/mixdown",
+        json={
+            "mix": [{"stem": "drums.wav", "gain": 1.0}],
+            "embed_markers": False,
+            "loop_count": 2,
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    out = analyzed.regions_dir / resp.json()["files"][0]["name"]
+    y, sr = sf.read(out, dtype="float64", always_2d=True)
+    assert y.shape[0] == 4 * sr  # 2 s region span tiled twice (4 s), any sample rate
+    assert true_peak(y) <= 10 ** (quality.ceiling / 20) * 1.001
