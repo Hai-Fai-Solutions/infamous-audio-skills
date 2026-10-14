@@ -1,3 +1,21 @@
+## v0.10.0 (2026-10-14)
+
+### Feat
+
+- **ui**: render file picker from INPUT_SUFFIXES
+- **ui**: route uploads through ImportAudio with rejection notices
+- **cli**: wire DecodingAudioFiles via audio_files() factory
+- **cli**: wire DecodingAudioFiles and fix WarpTake output suffix
+- **adapters**: add DecodingAudioFiles decorator
+- **adapters**: add AudioFileImporter
+- **adapters**: add AudioImporter port and transcode core
+- **application**: add ImportAudio use case
+- **domain**: add accepted and writable audio suffixes
+
+### Fix
+
+- **ui**: serve mpeg as audio/mpeg and preview undecodable formats
+
 ## v0.9.0 (2026-10-08)
 
 ### Feat
