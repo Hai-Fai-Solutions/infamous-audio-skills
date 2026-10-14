@@ -549,7 +549,9 @@ async def upload_stems(
         tmp_dir = Path(tempfile.mkdtemp(prefix="ia-upload-"))
         for upload in files:
             fname = Path((upload.filename or "upload").replace("\\", "/")).name
-            tmp_path = tmp_dir / fname
+            tmp_path = _safe_child(tmp_dir, fname)
+            if tmp_path is None:
+                continue
             tmp_path.write_bytes(await upload.read())
             tmp_files.append(tmp_path)
 

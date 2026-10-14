@@ -19,7 +19,11 @@ uv tool install git+https://github.com/Hai-Fai-Solutions/infamous-audio-skills
 
 uv puts the command in `~/.local/bin`; if that is not on the PATH, call `~/.local/bin/infamous-audio` directly or have the user run `uv tool update-shell`.
 
-Stretching also needs Rubber Band: `brew install rubberband` on macOS, `apt install rubberband-cli` on Debian/Ubuntu. Every subcommand has `--help`.
+Stretching also needs Rubber Band: `brew install rubberband` on macOS, `apt install rubberband-cli` on Debian/Ubuntu.
+
+Transcoding formats that libsndfile cannot decode (WMA, M4A, AAC, RA, WebM, AMR) needs FFmpeg:
+`brew install ffmpeg` (macOS) or `apt install ffmpeg` (Debian/Ubuntu). It is optional — formats
+libsndfile already handles work without it.
 
 ## Workflow
 

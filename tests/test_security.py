@@ -204,13 +204,21 @@ class TestRoutes:
             assert client.get(resp.headers["location"]).status_code == 200
 
     def test_upload_sanitises_filename(self, env: tuple[TestClient, Path]) -> None:
+        import io
+
+        import numpy as np
+        import soundfile as sf
+
         client, base = env
+        buf = io.BytesIO()
+        sf.write(buf, np.zeros((441, 1), dtype="float32"), 44100, format="WAV")
+        wav_bytes = buf.getvalue()
         client.post(
             "/projects/good/upload",
             files=[
-                ("files", ("../../evil.wav", b"1")),
-                ("files", ("..\\..\\evil2.wav", b"1")),
-                ("files", ("..", b"1")),
+                ("files", ("../../evil.wav", wav_bytes)),
+                ("files", ("..\\..\\evil2.wav", wav_bytes)),
+                ("files", ("..", wav_bytes)),
             ],
         )
         assert not (base / "evil.wav").exists()

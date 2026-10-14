@@ -357,11 +357,18 @@ def test_overview_with_one_stem_shows_next_step(client: TestClient, store_root: 
 
 
 def test_upload_files(client: TestClient, store_root: Path) -> None:
+    import io
+
+    import numpy as np
+    import soundfile as sf
+
     proj_dir = store_root / "p"
     proj_dir.mkdir(parents=True, exist_ok=True)
+    buf = io.BytesIO()
+    sf.write(buf, np.zeros((441, 1), dtype="float32"), 44100, format="WAV")
     resp = client.post(
         "/projects/p/upload",
-        files=[("files", ("a.wav", b"\x00" * 44, "audio/wav"))],
+        files=[("files", ("a.wav", buf.getvalue(), "audio/wav"))],
         follow_redirects=False,
     )
     assert resp.status_code == 303

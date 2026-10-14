@@ -11,6 +11,8 @@ Turns a mono bass track into a one-note-at-a-time MIDI line at sounding pitch (l
 
 - **The audio has to be at a constant tempo** - use files produced by the `tempo-align` skill.
 - **The `infamous-audio` command line tool** does the work. If `infamous-audio --help` fails, install it: `uv tool install git+https://github.com/Hai-Fai-Solutions/infamous-audio-skills`.
+- **FFmpeg** (optional): needed only if the input files are in formats libsndfile cannot decode
+  (WMA, M4A, AAC, RA, WebM, AMR). Install with `brew install ffmpeg` or `apt install ffmpeg`.
 - **Use the drum grid.** If drum MIDI exists or is being made, pass the beat anchor that `infamous-audio drums to-midi` prints ("beat anchor ...s") as `--first-beat`, so quantized bass and drums land on the same grid and need the same audio offset. Without drums, use the first-beat time from the tempo-align output.
 
 ## Run

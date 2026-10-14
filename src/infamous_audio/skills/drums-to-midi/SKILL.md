@@ -11,6 +11,8 @@ Turns the drum recording of a take into a GM drum MIDI file. It is a best guess 
 
 - **The audio has to be at a constant tempo.** The tool writes one tempo and places cymbal strokes on an eighth-note grid, so run it on tempo-aligned files (the `tempo-align` skill produces them). On an unaligned take the grid-based parts are meaningless.
 - **The `infamous-audio` command line tool** does the work. If `infamous-audio --help` fails, install it: `uv tool install git+https://github.com/Hai-Fai-Solutions/infamous-audio-skills`.
+- **FFmpeg** (optional): needed only if the input files are in formats libsndfile cannot decode
+  (WMA, M4A, AAC, RA, WebM, AMR). Install with `brew install ffmpeg` or `apt install ffmpeg`.
 - **Ask about the kit and the sampler if unknown.** Which cymbals and how many toms the drummer has, and which notes the sampler responds to, change the output more than any threshold. Get the sampler's note mapping (a screenshot of its MIDI page is enough), check which GM notes it has no sound for, and keep both in project memory.
 
 ## Run

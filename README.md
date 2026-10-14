@@ -21,6 +21,10 @@ is not on your PATH.
 Time-stretching needs the Rubber Band command line tool: `brew install rubberband` (macOS) or
 `apt install rubberband-cli` (Debian/Ubuntu).
 
+Transcoding formats that libsndfile cannot decode (WMA, M4A, AAC, RA, WebM, AMR) needs FFmpeg:
+`brew install ffmpeg` (macOS) or `apt install ffmpeg` (Debian/Ubuntu). It is optional — formats
+libsndfile already handles work without it.
+
 ### Web UI
 
 A local browser UI for the same workflow (upload stems, analyze tempo, transcribe, export).
@@ -31,6 +35,10 @@ It opens in your default browser when started and keeps projects in `~/.infamous
   and run it.
 - **With the CLI:** `infamous-audio ui` (options: `--port`, `--no-browser`).
 - **From source:** `mise run ui`.
+
+**Supported input formats:** WAV, MP3, FLAC, AIFF/AIF, OGG, M4A/AAC, MPEG/MPG/MPGA/MP2, WAVE,
+WMA, RA, OPUS, WebM, AMR. Files that libsndfile cannot decode are transcoded to WAV at upload
+time (FFmpeg required for those formats).
 
 ### Development setup
 

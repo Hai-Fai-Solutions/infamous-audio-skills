@@ -18,6 +18,10 @@ mise run precommit-install   # git hooks (once after clone)
 Time-stretching tests need Rubber Band: `brew install rubberband` (macOS) or
 `apt install rubberband-cli` (Debian/Ubuntu).
 
+Transcoding tests need FFmpeg: `brew install ffmpeg` (macOS) or `apt install ffmpeg` (Debian/Ubuntu).
+Tests that require FFmpeg are marked `skipif not shutil.which("ffmpeg")` and are skipped when it
+is not installed.
+
 ### Optional: CodeGraph for AI assistants
 
 The repo ships MCP and hook config for [CodeGraph](https://github.com/colbymchenry/codegraph)

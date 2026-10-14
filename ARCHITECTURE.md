@@ -58,7 +58,8 @@ Every external capability the use cases need is declared here as a `Protocol`:
 
 | Port | Provided by |
 |---|---|
-| `AudioFiles` | `adapters/audio/soundfile_files.py` |
+| `AudioFiles` | `adapters/audio/soundfile_files.py`, `adapters/audio/decoding_files.py` |
+| `AudioImporter` | `adapters/audio/audio_importer.py` |
 | `BeatTracker` | `adapters/analysis/librosa_analysis.py` |
 | `SignalAnalyzer` | `adapters/analysis/librosa_analysis.py` |
 | `PitchTracker` | `adapters/analysis/librosa_analysis.py` |
@@ -81,6 +82,7 @@ Every external capability the use cases need is declared here as a `Protocol`:
 | `transcription.py` | `TranscribeDrums`, `TranscribeBass` |
 | `skill_install.py` | `InstallSkills` |
 | `separation.py` | `SeparateMix` (separate or remove one stem, then store results and records) |
+| `import_audio.py` | `ImportAudio` (probe-and-copy, or transcode to WAV at upload time) |
 
 ## adapters/
 
@@ -90,7 +92,10 @@ else changes.
 | Adapter | Library | Implements |
 |---|---|---|
 | `analysis/librosa_analysis.py` | librosa | `BeatTracker`, `SignalAnalyzer`, `PitchTracker`, `AttackDetector` |
-| `audio/soundfile_files.py` | soundfile | `AudioFiles` |
+| `audio/soundfile_files.py` | soundfile | `AudioFiles` (direct soundfile access) |
+| `audio/decoding_files.py` | soundfile, ffmpeg | `AudioFiles` (decorator: transcodes undecodable formats) |
+| `audio/transcode.py` | ffmpeg | Shared transcode core (`transcode_to_wav`) |
+| `audio/audio_importer.py` | soundfile, ffmpeg | `AudioImporter` (probe-and-copy, transcode fallback) |
 | `audio/beats_json.py` | stdlib json | `BeatsRepository` |
 | `stretching/rubberband.py` | rubberband CLI | `TimeStretcher` |
 | `midi/standard_midi.py` | midiutil | `MidiFiles` |

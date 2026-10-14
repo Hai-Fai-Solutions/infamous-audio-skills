@@ -61,7 +61,7 @@ pages in [References](references.md).
   so it needs the least code change.
 - **Oracle Always Free**: free for the life of the account if you stay inside limits, but
   reported cut to 2 OCPU / 12 GB in 2026, and ARM requires an `aarch64` image (librosa and scipy
-  have wheels, `rubberband-cli` is in Debian's ARM repo).
+  have wheels, `rubberband-cli` and `ffmpeg` are in Debian's ARM repo).
 - **Fly.io**: Machines billed per second while running; auto-stop is supported. Stopped machines
   still bill rootfs at $0.15/GB-month, and volumes bill whether attached or not.
 - **Modal**: per-second billing with scale-to-zero, $30/month free credits, volumes $0.09/GiB-month

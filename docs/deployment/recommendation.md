@@ -4,7 +4,7 @@ This is a proposal, not a decision.
 
 ## Path A: Cloud Run plus object storage (preferred)
 
-- One container image containing the FastAPI app and `rubberband-cli`.
+- One container image containing the FastAPI app, `rubberband-cli` and `ffmpeg`.
 - Cloud Run service with 2 vCPU, 4 GiB and minimum instances 0.
 - A GCS bucket for stems and outputs; browsers upload and download via signed URLs.
 - Login in front of it: Cloud Run IAP, or Firebase Auth if Firebase Hosting is added.

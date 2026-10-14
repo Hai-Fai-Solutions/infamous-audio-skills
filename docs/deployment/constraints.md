@@ -40,6 +40,9 @@ Every serverless option therefore needs **direct-to-bucket uploads via signed UR
 - Time-stretching runs the external `rubberband-r3` binary
   (`adapters/stretching/rubberband.py`). A hosted image must install `rubberband-cli`; ZIP-based
   function packages cannot.
+- Transcoding undecodable audio formats (WMA, M4A, AAC, RA, WebM, AMR) runs `ffmpeg`. A hosted
+  image must install `ffmpeg`; ZIP-based function packages cannot. Formats that libsndfile already
+  decodes work without it.
 - Analysis and stretching run **synchronously inside the HTTP request** (`tempo_analyze`,
   `tempo_stretch`). On a platform with a short request timeout this must become a background job.
 
