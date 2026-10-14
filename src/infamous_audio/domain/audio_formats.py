@@ -32,7 +32,7 @@ INPUT_SUFFIXES: frozenset[str] = frozenset(
 )
 
 # Suffixes libsndfile (soundfile) can *encode* (a subset of INPUT_SUFFIXES).
-# Excludes formats that are read-only in libsndfile: .caf, .aifc.
+# Excludes formats that are read-only in libsndfile: .caf, .aifc, .wma, .amr, .ra.
 WRITABLE_SUFFIXES: frozenset[str] = frozenset(
     {
         ".wav",
@@ -47,13 +47,7 @@ WRITABLE_SUFFIXES: frozenset[str] = frozenset(
         ".mpga",
         ".mp2",
         ".wave",
-        ".mp4",
-        ".aac",
-        ".wma",
-        ".ra",
         ".opus",
-        ".webm",
-        ".amr",
     }
 )
 

@@ -20,6 +20,7 @@ from infamous_audio.application.ports import (
     WarpRecordStore,
 )
 from infamous_audio.domain import beats as beat_rules
+from infamous_audio.domain.audio_formats import WRITABLE_SUFFIXES
 from infamous_audio.domain.beats import DetectedBeats, GridFit, SuspectInterval
 from infamous_audio.domain.errors import AudioWorkflowError
 from infamous_audio.domain.pitch import Pitch, WarpedName
@@ -225,7 +226,10 @@ class WarpTake:
         output_dir.mkdir(parents=True, exist_ok=True)
 
         def target(path: Path) -> Path:
-            return output_dir / (WarpedName(path.stem, bpm, pitch).format() + path.suffix)
+            suffix = path.suffix
+            if suffix.lower() not in WRITABLE_SUFFIXES:
+                suffix = ".wav"
+            return output_dir / (WarpedName(path.stem, bpm, pitch).format() + suffix)
 
         def record(path: Path) -> None:
             self._records.save(WarpRecord(path.stem, bpm, pitch, datetime.now()), target(path))
