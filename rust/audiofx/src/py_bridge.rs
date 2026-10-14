@@ -1,7 +1,7 @@
 use pyo3::prelude::*;
 use crate::types::{AudioBuffer, CompressorParams, CompressorModel};
-use crate::compressor::compress;
-use crate::analysis::analyze_and_suggest;
+use crate::compressor::compress as do_compress;
+use crate::analysis::analyze_and_suggest as do_analyze;
 
 #[pyfunction]
 #[pyo3(signature = (samples, sample_rate, model, threshold_db, ratio, attack_ms, release_ms, makeup_db, wet_pct))]
@@ -29,7 +29,7 @@ fn compress(
         makeup_db,
         wet_pct,
     };
-    Ok(compress(&samples, &params, sample_rate))
+    Ok(do_compress(&samples, &params, sample_rate))
 }
 
 #[pyfunction]
@@ -38,7 +38,7 @@ fn analyze_and_suggest(samples: Vec<f32>, sample_rate: u32) -> PyResult<String> 
         samples,
         sample_rate,
     };
-    let result = analyze_and_suggest(&buffer);
+    let result = do_analyze(&buffer);
     // Format JSON manually to avoid serde dependency for py feature
     let json = format!(
         r#"{{"name":"{}","params":{{"model":"vca","threshold_db":{},"ratio":{},"attack_ms":{},"release_ms":{},"makeup_db":{},"wet_pct":{}}}}}"#,
