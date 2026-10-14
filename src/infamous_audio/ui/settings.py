@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Literal, Protocol, TypedDict, TypeVar
 
 from infamous_audio.adapters.separation.manifest import is_acceptable_url, is_safe_identifier
+from infamous_audio.domain.loudness import DEFAULT_MIX_RENDER_MODE, MIX_RENDER_MODES, MixRenderMode
 from infamous_audio.domain.projects import UserId
 from infamous_audio.ui.shortcuts import ShortcutBinding, is_known_action, normalize_key
 
@@ -54,6 +55,7 @@ class AppSettings:
     shortcuts: tuple[ShortcutBinding, ...] = ()
     normalize_target_lufs: float = DEFAULT_NORMALIZE_TARGET_LUFS
     normalize_peak_ceiling_db: float = DEFAULT_NORMALIZE_PEAK_CEILING_DB
+    mix_render_mode: MixRenderMode = DEFAULT_MIX_RENDER_MODE
     export_roots: tuple[Path, ...] = ()
     separation: SeparationSettings = SeparationSettings()
 
@@ -126,6 +128,13 @@ def validate_playback_quality(text: str) -> PlaybackQuality:
     if text in ("preview", "full"):
         return text  # type: ignore
     raise ValueError(f"Invalid playback quality: {text}")
+
+
+def validate_mix_render_mode(text: str) -> MixRenderMode:
+    """Return a valid mix render mode or raise ValueError."""
+    if text in MIX_RENDER_MODES:
+        return text
+    raise ValueError(f"Unknown mix render mode: {text!r}")
 
 
 def validate_manifest_url(text: str) -> str:
@@ -279,6 +288,10 @@ class SettingsStore:
             quality: PlaybackQuality = "preview"
             if quality_str == "full":
                 quality = "full"
+            mix_mode_str = str(doc.get("mix_render_mode", DEFAULT_MIX_RENDER_MODE))
+            mix_mode: MixRenderMode = DEFAULT_MIX_RENDER_MODE
+            if mix_mode_str in MIX_RENDER_MODES:
+                mix_mode = mix_mode_str
             shortcuts = _parse_shortcuts(doc.get("shortcuts"))
         except (OSError, ValueError, KeyError, TypeError):
             return AppSettings()
@@ -289,6 +302,7 @@ class SettingsStore:
             playback_quality=quality,
             mono_pan_compensation=_stored_bool(doc, "mono_pan_compensation", True),
             shortcuts=shortcuts,
+            mix_render_mode=mix_mode,
             normalize_target_lufs=_stored_number(
                 doc, "normalize_target_lufs", *NORMALIZE_TARGET_RANGE, DEFAULT_NORMALIZE_TARGET_LUFS
             ),
@@ -311,6 +325,7 @@ class SettingsStore:
             "shortcuts": [{"action": b.action, "key": b.key} for b in settings.shortcuts],
             "normalize_target_lufs": settings.normalize_target_lufs,
             "normalize_peak_ceiling_db": settings.normalize_peak_ceiling_db,
+            "mix_render_mode": settings.mix_render_mode,
             "export_roots": [str(p) for p in settings.export_roots],
             "separation": _separation_doc(settings.separation),
         }
@@ -333,6 +348,7 @@ class UserSettings:
     shortcuts: tuple[ShortcutBinding, ...] = ()
     normalize_target_lufs: float = DEFAULT_NORMALIZE_TARGET_LUFS
     normalize_peak_ceiling_db: float = DEFAULT_NORMALIZE_PEAK_CEILING_DB
+    mix_render_mode: MixRenderMode = DEFAULT_MIX_RENDER_MODE
     export_roots: tuple[Path, ...] = ()
     separation: SeparationSettings = SeparationSettings()
 
@@ -357,6 +373,7 @@ class LocalUserSettings:
             shortcuts=app.shortcuts,
             normalize_target_lufs=app.normalize_target_lufs,
             normalize_peak_ceiling_db=app.normalize_peak_ceiling_db,
+            mix_render_mode=app.mix_render_mode,
             export_roots=app.export_roots,
             separation=app.separation,
         )
@@ -370,6 +387,7 @@ class LocalUserSettings:
                 shortcuts=settings.shortcuts,
                 normalize_target_lufs=settings.normalize_target_lufs,
                 normalize_peak_ceiling_db=settings.normalize_peak_ceiling_db,
+                mix_render_mode=settings.mix_render_mode,
                 export_roots=settings.export_roots,
                 separation=settings.separation,
             )
