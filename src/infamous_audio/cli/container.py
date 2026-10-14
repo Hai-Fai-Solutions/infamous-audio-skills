@@ -6,6 +6,7 @@ Adapters are imported inside the factory functions, so `--help` does not pay for
 from __future__ import annotations
 
 from infamous_audio.application.ports import (
+    AudioFiles,
     DrumMapper,
     SkillInstaller,
     SkillSource,
@@ -27,41 +28,44 @@ from infamous_audio.application.waveform import (
 )
 
 
+def audio_files() -> AudioFiles:
+    from infamous_audio.adapters.audio.decoding_files import DecodingAudioFiles
+    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
+
+    return DecodingAudioFiles(SoundfileAudioFiles())
+
+
 def analyze_take() -> AnalyzeTake:
     from infamous_audio.adapters.analysis.librosa_analysis import (
         LibrosaBeatTracker,
         LibrosaSignalAnalyzer,
     )
     from infamous_audio.adapters.audio.beats_json import JsonBeatsRepository
-    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
 
     return AnalyzeTake(
-        SoundfileAudioFiles(), LibrosaSignalAnalyzer(), LibrosaBeatTracker(), JsonBeatsRepository()
+        audio_files(), LibrosaSignalAnalyzer(), LibrosaBeatTracker(), JsonBeatsRepository()
     )
 
 
 def compare_speed() -> CompareSpeed:
     from infamous_audio.adapters.analysis.librosa_analysis import LibrosaSignalAnalyzer
-    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
 
-    return CompareSpeed(SoundfileAudioFiles(), LibrosaSignalAnalyzer())
+    return CompareSpeed(audio_files(), LibrosaSignalAnalyzer())
 
 
 def verify_grid() -> VerifyGrid:
     from infamous_audio.adapters.analysis.librosa_analysis import LibrosaBeatTracker
-    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
 
-    return VerifyGrid(SoundfileAudioFiles(), LibrosaBeatTracker())
+    return VerifyGrid(audio_files(), LibrosaBeatTracker())
 
 
 def warp_take() -> WarpTake:
     from infamous_audio.adapters.audio.beats_json import JsonBeatsRepository
-    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
     from infamous_audio.adapters.audio.warp_records_json import JsonWarpRecordStore
     from infamous_audio.adapters.stretching.rubberband import RubberbandStretcher
 
     return WarpTake(
-        SoundfileAudioFiles(),
+        audio_files(),
         RubberbandStretcher(),
         JsonBeatsRepository(),
         verify_grid(),
@@ -96,10 +100,9 @@ def drum_mapper(kit: str) -> DrumMapper:
 
 def transcribe_drums() -> TranscribeDrums:
     from infamous_audio.adapters.analysis.librosa_analysis import LibrosaSignalAnalyzer
-    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
     from infamous_audio.adapters.midi.standard_midi import StandardMidiFiles
 
-    return TranscribeDrums(SoundfileAudioFiles(), LibrosaSignalAnalyzer(), StandardMidiFiles())
+    return TranscribeDrums(audio_files(), LibrosaSignalAnalyzer(), StandardMidiFiles())
 
 
 def skill_source() -> SkillSource:
@@ -124,11 +127,10 @@ def transcribe_bass() -> TranscribeBass:
         LibrosaPitchTracker,
         LibrosaSignalAnalyzer,
     )
-    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
     from infamous_audio.adapters.midi.standard_midi import StandardMidiFiles
 
     return TranscribeBass(
-        SoundfileAudioFiles(),
+        audio_files(),
         LibrosaSignalAnalyzer(),
         LibrosaPitchTracker(),
         LibrosaAttackDetector(),
@@ -137,28 +139,21 @@ def transcribe_bass() -> TranscribeBass:
 
 
 def compute_waveform() -> ComputeWaveform:
-    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
-
-    return ComputeWaveform(SoundfileAudioFiles())
+    return ComputeWaveform(audio_files())
 
 
 def detect_onsets() -> DetectOnsets:
     from infamous_audio.adapters.analysis.librosa_analysis import LibrosaOnsetDetector
-    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
 
-    return DetectOnsets(SoundfileAudioFiles(), LibrosaOnsetDetector())
+    return DetectOnsets(audio_files(), LibrosaOnsetDetector())
 
 
 def extract_region() -> ExtractRegion:
-    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
-
-    return ExtractRegion(SoundfileAudioFiles())
+    return ExtractRegion(audio_files())
 
 
 def render_preview() -> RenderPreview:
-    from infamous_audio.adapters.audio.soundfile_files import SoundfileAudioFiles
-
-    return RenderPreview(SoundfileAudioFiles())
+    return RenderPreview(audio_files())
 
 
 def wav_metadata_writer() -> WavMetadataWriter:
