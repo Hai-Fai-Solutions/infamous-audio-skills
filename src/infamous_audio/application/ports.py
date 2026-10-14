@@ -50,6 +50,14 @@ class AudioFiles(Protocol):
     def write_clip(self, path: Path, clip: AudioClip) -> None: ...
 
 
+class AudioImporter(Protocol):
+    def import_file(self, source: Path, dest_dir: Path) -> Path:
+        """Store *source* under *dest_dir* so every reader in the app can decode it.
+
+        Raises :exc:`AudioWorkflowError` when the file cannot be imported.
+        """
+
+
 class BeatTracker(Protocol):
     def track(
         self, signal: MonoSignal, bpm_hint: float | None, tightness: float
