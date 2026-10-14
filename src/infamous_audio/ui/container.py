@@ -19,7 +19,12 @@ from infamous_audio.adapters.separation.subprocess_separator import (
 )
 from infamous_audio.adapters.storage.local import LocalProjectStorage
 from infamous_audio.application.jobs import JobRunner
-from infamous_audio.application.ports import ProjectStorage, SeparationInstaller, StemSeparator
+from infamous_audio.application.ports import (
+    AudioImporter,
+    ProjectStorage,
+    SeparationInstaller,
+    StemSeparator,
+)
 from infamous_audio.cli.container import (
     analyze_take,
     compute_waveform,
@@ -65,6 +70,12 @@ def _no_installer(paths: SeparationPaths | None = None) -> SeparationInstaller:
     raise AudioWorkflowError("The separator installer is not configured.")
 
 
+def _make_importer() -> AudioImporter:
+    from infamous_audio.adapters.audio.audio_importer import AudioFileImporter
+
+    return AudioFileImporter()
+
+
 @dataclass(frozen=True)
 class UiContainer:
     """Dependency container for the web UI.
@@ -83,6 +94,7 @@ class UiContainer:
     consents: ConsentRegistry = field(default_factory=ConsentRegistry)
     install_jobs: InstallJobIds = field(default_factory=InstallJobIds)
     update_cache: UpdateCache = field(default_factory=UpdateCache)
+    importer: AudioImporter = field(default_factory=lambda: _make_importer())
 
 
 def separation_paths(

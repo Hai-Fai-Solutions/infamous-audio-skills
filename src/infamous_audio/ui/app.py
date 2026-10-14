@@ -514,12 +514,38 @@ async def upload_stems(
     if project is None:
         return _redirect(_route_path(request, "home"))
     project.stems_dir.mkdir(parents=True, exist_ok=True)
-    for upload in files:
-        fname = Path((upload.filename or "upload").replace("\\", "/")).name
-        dest = _safe_child(project.stems_dir, fname)
-        if dest is None:
-            continue
-        dest.write_bytes(await upload.read())
+
+    # Save uploaded files to a temp location first
+    import tempfile
+    from urllib.parse import urlencode
+
+    from infamous_audio.application.import_audio import ImportAudio
+
+    tmp_files: list[Path] = []
+    try:
+        tmp_dir = Path(tempfile.mkdtemp(prefix="ia-upload-"))
+        for upload in files:
+            fname = Path((upload.filename or "upload").replace("\\", "/")).name
+            tmp_path = tmp_dir / fname
+            tmp_path.write_bytes(await upload.read())
+            tmp_files.append(tmp_path)
+
+        result = ImportAudio(container.importer).execute(tmp_files, project.stems_dir)
+
+        if result.rejected:
+            reasons = "; ".join(f"{r.source.name}: {r.reason}" for r in result.rejected)
+            notice = urlencode({"notice": reasons})
+            return _redirect(_route_path(request, "project_files", name=name) + f"?{notice}")
+    finally:
+        import shutil
+
+        for p in tmp_files:
+            p.unlink(missing_ok=True)
+        try:
+            tmp_dir.rmdir()
+        except OSError:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
     return _redirect(_route_path(request, "project_files", name=name))
 
 
