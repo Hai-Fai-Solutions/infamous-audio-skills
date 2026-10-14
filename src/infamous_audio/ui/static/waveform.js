@@ -80,6 +80,7 @@
     pan: [],
     monoPanComp: true,
     audioKey: "",
+    compressor: {},
   };
 
   let colors = { fg: "#ccc", bg: "#222", primary: "#6cf", accent: "#f6c", warn: "#fb3", play: "#3c6" };
@@ -384,9 +385,206 @@
     return lane.levels[k];
   }
 
-  // ----------------------------------------------------------------- loading
+  // ----------------------------------------------------------------- compressor UI
+  const COMP_DEFAULTS = { thresholdDb: -24, ratio: 2, attackMs: 10, releaseMs: 100, makeupDb: 0, wetPct: 0, preset: "Off" };
 
+  function compressorOf(stem) {
+    if (!state.compressor[stem]) state.compressor[stem] = Object.assign({}, COMP_DEFAULTS);
+    return state.compressor[stem];
+  }
+
+  function makeCompressorBlock(stem) {
+
+    const comp = compressorOf(stem);
+    const toggle = h("button", { type: "button", class: "wf-compressor-toggle btn btn-xs", "data-stem": stem, text: "▸ Compressor", "aria-expanded": "false" });
+    const panel = h("div", { class: "wf-compressor-panel", style: "display:none;position:fixed;z-index:1000;background:#2a2a2a;color:#eee;border:1px solid #555;padding:8px;min-width:260px;box-shadow:0 4px 12px rgba(0,0,0,.3)" });
+    const header = h("div", { class: "wf-compressor-header", style: "font-weight:bold;font-size:0.85rem;margin-bottom:6px;padding-bottom:4px;border-bottom:1px solid #555" }, [h("span", { text: stem })]);
+    panel.appendChild(header);
+    document.body.appendChild(panel);
+    console.log("Created panel for:", stem, "panel:", panel);
+    const preset = h("select", { class: "wf-preset select select-sm", "data-stem": stem });
+    ["Off", "Drums", "Bass", "Vocals", "Guitar", "Master", "Auto"].forEach((name) => {
+      preset.appendChild(h("option", { value: name, text: name }));
+    });
+    preset.value = comp.preset || "Off";
+
+    function knob(name, cls, min, max, step, val) {
+      const input = h("input", { type: "range", class: "wf-" + cls + " range range-xs", min: String(min), max: String(max), step: String(step), value: String(val), "data-stem": stem, style: "accent-color:#6cf;width:140px" });
+      const valueEl = h("span", { class: "wf-" + cls + "-value text-xs font-mono", text: String(val) });
+      input.addEventListener("input", () => {
+        comp[camel(cls)] = Number(input.value);
+        valueEl.textContent = String(input.value);
+        if (typeof drawCurve === "function") drawCurve();
+        debounceCompressor(stem);
+      });
+      return h("label", { class: "flex flex-col gap-1 text-xs" }, [
+        h("span", { text: name, style: "color:var(--color-base-content/70,#888)" }),
+        input,
+        valueEl,
+      ]);
+    }
+    function camel(cls) {
+      if (cls === "wet") return "wetPct";
+      if (cls === "threshold") return "thresholdDb";
+      if (cls === "attack") return "attackMs";
+      if (cls === "release") return "releaseMs";
+      if (cls === "makeup") return "makeupDb";
+      return cls;
+    }
+    const knobs = h("div", { class: "flex flex-col gap-2", style: "width:auto" }, [
+      (function () {
+        const input = h("input", { type: "range", class: "wf-wet range range-xs", min: "0", max: "100", step: "1", value: String(comp.wetPct), "data-stem": stem, style: "accent-color:#6cf;width:140px" });
+        const valueEl = h("span", { class: "wf-wet-value text-xs font-mono tabular-nums", style: "min-width:3.5ch;text-align:right", text: String(comp.wetPct) });
+        input.addEventListener("input", () => {
+          comp.wetPct = Number(input.value);
+          valueEl.textContent = String(input.value);
+          if (typeof drawCurve === "function") drawCurve();
+          debounceCompressor(stem);
+        });
+        return h("label", { class: "flex flex-col gap-1 text-xs" }, [
+          h("div", { class: "flex justify-between text-xs" }, [h("span", { text: "Dry" }), h("span", { text: "Wet" })]),
+          input,
+          valueEl,
+        ]);
+      })(),
+      knob("Threshold", "threshold", -60, 0, 0.1, comp.thresholdDb),
+      knob("Ratio", "ratio", 1, 20, 0.1, comp.ratio),
+      knob("Attack", "attack", 0.1, 100, 0.1, comp.attackMs),
+      knob("Release", "release", 10, 1000, 1, comp.releaseMs),
+      knob("Makeup", "makeup", 0, 24, 0.1, comp.makeupDb),
+    ]);
+    const suggested = h("span", { class: "wf-suggested text-xs opacity-60", text: "" });
+    const history = h("div", { class: "wf-history flex gap-1 mt-1", style: "min-height:16px" });
+    panel.appendChild(h("div", { class: "flex flex-wrap gap-2 items-center" }, [preset, suggested]));
+    const curve = h("canvas", { class: "wf-compressor-curve", width: "160", height: "120", style: "border:1px solid #555;margin-left:8px;background:#2a2a2a" });
+    const meter = h("div", { class: "wf-gr-meter", style: "width:24px;height:120px;border:1px solid #555;margin-left:4px;position:relative;overflow:hidden;background:#1a1a1a" });
+    const meterFill = h("div", { class: "wf-gr-fill", style: "position:absolute;bottom:0;left:0;width:100%;height:0%;background:rgba(255,80,80,.8)" });
+    const meterPeak = h("div", { class: "wf-gr-peak", style: "position:absolute;bottom:0;left:0;width:100%;height:2px;background:#fff;opacity:0;transition:opacity .1s" });
+    meter.appendChild(meterFill);
+    meter.appendChild(meterPeak);
+    const row = h("div", { class: "flex items-start gap-2" }, [curve, meter]);
+
+    let peakDb = 0, peakTime = 0;
+    function updateMeter(gr) {
+      gr = Math.max(0, Math.min(24, Number(gr || 0)));
+      meterFill.style.height = (gr / 24 * 100) + "%";
+      const now = performance.now();
+      if (gr >= peakDb) {
+        peakDb = gr;
+        peakTime = now;
+      } else if (now - peakTime > 3000) {
+        peakDb = Math.max(gr, peakDb - (now - peakTime - 3000) * 0.008);
+        peakTime = now;
+      }
+      meterPeak.style.bottom = (peakDb / 24 * 100) + "%";
+      meterPeak.style.opacity = peakDb > gr + 0.5 ? "1" : "0";
+    }
+    updateMeter();
+    panel.appendChild(row);
+    panel.appendChild(knobs);
+    panel.appendChild(history);
+
+    function drawCurve() {
+      const ctx = curve.getContext("2d");
+      const w = curve.width, hgt = curve.height;
+      ctx.clearRect(0,0,w,hgt);
+      ctx.fillStyle = "#2a2a2a";
+      ctx.fillRect(0,0,w,hgt);
+      const thr = comp.thresholdDb, ratio = comp.ratio || 1;
+      ctx.strokeStyle = "#6cf";
+      ctx.beginPath();
+      for (let i = 0; i <= w; i++) {
+        const xDb = -60 + (i / w) * 60;
+        let yDb = xDb;
+        if (xDb < thr) {
+          const over = xDb - thr;
+          yDb = thr + over / ratio;
+        }
+        const x = i;
+        const y = hgt - ((yDb + 60) / 60) * hgt;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+    drawCurve();
+    return { toggle: toggle, panel: panel };
+
+    const timers = {};
+    function debounceCompressor(stem) {
+      clearTimeout(timers[stem]);
+      timers[stem] = setTimeout(async () => {
+        const p = compressorOf(stem);
+        if (player) {
+          await player.applyCompressor(stem, p);
+          const pl = player;
+          const lane = pl && pl._lanes ? pl._lanes.find((x) => x.stem === stem) : null;
+          if (lane && lane.compressor) {
+            comp.reductionDb = lane.compressor.reductionDb || 0;
+            updateMeter();
+          }
+        }
+        try { await api(base + "/waveforms/compressor/" + encodeURIComponent(stem), jsonOpts("PUT", Object.assign({}, p))); } catch (_) { /* non-fatal */ }
+      }, 200);
+    }
+
+    preset.addEventListener("change", () => {
+      const picked = preset.value;
+      if (picked === "Auto") {
+        ensureAudio().then(async (p) => {
+          const lane = state.lanes.find((x) => x.stem === stem);
+          if (!lane) return;
+          // best effort: no decoded buffer reference in UI; skip
+        }).catch(() => {});
+        comp.preset = picked;
+        return;
+      }
+      if (picked !== "Off" && (comp.thresholdDb !== COMP_DEFAULTS.thresholdDb || comp.wetPct !== 0)) {
+        if (!window.confirm("Overwrite manual settings?")) { preset.value = comp.preset; return; }
+      }
+      // apply preset values from known list not stored here; keep current
+      comp.preset = picked;
+      if (typeof drawCurve === "function") drawCurve();
+      debounceCompressor(stem);
+    });
+
+    function positionPanel() {
+      const r = toggle.getBoundingClientRect();
+      panel.style.left = r.left + "px";
+      panel.style.top = (r.bottom + 4) + "px";
+    }
+    function repositionIfOpen() {
+      if (panel.style.display !== "none") positionPanel();
+    }
+    const onScroll = () => { if (panel.style.display !== "none") requestAnimationFrame(positionPanel); };
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onScroll);
+    scroller.addEventListener("scroll", onScroll);
+    document.addEventListener("scroll", onScroll, true);
+    console.log("Attaching click handler to toggle for:", stem);
+    toggle.addEventListener("click", (ev) => {
+      console.log("CLICK HANDLER FIRED for:", stem);
+      console.log("CLICK HANDLER FIRED for:", stem);
+      ev.stopPropagation();
+      console.log("Toggle clicked, panel.style.display:", panel.style.display);
+      const open = panel.style.display !== "none";
+      console.log("open:", open);
+      if (!open) {
+        positionPanel();
+        panel.style.display = "block";
+        console.log("Set display to block, now:", panel.style.display);
+      } else {
+        panel.style.display = "none";
+      }
+      toggle.textContent = open ? "▸ Compressor" : "▾ Compressor";
+      toggle.setAttribute("aria-expanded", open ? "false" : "true");
+    });
+
+    return { toggle: toggle, panel: panel };
+  }
+
+  // ----------------------------------------------------------------- loading
   function applyData(d) {
+    console.log("applyData called, lanes:", d.lanes ? d.lanes.length : 0);
     state.source = d.source;
     state.available = d.available_sources || [];
     state.sourceOptions = sourceOptionsOf(d);
@@ -424,8 +622,9 @@
 
     if (isFinite(Number(d.normalize_target_lufs))) targets.lufs = Number(d.normalize_target_lufs);
     if (isFinite(Number(d.normalize_peak_ceiling_db))) targets.ceiling = Number(d.normalize_peak_ceiling_db);
-    state.lanes = d.lanes.map((l) => {
-      const canvas = h("canvas", {
+
+    state.lanes = d.lanes.map((l, idx) => {
+        const canvas = h("canvas", {
         class: "wf-lane",
         "data-stem": l.stem,
         style: "display:block;position:sticky;left:0;cursor:" + (state.regionTool ? "crosshair" : "pointer"),
@@ -470,9 +669,12 @@
       trimEl.addEventListener("click", () => setTrim(l.stem, 0));
       trimEl.addEventListener("dblclick", () => setTrim(l.stem, 0));
       volLabel.addEventListener("dblclick", () => setVolume(l.stem, 100));
+      const compBlock = makeCompressorBlock(l.stem);
+      const compToggle = compBlock.toggle;
+      const compPanel = compBlock.panel;
       headersEl.appendChild(h("div", {
         class: "wf-header flex flex-col justify-center gap-1 px-2 border-t border-base-300 bg-base-100",
-        "data-stem": l.stem, style: "height:" + LANE_H + "px;margin-top:2px;box-sizing:border-box",
+        "data-stem": l.stem, style: "height:" + LANE_H + "px;margin-top:2px;box-sizing:border-box;position:relative",
       }, [
         h("div", { class: "flex items-center gap-1 min-w-0" }, [
           h("span", { class: "wf-name text-xs font-mono flex-1 min-w-0 truncate", title: l.stem, text: l.stem }),
@@ -482,17 +684,21 @@
         ]),
         h("div", { class: "flex items-center gap-1 min-w-0" }, [vol, volLabel]),
         h("div", { class: "flex items-center gap-1 min-w-0" }, [panEl, panLabel]),
-        h("div", { class: "flex items-center gap-1 min-w-0" }, [norm, trimEl]),
+        h("div", { class: "flex items-center gap-1 min-w-0" }, [norm, trimEl, compToggle]),
       ]));
       content.appendChild(h("div", { class: "wf-row", style: "margin-top:2px" }, [canvas]));
-      return {
+
+      const laneObj = {
         stem: l.stem, file: l.file, pps: l.peaks_per_second, levels: buildLevels(l.peaks), canvas: canvas,
         audioUrl: l.audio_url || "", quality: l.audio_quality || state.playbackQuality,
         muteBtn: mute, soloBtn: solo, volInput: vol, volLabel: volLabel,
         panInput: panEl, panLabel: panLabel,
         normBtn: norm, trimEl: trimEl, suggestion: suggestionOf(l),
       };
-    });
+
+      return laneObj;
+
+    }).filter(Boolean);
     trackCanvas = h("canvas", {
       id: "wf-regions-track",
       style: "display:block;position:sticky;left:0;cursor:" + (state.regionTool ? "crosshair" : "pointer"),
@@ -506,6 +712,14 @@
     content.appendChild(trackRow);
     updateTrackLayout();
     syncStemButtons();
+    state.lanes.forEach(async (lane) => {
+      try {
+        const res = await api(base + "/waveforms/compressor/" + encodeURIComponent(lane.stem));
+        if (res && res.current && typeof res.current === "object") {
+          state.compressor[lane.stem] = Object.assign({}, COMP_DEFAULTS, res.current);
+        }
+      } catch (_) { /* optional */ }
+    });
 
     if (!state.loaded) {
       state.zoom = fitZoom();
@@ -519,6 +733,21 @@
     if (player) player.setBeats(state.beats, BPB);
     updateTransportUI();
     if ($("wf-onsets-toggle").checked) fetchOnsets();
+
+    // Test compressor toggle
+    setTimeout(() => {
+      const toggles = document.querySelectorAll(".wf-compressor-toggle");
+      console.log("Found toggles:", toggles.length);
+      if (toggles.length > 0) {
+        toggles[0].click();
+        console.log("Clicked first toggle");
+        setTimeout(() => {
+          const panels = document.querySelectorAll(".wf-compressor-panel");
+          console.log("Panels after click:", panels.length);
+          panels.forEach((p, i) => console.log("Panel", i, "display:", p.style.display));
+        }, 100);
+      }
+    }, 1000);
   }
 
   function laneButton(cls, text, label, stem) {
@@ -1294,6 +1523,7 @@
     const vw = Math.min(viewWidth(), Math.floor(MAX_CANVAS / (window.devicePixelRatio || 1)));
     drawRuler(prepCanvas(rulerCanvas, vw, RULER_H), sl, vw);
     state.lanes.forEach((lane) => {
+      if (!lane.canvas) return;
       const ctx = prepCanvas(lane.canvas, vw, LANE_H);
       drawWave(ctx, lane, sl, vw);
       drawBeatLines(ctx, sl, vw);
@@ -2468,6 +2698,14 @@
       schedule();
     }).observe(scroller);
   }
+  document.addEventListener("click", (ev) => {
+    if (ev.target && ev.target.closest && (ev.target.closest(".wf-compressor") || ev.target.closest(".wf-compressor-panel") || ev.target.closest(".wf-compressor-toggle"))) return;
+    document.querySelectorAll(".wf-compressor-panel").forEach((p) => { p.style.display = "none"; });
+    document.querySelectorAll(".wf-compressor-toggle").forEach((b) => {
+      b.textContent = "▸ Compressor";
+      b.setAttribute("aria-expanded", "false");
+    });
+  });
   window.addEventListener("resize", schedule);
 
   const themeObserver = new MutationObserver(() => {

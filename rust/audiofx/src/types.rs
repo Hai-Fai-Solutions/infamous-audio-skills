@@ -1,10 +1,12 @@
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(serde::Serialize, serde::Deserialize))]
 pub struct AudioBuffer {
     pub samples: Vec<f32>,
     pub sample_rate: u32,
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(serde::Serialize, serde::Deserialize))]
 pub struct CompressorParams {
     pub model: CompressorModel,
     pub threshold_db: f32,
@@ -16,11 +18,13 @@ pub struct CompressorParams {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(serde::Serialize, serde::Deserialize))]
 pub enum CompressorModel {
     Vca,
 }
 
 #[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "wasm", derive(serde::Serialize, serde::Deserialize))]
 pub struct SuggestedPreset {
     pub name: String,
     pub params: CompressorParams,

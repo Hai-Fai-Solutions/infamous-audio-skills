@@ -90,6 +90,36 @@
         <ul id="wf-bounce-list" class="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-4"></ul>
       </div>
     </div>
+    <script type="module">
+      (async () => {
+        try {
+          window.AudioFXCompressor = window.AudioFXCompressor || {};
+          window.AudioFXCompressor.ready = (async () => {
+            const mod = await import("/static/wasm/audiofx.js");
+            await mod.default({ module_or_path: "/static/wasm/audiofx_bg.wasm" });
+            const ready = { loaded: true };
+            window.AudioFXCompressor.analyzeAndSuggest = (samples, sampleRate) => {
+              const json = mod.analyze_and_suggest(samples instanceof Float32Array ? samples : new Float32Array(samples), sampleRate);
+              try { return JSON.parse(json); } catch (_) { return { name: "", params: {} }; }
+            };
+            window.AudioFXCompressor.compress = (samples, sampleRate, model, thresholdDb, ratio, attackMs, releaseMs, makeupDb, wetPct) => {
+              const arr = samples instanceof Float32Array ? samples : new Float32Array(samples);
+              return mod.compress(arr, sampleRate, model || "vca", thresholdDb, ratio, attackMs, releaseMs, makeupDb, wetPct);
+            };
+            Object.assign(window.AudioFXCompressor, ready);
+            window.__audiofxLoaded = true;
+            return window.AudioFXCompressor;
+          })();
+          await window.AudioFXCompressor.ready;
+        } catch (e) {
+          console.error("AudioFX WASM failed to load", e);
+          window.__audiofxError = String(e);
+          window.__lastCompressorError = String(e);
+          window.AudioFXCompressor = window.AudioFXCompressor || { ready: Promise.reject(e) };
+          window.AudioFXCompressor.__compressViaWasmWasCalled = false;
+        }
+      })();
+    </script>
     <script src="/static/player.js" defer></script>
     <script src="/static/keys.js" defer></script>
     <script src="/static/waveform.js" defer></script>

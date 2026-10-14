@@ -1442,22 +1442,38 @@ def download_region_file(container: ContainerDep, name: str, filename: str) -> F
 
 
 @router.get("/projects/{name}/waveforms/compressor/{stem}")
-def get_compressor_settings(container: ContainerDep, name: str, stem: str) -> dict[str, Any] | None:
-    """Return compressor settings for a stem, or None."""
+def get_compressor_settings(container: ContainerDep, name: str, stem: str) -> dict[str, Any]:
+    """Return compressor settings and history for a stem."""
     project = _project(container, name)
     store = _plugin_store(project)
-    result = store.get_compressor(stem)
-    return result  # type: ignore[no-any-return]
+    current = store.get_compressor(stem)
+    history = store.get_history(stem)
+    return {"current": current, "history": history}
+
+
+class CompressorSettings(BaseModel):
+    model: str = "vca"
+    threshold_db: float = Field(ge=-60.0, le=0.0)
+    ratio: float = Field(ge=1.0, le=20.0)
+    attack_ms: float = Field(ge=0.1, le=100.0)
+    release_ms: float = Field(ge=10.0, le=1000.0)
+    makeup_db: float = Field(ge=0.0, le=24.0)
+    wet_pct: float = Field(ge=0.0, le=100.0)
+    preset: str | None = None
+    history: list[dict[str, Any]] | None = None
 
 
 @router.post("/projects/{name}/waveforms/compressor/{stem}")
 def set_compressor_settings(
-    container: ContainerDep, name: str, stem: str, body: dict[str, Any]
+    container: ContainerDep, name: str, stem: str, body: CompressorSettings
 ) -> dict[str, Any]:
     """Save compressor settings for a stem."""
     project = _project(container, name)
     store = _plugin_store(project)
-    store.set_compressor(stem, body)
+    current = body.model_dump(exclude={"history"})
+    store.set_compressor(stem, current)
+    if body.history is not None:
+        store.set_history(stem, body.history)
     return {"ok": True}
 
 
