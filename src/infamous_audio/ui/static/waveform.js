@@ -386,7 +386,24 @@
   }
 
   // ----------------------------------------------------------------- compressor UI
-  const COMP_DEFAULTS = { thresholdDb: -24, ratio: 2, attackMs: 10, releaseMs: 100, makeupDb: 0, wetPct: 0, preset: "Off" };
+  const COMP_DEFAULTS = { thresholdDb: -24, ratio: 2, attackMs: 10, releaseMs: 100, makeupDb: 0, wetPct: 0, preset: "", bypass: false };
+  // Values from the compressor design spec (docs/superpowers/specs/2026-10-14-audiofx-compressor-design.md).
+  const COMP_PRESETS = {
+    Drums:  { thresholdDb: -20, ratio: 4.0, attackMs: 5,  releaseMs: 100, makeupDb: 6, wetPct: 100 },
+    Bass:   { thresholdDb: -24, ratio: 3.0, attackMs: 30, releaseMs: 150, makeupDb: 4, wetPct: 100 },
+    Vocals: { thresholdDb: -18, ratio: 3.5, attackMs: 10, releaseMs: 100, makeupDb: 5, wetPct: 100 },
+    Guitar: { thresholdDb: -22, ratio: 3.0, attackMs: 15, releaseMs: 200, makeupDb: 4, wetPct: 100 },
+    Master: { thresholdDb: -16, ratio: 2.0, attackMs: 25, releaseMs: 300, makeupDb: 3, wetPct: 100 },
+  };
+  // Maps a slider's CSS class suffix to its comp field name, so presets can update both.
+  const SLIDER_FIELDS = [
+    ["wet", "wetPct"],
+    ["threshold", "thresholdDb"],
+    ["ratio", "ratio"],
+    ["attack", "attackMs"],
+    ["release", "releaseMs"],
+    ["makeup", "makeupDb"],
+  ];
 
   function compressorOf(stem) {
     if (!state.compressor[stem]) state.compressor[stem] = Object.assign({}, COMP_DEFAULTS);
@@ -398,18 +415,36 @@
     const comp = compressorOf(stem);
     const toggle = h("button", { type: "button", class: "wf-compressor-toggle btn btn-xs", "data-stem": stem, text: "▸ Compressor", "aria-expanded": "false" });
     const panel = h("div", { class: "wf-compressor-panel", style: "display:none;position:fixed;z-index:1000;background:#2a2a2a;color:#eee;border:1px solid #555;padding:8px;min-width:260px;box-shadow:0 4px 12px rgba(0,0,0,.3)" });
-    const header = h("div", { class: "wf-compressor-header", style: "font-weight:bold;font-size:0.85rem;margin-bottom:6px;padding-bottom:4px;border-bottom:1px solid #555" }, [h("span", { text: stem })]);
+    const bypassBtn = h("button", { type: "button", class: "wf-bypass btn btn-xs", "data-stem": stem, "aria-pressed": String(!!comp.bypass), text: "Bypass", style: "font-weight:normal;text-transform:none" });
+    const header = h("div", { class: "wf-compressor-header flex items-center justify-between gap-2", style: "font-weight:bold;font-size:0.85rem;margin-bottom:6px;padding-bottom:4px;border-bottom:1px solid #555" }, [
+      h("span", { text: stem }),
+      bypassBtn,
+    ]);
+    function syncBypass() {
+      const on = !!comp.bypass;
+      bypassBtn.setAttribute("aria-pressed", String(on));
+      bypassBtn.style.background = on ? "#6cf" : "";
+      bypassBtn.style.color = on ? "#111" : "";
+      bypassBtn.style.borderColor = on ? "#6cf" : "";
+    }
+    syncBypass();
+    bypassBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      comp.bypass = !comp.bypass;
+      syncBypass();
+      debounceCompressor(stem);
+    });
     panel.appendChild(header);
     document.body.appendChild(panel);
-    console.log("Created panel for:", stem, "panel:", panel);
     const preset = h("select", { class: "wf-preset select select-sm", "data-stem": stem });
-    ["Off", "Drums", "Bass", "Vocals", "Guitar", "Master", "Auto"].forEach((name) => {
+    preset.appendChild(h("option", { value: "", text: "Preset…", disabled: true }));
+    ["Drums", "Bass", "Vocals", "Guitar", "Master", "Auto"].forEach((name) => {
       preset.appendChild(h("option", { value: name, text: name }));
     });
-    preset.value = comp.preset || "Off";
+    preset.value = comp.preset || "";
 
     function knob(name, cls, min, max, step, val) {
-      const input = h("input", { type: "range", class: "wf-" + cls + " range range-xs", min: String(min), max: String(max), step: String(step), value: String(val), "data-stem": stem, style: "accent-color:#6cf;width:140px" });
+      const input = h("input", { type: "range", class: "wf-" + cls + " range range-xs", min: String(min), max: String(max), step: String(step), value: String(val), "data-stem": stem, style: "accent-color:#6cf;width:100%" });
       const valueEl = h("span", { class: "wf-" + cls + "-value text-xs font-mono", text: String(val) });
       input.addEventListener("input", () => {
         comp[camel(cls)] = Number(input.value);
@@ -419,7 +454,7 @@
       });
       return h("label", { class: "flex flex-col gap-1 text-xs" }, [
         h("span", { text: name, style: "color:var(--color-base-content/70,#888)" }),
-        input,
+        h("div", { class: "wf-slider", style: "border:1px solid #555;border-radius:8px;padding:6px 10px;background:#1f1f1f" }, [input]),
         valueEl,
       ]);
     }
@@ -433,7 +468,7 @@
     }
     const knobs = h("div", { class: "flex flex-col gap-2", style: "width:auto" }, [
       (function () {
-        const input = h("input", { type: "range", class: "wf-wet range range-xs", min: "0", max: "100", step: "1", value: String(comp.wetPct), "data-stem": stem, style: "accent-color:#6cf;width:140px" });
+        const input = h("input", { type: "range", class: "wf-wet range range-xs", min: "0", max: "100", step: "1", value: String(comp.wetPct), "data-stem": stem, style: "accent-color:#6cf;width:100%" });
         const valueEl = h("span", { class: "wf-wet-value text-xs font-mono tabular-nums", style: "min-width:3.5ch;text-align:right", text: String(comp.wetPct) });
         input.addEventListener("input", () => {
           comp.wetPct = Number(input.value);
@@ -443,7 +478,7 @@
         });
         return h("label", { class: "flex flex-col gap-1 text-xs" }, [
           h("div", { class: "flex justify-between text-xs" }, [h("span", { text: "Dry" }), h("span", { text: "Wet" })]),
-          input,
+          h("div", { class: "wf-slider", style: "border:1px solid #555;border-radius:8px;padding:6px 10px;background:#1f1f1f" }, [input]),
           valueEl,
         ]);
       })(),
@@ -507,7 +542,6 @@
       ctx.stroke();
     }
     drawCurve();
-    return { toggle: toggle, panel: panel };
 
     const timers = {};
     function debounceCompressor(stem) {
@@ -515,7 +549,7 @@
       timers[stem] = setTimeout(async () => {
         const p = compressorOf(stem);
         if (player) {
-          await player.applyCompressor(stem, p);
+          await player.applyCompressor(stem, Object.assign({}, p, { wetPct: p.bypass ? 0 : p.wetPct }));
           const pl = player;
           const lane = pl && pl._lanes ? pl._lanes.find((x) => x.stem === stem) : null;
           if (lane && lane.compressor) {
@@ -538,14 +572,26 @@
         comp.preset = picked;
         return;
       }
-      if (picked !== "Off" && (comp.thresholdDb !== COMP_DEFAULTS.thresholdDb || comp.wetPct !== 0)) {
-        if (!window.confirm("Overwrite manual settings?")) { preset.value = comp.preset; return; }
+      if (!(picked in COMP_PRESETS)) return;
+      if (comp.thresholdDb !== COMP_DEFAULTS.thresholdDb || comp.wetPct !== 0) {
+        if (!window.confirm("Overwrite manual settings?")) { preset.value = comp.preset || ""; return; }
       }
-      // apply preset values from known list not stored here; keep current
-      comp.preset = picked;
-      if (typeof drawCurve === "function") drawCurve();
-      debounceCompressor(stem);
+      applyPreset(stem, picked);
     });
+
+    function applyPreset(stemToSet, name) {
+      const vals = COMP_PRESETS[name];
+      if (!vals) return;
+      Object.assign(comp, vals, { preset: name });
+      SLIDER_FIELDS.forEach(([cls, field]) => {
+        const input = panel.querySelector(".wf-" + cls);
+        const valueEl = panel.querySelector(".wf-" + cls + "-value");
+        if (input) input.value = String(comp[field]);
+        if (valueEl) valueEl.textContent = String(comp[field]);
+      });
+      if (typeof drawCurve === "function") drawCurve();
+      debounceCompressor(stemToSet);
+    }
 
     function positionPanel() {
       const r = toggle.getBoundingClientRect();
@@ -560,18 +606,12 @@
     window.addEventListener("resize", onScroll);
     scroller.addEventListener("scroll", onScroll);
     document.addEventListener("scroll", onScroll, true);
-    console.log("Attaching click handler to toggle for:", stem);
     toggle.addEventListener("click", (ev) => {
-      console.log("CLICK HANDLER FIRED for:", stem);
-      console.log("CLICK HANDLER FIRED for:", stem);
       ev.stopPropagation();
-      console.log("Toggle clicked, panel.style.display:", panel.style.display);
       const open = panel.style.display !== "none";
-      console.log("open:", open);
       if (!open) {
         positionPanel();
         panel.style.display = "block";
-        console.log("Set display to block, now:", panel.style.display);
       } else {
         panel.style.display = "none";
       }
@@ -584,7 +624,6 @@
 
   // ----------------------------------------------------------------- loading
   function applyData(d) {
-    console.log("applyData called, lanes:", d.lanes ? d.lanes.length : 0);
     state.source = d.source;
     state.available = d.available_sources || [];
     state.sourceOptions = sourceOptionsOf(d);
@@ -733,21 +772,6 @@
     if (player) player.setBeats(state.beats, BPB);
     updateTransportUI();
     if ($("wf-onsets-toggle").checked) fetchOnsets();
-
-    // Test compressor toggle
-    setTimeout(() => {
-      const toggles = document.querySelectorAll(".wf-compressor-toggle");
-      console.log("Found toggles:", toggles.length);
-      if (toggles.length > 0) {
-        toggles[0].click();
-        console.log("Clicked first toggle");
-        setTimeout(() => {
-          const panels = document.querySelectorAll(".wf-compressor-panel");
-          console.log("Panels after click:", panels.length);
-          panels.forEach((p, i) => console.log("Panel", i, "display:", p.style.display));
-        }, 100);
-      }
-    }, 1000);
   }
 
   function laneButton(cls, text, label, stem) {
