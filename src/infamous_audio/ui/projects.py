@@ -12,6 +12,7 @@ from typing import Literal
 from infamous_audio.adapters.audio.warp_records_json import JsonWarpRecordStore
 from infamous_audio.adapters.storage.safe_paths import safe_child
 from infamous_audio.application.ports import ProjectStorage
+from infamous_audio.domain.audio_formats import INPUT_SUFFIXES as _AUDIO_EXTS
 from infamous_audio.domain.errors import ProjectNotFound
 from infamous_audio.domain.pitch import WarpedName
 from infamous_audio.domain.projects import (
@@ -24,8 +25,6 @@ from infamous_audio.domain.projects import (
     is_valid_project_name,
 )
 from infamous_audio.ui.workspace_scope import current_scope
-
-_AUDIO_EXTS = frozenset({".wav", ".mp3", ".flac", ".aiff", ".aif", ".ogg", ".m4a"})
 
 _WARPED_TOKEN_RE = re.compile(r"^warped-(?P<bpm>\d+(?:\.\d+)?)bpm$")
 

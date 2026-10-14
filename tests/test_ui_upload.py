@@ -31,3 +31,12 @@ def test_upload_rejects_unknown_suffix_with_notice(ui_env: UiEnv) -> None:
     )
     assert resp.status_code == 303
     assert "notice=" in resp.headers["location"]
+
+
+def test_files_page_picker_accepts_mpeg(ui_env: UiEnv) -> None:
+    client, root = ui_env.client, ui_env.projects_root
+    (root / "p").mkdir(parents=True)
+    resp = client.get("/projects/p/files")
+    assert resp.status_code == 200
+    assert ".mpeg," in resp.text
+    assert ".wma" in resp.text

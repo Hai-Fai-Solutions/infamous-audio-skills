@@ -19,7 +19,7 @@
           <p class="text-sm text-base-content/40">or click to browse &nbsp;·&nbsp; .wav .mp3 .flac .aiff .ogg .m4a</p>
         </div>
         <input id="stems-file-input" type="file" name="files" multiple
-               accept=".wav,.mp3,.flac,.aiff,.aif,.ogg,.m4a,audio/*"
+               accept="{{ accepted_suffixes }}"
                class="hidden" onchange="this.form.submit()">
       </div>
     </form>

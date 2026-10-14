@@ -474,8 +474,31 @@ def project_overview(request: Request, container: ContainerDep, name: str) -> Re
 
 
 @router.get("/projects/{name}/files", response_class=HTMLResponse, name="project_files")
-def project_files(request: Request, container: ContainerDep, name: str) -> Response:
-    return _render_page(request, container, name, "project_files.html", "files")
+def project_files(
+    request: Request,
+    container: ContainerDep,
+    name: str,
+) -> Response:
+    from infamous_audio.domain.audio_formats import INPUT_SUFFIXES
+
+    store = _projects(container)
+    project = store.get(name)
+    if project is None:
+        return _render(
+            request, "index.html", projects=store.list_all(), error=f"Project '{name}' not found."
+        )
+    accepted = ",".join(sorted(INPUT_SUFFIXES))
+    return _render(
+        request,
+        "project_files.html",
+        project=project,
+        beats=project.beats_info(),
+        stems=project.stems(),
+        steps=project.steps(),
+        next_step=project.next_step(),
+        active="files",
+        accepted_suffixes=accepted,
+    )
 
 
 @router.get("/projects/{name}/tempo", response_class=HTMLResponse, name="project_tempo")
