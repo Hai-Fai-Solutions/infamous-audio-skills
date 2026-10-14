@@ -1,6 +1,6 @@
 # Audio Input Formats Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Let the web UI and the CLI accept audio files beyond today's hardcoded allow-list, decoding formats libsndfile cannot read through ffmpeg.
 
@@ -42,7 +42,7 @@
   - `WRITABLE_SUFFIXES: frozenset[str]`
   - `def is_accepted_suffix(suffix: str) -> bool`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 from infamous_audio.domain.audio_formats import (
@@ -93,21 +93,21 @@ def test_is_accepted_suffix_is_case_insensitive() -> None:
     assert not is_accepted_suffix(".txt")
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_domain_audio_formats.py -v`
 Expected: FAIL with `ModuleNotFoundError: infamous_audio.domain.audio_formats`
 
-- [ ] **Step 3: Implement `src/infamous_audio/domain/audio_formats.py`**
+- [x] **Step 3: Implement `src/infamous_audio/domain/audio_formats.py`**
 
 Two frozensets and one helper. Exact contents of `INPUT_SUFFIXES` per the test; `WRITABLE_SUFFIXES` = the subset of `INPUT_SUFFIXES` that soundfile/libsndfile can encode.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `uv run pytest tests/test_domain_audio_formats.py -v`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/infamous_audio/domain/audio_formats.py tests/test_domain_audio_formats.py
@@ -130,7 +130,7 @@ git commit -m "feat(domain): add accepted and writable audio suffixes"
   - `class ImportResult: imported: tuple[ImportedFile, ...]; rejected: tuple[RejectedFile, ...]`
   - `class ImportAudio: __init__(self, importer: "AudioImporter")`; `execute(self, sources: Sequence[Path], dest_dir: Path) -> ImportResult`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 from pathlib import Path
@@ -166,21 +166,21 @@ def test_import_rejects_unknown_suffix_before_calling_importer(tmp_path: Path) -
     assert importer.calls == []
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_import_audio.py -v`
 Expected: FAIL with `ModuleNotFoundError: infamous_audio.application.import_audio`
 
-- [ ] **Step 3: Implement `src/infamous_audio/application/import_audio.py`**
+- [x] **Step 3: Implement `src/infamous_audio/application/import_audio.py`**
 
 Three frozen dataclasses and `ImportAudio` storing the importer instance without importing the port type (the port is added in Task 3; the use case only stores the instance, so no import-time dependency). Suffix check via `is_accepted_suffix(Path(source).suffix)`; per-file `AudioWorkflowError` becomes `RejectedFile(source, str(exc))`; accepted files call `importer.import_file(source, dest_dir)`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `uv run pytest tests/test_import_audio.py -v`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/infamous_audio/application/import_audio.py tests/test_import_audio.py
@@ -203,7 +203,7 @@ git commit -m "feat(application): add ImportAudio use case"
   - `def transcode_available() -> bool`
   - `def transcode_to_wav(source: Path, dest: Path, timeout: float = 60.0) -> Path` — runs ffmpeg; raises `AudioWorkflowError` on missing ffmpeg, timeout, non-zero exit, or non-audio content
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 import shutil
@@ -251,12 +251,12 @@ def test_transcode_rejects_non_audio(tmp_path: Path) -> None:
         transcode_to_wav(bad, tmp_path / "out.wav")
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_transcode.py -v`
 Expected: FAIL with `ModuleNotFoundError: infamous_audio.adapters.audio.transcode`
 
-- [ ] **Step 3: Add the port and implement `src/infamous_audio/adapters/audio/transcode.py`**
+- [x] **Step 3: Add the port and implement `src/infamous_audio/adapters/audio/transcode.py`**
 
 Add to `application/ports.py`:
 
@@ -267,12 +267,12 @@ class AudioImporter(Protocol):
 
 Implement `transcode.py` with `subprocess.run` (list argv: `["ffmpeg", "-y", "-v", "error", "-i", str(source), "-c:a", "pcm_s16le", str(dest)]`), timeout via `subprocess.TimeoutExpired`, `FileNotFoundError` -> ffmpeg-missing error, non-zero exit -> `AudioWorkflowError`. Use `shutil.which("ffmpeg")` in `transcode_available()`. Security: always pass argv as a list — never `shell=True` and never interpolate the filename into a command string, so a filename containing shell metacharacters cannot execute anything.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `uv run pytest tests/test_transcode.py -v`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/infamous_audio/application/ports.py src/infamous_audio/adapters/audio/transcode.py tests/test_transcode.py
@@ -292,7 +292,7 @@ git commit -m "feat(adapters): add AudioImporter port and transcode core"
 - Produces:
   - `class AudioFileImporter: __init__(self) -> None`; `import_file(self, source: Path, dest_dir: Path) -> Path`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 import shutil
@@ -361,21 +361,21 @@ def test_missing_ffmpeg_raises_with_hint(monkeypatch: pytest.MonkeyPatch, tmp_pa
         AudioFileImporter().import_file(tmp_path / "x.wma", tmp_path)
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_audio_importer.py -v`
 Expected: FAIL with `ModuleNotFoundError: infamous_audio.adapters.audio.audio_importer`
 
-- [ ] **Step 3: Implement `src/infamous_audio/adapters/audio/audio_importer.py`**
+- [x] **Step 3: Implement `src/infamous_audio/adapters/audio/audio_importer.py`**
 
 `import_file`: if `soundfile.SoundFile` / `sf.info` probe raises -> if not `transcode_available()` raise `AudioWorkflowError` with install hint; else `transcode_to_wav(source, dest_dir / f"{source.stem}.wav")`. Otherwise copy bytes to `dest_dir / source.name`. Use `shutil.copy2` for the copy path.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `uv run pytest tests/test_audio_importer.py -v`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/infamous_audio/adapters/audio/audio_importer.py tests/test_audio_importer.py
@@ -395,7 +395,7 @@ git commit -m "feat(adapters): add AudioFileImporter"
 - Produces:
   - `class DecodingAudioFiles: __init__(self, inner: AudioFiles) -> None`; delegates all methods; on `info`/`read_mono`/`read_clip` failure transcodes via module-level cache and delegates to inner
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 from pathlib import Path
@@ -464,21 +464,21 @@ def test_decoding_files_decodes_wrong_extension_mp3(monkeypatch) -> None:
 
 Note: Task 7 covers the ffmpeg path end-to-end in the route tests; these unit tests prove delegation and fallback wiring with the transcode function patched.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_decoding_files.py -v`
 Expected: FAIL with `ModuleNotFoundError: infamous_audio.adapters.audio.decoding_files`
 
-- [ ] **Step 3: Implement `src/infamous_audio/adapters/audio/decoding_files.py`**
+- [x] **Step 3: Implement `src/infamous_audio/adapters/audio/decoding_files.py`**
 
 `_DecodingAudioFiles(inner: AudioFiles)`. Each read method (`info`, `read_mono`, `read_clip`) wraps `inner.<method>`; on exception calls `self._decode(path)` then retries `inner.<method>` on the decoded path. `_decode` uses a module-level dict cache keyed by `(resolved_path, mtime_ns, size)` -> decoded path in `tempfile.mkdtemp(prefix="infamous-decode-")` cleaned at exit. `write_clip` and all other methods delegate unchanged.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `uv run pytest tests/test_decoding_files.py -v`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/infamous_audio/adapters/audio/decoding_files.py tests/test_decoding_files.py
@@ -500,7 +500,7 @@ git commit -m "feat(adapters): add DecodingAudioFiles decorator"
   - `def audio_files() -> AudioFiles` in `cli/container.py` — all ten `SoundfileAudioFiles()` call sites replaced with `audio_files()`
   - `WarpTake` output suffix: `.wav` when source suffix not in `WRITABLE_SUFFIXES`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Append to `tests/test_application.py`:
 
@@ -521,21 +521,21 @@ def test_warp_output_suffix_keeps_mp3(tmp_path: Path) -> None:
     assert result.outputs == [tmp_path / "kick_120bpm.mp3"]
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_application.py -k "warp_output_suffix" -v`
 Expected: FAIL — `kick.wma` produces `kick_120bpm.wma`, test wants `kick_120bpm.wav`
 
-- [ ] **Step 3: Implement `src/infamous_audio/cli/container.py` change**
+- [x] **Step 3: Implement `src/infamous_audio/cli/container.py` change**
 
 Add `def audio_files() -> AudioFiles:` returning `DecodingAudioFiles(SoundfileAudioFiles())`. Replace the ten `SoundfileAudioFiles()` constructor calls at lines 39, 47, 54, 64, 102, 131, 142, 149, 155, 161 with `audio_files()`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `uv run pytest tests/test_application.py -k "warp_output_suffix" -v`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/infamous_audio/cli/container.py tests/test_application.py
@@ -558,7 +558,7 @@ git commit -m "feat(cli): wire DecodingAudioFiles and fix WarpTake output suffix
   - `project_files` route: read `?notice=` and pass `accepted_suffixes` to template
   - `UiContainer.importer: AudioFileImporter` (default factory)
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 from pathlib import Path
@@ -595,21 +595,21 @@ def test_upload_rejects_unknown_suffix_with_notice(ui_env: UiEnv) -> None:
     assert "notice=" in resp.headers["location"]
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_ui_upload.py -v`
 Expected: FAIL — `.txt` uploaded silently, no notice, file appears in stems
 
-- [ ] **Step 3: Implement upload route and `UiContainer.importer` in `src/infamous_audio/ui/app.py` and `ui/container.py`**
+- [x] **Step 3: Implement upload route and `UiContainer.importer` in `src/infamous_audio/ui/app.py` and `ui/container.py`**
 
 Add `importer: AudioFileImporter = field(default_factory=AudioFileImporter)` to `UiContainer`; wire in `local_container`. Upload route: loop files, collect `(source_path, rejected_reason)` pairs, call `ImportAudio(container.importer).execute(...)`, redirect with `?notice=` listing rejected files when any.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `uv run pytest tests/test_ui_upload.py -v`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/infamous_audio/ui/app.py src/infamous_audio/ui/container.py tests/test_ui_upload.py
@@ -632,7 +632,7 @@ git commit -m "feat(ui): route uploads through ImportAudio with rejection notice
   - File input `accept=` rendered from the template context variable `accepted_suffixes`
   - `_AUDIO_EXTS` replaced by imported `INPUT_SUFFIXES` in `Project.stems()`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 def test_files_page_picker_accepts_mpeg(ui_env: UiEnv) -> None:
@@ -644,23 +644,23 @@ def test_files_page_picker_accepts_mpeg(ui_env: UiEnv) -> None:
     assert ".wma," in resp.text
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_ui_upload.py -k "picker_accepts_mpeg" -v`
 Expected: FAIL — `.mpeg` not in `accept` attribute
 
-- [ ] **Step 3: Implement template and listing changes**
+- [x] **Step 3: Implement template and listing changes**
 
 - Replace `accept="..."` with `accept="{{ accepted_suffixes|sort|join(',') }}"` and the hint line accordingly.
 - In `ui/projects.py`, replace the `_AUDIO_EXTS` frozenset definition with `from infamous_audio.domain.audio_formats import INPUT_SUFFIXES as _AUDIO_EXTS`.
 - In `ui/app.py` `project_files` route, pass `accepted_suffixes=",".join(sorted(INPUT_SUFFIXES))` to `_render_page`.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `uv run pytest tests/test_ui_upload.py -k "picker_accepts_mpeg" -v`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/infamous_audio/ui/templates/project_files.html src/infamous_audio/ui/projects.py src/infamous_audio/ui/app.py tests/test_ui_upload.py
@@ -681,7 +681,7 @@ git commit -m "feat(ui): render file picker from INPUT_SUFFIXES"
   - `.mpeg/.mpg/.mpga/.mp2` -> `audio/mpeg` in `_media_type`
   - `.mp2`, `.caf`, `.aifc` added to `_UNDECODABLE`
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```python
 def test_media_type_for_mpeg_family() -> None:
@@ -702,21 +702,21 @@ def test_undecodable_suffixes_for_preview() -> None:
     assert ".aifc" in _UNDECODABLE
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `uv run pytest tests/test_waveform_routes.py -k "mpeg_family or undecodable" -v`
 Expected: FAIL
 
-- [ ] **Step 3: Implement `src/infamous_audio/ui/waveform_routes.py` change**
+- [x] **Step 3: Implement `src/infamous_audio/ui/waveform_routes.py` change**
 
 Extend `_media_type` mapping; extend `_UNDECODABLE` with the three new suffixes.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [x] **Step 4: Run test to verify it passes**
 
 Run: `uv run pytest tests/test_waveform_routes.py -k "mpeg_family or undecodable" -v`
 Expected: PASS
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add src/infamous_audio/ui/waveform_routes.py tests/test_waveform_routes.py
@@ -738,22 +738,22 @@ git commit -m "fix(ui): serve mpeg as audio/mpeg and preview undecodable formats
 - Consumes: all prior tasks
 - Produces: documentation updated per spec section 6
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 No tests for docs. Skip to implementation.
 
-- [ ] **Step 2: N/A**
+- [x] **Step 2: N/A**
 
-- [ ] **Step 3: Implement documentation changes**
+- [x] **Step 3: Implement documentation changes**
 
 Add ffmpeg install instructions, supported formats list, `AudioImporter` rows in architecture tables, deployment constraints, and skill notes.
 
-- [ ] **Step 4: Run docs build**
+- [x] **Step 4: Run docs build**
 
 Run: `uv run --group docs mkdocs build --strict`
 Expected: no errors
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add README.md CONTRIBUTING.md ARCHITECTURE.md docs/deployment/ src/infamous_audio/skills/
@@ -766,17 +766,17 @@ git commit -m "docs: document FFmpeg dependency and supported audio formats"
 
 **Files:** none (verification only)
 
-- [ ] **Step 1: Run the full test suite**
+- [x] **Step 1: Run the full test suite**
 
 Run: `uv run pytest --no-cov`
 Expected: all pass (no new failures; e2e excluded by config)
 
-- [ ] **Step 2: Run the lint and typecheck gate**
+- [x] **Step 2: Run the lint and typecheck gate**
 
 Run: `uv run ruff check src tests scripts separator && uv run mypy src`
 Expected: no errors
 
-- [ ] **Step 3: Commit (if any fixes were needed)**
+- [x] **Step 3: Commit (if any fixes were needed)**
 
 ```bash
 git add -A
