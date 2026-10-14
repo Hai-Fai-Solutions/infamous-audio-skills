@@ -40,3 +40,6 @@ src/infamous_audio/ui/manual/
 # Agent scratch
 .superpowers/
 .playwright-mcp/
+
+# Rust build artifacts
+rust/*/target/
