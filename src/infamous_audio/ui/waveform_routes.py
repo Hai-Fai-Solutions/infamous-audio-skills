@@ -692,7 +692,7 @@ def _store(project: Project) -> RegionStore:
 
 
 def _plugin_store(project: Project) -> Any:
-    from infamous_audio.domain.plugins import PluginStore
+    from infamous_audio.ui.plugins import PluginStore
 
     return PluginStore(project.path / "plugins.json")
 
@@ -1100,7 +1100,7 @@ def mixdown_region(
 
         # Apply compressor if present for this stem
         from infamous_audio.domain.compressor import apply_compressor
-        from infamous_audio.domain.plugins import PluginStore
+        from infamous_audio.ui.plugins import PluginStore
 
         _ps = PluginStore(project.path / "plugins.json")
         comp = _ps.get_compressor(item.stem.name)
@@ -1329,7 +1329,7 @@ def bounce_mix(container: ContainerDep, name: str, body: BounceRequest) -> Bounc
 
         # Apply compressor if present for this stem
         from infamous_audio.domain.compressor import apply_compressor
-        from infamous_audio.domain.plugins import PluginStore
+        from infamous_audio.ui.plugins import PluginStore
 
         _ps = PluginStore(project.path / "plugins.json")
         comp = _ps.get_compressor(item.stem.name)

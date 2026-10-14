@@ -223,7 +223,8 @@ def apply_compressor(
 
 ## Storage
 
-`PluginStore` in `src/infamous_audio/domain/plugins.py`:
+`PluginStore` in `src/infamous_audio/ui/plugins.py` (same layer as `RegionStore`, which
+it follows):
 
 ```python
 class PluginStore:
