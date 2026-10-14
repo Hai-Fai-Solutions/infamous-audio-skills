@@ -93,7 +93,7 @@ strict = true
 
 # Third-party libraries without stubs
 [[tool.mypy.overrides]]
-module = ["librosa.*", "soundfile.*", "multipart.*"]
+module = ["librosa.*", "soundfile.*", "multipart.*", "audiofx"]
 ignore_missing_imports = true
 
 [tool.ruff]

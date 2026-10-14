@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 import numpy as np
@@ -691,6 +691,12 @@ def _store(project: Project) -> RegionStore:
     return RegionStore(project.regions_path)
 
 
+def _plugin_store(project: Project) -> Any:
+    from infamous_audio.domain.plugins import PluginStore
+
+    return PluginStore(project.path / "plugins.json")
+
+
 def _sample_rate(project: Project, token: str, files: list[SourceFile]) -> int | None:
     if not files:
         return None
@@ -1091,6 +1097,25 @@ def mixdown_region(
             data = np.vstack(
                 [data, np.zeros((n_frames - data.shape[0], data.shape[1]), dtype=np.float32)]
             )
+
+        # Apply compressor if present for this stem
+        from infamous_audio.domain.compressor import apply_compressor
+        from infamous_audio.domain.plugins import PluginStore
+
+        _ps = PluginStore(project.path / "plugins.json")
+        comp = _ps.get_compressor(item.stem.name)
+        if comp is not None:
+            data = apply_compressor(
+                data,
+                rate,
+                comp.get("threshold_db", -24.0),
+                comp.get("ratio", 2.0),
+                comp.get("attack_ms", 10.0),
+                comp.get("release_ms", 100.0),
+                comp.get("makeup_db", 0.0),
+                comp.get("wet_pct", 0.0),
+            )
+
         mix = mix_map[item.stem.name]
         arrays.append(
             apply_pan(data, mix.pan, compensate_mono=_current_settings.mono_pan_compensation)
@@ -1301,6 +1326,25 @@ def bounce_mix(container: ContainerDep, name: str, body: BounceRequest) -> Bounc
                 status_code=400,
                 detail=f"Sample rate mismatch: {item.file.name} is {sr} Hz, expected {rate} Hz.",
             )
+
+        # Apply compressor if present for this stem
+        from infamous_audio.domain.compressor import apply_compressor
+        from infamous_audio.domain.plugins import PluginStore
+
+        _ps = PluginStore(project.path / "plugins.json")
+        comp = _ps.get_compressor(item.stem.name)
+        if comp is not None:
+            data = apply_compressor(
+                data,
+                sr,
+                comp.get("threshold_db", -24.0),
+                comp.get("ratio", 2.0),
+                comp.get("attack_ms", 10.0),
+                comp.get("release_ms", 100.0),
+                comp.get("makeup_db", 0.0),
+                comp.get("wet_pct", 0.0),
+            )
+
         arrays.append(
             apply_pan(data, mix.pan, compensate_mono=_current_settings.mono_pan_compensation)
             * np.float32(mix.gain)
@@ -1395,3 +1439,32 @@ def download_region_file(container: ContainerDep, name: str, filename: str) -> F
             media = "application/json" if sidecar else "audio/wav"
             return FileResponse(str(target), media_type=media, filename=filename)
     raise HTTPException(status_code=404, detail="File not found.")
+
+
+@router.get("/projects/{name}/waveforms/compressor/{stem}")
+def get_compressor_settings(container: ContainerDep, name: str, stem: str) -> dict[str, Any] | None:
+    """Return compressor settings for a stem, or None."""
+    project = _project(container, name)
+    store = _plugin_store(project)
+    result = store.get_compressor(stem)
+    return result  # type: ignore[no-any-return]
+
+
+@router.post("/projects/{name}/waveforms/compressor/{stem}")
+def set_compressor_settings(
+    container: ContainerDep, name: str, stem: str, body: dict[str, Any]
+) -> dict[str, Any]:
+    """Save compressor settings for a stem."""
+    project = _project(container, name)
+    store = _plugin_store(project)
+    store.set_compressor(stem, body)
+    return {"ok": True}
+
+
+@router.delete("/projects/{name}/waveforms/compressor/{stem}")
+def remove_compressor_settings(container: ContainerDep, name: str, stem: str) -> dict[str, Any]:
+    """Remove compressor settings for a stem."""
+    project = _project(container, name)
+    store = _plugin_store(project)
+    store.remove_compressor(stem)
+    return {"ok": True}
