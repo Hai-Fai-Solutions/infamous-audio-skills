@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from infamous_audio.domain.plugins import PluginStore
+from infamous_audio.ui.plugins import PluginStore
 
 
 def test_empty_store_returns_none(tmp_path: Path) -> None:

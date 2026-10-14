@@ -5,9 +5,11 @@ import pytest
 
 from infamous_audio.domain.loudness import (
     LoudnessStats,
+    finalize_mix_bus,
     measure_loudness,
     normalization_gain,
 )
+from infamous_audio.domain.signal import true_peak
 
 
 def _sine(freq: float, seconds: float, rate: int, amplitude: float = 1.0) -> np.ndarray:
@@ -126,3 +128,58 @@ def test_gain_peak_fallback_and_silence() -> None:
     silent = LoudnessStats(peak_db=-120.0, rms_db=-120.0, lufs=-30.0)
     assert normalization_gain(silent) == normalization_gain(LoudnessStats(-100.0, -120.0, None))
     assert normalization_gain(silent).gain_db == 0.0
+
+
+def _mix_sine(freq: float, amp: float, seconds: float = 2.0, rate: int = 48000) -> np.ndarray:
+    t = np.arange(int(rate * seconds)) / rate
+    return (amp * np.sin(2 * np.pi * freq * t)).astype(np.float32).reshape(-1, 1)
+
+
+def test_finalize_loudness_mode_hits_target() -> None:
+    mix = np.column_stack([_mix_sine(440.0, 0.5), _mix_sine(220.0, 0.5)])
+    out = finalize_mix_bus(mix, 48000, mode="loudness", target_lufs=-23.0, ceiling_db=-1.0)
+    stats = measure_loudness(out, 48000)
+    assert stats.lufs == pytest.approx(-23.0, abs=0.3)
+    assert true_peak(out) <= 10 ** (-1.0 / 20) * 1.001
+
+
+def test_finalize_loudness_ceiling_limits_boost() -> None:
+    # sparse impulses: low integrated loudness but full-scale transients, so the
+    # loudness gain would push true peak past the ceiling (a sine could never do this —
+    # at −23 LUFS its peak sits near −13 dBFS)
+    impulses = np.zeros((96000, 1), dtype=np.float32)
+    impulses[::480, 0] = 1.0
+    out = finalize_mix_bus(impulses, 48000, mode="loudness", target_lufs=-23.0, ceiling_db=-1.0)
+    assert true_peak(out) == pytest.approx(10 ** (-1.0 / 20), rel=1e-3)
+    stats = measure_loudness(out, 48000)
+    assert stats.lufs is not None and stats.lufs < -23.0
+
+
+def test_finalize_peak_mode_down_only() -> None:
+    hot = _mix_sine(440.0, 0.95)
+    out = finalize_mix_bus(hot, 48000, mode="peak", target_lufs=-23.0, ceiling_db=-1.0)
+    assert true_peak(out) == pytest.approx(10 ** (-1.0 / 20), rel=1e-3)
+    nonzero = hot != 0  # guard zero-crossings: 0/0 would be NaN
+    scale = out[nonzero] / hot[nonzero]  # constant gain, content untouched
+    assert float(scale.min()) == pytest.approx(float(scale.max()), rel=1e-6)
+
+
+def test_finalize_peak_mode_under_ceiling_unchanged() -> None:
+    quiet = _mix_sine(440.0, 0.5)
+    out = finalize_mix_bus(quiet, 48000, mode="peak", target_lufs=-23.0, ceiling_db=-1.0)
+    np.testing.assert_array_equal(out, quiet)
+
+
+def test_finalize_silent_mix_returns_zeros() -> None:
+    zeros = np.zeros((4800, 2), dtype=np.float32)
+    for mode in ("loudness", "peak"):
+        out = finalize_mix_bus(zeros, 48000, mode=mode, target_lufs=-23.0, ceiling_db=-1.0)
+        assert not np.any(out)
+        assert out.dtype == np.float32
+
+
+def test_finalize_short_dc_fixture_unchanged() -> None:
+    # The 10 ms route-test fixtures measure lufs=None: no gain, no limiter, bit-identical.
+    dc = np.full((441, 1), 0.4, dtype=np.float32)
+    out = finalize_mix_bus(dc, 44100, mode="loudness", target_lufs=-23.0, ceiling_db=-1.0)
+    np.testing.assert_array_equal(out, dc)

@@ -49,6 +49,7 @@ from infamous_audio.ui.settings import (
     validate_export_roots,
     validate_install_dir,
     validate_manifest_url,
+    validate_mix_render_mode,
     validate_model_id,
     validate_normalize_target,
     validate_peak_ceiling,
@@ -255,6 +256,7 @@ def save_settings(
     mono_pan_compensation: Annotated[str, Form()] = "",
     normalize_target_lufs: Annotated[str, Form()] = "",
     normalize_peak_ceiling_db: Annotated[str, Form()] = "",
+    mix_render_mode: Annotated[str, Form()] = "",
     export_roots: Annotated[str | None, Form()] = None,
 ) -> Response:
     local_storage = container.local_storage
@@ -275,6 +277,9 @@ def save_settings(
         ceiling = current.normalize_peak_ceiling_db
         if normalize_peak_ceiling_db.strip():
             ceiling = validate_peak_ceiling(normalize_peak_ceiling_db)
+        mix_mode = current.mix_render_mode
+        if mix_render_mode.strip():
+            mix_mode = validate_mix_render_mode(mix_render_mode.strip())
         extra_roots = current.export_roots
         if export_roots is not None:
             extra_roots = validate_export_roots(export_roots)
@@ -287,6 +292,7 @@ def save_settings(
                 mono_pan_compensation=mono_pan_compensation == "1",
                 normalize_target_lufs=target,
                 normalize_peak_ceiling_db=ceiling,
+                mix_render_mode=mix_mode,
             )
         )
     except (ValueError, OSError) as exc:
@@ -299,6 +305,7 @@ def save_settings(
         playback_quality=quality,
         normalize_target_lufs=target,
         normalize_peak_ceiling_db=ceiling,
+        mix_render_mode=mix_mode,
         export_roots=extra_roots,
         project_count=len(_projects(container).list_all()),
     )

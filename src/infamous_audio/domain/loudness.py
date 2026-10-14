@@ -9,6 +9,8 @@ from typing import Literal
 import numpy as np
 from scipy import signal as sp_signal
 
+from infamous_audio.domain.signal import true_peak
+
 FLOOR_DB = -120.0
 SILENCE_PEAK_DB = -100.0
 MIN_GAIN_DB = -60.0
@@ -131,3 +133,34 @@ def normalization_gain(
         if gain > room:
             gain, limited = room, True
     return NormalizeGain(min(max(gain, MIN_GAIN_DB), max_gain_db), method, limited)
+
+
+MixRenderMode = Literal["loudness", "peak"]
+MIX_RENDER_MODES: tuple[MixRenderMode, ...] = ("loudness", "peak")
+DEFAULT_MIX_RENDER_MODE: MixRenderMode = "loudness"
+
+
+def finalize_mix_bus(
+    samples: np.ndarray,
+    sample_rate: int,
+    *,
+    mode: MixRenderMode,
+    target_lufs: float,
+    ceiling_db: float,
+) -> np.ndarray:
+    """Bus-finalize a summed mix: optional loudness gain, then down-only true-peak limiting.
+
+    The loudness gain (loudness mode only) may turn the bus up or down; the true-peak
+    limiter only ever turns down. Unmeasurable loudness (lufs is None) skips the gain
+    step, never the limiter step.
+    """
+    out = samples.astype(np.float32, copy=False)
+    if out.size == 0:
+        return out
+    stats = measure_loudness(out, sample_rate)
+    if mode == "loudness" and stats.lufs is not None:
+        out = out * np.float32(10 ** ((target_lufs - stats.lufs) / 20))
+    tp = true_peak(out)
+    if tp > 0 and 20 * np.log10(tp) > ceiling_db:
+        out = out * np.float32(10 ** ((ceiling_db - 20 * np.log10(tp)) / 20))
+    return out

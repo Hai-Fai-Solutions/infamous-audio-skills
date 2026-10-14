@@ -23,6 +23,7 @@ from infamous_audio.application.ports import WavMetadata
 from infamous_audio.domain.loudness import (
     LoudnessStats,
     NormalizeMethod,
+    finalize_mix_bus,
     normalization_gain,
 )
 from infamous_audio.domain.markers import Marker, region_markers
@@ -692,7 +693,7 @@ def _store(project: Project) -> RegionStore:
 
 
 def _plugin_store(project: Project) -> Any:
-    from infamous_audio.domain.plugins import PluginStore
+    from infamous_audio.ui.plugins import PluginStore
 
     return PluginStore(project.path / "plugins.json")
 
@@ -1100,7 +1101,7 @@ def mixdown_region(
 
         # Apply compressor if present for this stem
         from infamous_audio.domain.compressor import apply_compressor
-        from infamous_audio.domain.plugins import PluginStore
+        from infamous_audio.ui.plugins import PluginStore
 
         _ps = PluginStore(project.path / "plugins.json")
         comp = _ps.get_compressor(item.stem.name)
@@ -1131,16 +1132,17 @@ def mixdown_region(
             a = np.repeat(a, out_ch, axis=1)
         mixed = mixed + a
 
-    peak = float(np.max(np.abs(mixed)))
-    if peak > 1.0:
-        mixed = mixed * np.float32(0.9999 / peak)
-
     loop_count = max(1, body.loop_count)
     if loop_count > 1:
         mixed = np.tile(mixed, (loop_count, 1))
-        peak2 = float(np.max(np.abs(mixed)))
-        if peak2 > 1.0:
-            mixed = mixed * np.float32(0.9999 / peak2)
+
+    mixed = finalize_mix_bus(
+        mixed,
+        int(rate),
+        mode=_current_settings.mix_render_mode,
+        target_lufs=_current_settings.normalize_target_lufs,
+        ceiling_db=_current_settings.normalize_peak_ceiling_db,
+    )
 
     warnings: list[str] = []
     slug = _single_underscore(slugify(region.name))
@@ -1329,7 +1331,7 @@ def bounce_mix(container: ContainerDep, name: str, body: BounceRequest) -> Bounc
 
         # Apply compressor if present for this stem
         from infamous_audio.domain.compressor import apply_compressor
-        from infamous_audio.domain.plugins import PluginStore
+        from infamous_audio.ui.plugins import PluginStore
 
         _ps = PluginStore(project.path / "plugins.json")
         comp = _ps.get_compressor(item.stem.name)
@@ -1367,9 +1369,13 @@ def bounce_mix(container: ContainerDep, name: str, body: BounceRequest) -> Bounc
     for a in padded[1:]:
         mixed = mixed + a
 
-    peak = float(np.max(np.abs(mixed)))
-    if peak > 1.0:
-        mixed = mixed * np.float32(0.9999 / peak)
+    mixed = finalize_mix_bus(
+        mixed,
+        int(rate),
+        mode=_current_settings.mix_render_mode,
+        target_lufs=_current_settings.normalize_target_lufs,
+        ceiling_db=_current_settings.normalize_peak_ceiling_db,
+    )
 
     project.mixdowns_dir.mkdir(parents=True, exist_ok=True)
     version = _next_bounce_version(project.mixdowns_dir)

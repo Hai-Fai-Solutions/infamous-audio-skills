@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-import json
-from typing import Any, cast
+from typing import cast
 
 import numpy as np
 
@@ -42,15 +41,19 @@ def apply_compressor(
     return np.array(result, dtype=np.float32).reshape(samples.shape)
 
 
-def analyze_and_suggest(samples: np.ndarray, sample_rate: int) -> dict[str, Any]:
-    """Analyze audio and return suggested preset as dict."""
+def analyze_and_suggest_raw(samples: np.ndarray, sample_rate: int) -> str:
+    """Analyze audio and return the suggested preset as JSON text.
+
+    The bridge hands back a serialized string; parsing it is a boundary concern and
+    lives in `infamous_audio.ui.compressor` (the domain layer may not import json).
+    """
     if _analyze_and_suggest is None:
         raise RuntimeError("audiofx extension not available")
 
-    result = json.loads(
+    return cast(
+        str,
         _analyze_and_suggest(
             samples.astype(np.float32).ravel().tolist(),
             sample_rate,
-        )
+        ),
     )
-    return cast("dict[str, Any]", result)
