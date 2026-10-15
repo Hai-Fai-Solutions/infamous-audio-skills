@@ -109,6 +109,31 @@ fn settings_shows_the_effective_directory() {
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains(&dir.path().display().to_string()), "{text}");
     assert!(text.contains("level: info"), "{text}");
+    assert!(text.contains("status: writing to"), "{text}");
+}
+
+#[test]
+fn unwritable_log_dir_reports_degraded_status() {
+    let dir = tempfile::tempdir().unwrap();
+    // A regular file where the log directory should be: the files cannot be created.
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    let out = infamous_audio(&blocker, &["logs", "settings"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("cannot write log files"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stdout).contains("status: degraded"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
 }
 
 #[test]

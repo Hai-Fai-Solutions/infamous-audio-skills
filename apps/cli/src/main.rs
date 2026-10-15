@@ -13,7 +13,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, bail};
 use clap::{Args, Parser, Subcommand};
 use infamous_adapter_logging::{
-    FileLogStore, LoggingConfig, OtelMetrics, StaticFields, TelemetrySettings, build,
+    FileLogStore, LoggingConfig, LoggingStatus, OtelMetrics, StaticFields, TelemetrySettings, build,
 };
 use infamous_application::{
     Application, Clock, Command, DiagnosticsHandler, Event, LogLevel, LogQuery, LogSettings,
@@ -154,6 +154,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     let config = LoggingConfig::new(settings, fields).with_telemetry(telemetry);
     let (dispatch, runtime) = build(&config)?;
     tracing::dispatcher::set_global_default(dispatch).context("cannot install the logger")?;
+    let status = runtime.status();
+    if let LoggingStatus::Degraded { reason } = &status {
+        eprintln!("note: cannot write log files ({reason}); logging to stderr");
+    }
 
     let pipeline = Pipeline::new(DiagnosticsHandler::new(runtime.clone(), FileLogStore))
         .with(TracingMiddleware)
@@ -164,7 +168,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     let mut app = Application::new(pipeline);
     let result = match cli.command {
         TopLevel::Logs(LogsCommand::Query(args)) => query(&mut app, args),
-        TopLevel::Logs(LogsCommand::Settings) => show_settings(&mut app),
+        TopLevel::Logs(LogsCommand::Settings) => show_settings(&mut app, &status),
     };
     runtime.shutdown();
     result
@@ -218,7 +222,7 @@ fn query(app: &mut Application, args: QueryArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn show_settings(app: &mut Application) -> anyhow::Result<()> {
+fn show_settings(app: &mut Application, status: &LoggingStatus) -> anyhow::Result<()> {
     for event in app.execute(Command::GetLogSettings)? {
         if let Event::LogSettingsReported(s) = event {
             println!("enabled: {}", s.enabled);
@@ -228,6 +232,10 @@ fn show_settings(app: &mut Application) -> anyhow::Result<()> {
             }
             println!("directory: {}", s.directory.display());
             println!("retention_days: {}", s.retention_days);
+            match status {
+                LoggingStatus::Writing(dir) => println!("status: writing to {}", dir.display()),
+                LoggingStatus::Degraded { reason } => println!("status: degraded ({reason})"),
+            }
             return Ok(());
         }
     }
