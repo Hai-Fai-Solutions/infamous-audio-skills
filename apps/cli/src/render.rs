@@ -1,0 +1,80 @@
+//! Terminal output of log records.
+
+use infamous_application::LogRecord;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+
+/// RFC 3339 time of a record, or the raw milliseconds if out of range.
+fn timestamp(record: &LogRecord) -> String {
+    OffsetDateTime::from_unix_timestamp_nanos(i128::from(record.timestamp_unix_ms) * 1_000_000)
+        .ok()
+        .and_then(|t| t.format(&Rfc3339).ok())
+        .unwrap_or_else(|| record.timestamp_unix_ms.to_string())
+}
+
+/// One readable line per record.
+pub fn human(record: &LogRecord) -> String {
+    let mut line = format!(
+        "{} {:<5} {}: {}",
+        timestamp(record),
+        record.level,
+        record.target,
+        record.message
+    );
+    if let Some(id) = record.command_id {
+        line.push_str(&format!(" [command {id}]"));
+    }
+    for (key, value) in &record.fields {
+        line.push_str(&format!(" {key}={value}"));
+    }
+    line
+}
+
+/// One JSON object per record, for scripts and AI tools.
+pub fn json(record: &LogRecord) -> String {
+    serde_json::json!({
+        "timestamp": timestamp(record),
+        "level": record.level.as_str(),
+        "target": record.target,
+        "message": record.message,
+        "command_id": record.command_id,
+        "fields": record.fields,
+    })
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use infamous_application::{LogLevel, LogRecord};
+    use std::collections::BTreeMap;
+
+    fn record() -> LogRecord {
+        let mut fields = BTreeMap::new();
+        fields.insert("command.kind".to_owned(), "QueryLogs".to_owned());
+        LogRecord {
+            timestamp_unix_ms: 1_760_522_400_000,
+            level: LogLevel::Warn,
+            target: "infamous_application".into(),
+            message: "command failed".into(),
+            command_id: Some(3),
+            fields,
+        }
+    }
+
+    #[test]
+    fn human_line_shows_time_level_target_message_and_command() {
+        assert_eq!(
+            human(&record()),
+            "2025-10-15T10:00:00Z warn  infamous_application: command failed [command 3] command.kind=QueryLogs"
+        );
+    }
+
+    #[test]
+    fn json_line_round_trips_the_record() {
+        let value: serde_json::Value = serde_json::from_str(&json(&record())).unwrap();
+        assert_eq!(value["level"], "warn");
+        assert_eq!(value["command_id"], 3);
+        assert_eq!(value["fields"]["command.kind"], "QueryLogs");
+    }
+}

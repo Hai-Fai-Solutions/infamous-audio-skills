@@ -6,6 +6,7 @@ members = [
     "crates/dsp",
     "crates/mir",
     "crates/adapters/logging",
+    "apps/cli",
     "xtask",
 ]
 # The audiofx crate keeps its own maturin/wasm-pack builds until sub-project 2 splits it.
@@ -25,6 +26,8 @@ infamous-domain = { path = "crates/domain" }
 infamous-dsp = { path = "crates/dsp" }
 infamous-mir = { path = "crates/mir" }
 infamous-adapter-logging = { path = "crates/adapters/logging" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tracing = "0.1"
