@@ -1,0 +1,11 @@
+[package]
+name = "infamous-domain"
+description = "Pure domain model: projects, stems, regions, tempo maps. No I/O, no threads, no serde."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

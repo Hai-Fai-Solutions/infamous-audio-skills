@@ -1,0 +1,35 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/domain",
+    "crates/dsp",
+    "crates/mir",
+]
+# The audiofx crate keeps its own maturin/wasm-pack builds until sub-project 2 splits it.
+exclude = ["rust/audiofx"]
+
+[workspace.package]
+version = "0.11.0"
+edition = "2024"
+rust-version = "1.99"
+license = "MIT"
+repository = "https://github.com/Hai-Fai-Solutions/infamous-audio-skills"
+publish = false
+
+[workspace.dependencies]
+infamous-domain = { path = "crates/domain" }
+infamous-dsp = { path = "crates/dsp" }
+infamous-mir = { path = "crates/mir" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+print_stdout = "deny"

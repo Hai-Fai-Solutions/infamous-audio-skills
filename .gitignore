@@ -43,6 +43,7 @@ src/infamous_audio/ui/manual/
 
 # Rust build artifacts
 rust/*/target/
+/target/
 
 # wasm-pack build output (served by the UI, rebuilt on demand)
 src/infamous_audio/ui/static/wasm/
