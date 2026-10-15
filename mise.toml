@@ -1,98 +1,13 @@
 [tools]
-python = "3.11.17"
 uv = "latest"
 "aqua:gitleaks/gitleaks" = "8.30.1"
 rust = "1.99.0"
-"aqua:rustwasm/wasm-pack" = "0.15.0"
 "cargo:cargo-deny" = "0.20.2"
 
 [env]
 _.file = ".env"
-PYTHONDONTWRITEBYTECODE = "1"
 
-[tasks.install]
-description = "Install all dependencies (including dev)"
-run = ["uv sync", "uv run infamous-audio skills install"]
-
-[tasks.build-ext]
-description = "Build the audiofx PyO3 extension into .venv (requires the mise rust toolchain)"
-run = "uv run maturin develop --manifest-path rust/audiofx/Cargo.toml --features py"
-
-[tasks.build-wasm]
-description = "Build the audiofx WASM bundle into ui/static/wasm (requires rust + wasm-pack)"
-run = [
-    "rustup target add wasm32-unknown-unknown",
-    # --out-dir is relative to the crate dir (rust/audiofx), hence ../../ to reach src/
-    "wasm-pack build rust/audiofx --target web --out-dir ../../src/infamous_audio/ui/static/wasm -- --features wasm",
-]
-
-[tasks.test]
-description = "Run the test suite (no coverage)"
-run = "uv run pytest --no-cov"
-
-[tasks.coverage]
-description = "Run tests with coverage (enforces fail_under threshold)"
-run = "uv run pytest"
-
-[tasks.lint]
-description = "Check code style and correctness"
-run = "uv run ruff check src tests scripts separator"
-
-[tasks.format]
-description = "Auto-format source code"
-run = "uv run ruff format src tests scripts separator"
-
-[tasks.typecheck]
-description = "Run mypy --strict over the source tree"
-run = "uv run mypy src scripts/build_manifest.py scripts/separator_keys.py"
-
-[tasks.separator-test]
-description = "Test the separator helper with a fake demucs (installs neither torch nor demucs)"
-run = "uv run --project separator pytest separator/tests"
-
-[tasks.check]
-description = "Lint, typecheck, then test with coverage"
-depends = ["lint", "typecheck", "coverage", "separator-test"]
-
-[tasks.precommit-install]
-description = "Install git hooks via pre-commit (safe to re-run; repairs hook loops with Entire)"
-run = ["uv run pre-commit install", "sh scripts/repair-entire-hooks.sh"]
-
-[tasks.secrets-scan]
-description = "Scan the full commit history for committed secrets"
-run = "gitleaks git --redact --verbose"
-
-[tasks.licenses]
-description = "List dependency licenses and fail if any copyleft license is found"
-run = "uv run pip-licenses --order=license --fail-on='GNU General Public License v2 (GPLv2);GNU General Public License v3 (GPLv3);GNU Affero General Public License v3 (AGPLv3);GPL-2.0-only;GPL-2.0-or-later;GPL-3.0-only;GPL-3.0-or-later;AGPL-3.0-only;AGPL-3.0-or-later'"
-
-[tasks.build]
-description = "Build distribution packages"
-run = "uv build"
-
-[tasks.run]
-description = "Run the infamous-audio CLI (pass args after --)"
-run = "uv run infamous-audio"
-
-[tasks.ui]
-description = "Run the local web UI and open it in the browser (http://127.0.0.1:8000)"
-run = "uv run python -m infamous_audio.ui --reload"
-
-[tasks.e2e]
-description = "Run Playwright browser tests, without the unit-test coverage gate (requires: uv run playwright install --with-deps chromium)"
-run = "uv run pytest tests/e2e/ -v --no-cov"
-
-[tasks.docs]
-description = "Serve the documentation locally with live reload (http://127.0.0.1:8001)"
-run = "uv run --group docs mkdocs serve -a 127.0.0.1:8001"
-
-[tasks.docs-build]
-description = "Build the documentation site (strict: fails on broken links)"
-run = "uv run --group docs mkdocs build --strict"
-
-[tasks.codegraph-install]
-description = "Optional: install the CodeGraph CLI (code intelligence for AI assistants) if missing; needs node/npm"
-run = "command -v codegraph >/dev/null 2>&1 && codegraph --version || npm install -g @colbymchenry/codegraph"
+# uv is only used as tooling (commitizen and pre-commit run through it); there is no Python code.
 
 [tasks.rs-check]
 description = "Rust workspace: format check, clippy, tests, architecture rules, licence policy"
@@ -100,6 +15,7 @@ run = [
     "cargo fmt --all --check",
     "cargo clippy --workspace --all-targets --all-features -- -D warnings",
     "cargo test --workspace --all-features",
+    "cargo test --manifest-path rust/audiofx/Cargo.toml",
     "cargo xtask arch-check",
     "cargo deny check",
 ]
@@ -107,6 +23,18 @@ run = [
 [tasks.rs-test]
 description = "Run the Rust workspace tests"
 run = "cargo test --workspace --all-features"
+
+[tasks.rs-bench]
+description = "Run the engine stress benchmark (reports only)"
+run = "cargo bench -p infamous-adapter-engine"
+
+[tasks.precommit-install]
+description = "Install git hooks via pre-commit (safe to re-run; repairs hook loops with Entire)"
+run = ["uvx pre-commit install", "sh scripts/repair-entire-hooks.sh"]
+
+[tasks.secrets-scan]
+description = "Scan the full commit history for committed secrets"
+run = "gitleaks git --redact --verbose"
 
 [tasks.observability-up]
 description = "Start Grafana, Tempo, Loki and Prometheus for OTLP export (UI: http://localhost:3000)"

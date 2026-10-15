@@ -34,24 +34,6 @@ repos:
         always_run: true
         pass_filenames: false
 
-  # --- Ruff (format then lint so fixes land before the lint pass) ---
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.16.10
-    hooks:
-      - id: ruff-format
-      - id: ruff
-        args: [--fix]
-
-  # --- Mypy (needs the project venv, so runs via uv) ---
-  - repo: local
-    hooks:
-      - id: mypy
-        name: mypy --strict
-        entry: uv run mypy src
-        language: system
-        pass_filenames: false
-        types: [python]
-
   # --- Conventional commits (commit-msg stage) ---
   - repo: https://github.com/commitizen-tools/commitizen
     rev: v4.19.1

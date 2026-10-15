@@ -2,25 +2,19 @@
 
 ## Development setup
 
-You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and
-[mise](https://mise.jdx.dev/getting-started.html).
+You need [mise](https://mise.jdx.dev/getting-started.html).
 
 ```sh
-curl -LsSf https://astral.sh/uv/install.sh | sh   # install uv
 curl https://mise.run | sh                          # install mise
 
 git clone https://github.com/Hai-Fai-Solutions/infamous-audio-skills
 cd infamous-audio-skills
-mise run install             # uv sync + skill install
+mise install                # toolchain and tools
 mise run precommit-install   # git hooks (once after clone)
 ```
 
 Time-stretching tests need Rubber Band: `brew install rubberband` (macOS) or
 `apt install rubberband-cli` (Debian/Ubuntu).
-
-Transcoding tests need FFmpeg: `brew install ffmpeg` (macOS) or `apt install ffmpeg` (Debian/Ubuntu).
-Tests that require FFmpeg are marked `skipif not shutil.which("ffmpeg")` and are skipped when it
-is not installed.
 
 ### Optional: CodeGraph for AI assistants
 
@@ -45,12 +39,7 @@ wrapper that loops with pre-commit (`bug: pre-commit's script is installed in mi
 ## Day-to-day commands
 
 ```sh
-mise run check         # lint, typecheck, test with coverage — run before pushing
-mise run test          # tests only (no coverage, fast)
-mise run coverage      # tests + coverage report (enforces fail_under threshold)
-mise run typecheck     # mypy --strict
-mise run lint          # ruff check
-mise run format        # ruff format (auto-fix)
+mise run rs-check   # fmt, clippy, tests, architecture rules, licence policy — run before pushing
 ```
 
 ## Commit messages
@@ -84,7 +73,7 @@ docs/short-description
 chore/short-description
 ```
 
-Open a PR against `main`. CI runs `mise run check`; it must be green before merging.
+Open a PR against `main`. CI runs `mise run rs-check`; it must be green before merging.
 
 ## Secret scanning
 
@@ -107,8 +96,6 @@ Direct commits to `main` are blocked by a pre-commit hook.
 
 ## Code style
 
-- **mypy --strict** must pass with no `# type: ignore` comments.
-- No `dict[str, ...]` — use dataclasses or `TypedDict`.
 - No comments that restate what the code says; only comments that explain *why* something
   non-obvious is done.
 - Keep I/O out of the domain layer. See [ARCHITECTURE.md](ARCHITECTURE.md).
