@@ -86,6 +86,7 @@ version_provider = "pep621"
 tag_format = "v$version"
 update_changelog_on_bump = true
 annotated_tag = true
+version_files = ["Cargo.toml:^version ="]
 
 [tool.mypy]
 python_version = "3.11"

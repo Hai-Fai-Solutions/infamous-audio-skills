@@ -4,7 +4,7 @@ uv = "latest"
 "aqua:gitleaks/gitleaks" = "8.30.1"
 rust = "1.99.0"
 "aqua:rustwasm/wasm-pack" = "0.15.0"
-"cargo:cargo-deny" = "latest"
+"cargo:cargo-deny" = "0.20.2"
 
 [env]
 _.file = ".env"
@@ -93,3 +93,25 @@ run = "uv run --group docs mkdocs build --strict"
 [tasks.codegraph-install]
 description = "Optional: install the CodeGraph CLI (code intelligence for AI assistants) if missing; needs node/npm"
 run = "command -v codegraph >/dev/null 2>&1 && codegraph --version || npm install -g @colbymchenry/codegraph"
+
+[tasks.rs-check]
+description = "Rust workspace: format check, clippy, tests, architecture rules, licence policy"
+run = [
+    "cargo fmt --all --check",
+    "cargo clippy --workspace --all-targets --all-features -- -D warnings",
+    "cargo test --workspace --all-features",
+    "cargo xtask arch-check",
+    "cargo deny check",
+]
+
+[tasks.rs-test]
+description = "Run the Rust workspace tests"
+run = "cargo test --workspace --all-features"
+
+[tasks.observability-up]
+description = "Start Grafana, Tempo, Loki and Prometheus for OTLP export (UI: http://localhost:3000)"
+run = "docker compose -f dev/observability/compose.yaml up -d"
+
+[tasks.observability-down]
+description = "Stop the local observability stack"
+run = "docker compose -f dev/observability/compose.yaml down"

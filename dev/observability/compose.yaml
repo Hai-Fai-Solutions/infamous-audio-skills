@@ -1,0 +1,11 @@
+# Local observability stack for development (spec section 3.3).
+# Start: mise run observability-up; then run e.g.
+#   cargo run -p infamous-cli -- --otel-endpoint http://localhost:4318 logs query
+# Grafana: http://localhost:3000 (Tempo traces, Loki logs, Prometheus metrics).
+services:
+  lgtm:
+    image: grafana/otel-lgtm:latest
+    ports:
+      - "3000:3000"   # Grafana
+      - "4317:4317"   # OTLP gRPC
+      - "4318:4318"   # OTLP HTTP

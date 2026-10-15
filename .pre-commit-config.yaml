@@ -88,3 +88,26 @@ repos:
         stages: [post-commit]
         always_run: true
         pass_filenames: false
+
+  # --- Rust workspace ---
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        name: cargo fmt --check
+        entry: cargo fmt --all --check
+        language: system
+        types: [rust]
+        pass_filenames: false
+      - id: cargo-arch-check
+        name: cargo xtask arch-check
+        entry: cargo xtask arch-check
+        language: system
+        files: (^|/)Cargo\.toml$
+        pass_filenames: false
+      - id: cargo-clippy
+        name: cargo clippy (pre-push)
+        entry: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        language: system
+        types: [rust]
+        pass_filenames: false
+        stages: [pre-push]
