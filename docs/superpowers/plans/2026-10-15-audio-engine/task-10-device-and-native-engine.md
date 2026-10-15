@@ -38,8 +38,8 @@
 
 - [ ] **Step 1: Dependencies and CI**
 
-Root `Cargo.toml`: `cpal = "0.15"` (resolve to the newest release per the Global Constraints;
-`cpal` on Linux needs the ALSA development headers). In
+Root `Cargo.toml`: `cpal = "0.16"` (pinned per the Global Constraints: 0.15's `Stream` is not
+`Send`, 0.17 changed `SampleRate`; `cpal` on Linux needs the ALSA development headers). In
 `crates/adapters/engine/Cargo.toml` add `cpal.workspace = true` and
 `rubato.workspace = true` under `[dependencies]`.
 
@@ -90,7 +90,7 @@ mod tests {
                 buf[2 * i + 1] = v;
             }
         };
-        let mut all = Vec::new();
+        let mut all: Vec<f32> = Vec::new();
         let mut out = vec![0.0_f32; 2 * 480];
         for _ in 0..100 {
             r.fill(&mut out, &mut render);
@@ -126,6 +126,7 @@ mod tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MemorySourceOpener;
     use crate::backend::FakeBackend;
     use crate::testing::*;
     use infamous_application::{AudioEngine, SourceOpener};
@@ -187,7 +188,7 @@ mod tests {
         e.play().unwrap();
         drive_until_sound(&backend, 480);
         backend.drive(4_800);
-        let mut left = Vec::new();
+        let mut left: Vec<f32> = Vec::new();
         for _ in 0..100 {
             left.extend(backend.drive(480).iter().step_by(2));
         }
@@ -704,7 +705,7 @@ impl AudioBackend for CpalBackend {
         let device = pick_device(device)?;
         let mut rates = Vec::new();
         for config in device.supported_output_configs().map_err(failed)? {
-            for config.channels() != 2 || config.sample_format() != cpal::SampleFormat::F32 {
+            if config.channels() != 2 || config.sample_format() != cpal::SampleFormat::F32 {
                 continue;
             }
             for rate in CANDIDATE_RATES {
@@ -784,9 +785,20 @@ resampler `SincFixedIn`):
 
 use std::collections::VecDeque;
 
-use rubato::{Resampler, SincFixedIn};
+use rubato::{Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction};
 
 const CHUNK_FRAMES: usize = 256;
+
+/// A shorter sinc than the offline resampler: this one runs inside the device callback.
+fn sinc_parameters() -> SincInterpolationParameters {
+    SincInterpolationParameters {
+        sinc_len: 128,
+        f_cutoff: 0.925,
+        interpolation: SincInterpolationType::Linear,
+        oversampling_factor: 128,
+        window: WindowFunction::BlackmanHarris2,
+    }
+}
 
 /// A fixed-ratio stereo resampler with a FIFO that absorbs any device block size.
 pub(crate) struct OutputResampler {
@@ -799,7 +811,8 @@ pub(crate) struct OutputResampler {
 
 impl OutputResampler {
     pub fn new(project_rate: u32, device_rate: u32, max_device_block: usize) -> Result<Self, String> {
-        let inner = SincFixedIn::<f32>::new(project_rate as usize, device_rate as usize, CHUNK_FRAMES, 2, 2)
+        let ratio = f64::from(device_rate) / f64::from(project_rate);
+        let inner = SincFixedIn::<f32>::new(ratio, 1.0, sinc_parameters(), CHUNK_FRAMES, 2)
             .map_err(|e| e.to_string())?;
         let out_max = inner.output_frames_max();
         Ok(Self {
@@ -857,12 +870,12 @@ use rtrb::Consumer;
 
 use crate::backend::{AudioBackend, AudioCallback, DeviceRequest, OpenedDevice, negotiate};
 use crate::chain::ChainRuntime;
-use crate::compile::{CompileContext, build_master, stem_chain};
+use crate::compile::{CompileContext, stem_chain};
 use crate::input::StemInput;
 use crate::live::{LiveCore, Message, MessageProducer, Shared, build_live, message_ring, record_load};
 use crate::output_resampler::OutputResampler;
 use crate::prefetch::{Prefetcher, open_stream};
-use crate::registry::{CompileError, EffectRegistry};
+use crate::registry::EffectRegistry;
 use crate::retire::{Retired, Retirer};
 use crate::ring::queue;
 use crate::voice::Voice;
@@ -909,6 +922,9 @@ pub enum EngineEvent {
     /// Callbacks over budget since the last poll.
     XrunsIncreased(u64),
 }
+
+/// Transport state carried over when the output stream is rebuilt: position, playing, loop.
+type Resume = (u64, bool, Option<(u64, u64)>);
 
 struct Running {
     spec: GraphSpec,
@@ -991,9 +1007,8 @@ impl<B: AudioBackend> NativeEngine<B> {
     }
 
     /// Builds the graph, opens the device and starts the callback.
-    fn start(&mut self, spec: &GraphSpec, resume: Option<(u64, bool, Option<(u64, u64)>)>) -> Result<(), PortError> {
+    fn start(&mut self, spec: &GraphSpec, resume: Option<Resume>) -> Result<(), PortError> {
         spec.validate().map_err(port)?;
-        self.backend.close();
         let device_name = self.config.device.clone();
         let rates = self.backend.supported_rates(device_name.as_deref()).map_err(port)?;
         let default = self.backend.default_rate(device_name.as_deref()).map_err(port)?;
@@ -1003,18 +1018,14 @@ impl<B: AudioBackend> NativeEngine<B> {
         let (retire_tx, retired) = queue::<Retired>(256);
         let shared = Arc::new(Shared::default());
         let ring = self.ring_frames(spec.sample_rate);
-        let live = build_live(
-            spec,
-            &self.registry,
-            &self.opener,
-            &self.prefetcher,
-            ring,
-            message_rx,
-            Arc::clone(&shared),
-            Retirer::new(retire_tx),
-        )
-        .map_err(port)?;
+        let live = build_live(spec, &self.registry, &self.opener, &self.prefetcher, ring, message_rx, Arc::clone(&shared))
+            .map_err(port)?
+            .with_retirer(Retirer::new(retire_tx));
         let callback = Self::callback(live, Arc::clone(&shared), spec.sample_rate.0, device_rate)?;
+        let pdc = pdc_of(spec, &self.registry)?;
+        // Only now, with the new graph built, stop the old stream: an invalid graph or an unknown
+        // effect leaves playback untouched.
+        self.backend.close();
 
         let lost = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&lost);
@@ -1026,7 +1037,6 @@ impl<B: AudioBackend> NativeEngine<B> {
         };
         let device = self.backend.open(&request, callback, on_error).map_err(port)?;
 
-        let pdc = pdc_of(spec, &self.registry)?;
         let mut running = Running {
             spec: spec.clone(),
             messages,
@@ -1086,7 +1096,7 @@ impl<B: AudioBackend> NativeEngine<B> {
                 None => {
                     chain.set_pdc(pdc);
                     let input = self.open_input(stem, rate)?;
-                    let voice = Voice::new(stem, stem.mix.audible(any_solo), input, chain, spec.mono_pan_compensation, MAX_BLOCK, RAMP_FRAMES, true);
+                    let voice = Voice::new(stem, stem.mix.audible(any_solo), input, chain, spec.mono_pan_compensation, MAX_BLOCK, RAMP_FRAMES).with_fade_in();
                     messages.push(Message::AddStem { voice: Box::new(voice), mix: stem.mix });
                 }
                 Some(previous) => {
@@ -1098,7 +1108,7 @@ impl<B: AudioBackend> NativeEngine<B> {
                         chain.set_pdc(pdc);
                         let input = self.open_input(stem, rate)?;
                         messages.push(Message::RemoveStem(stem.id));
-                        let voice = Voice::new(stem, stem.mix.audible(any_solo), input, chain, spec.mono_pan_compensation, MAX_BLOCK, RAMP_FRAMES, true);
+                        let voice = Voice::new(stem, stem.mix.audible(any_solo), input, chain, spec.mono_pan_compensation, MAX_BLOCK, RAMP_FRAMES).with_fade_in();
                         messages.push(Message::AddStem { voice: Box::new(voice), mix: stem.mix });
                         continue;
                     }
@@ -1172,10 +1182,18 @@ impl<B: AudioBackend> NativeEngine<B> {
                 ));
             }
         }
+        // Spec §5: at most one underrun/xrun warning per second; the events are returned every poll.
+        let warn_now = self.running.as_mut().is_some_and(|r| {
+            let due = r.last_warn.elapsed() >= Duration::from_secs(1);
+            if due {
+                r.last_warn = Instant::now();
+            }
+            due
+        });
         for event in &events {
             match event {
-                EngineEvent::UnderrunsIncreased(n) => self.rate_limited_warn(&mut recover, running, "audio underruns", *n),
-                EngineEvent::XrunsIncreased(n) => self.rate_limited_warn(&mut recover, running, "audio callbacks over budget", *n),
+                EngineEvent::UnderrunsIncreased(n) if warn_now => tracing::warn!(count = *n, "audio underruns"),
+                EngineEvent::XrunsIncreased(n) if warn_now => tracing::warn!(count = *n, "audio callbacks over budget"),
                 EngineEvent::DeviceLost => tracing::warn!("audio device lost"),
                 _ => {}
             }
@@ -1203,22 +1221,6 @@ impl<B: AudioBackend> NativeEngine<B> {
             }
         }
         events
-    }
-
-    /// Logs at most one warning per second (spec §5: "one rate-limited warning per second").
-    fn rate_limited_warn(&self, recover: &mut Option<(...), running: Option<&mut Running>, message: &str, count: u64) {
-        let now = Instant::now();
-        let should_log = running.as_mut().map_or(false, |r| {
-            if now.duration_since(r.last_warn) >= Duration::from_secs(1) {
-                r.last_warn = now;
-                true
-            } else {
-                false
-            }
-        });
-        if should_log || recover.is_some() {
-            tracing::warn!(count, "{message}");
-        }
     }
 }
 
@@ -1320,10 +1322,10 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
 
 In `live.rs`: add `pub leaked: AtomicU64` to `Shared`, publish
 `self.shared.leaked.store(self.retirer.leaked, Ordering::Relaxed)` in `LiveCore::publish`, and add
-`pub latency: AtomicU64` to `Shared` (set in `build_live` to the core's total latency). In
+`pub latency: AtomicU64` to `Shared`, set in `build_live` right after the core is built:
+`shared.latency.store(u64::from(core.latency()), Ordering::Relaxed);`. In
 `NativeEngine::poll` log `tracing::error!` when `shared.leaked` is non-zero (this is what reads
-`Retirer::leaked`). Drop imports the compiler reports as unused (`CompileError`, `StemSpec` if
-unused).
+`Retirer::leaked`).
 
 Also fix the `EngineHealth::position` doc comment in `crates/application/src/engine_ports.rs`:
 change `/// Position being heard.` to `/// Position being heard (transport position minus latency and device buffer).`

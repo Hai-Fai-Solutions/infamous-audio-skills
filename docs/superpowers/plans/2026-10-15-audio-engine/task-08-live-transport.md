@@ -12,7 +12,8 @@
 - Consumes: Task 7 (`StemInput`, `Voice`, `RealtimeCore`, `compile`, `MemorySourceOpener`).
 - Produces (crate-internal unless noted):
   - `ring::{FrameProducer, FrameConsumer, frame_ring(capacity) -> (FrameProducer, FrameConsumer),
-    message_ring::<T>(capacity)}` — thin wrappers over `rtrb` (API isolation).
+    queue::<T>(capacity), read_into, discard}` — thin wrappers over `rtrb` (API isolation);
+    `live::message_ring(capacity)` is the `Message` queue built on `queue`.
   - `Prefetcher::new(threads: usize)`; `open_stream(&Prefetcher, Box<dyn SourceReader>, ring_frames: usize) -> StreamInput`
     (implements `StemInput`).
   - `Transport` (position/loop/phase state machine, see Step 3) and `advance(position, frames, loop, length) -> u64`.
@@ -217,9 +218,13 @@ mod tests {
         }));
         let more = r.run(20);
         let left = Rig::left(&more);
-        let first_frame = (left[left.len() - 1_000] / 0.5e-6).round() as u64;
-        assert!(first_frame >= 50_000, "played frame {first_frame}");
-        assert!(first_frame < 50_000 + 4_096, "played frame {first_frame}");
+        // Sample-exact: the frame heard 1 000 frames before the transport position is that
+        // position minus 1 000 minus the safety limiter's latency (1 ms look-ahead + true-peak).
+        let position = r.shared.position.load(Ordering::Relaxed);
+        let latency = 48 + infamous_dsp::TRUE_PEAK_LATENCY as u64 - 1;
+        let frame = (left[left.len() - 1_000] / 0.5e-6).round() as u64;
+        assert!(position > 50_000, "position {position}");
+        assert_eq!(frame, position - 1_000 - latency, "played frame {frame}, position {position}");
     }
 
     #[test]
@@ -255,6 +260,11 @@ mod tests {
         r.send(Message::Play);
         r.run(10);
         r.send(Message::Seek(1_000_000));
+        // The stream must acknowledge the restart (a reader thread) before the transport stops.
+        assert!(wait_until(|| {
+            r.run(1);
+            !r.shared.playing.load(Ordering::Relaxed)
+        }));
         let out = r.run(60);
         assert_eq!(r.shared.position.load(Ordering::Relaxed), 10_000);
         assert!(!r.shared.playing.load(Ordering::Relaxed));
@@ -627,10 +637,10 @@ impl Drop for StreamInput {
 
 impl StreamInput {
     fn flush_command(&mut self) {
-        if let Some(command) = self.unsent.take() {
-            if let Err(rtrb::PushError::Full(command)) = self.commands.push(command) {
-                self.unsent = Some(command);
-            }
+        if let Some(command) = self.unsent.take()
+            && let Err(rtrb::PushError::Full(command)) = self.commands.push(command)
+        {
+            self.unsent = Some(command);
         }
     }
 
@@ -659,6 +669,9 @@ impl StemInput for StreamInput {
 
     fn pull(&mut self, out: &mut [f32], frames: usize) -> usize {
         if !self.sync() {
+            // Pulled while the restart is pending (a stem added during playback): the transport
+            // moves on, so these frames are skipped once the stream delivers, keeping it aligned.
+            self.skip_debt += (frames * self.channels) as u64;
             return 0;
         }
         if self.skip_debt > 0 {
@@ -955,20 +968,20 @@ impl LiveCore {
                     self.position = self.length;
                     return;
                 }
-                if let Phase::FadeOut(after) = self.phase {
-                    if self.gain.is_idle() {
-                        match after {
-                            After::Pause => self.phase = Phase::Paused,
-                            After::Seek(target) => {
-                                self.position = target;
-                                self.restart_voices(target);
-                                self.begin_playing();
-                            }
-                            After::SeekPaused(target) => {
-                                self.position = target;
-                                self.restart_voices(target);
-                                self.phase = Phase::Paused;
-                            }
+                if let Phase::FadeOut(after) = self.phase
+                    && self.gain.is_idle()
+                {
+                    match after {
+                        After::Pause => self.phase = Phase::Paused,
+                        After::Seek(target) => {
+                            self.position = target;
+                            self.restart_voices(target);
+                            self.begin_playing();
+                        }
+                        After::SeekPaused(target) => {
+                            self.position = target;
+                            self.restart_voices(target);
+                            self.phase = Phase::Paused;
                         }
                     }
                 }

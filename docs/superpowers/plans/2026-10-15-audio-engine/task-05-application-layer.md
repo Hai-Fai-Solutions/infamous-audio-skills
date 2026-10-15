@@ -7,7 +7,7 @@
 **Files:**
 - Create: `crates/application/src/source_ports.rs`, `engine_ports.rs`, `engine_handler.rs`, `router.rs`
 - Modify: `crates/application/src/command.rs`, `event.rs`, `error.rs`, `ports.rs`, `fakes.rs`,
-  `lib.rs`, `crates/application/Cargo.toml`
+  `diagnostics_handler.rs`, `lib.rs`, `crates/application/Cargo.toml`
 
 **Interfaces:**
 - Consumes: Task 4 domain types; the pipeline of sub-project 0 (`CommandHandler`, `Pipeline`).
@@ -957,6 +957,17 @@ pub use source_ports::{
 };
 ```
 
+`diagnostics_handler.rs`: its `match command` lists the three diagnostics commands exhaustively,
+so it stops compiling once `Command` has engine variants. Add a last arm (the router never sends
+engine commands here):
+
+```rust
+            other => Err(AppError::Port {
+                port: "DiagnosticsHandler",
+                message: format!("not a diagnostics command: {}", other.kind()),
+            }),
+```
+
 Update the CLI composition root so the workspace keeps compiling: in `apps/cli/src/main.rs` the
 `Pipeline::new(DiagnosticsHandler::new(...))` call stays valid (the pipeline accepts any
 `CommandHandler`); no change is needed unless the compiler reports an exhaustive `match` on
@@ -965,7 +976,7 @@ Update the CLI composition root so the workspace keeps compiling: in `apps/cli/s
 - [ ] **Step 4: Run to verify they pass**
 
 Run: `cargo test --workspace --all-features`
-Expected: PASS, including the 7 engine-handler tests and the router test.
+Expected: PASS, including the 8 engine-handler tests and the router test.
 
 - [ ] **Step 5: Lint and commit**
 

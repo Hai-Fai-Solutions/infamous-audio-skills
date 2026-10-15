@@ -58,7 +58,7 @@ rewrite and is removed; the last Python version stays available as tag `v0.11.0`
 ```
 Cargo.toml                 workspace
 crates/
-  units/           unit newtypes (Db, Hz, FrameCount, Seconds); depends on nothing, usable by every layer
+  units/           unit newtypes (Db, Hz, FrameCount, Seconds, SampleRate); depends on nothing, usable by every layer
   domain/          pure model: Project, Stem, Region, TempoMap, Beat, MidiSong, EffectChain,
                    ParamValue; invariants. No I/O, no threads, no serde
   dsp/             realtime-safe algorithms: compressor, filters, gain/pan, loudness, peaks.
@@ -140,9 +140,11 @@ The existing `rust/audiofx` crate is split: the algorithm moves to `dsp`, the pr
   they return errors.
 - Every command and job runs in a span with an id (`command{id kind}`, `job{id kind}`) so a log
   line traces from a click through the application to the engine.
-- The audio thread never logs. It writes fixed-size records (xruns, callback over budget, plugin
-  errors, graph swaps) to a lock-free queue drained by a logger thread. The engine reports DSP
-  load (share of the callback budget used) continuously.
+- The audio thread never logs. It increments atomic counters (xruns, callbacks over budget,
+  underruns; later plugin errors) that the engine adapter polls on the main thread and logs
+  rate-limited (amended by `2026-10-15-audio-engine-design.md` §3; a fixed-size record queue can
+  replace the counters once records need more than a count). The engine reports DSP load (share
+  of the callback budget used) continuously.
 - Settings, changeable at runtime through `SetLogSettings` without restart:
 
 | Setting | Default |

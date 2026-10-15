@@ -32,13 +32,22 @@ Every task in this plan assumes the constraints below. Read this file once, then
 - Cache file: 32-byte header (`IAF1` magic), raw interleaved f32 little-endian body, written to a
   temporary name and renamed.
 - Licences: only MIT/Apache/BSD/ISC/Zlib/CC0/Unicode and MPL-2.0 (unmodified); `cargo deny check`
-  must pass after every dependency change. Resolve each new external crate to its newest release
-  with `cargo search <crate> --limit 1` and write the exact `major.minor` into the workspace
-  `Cargo.toml` (wildcards are denied). The code targets the APIs of `rtrb` 0.3, `symphonia`
-  0.5, `rubato` 0.16, `cpal` 0.15–0.17, `ebur128` 0.1, `hound` 3, `blake3` 1; where a newer major
-  renamed a method, make the smallest rename that keeps the behaviour and record it in the
-  report. API-touching code is isolated in `decode.rs`, `resample.rs`, `loudness.rs`,
+  must pass after every dependency change. The code targets exactly these API lines, so write
+  these requirements into the workspace `Cargo.toml` (wildcards are denied; Cargo picks the newest
+  patch release): `rtrb = "0.3"`, `symphonia = "0.5"`, `rubato = "0.16"`, `cpal = "0.16"`,
+  `ebur128 = "0.1"`, `hound = "3.5"`, `blake3 = "1"`, `assert_no_alloc = "1.1"`. Do **not** jump
+  to a newer line: as of 2026-10 `rubato` 5, `symphonia` 0.6 and `cpal` 0.17/0.18 have different
+  APIs (for example `cpal::SampleRate` became a plain `u32`), and `cpal` 0.15's `Stream` is not
+  `Send`, which `AudioBackend: Send` requires. If a pinned line no longer resolves, make the
+  smallest change that keeps the behaviour and record it in the report. API-touching code is
+  isolated in `decode.rs`, `resample.rs`, `output_resampler.rs`, `loudness.rs`,
   `backend/cpal_backend.rs` and `ring.rs` for exactly this reason.
+- Lints in edition 2024: `clippy::all` includes `collapsible_if`, which also fires on an `if let`
+  nested in an `if`/`if let`; write such code as a let chain (`if a && let Some(x) = b { … }`).
+  `clippy.toml` exempts `#[test]` functions and `#[cfg(test)]` modules from `unwrap_used`,
+  `expect_used` and `panic`, but not helper functions of integration tests (`tests/*.rs`) or
+  benches: such files start with an inner `#![allow(…)]` for exactly the lints they need, as
+  `apps/cli/tests/cli.rs` does. `too_many_arguments` fires above 7 parameters.
 - Commits: Conventional Commits; the commitizen hook runs; never `--no-verify`; never commit to
   `main` or `design/rust-rewrite`; work on `feat/audio-engine`.
 
@@ -76,7 +85,7 @@ crates/domain/src/
 crates/application/src/
   engine_ports.rs  source_ports.rs               AudioEngine, SourceOpener, … ports          (Task 5)
   engine_handler.rs  router.rs                   command handling                            (Task 5)
-  prepare_source.rs  render_mix.rs  health.rs    use cases and metrics sampler               (Tasks 5,6,11)
+  prepare_source.rs  render_mix.rs  health.rs    use cases and metrics sampler               (Tasks 6,10,11)
   command.rs  event.rs  error.rs  ports.rs       extended                                    (Task 5)
 crates/adapters/audio-files/src/
   lib.rs  cache.rs  decode.rs  resample.rs       cache format, decoder, resampler            (Task 6)
