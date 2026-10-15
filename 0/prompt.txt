@@ -1,0 +1,33 @@
+new feature: ability to remove noise (e.g.people clapping ) from a stem?
+
+---
+
+D, our sample sits in samples/* (which we should gitignore)
+
+---
+
+a custzomer claimed applause is sitting at 0.17-0.25 und 0.47-0.50
+
+---
+
+no, its fine. that stuff cannot be removed.
+
+---
+
+1
+
+---
+
+then cleanup that branch please
+
+---
+
+no we use entire
+
+---
+
+Other remote branches: chore/dx-setup, chore/mit-license, develop, docs/mkdocs-manual, docs/uv-install-instructions, feat/analyze-report-formats, feat/skills-install-command, feat/web-ui and refactor/clean-architecture all still exist on origin. I haven't checked which are merged, so I can list them if you want a wider cleanup. _> please check
+
+---
+
+yes. and remove develop. not needed
