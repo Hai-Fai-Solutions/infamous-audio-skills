@@ -602,6 +602,7 @@ name = "infamous-domain"
 version = "0.11.0"
 dependencies = [
  "infamous-units",
+ "thiserror",
 ]
 
 [[package]]

@@ -23,7 +23,7 @@
     `GraphError`; constants `MAX_INPUT_SLOTS = 3`, `MAX_INSERT_SLOTS = 8`, `MAX_MASTER_SLOTS = 8`,
     `MAX_STEMS = 64`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `crates/domain/src/transport.rs`:
 
@@ -150,7 +150,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Declare the modules in `lib.rs` (`mod graph; mod stem; mod transport;` and the `pub use` lines
 from the interface list) and add `thiserror.workspace = true` to `crates/domain/Cargo.toml`.
@@ -158,7 +158,7 @@ from the interface list) and add `thiserror.workspace = true` to `crates/domain/
 Run: `cargo test -p infamous-domain`
 Expected: FAIL to compile.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `stem.rs`:
 
@@ -500,12 +500,12 @@ pub use stem::{BusId, CacheKey, Channels, EffectKind, EffectSlot, SlotId, StemId
 pub use transport::{LoopError, LoopRegion, TimeMap};
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-domain`
 Expected: PASS (8 tests).
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all --check && cargo xtask arch-check`
 Expected: clean.
