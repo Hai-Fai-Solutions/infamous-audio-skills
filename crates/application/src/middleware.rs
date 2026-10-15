@@ -14,7 +14,9 @@ impl Middleware for TracingMiddleware {
         command: &Command,
         next: Next<'_>,
     ) -> Result<Vec<Event>, AppError> {
-        let span = tracing::info_span!("command", command.id = id.0, command.kind = command.kind());
+        // ERROR level: the span is recorded whenever logging is on, so every line of a command carries its id.
+        let span =
+            tracing::error_span!("command", command.id = id.0, command.kind = command.kind());
         let _entered = span.enter();
         let result = next.run(id, command);
         match &result {

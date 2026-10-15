@@ -316,4 +316,41 @@ mod tests {
         cfg.settings.retention_days = 0;
         assert!(matches!(build(&cfg), Err(LoggingError::InvalidSettings(_))));
     }
+
+    struct AlwaysFails;
+    impl infamous_application::CommandHandler for AlwaysFails {
+        fn handle(
+            &mut self,
+            _: infamous_application::CommandId,
+            _: &infamous_application::Command,
+        ) -> Result<Vec<infamous_application::Event>, infamous_application::AppError> {
+            Err(infamous_application::AppError::Port {
+                port: "Test",
+                message: "boom".into(),
+            })
+        }
+    }
+
+    #[test]
+    fn warn_lines_keep_command_context_at_warn_level() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.settings.level = LogLevel::Warn;
+        let (dispatch, runtime) = build(&cfg).unwrap();
+        tracing::dispatcher::with_default(&dispatch, || {
+            let mut pipeline = infamous_application::Pipeline::new(AlwaysFails)
+                .with(infamous_application::TracingMiddleware);
+            let _ = pipeline.dispatch(
+                infamous_application::CommandId(5),
+                &infamous_application::Command::GetLogSettings,
+            );
+        });
+        runtime.shutdown();
+        let lines = lines(dir.path());
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["level"], "warn");
+        assert_eq!(lines[0]["command.id"], 5);
+        assert_eq!(lines[0]["command.kind"], "GetLogSettings");
+        assert_eq!(lines[0]["trace_id"].as_str().unwrap().len(), 32);
+    }
 }
