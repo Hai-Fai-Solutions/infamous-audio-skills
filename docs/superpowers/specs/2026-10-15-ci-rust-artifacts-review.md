@@ -2,7 +2,7 @@
 
 **Date:** 2026-10-15
 **Branch under review:** `feat/audiofx-compressor` (PR #16)
-**Status:** Root-caused. Fix designed here, NOT yet implemented. For a follow-up agent.
+**Status:** Root-caused and FIXED in `7e422ce` — see Resolution at the bottom.
 
 ## TL;DR
 
@@ -227,3 +227,36 @@ Re-run with `gh run watch` on the PR, or locally: `mise run install && uv run ma
 - Feature spec: `docs/superpowers/specs/2026-10-14-audiofx-compressor-design.md`
 - Implementation plan: `docs/superpowers/plans/2026-10-14-audiofx-compressor.md`
 - The `no-commit-to-branch` pre-commit hook blocks direct commits on `main`; land via PR (this is why PR #16 exists).
+
+## Resolution (2026-10-15, implemented in 7e422ce)
+
+Both flagged uncertainties were verified empirically; the maturin one was worse than
+anticipated:
+
+1. **maturin invocation (critical):** `uv run maturin develop --manifest-path rust/audiofx/Cargo.toml --features py`.
+   Without `--features py`, maturin does not see pyo3 (it sits behind the crate's optional
+   `py` feature) and **silently falls back to cffi bindings** — it emits a `py3-none` wheel
+   that imports (`ffi`, `lib`) but has no `compress`/`analyze_and_suggest`, so all 4
+   `test_compressor` tests still fail with `RuntimeError`. The feature flag is mandatory.
+2. **wasm-pack out-dir:** confirmed as designed — `--out-dir` resolves relative to the
+   crate dir, so `../../src/infamous_audio/ui/static/wasm` is correct.
+
+**The "32 e2e failures" attribution was incomplete.** ~31 were the WASM `console.error`
+fixture; `test_upload_lists_file_on_files_page` failed for an unrelated reason: `ImportAudio`
+/`AudioFileImporter` landed on `main` on Oct 14 (after the last green e2e run), and it
+validates uploads — the test's `b"\x00" * 44` fake WAV is rejected by soundfile probe and
+the ffmpeg fallback, so the file is never saved ("No files yet"). Main's push CI never runs
+e2e (`pull_request` only), so only PRs surface this. Fixed by making the fixture write a
+real WAV (the importer is correct to validate).
+
+**What shipped:**
+- `mise.toml` — `rust = "1.99.0"`, `"aqua:rustwasm/wasm-pack" = "0.15.0"` in `[tools]`;
+  new `build-ext` and `build-wasm` tasks shared by CI and local dev.
+- `.github/workflows/ci.yml` — `Swatinem/rust-cache` on both jobs; `mise run build-ext`
+  before coverage in `check`, `mise run build-wasm` before Playwright in `e2e`.
+- `tests/e2e/test_pages.py` — upload fixture writes a decodable WAV via stdlib `wave`.
+
+**Verification (local, exact CI commands):** `mise run lint && mise run typecheck &&
+mise run coverage` → 1166 passed, coverage 91.70% (gate 80). `mise run e2e` → 182 passed.
+Decisions taken per the open questions: `console.error` stays (CI always builds the WASM
+now); rust/wasm-pack pinned exact, matching the repo's pin style.
