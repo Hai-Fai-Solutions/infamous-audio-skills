@@ -29,7 +29,8 @@ pub struct EngineHealth {
 
 /// The real-time engine as seen by the application layer.
 pub trait AudioEngine {
-    /// Loads or updates the whole graph (diffed against the running one).
+    /// Loads or updates the whole graph (diffed against the running one). On error the engine is
+    /// left unloaded or with its previous graph intact; nothing is partially applied.
     fn load(&mut self, spec: &GraphSpec) -> Result<(), PortError>;
     /// Updates one stem's mixer state with ramps; solo/mute interplay is resolved by the engine.
     fn set_mix(&mut self, stem: StemId, mix: &StemMix) -> Result<(), PortError>;

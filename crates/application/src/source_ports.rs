@@ -51,6 +51,8 @@ pub trait DecodeStream: Send {
     fn info(&self) -> DecodedInfo;
 
     /// Appends the next chunk of interleaved samples to `out`; `false` at the end of the stream.
+    /// `Ok(false)` is only returned when nothing was appended: the last samples are always
+    /// delivered by an `Ok(true)` call.
     fn next_chunk(&mut self, out: &mut Vec<f32>) -> Result<bool, PortError>;
 }
 
