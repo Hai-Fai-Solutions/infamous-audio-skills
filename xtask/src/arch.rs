@@ -1,0 +1,393 @@
+//! Layer rules for the Rust workspace (architecture spec, section 1).
+//!
+//! Cargo only prevents dependency cycles; these rules also forbid edges that point outward.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// Architectural layer of a crate, derived from its directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    /// `crates/domain`
+    Domain,
+    /// `crates/dsp`
+    Dsp,
+    /// `crates/mir`
+    Mir,
+    /// `crates/application`
+    Application,
+    /// `crates/adapters/*`
+    Adapter,
+    /// `crates/ui-kit`
+    UiKit,
+    /// `apps/*` (composition roots)
+    App,
+    /// `plugins/*`
+    Plugin,
+    /// `xtask`
+    Tool,
+}
+
+impl Layer {
+    /// Classifies a crate by its directory relative to the workspace root.
+    pub fn of(relative_dir: &Path) -> Option<Self> {
+        let parts: Vec<&str> = relative_dir.iter().filter_map(|p| p.to_str()).collect();
+        match parts.as_slice() {
+            ["crates", "domain"] => Some(Self::Domain),
+            ["crates", "dsp"] => Some(Self::Dsp),
+            ["crates", "mir"] => Some(Self::Mir),
+            ["crates", "application"] => Some(Self::Application),
+            ["crates", "adapters", _] => Some(Self::Adapter),
+            ["crates", "ui-kit"] => Some(Self::UiKit),
+            ["apps", _] => Some(Self::App),
+            ["plugins", _] => Some(Self::Plugin),
+            ["xtask"] => Some(Self::Tool),
+            _ => None,
+        }
+    }
+
+    /// Whether a crate in this layer may depend on a crate in `target`.
+    pub fn may_depend_on(self, target: Self) -> bool {
+        match self {
+            Self::Domain | Self::Dsp | Self::UiKit | Self::Tool => false,
+            Self::Mir => target == Self::Dsp,
+            Self::Application => matches!(target, Self::Domain | Self::Dsp | Self::Mir),
+            Self::Adapter => {
+                matches!(
+                    target,
+                    Self::Application | Self::Domain | Self::Dsp | Self::Mir
+                )
+            }
+            Self::App => target != Self::Tool,
+            Self::Plugin => matches!(target, Self::Dsp | Self::UiKit),
+        }
+    }
+}
+
+/// One workspace crate with its path dependencies (by package name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Crate {
+    /// Package name.
+    pub name: String,
+    /// Directory relative to the workspace root.
+    pub dir: PathBuf,
+    /// Names of dependencies that are referenced by path.
+    pub path_deps: Vec<String>,
+}
+
+/// The crates of the workspace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Workspace {
+    /// All workspace member crates.
+    pub crates: Vec<Crate>,
+}
+
+/// A broken layer rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Violation {
+    /// The crate's directory maps to no layer.
+    Unclassified {
+        /// Package name.
+        krate: String,
+        /// Directory relative to the workspace root.
+        dir: PathBuf,
+    },
+    /// A dependency edge the layer table does not allow.
+    ForbiddenEdge {
+        /// Depending crate.
+        from: String,
+        /// Its layer.
+        from_layer: Layer,
+        /// Dependency.
+        to: String,
+        /// Its layer.
+        to_layer: Layer,
+    },
+    /// A path dependency on a crate that is not a workspace member.
+    UnknownPathDependency {
+        /// Depending crate.
+        krate: String,
+        /// The unknown dependency.
+        dependency: String,
+    },
+}
+
+impl fmt::Display for Violation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unclassified { krate, dir } => write!(
+                f,
+                "{krate} ({}) is in no known layer directory (crates/*, crates/adapters/*, apps/*, plugins/*)",
+                dir.display()
+            ),
+            Self::ForbiddenEdge {
+                from,
+                from_layer,
+                to,
+                to_layer,
+            } => {
+                write!(
+                    f,
+                    "{from} ({from_layer:?}) must not depend on {to} ({to_layer:?})"
+                )
+            }
+            Self::UnknownPathDependency { krate, dependency } => {
+                write!(
+                    f,
+                    "{krate} has a path dependency on {dependency}, which is not a workspace member"
+                )
+            }
+        }
+    }
+}
+
+/// Checks every crate's path dependencies against the layer table.
+pub fn check(workspace: &Workspace) -> Vec<Violation> {
+    let layers: HashMap<&str, Option<Layer>> = workspace
+        .crates
+        .iter()
+        .map(|c| (c.name.as_str(), Layer::of(&c.dir)))
+        .collect();
+    let mut violations = Vec::new();
+    for krate in &workspace.crates {
+        let Some(from_layer) = Layer::of(&krate.dir) else {
+            violations.push(Violation::Unclassified {
+                krate: krate.name.clone(),
+                dir: krate.dir.clone(),
+            });
+            continue;
+        };
+        for dep in &krate.path_deps {
+            match layers.get(dep.as_str()) {
+                None => violations.push(Violation::UnknownPathDependency {
+                    krate: krate.name.clone(),
+                    dependency: dep.clone(),
+                }),
+                // The dependency itself is reported as unclassified.
+                Some(None) => {}
+                Some(Some(to_layer)) if !from_layer.may_depend_on(*to_layer) => {
+                    violations.push(Violation::ForbiddenEdge {
+                        from: krate.name.clone(),
+                        from_layer,
+                        to: dep.clone(),
+                        to_layer: *to_layer,
+                    });
+                }
+                Some(Some(_)) => {}
+            }
+        }
+    }
+    violations
+}
+
+/// Runs `cargo metadata` for the current workspace and parses it.
+pub fn load_workspace() -> Result<Workspace, String> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let output = Command::new(cargo)
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .output()
+        .map_err(|e| format!("cannot run cargo metadata: {e}"))?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+    }
+    parse_metadata(&output.stdout)
+}
+
+/// Parses `cargo metadata --format-version 1 --no-deps` output.
+pub fn parse_metadata(json: &[u8]) -> Result<Workspace, String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(json).map_err(|e| format!("invalid cargo metadata: {e}"))?;
+    let root = PathBuf::from(
+        value["workspace_root"]
+            .as_str()
+            .ok_or("missing workspace_root")?,
+    );
+    let packages = value["packages"].as_array().ok_or("missing packages")?;
+    let mut crates = Vec::with_capacity(packages.len());
+    for package in packages {
+        let name = package["name"]
+            .as_str()
+            .ok_or("package without name")?
+            .to_owned();
+        let manifest = PathBuf::from(
+            package["manifest_path"]
+                .as_str()
+                .ok_or("package without manifest_path")?,
+        );
+        let dir = manifest
+            .parent()
+            .and_then(|d| d.strip_prefix(&root).ok())
+            .map(Path::to_path_buf)
+            .ok_or_else(|| format!("{name}: manifest outside the workspace root"))?;
+        let path_deps = package["dependencies"]
+            .as_array()
+            .map(|deps| {
+                deps.iter()
+                    .filter(|d| d.get("path").is_some())
+                    .filter_map(|d| d["name"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        crates.push(Crate {
+            name,
+            dir,
+            path_deps,
+        });
+    }
+    Ok(Workspace { crates })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn krate(name: &str, dir: &str, deps: &[&str]) -> Crate {
+        Crate {
+            name: name.to_owned(),
+            dir: PathBuf::from(dir),
+            path_deps: deps.iter().map(|d| (*d).to_owned()).collect(),
+        }
+    }
+
+    #[test]
+    fn classifies_crates_by_directory() {
+        assert_eq!(Layer::of(Path::new("crates/domain")), Some(Layer::Domain));
+        assert_eq!(
+            Layer::of(Path::new("crates/adapters/logging")),
+            Some(Layer::Adapter)
+        );
+        assert_eq!(Layer::of(Path::new("apps/cli")), Some(Layer::App));
+        assert_eq!(
+            Layer::of(Path::new("plugins/compressor")),
+            Some(Layer::Plugin)
+        );
+        assert_eq!(Layer::of(Path::new("xtask")), Some(Layer::Tool));
+        assert_eq!(Layer::of(Path::new("misc/thing")), None);
+    }
+
+    #[test]
+    fn allowed_edges_produce_no_violations() {
+        let ws = Workspace {
+            crates: vec![
+                krate("infamous-domain", "crates/domain", &[]),
+                krate("infamous-dsp", "crates/dsp", &[]),
+                krate("infamous-mir", "crates/mir", &["infamous-dsp"]),
+                krate(
+                    "infamous-application",
+                    "crates/application",
+                    &["infamous-domain", "infamous-mir"],
+                ),
+                krate(
+                    "infamous-adapter-logging",
+                    "crates/adapters/logging",
+                    &["infamous-application"],
+                ),
+                krate(
+                    "infamous-cli",
+                    "apps/cli",
+                    &["infamous-application", "infamous-adapter-logging"],
+                ),
+            ],
+        };
+        assert_eq!(check(&ws), vec![]);
+    }
+
+    #[test]
+    fn inner_layer_depending_outward_is_a_violation() {
+        let ws = Workspace {
+            crates: vec![
+                krate(
+                    "infamous-domain",
+                    "crates/domain",
+                    &["infamous-application"],
+                ),
+                krate("infamous-application", "crates/application", &[]),
+            ],
+        };
+        assert_eq!(
+            check(&ws),
+            vec![Violation::ForbiddenEdge {
+                from: "infamous-domain".to_owned(),
+                from_layer: Layer::Domain,
+                to: "infamous-application".to_owned(),
+                to_layer: Layer::Application,
+            }]
+        );
+    }
+
+    #[test]
+    fn adapter_depending_on_adapter_is_a_violation() {
+        let ws = Workspace {
+            crates: vec![
+                krate(
+                    "infamous-adapter-a",
+                    "crates/adapters/a",
+                    &["infamous-adapter-b"],
+                ),
+                krate("infamous-adapter-b", "crates/adapters/b", &[]),
+            ],
+        };
+        assert_eq!(check(&ws).len(), 1);
+    }
+
+    #[test]
+    fn plugin_depending_on_application_is_a_violation() {
+        let ws = Workspace {
+            crates: vec![
+                krate("infamous-plugin-x", "plugins/x", &["infamous-application"]),
+                krate("infamous-application", "crates/application", &[]),
+            ],
+        };
+        assert_eq!(check(&ws).len(), 1);
+    }
+
+    #[test]
+    fn unclassified_crate_is_a_violation() {
+        let ws = Workspace {
+            crates: vec![krate("stray", "misc/stray", &[])],
+        };
+        assert_eq!(
+            check(&ws),
+            vec![Violation::Unclassified {
+                krate: "stray".to_owned(),
+                dir: PathBuf::from("misc/stray")
+            }]
+        );
+    }
+
+    #[test]
+    fn path_dependency_outside_the_workspace_is_a_violation() {
+        let ws = Workspace {
+            crates: vec![krate("infamous-dsp", "crates/dsp", &["audiofx"])],
+        };
+        assert_eq!(
+            check(&ws),
+            vec![Violation::UnknownPathDependency {
+                krate: "infamous-dsp".to_owned(),
+                dependency: "audiofx".to_owned()
+            }]
+        );
+    }
+
+    #[test]
+    fn parses_cargo_metadata_keeping_only_path_dependencies() {
+        let json = br#"{
+            "workspace_root": "/repo",
+            "packages": [{
+                "name": "infamous-mir",
+                "manifest_path": "/repo/crates/mir/Cargo.toml",
+                "dependencies": [
+                    {"name": "infamous-dsp", "path": "/repo/crates/dsp", "kind": null},
+                    {"name": "serde_json", "kind": null}
+                ]
+            }]
+        }"#;
+        let ws = parse_metadata(json).unwrap();
+        assert_eq!(ws.crates.len(), 1);
+        assert_eq!(ws.crates[0].dir, PathBuf::from("crates/mir"));
+        assert_eq!(ws.crates[0].path_deps, vec!["infamous-dsp".to_owned()]);
+    }
+}

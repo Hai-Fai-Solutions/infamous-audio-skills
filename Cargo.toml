@@ -4,6 +4,7 @@ members = [
     "crates/domain",
     "crates/dsp",
     "crates/mir",
+    "xtask",
 ]
 # The audiofx crate keeps its own maturin/wasm-pack builds until sub-project 2 splits it.
 exclude = ["rust/audiofx"]
@@ -20,6 +21,7 @@ publish = false
 infamous-domain = { path = "crates/domain" }
 infamous-dsp = { path = "crates/dsp" }
 infamous-mir = { path = "crates/mir" }
+serde_json = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
