@@ -1,0 +1,22 @@
+[package]
+name = "infamous-application"
+description = "Use cases, command layer, middleware and ports."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# In-memory port fakes for tests in this crate and in composition roots.
+fakes = []
+
+[dependencies]
+infamous-domain.workspace = true
+infamous-dsp.workspace = true
+infamous-mir.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

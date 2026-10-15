@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/domain",
+    "crates/application",
     "crates/dsp",
     "crates/mir",
     "xtask",
@@ -18,10 +19,13 @@ repository = "https://github.com/Hai-Fai-Solutions/infamous-audio-skills"
 publish = false
 
 [workspace.dependencies]
+infamous-application = { path = "crates/application" }
 infamous-domain = { path = "crates/domain" }
 infamous-dsp = { path = "crates/dsp" }
 infamous-mir = { path = "crates/mir" }
 serde_json = "1"
+thiserror = "2"
+tracing = "0.1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
