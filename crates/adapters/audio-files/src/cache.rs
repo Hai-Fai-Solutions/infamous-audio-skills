@@ -439,7 +439,7 @@ mod tests {
     fn a_non_ascii_key_does_not_panic() {
         let dir = tempfile::tempdir().unwrap();
         let cache = FileSourceCache::new(dir.path());
-        let k = CacheKey("日本語-48000-d1-r1".to_owned());
+        let k = CacheKey("日本語日本語-48000-d1-r1".to_owned());
         write_entry(&cache, &k, Channels::Mono, &[0.25, 0.5]);
         let info = cache.lookup(&k).unwrap().unwrap();
         assert_eq!(info.frames.0, 2);
