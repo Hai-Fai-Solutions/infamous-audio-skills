@@ -133,6 +133,8 @@ pub struct LogQuery {
     pub text: Option<String>,
     /// Only records written while this command ran.
     pub command_id: Option<u64>,
+    /// Only records of this process run.
+    pub session_id: Option<String>,
     /// Maximum number of records returned; the newest matches win.
     pub limit: usize,
 }
@@ -151,6 +153,7 @@ impl LogQuery {
             target_prefix: None,
             text: None,
             command_id: None,
+            session_id: None,
             limit: Self::DEFAULT_LIMIT,
         }
     }
@@ -179,6 +182,10 @@ impl LogQuery {
             && self
                 .command_id
                 .is_none_or(|id| record.command_id == Some(id))
+            && self
+                .session_id
+                .as_deref()
+                .is_none_or(|s| record.session_id.as_deref() == Some(s))
     }
 }
 
@@ -203,6 +210,8 @@ pub struct LogRecord {
     pub message: String,
     /// Command whose span the event was written in.
     pub command_id: Option<u64>,
+    /// Process run that wrote the record (`session.id`).
+    pub session_id: Option<String>,
     /// All other fields, rendered as text.
     pub fields: BTreeMap<String, String>,
 }
@@ -240,6 +249,7 @@ mod tests {
             target: target.to_owned(),
             message: message.to_owned(),
             command_id,
+            session_id: None,
             fields: BTreeMap::new(),
         }
     }
@@ -332,14 +342,29 @@ mod tests {
 
     #[test]
     fn query_matches_combine_all_filters() {
-        let r = record(
+        let mut r = record(
             LogLevel::Warn,
             "infamous_application::middleware",
             "command failed",
             Some(7),
             1_000,
         );
+        r.session_id = Some("run-a".to_owned());
         assert!(LogQuery::recent().matches(&r));
+        assert!(
+            LogQuery {
+                session_id: Some("run-a".into()),
+                ..LogQuery::recent()
+            }
+            .matches(&r)
+        );
+        assert!(
+            !LogQuery {
+                session_id: Some("run-b".into()),
+                ..LogQuery::recent()
+            }
+            .matches(&r)
+        );
         assert!(
             LogQuery {
                 min_level: Some(LogLevel::Warn),

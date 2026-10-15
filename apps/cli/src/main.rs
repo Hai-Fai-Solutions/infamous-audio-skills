@@ -68,6 +68,9 @@ struct QueryArgs {
     /// Only records of this command id.
     #[arg(long)]
     command_id: Option<u64>,
+    /// Only records of this process run (see the session shown in the output).
+    #[arg(long, value_name = "ID")]
+    session: Option<String>,
     /// Maximum number of records (newest win).
     #[arg(long, default_value_t = LogQuery::DEFAULT_LIMIT)]
     limit: usize,
@@ -186,6 +189,7 @@ fn query(app: &mut Application, args: QueryArgs) -> anyhow::Result<()> {
         target_prefix: args.target,
         text: args.text,
         command_id: args.command_id,
+        session_id: args.session,
         limit: args.limit,
     };
     for event in app.execute(Command::QueryLogs(query))? {

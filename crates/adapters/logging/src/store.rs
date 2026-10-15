@@ -13,7 +13,14 @@ use time::format_description::well_known::Rfc3339;
 use crate::{FILE_PREFIX, FILE_SUFFIX};
 
 /// Fields mapped to `LogRecord` members instead of `fields`.
-const KNOWN_FIELDS: [&str; 5] = ["timestamp", "level", "target", "message", "command.id"];
+const KNOWN_FIELDS: [&str; 6] = [
+    "timestamp",
+    "level",
+    "target",
+    "message",
+    "command.id",
+    "session.id",
+];
 
 /// `LogStore` over the daily log files written by this adapter.
 #[derive(Debug, Clone, Copy, Default)]
@@ -94,6 +101,10 @@ fn parse_record(line: &str) -> Option<LogRecord> {
         .unwrap_or_default()
         .to_owned();
     let command_id = object.get("command.id").and_then(Value::as_u64);
+    let session_id = object
+        .get("session.id")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     let fields: BTreeMap<String, String> = object
         .iter()
         .filter(|(key, _)| !KNOWN_FIELDS.contains(&key.as_str()))
@@ -112,6 +123,7 @@ fn parse_record(line: &str) -> Option<LogRecord> {
         target,
         message,
         command_id,
+        session_id,
         fields,
     })
 }
@@ -159,6 +171,29 @@ mod tests {
         assert_eq!(later.timestamp_unix_ms, 1_792_058_400_000);
         assert_eq!(later.fields.get("outcome").map(String::as_str), Some("ok"));
         assert_eq!(result.skipped_lines, 0);
+    }
+
+    #[test]
+    fn session_id_is_parsed_into_the_record_and_is_not_a_field() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "infamous.2026-10-15.jsonl",
+            &[
+                r#"{"timestamp":"2026-10-15T10:00:00Z","level":"info","target":"a","message":"m","session.id":"run-a","command.id":1}"#.to_owned(),
+                line("2026-10-15T10:00:01Z", "info", "a", "no session", None),
+            ],
+        );
+        let result = FileLogStore.query(dir.path(), &LogQuery::recent()).unwrap();
+        assert_eq!(result.records[0].session_id.as_deref(), Some("run-a"));
+        assert_eq!(result.records[1].session_id, None);
+        assert!(!result.records[0].fields.contains_key("session.id"));
+        let only_run_a = LogQuery {
+            session_id: Some("run-a".into()),
+            ..LogQuery::recent()
+        };
+        let filtered = FileLogStore.query(dir.path(), &only_run_a).unwrap();
+        assert_eq!(filtered.records.len(), 1);
     }
 
     #[test]

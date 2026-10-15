@@ -43,6 +43,64 @@ fn a_command_is_logged_and_queryable_by_the_next_run() {
     assert_eq!(finished["command_id"], 1);
 }
 
+fn json_lines(output: Output) -> Vec<serde_json::Value> {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+#[test]
+fn command_id_with_session_selects_one_run() {
+    let dir = tempfile::tempdir().unwrap();
+    // Two earlier runs, each with command id 1 for its own query.
+    infamous_audio(dir.path(), &["logs", "query", "--json"]);
+    infamous_audio(dir.path(), &["logs", "query", "--json"]);
+
+    let by_id = json_lines(infamous_audio(
+        dir.path(),
+        &["logs", "query", "--json", "--command-id", "1"],
+    ));
+    let sessions: std::collections::BTreeSet<&str> = by_id
+        .iter()
+        .filter_map(|l| l["session_id"].as_str())
+        .collect();
+    assert!(sessions.len() >= 2, "command id 1 spans runs: {sessions:?}");
+
+    // Results are oldest first, so the first record belongs to the first run.
+    let first_run = by_id[0]["session_id"].as_str().unwrap().to_owned();
+    let one_run = json_lines(infamous_audio(
+        dir.path(),
+        &[
+            "logs",
+            "query",
+            "--json",
+            "--command-id",
+            "1",
+            "--session",
+            &first_run,
+        ],
+    ));
+    assert!(!one_run.is_empty());
+    assert!(
+        one_run
+            .iter()
+            .all(|l| l["session_id"] == first_run.as_str())
+    );
+    assert!(
+        one_run
+            .iter()
+            .any(|l| l["message"] == "command finished" && l["command_id"] == 1),
+        "{one_run:?}"
+    );
+}
+
 #[test]
 fn settings_shows_the_effective_directory() {
     let dir = tempfile::tempdir().unwrap();

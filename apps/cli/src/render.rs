@@ -24,6 +24,10 @@ pub fn human(record: &LogRecord) -> String {
     if let Some(id) = record.command_id {
         line.push_str(&format!(" [command {id}]"));
     }
+    if let Some(session) = &record.session_id {
+        let short: String = session.chars().take(8).collect();
+        line.push_str(&format!(" [session {short}]"));
+    }
     for (key, value) in &record.fields {
         line.push_str(&format!(" {key}={value}"));
     }
@@ -38,6 +42,7 @@ pub fn json(record: &LogRecord) -> String {
         "target": record.target,
         "message": record.message,
         "command_id": record.command_id,
+        "session_id": record.session_id,
         "fields": record.fields,
     })
     .to_string()
@@ -58,6 +63,7 @@ mod tests {
             target: "infamous_application".into(),
             message: "command failed".into(),
             command_id: Some(3),
+            session_id: None,
             fields,
         }
     }
@@ -71,10 +77,25 @@ mod tests {
     }
 
     #[test]
+    fn human_line_shows_the_first_eight_characters_of_the_session() {
+        let mut with_session = record();
+        with_session.session_id = Some("0123456789abcdef".to_owned());
+        assert_eq!(
+            human(&with_session),
+            "2025-10-15T10:00:00Z warn  infamous_application: command failed [command 3] [session 01234567] command.kind=QueryLogs"
+        );
+    }
+
+    #[test]
     fn json_line_round_trips_the_record() {
-        let value: serde_json::Value = serde_json::from_str(&json(&record())).unwrap();
+        let mut with_session = record();
+        with_session.session_id = Some("run-a".to_owned());
+        let value: serde_json::Value = serde_json::from_str(&json(&with_session)).unwrap();
         assert_eq!(value["level"], "warn");
         assert_eq!(value["command_id"], 3);
+        assert_eq!(value["session_id"], "run-a");
         assert_eq!(value["fields"]["command.kind"], "QueryLogs");
+        let without: serde_json::Value = serde_json::from_str(&json(&record())).unwrap();
+        assert!(without["session_id"].is_null());
     }
 }

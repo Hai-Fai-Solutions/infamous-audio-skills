@@ -167,6 +167,7 @@ mod tests {
                 target: "t".into(),
                 message: format!("m{i}"),
                 command_id: None,
+                session_id: None,
                 fields: BTreeMap::new(),
             })
             .collect();
