@@ -2,14 +2,21 @@
 //! one clone for assertions and hand another to the application.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::diagnostics::{LogQuery, LogQueryResult, LogRecord, LogSettings};
 use crate::engine_ports::{AudioEngine, EngineHealth};
 use crate::ports::{Clock, LogControl, LogStore, Metrics, Outcome, PortError};
-use infamous_domain::{GraphSpec, LoopRegion, StemId, StemMix};
+use crate::source_ports::{
+    AudioDecoder, CacheWriter, ContentHash, DecodeStream, DecodedInfo, Resampler, ResamplerFactory,
+    SourceCache, SourceInfo,
+};
+use infamous_domain::{CacheKey, Channels, GraphSpec, LoopRegion, StemId, StemMix};
 use infamous_units::{FrameCount, SampleRate};
 
 /// `LogControl` that stores settings in memory and records every successful apply.
@@ -260,6 +267,212 @@ impl AudioEngine for FakeEngine {
     }
     fn health(&self) -> EngineHealth {
         *self.health.borrow()
+    }
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Decoder over in-memory samples; clones share the `opens` counter.
+#[derive(Debug, Clone)]
+pub struct FakeDecoder {
+    info: DecodedInfo,
+    samples: Arc<Vec<f32>>,
+    chunk_samples: usize,
+    opens: Arc<AtomicUsize>,
+}
+
+impl FakeDecoder {
+    /// Decodes `samples` (interleaved) in chunks of 4096 frames.
+    pub fn new(rate: SampleRate, channels: Channels, samples: Vec<f32>) -> Self {
+        Self {
+            info: DecodedInfo {
+                sample_rate: rate,
+                channels,
+            },
+            samples: Arc::new(samples),
+            chunk_samples: 4096 * channels.count(),
+            opens: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// Chunk size in frames.
+    #[must_use]
+    pub fn with_chunk_frames(mut self, frames: usize) -> Self {
+        self.chunk_samples = frames.max(1) * self.info.channels.count();
+        self
+    }
+
+    /// How many times `open` was called.
+    pub fn opens(&self) -> usize {
+        self.opens.load(Ordering::Relaxed)
+    }
+}
+
+struct FakeStream {
+    info: DecodedInfo,
+    samples: Arc<Vec<f32>>,
+    position: usize,
+    chunk_samples: usize,
+}
+
+impl DecodeStream for FakeStream {
+    fn info(&self) -> DecodedInfo {
+        self.info
+    }
+
+    fn next_chunk(&mut self, out: &mut Vec<f32>) -> Result<bool, PortError> {
+        if self.position >= self.samples.len() {
+            return Ok(false);
+        }
+        let end = (self.position + self.chunk_samples).min(self.samples.len());
+        out.extend_from_slice(&self.samples[self.position..end]);
+        self.position = end;
+        Ok(true)
+    }
+}
+
+impl AudioDecoder for FakeDecoder {
+    fn open(&self, _path: &Path) -> Result<Box<dyn DecodeStream>, PortError> {
+        self.opens.fetch_add(1, Ordering::Relaxed);
+        Ok(Box::new(FakeStream {
+            info: self.info,
+            samples: Arc::clone(&self.samples),
+            position: 0,
+            chunk_samples: self.chunk_samples,
+        }))
+    }
+
+    fn version(&self) -> u32 {
+        1
+    }
+}
+
+/// Resampler that repeats each frame `to / from` times (integer factors only).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FakeResamplerFactory;
+
+struct FakeResampler {
+    channels: usize,
+    factor: usize,
+}
+
+impl Resampler for FakeResampler {
+    fn process(&mut self, input: &[f32], out: &mut Vec<f32>) -> Result<(), PortError> {
+        for frame in input.chunks_exact(self.channels) {
+            for _ in 0..self.factor {
+                out.extend_from_slice(frame);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self, _out: &mut Vec<f32>) -> Result<(), PortError> {
+        Ok(())
+    }
+}
+
+impl ResamplerFactory for FakeResamplerFactory {
+    fn create(
+        &self,
+        from: SampleRate,
+        to: SampleRate,
+        channels: Channels,
+    ) -> Result<Box<dyn Resampler>, PortError> {
+        if !to.0.is_multiple_of(from.0) {
+            return Err(PortError("fake resampler needs an integer factor".into()));
+        }
+        Ok(Box::new(FakeResampler {
+            channels: channels.count(),
+            factor: (to.0 / from.0) as usize,
+        }))
+    }
+
+    fn version(&self) -> u32 {
+        1
+    }
+}
+
+type Entries = Arc<Mutex<HashMap<String, (SourceInfo, Vec<f32>)>>>;
+
+/// In-memory source cache; clones share state.
+#[derive(Debug, Clone, Default)]
+pub struct FakeSourceCache {
+    entries: Entries,
+    begins: Arc<AtomicUsize>,
+}
+
+impl FakeSourceCache {
+    /// Number of committed entries.
+    pub fn entry_count(&self) -> usize {
+        locked(&self.entries).len()
+    }
+
+    /// Samples of an entry.
+    pub fn samples(&self, key: &CacheKey) -> Option<Vec<f32>> {
+        locked(&self.entries).get(&key.0).map(|(_, s)| s.clone())
+    }
+
+    /// How many entries were begun.
+    pub fn begins(&self) -> usize {
+        self.begins.load(Ordering::Relaxed)
+    }
+}
+
+struct FakeCacheWriter {
+    entries: Entries,
+    key: String,
+    info: SourceInfo,
+    data: Vec<f32>,
+}
+
+impl CacheWriter for FakeCacheWriter {
+    fn write(&mut self, interleaved: &[f32]) -> Result<(), PortError> {
+        self.data.extend_from_slice(interleaved);
+        Ok(())
+    }
+
+    fn commit(self: Box<Self>) -> Result<SourceInfo, PortError> {
+        let channels = self.info.channels.count();
+        let info = SourceInfo {
+            frames: FrameCount((self.data.len() / channels) as u64),
+            ..self.info
+        };
+        locked(&self.entries).insert(self.key.clone(), (info, self.data.clone()));
+        Ok(info)
+    }
+}
+
+impl SourceCache for FakeSourceCache {
+    fn fingerprint(&self, path: &Path) -> Result<ContentHash, PortError> {
+        Ok(ContentHash(
+            path.file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+        ))
+    }
+
+    fn lookup(&self, key: &CacheKey) -> Result<Option<SourceInfo>, PortError> {
+        Ok(locked(&self.entries).get(&key.0).map(|(info, _)| *info))
+    }
+
+    fn begin(
+        &self,
+        key: &CacheKey,
+        channels: Channels,
+        rate: SampleRate,
+    ) -> Result<Box<dyn CacheWriter>, PortError> {
+        self.begins.fetch_add(1, Ordering::Relaxed);
+        Ok(Box::new(FakeCacheWriter {
+            entries: Arc::clone(&self.entries),
+            key: key.0.clone(),
+            info: SourceInfo {
+                frames: FrameCount(0),
+                channels,
+                sample_rate: rate,
+            },
+            data: Vec::new(),
+        }))
     }
 }
 

@@ -14,6 +14,7 @@ mod event;
 mod middleware;
 mod pipeline;
 mod ports;
+mod prepare_source;
 mod router;
 mod source_ports;
 
@@ -33,6 +34,7 @@ pub use event::Event;
 pub use middleware::{MetricsMiddleware, TracingMiddleware};
 pub use pipeline::{CommandHandler, Middleware, Next, Pipeline};
 pub use ports::{Clock, LogControl, LogStore, Metrics, Outcome, PortError};
+pub use prepare_source::{PrepareError, PrepareSource, PreparedSource, cache_key};
 pub use router::RouterHandler;
 pub use source_ports::{
     AudioDecoder, CacheWriter, CancelToken, ContentHash, DecodeStream, DecodedInfo, Resampler,
