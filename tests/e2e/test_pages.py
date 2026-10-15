@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import wave
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -175,7 +176,13 @@ def test_upload_lists_file_on_files_page(
     base_url, projects_root = e2e_server
     _seed_project(projects_root, "upload-test")
     wav = tmp_path / "kick.wav"
-    wav.write_bytes(b"\x00" * 44)
+    # The uploader probes with soundfile and transcodes otherwise, so the
+    # fixture must provide genuinely decodable audio (junk bytes get rejected).
+    with wave.open(str(wav), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x00" * 800)
     page.goto(f"{base_url}/projects/upload-test/files")
     page.set_input_files("#stems-file-input", str(wav))
     page.wait_for_url(f"{base_url}/projects/upload-test/files")

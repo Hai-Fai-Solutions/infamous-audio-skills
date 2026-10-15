@@ -40,3 +40,9 @@ src/infamous_audio/ui/manual/
 # Agent scratch
 .superpowers/
 .playwright-mcp/
+
+# Rust build artifacts
+rust/*/target/
+
+# wasm-pack build output (served by the UI, rebuilt on demand)
+src/infamous_audio/ui/static/wasm/

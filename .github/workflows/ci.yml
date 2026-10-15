@@ -39,8 +39,15 @@ jobs:
 
       - uses: jdx/mise-action@v2
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/audiofx -> target
+
       - name: Install dependencies
         run: mise run install
+
+      - name: Build audiofx native extension
+        run: mise run build-ext
 
       - name: Lint and typecheck
         run: mise run lint && mise run typecheck
@@ -84,8 +91,15 @@ jobs:
 
       - uses: jdx/mise-action@v2
 
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/audiofx -> target
+
       - name: Install dependencies
         run: mise run install
+
+      - name: Build audiofx WASM bundle
+        run: mise run build-wasm
 
       - name: Install Playwright Chromium
         run: uv run playwright install --with-deps chromium

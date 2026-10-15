@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -572,6 +573,7 @@ def test_written_file_keeps_format(tmp_path: Path) -> None:
         "shortcuts",
         "normalize_target_lufs",
         "normalize_peak_ceiling_db",
+        "mix_render_mode",
         "export_roots",
         "separation",
     }
@@ -636,3 +638,35 @@ def test_changing_projects_folder_applies_to_next_request(ui_env: UiEnv, tmp_pat
     )
     assert "outside the allowed export folders" not in export.text
     assert (target / "d.mid").exists()
+
+
+def test_mix_render_mode_defaults_to_loudness(tmp_path: Path) -> None:
+    SettingsStore(tmp_path / "settings.json").save(AppSettings(projects_root=tmp_path))
+    assert SettingsStore(tmp_path / "settings.json").load().mix_render_mode == "loudness"
+
+
+def test_mix_render_mode_roundtrips_peak(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    store = SettingsStore(path)
+    store.save(replace(AppSettings(projects_root=tmp_path), mix_render_mode="peak"))
+    assert store.load().mix_render_mode == "peak"
+
+
+def test_mix_render_mode_invalid_falls_back(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    SettingsStore(path).save(AppSettings(projects_root=tmp_path))
+    doc = json.loads(path.read_text())
+    doc["mix_render_mode"] = "banana"
+    path.write_text(json.dumps(doc))
+    assert SettingsStore(path).load().mix_render_mode == "loudness"
+
+
+def test_save_settings_form_persists_mix_render_mode(
+    client: TestClient, tmp_path: Path, ui_env: UiEnv
+) -> None:
+    root = str(tmp_path / "proj")
+    resp = client.post("/settings", data={"projects_root": root, "mix_render_mode": "peak"})
+    assert resp.status_code == 200
+    assert "alert-success" in resp.text
+    doc = json.loads(ui_env.settings_path.read_text())
+    assert doc["mix_render_mode"] == "peak"

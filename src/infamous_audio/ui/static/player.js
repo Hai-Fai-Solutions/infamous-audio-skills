@@ -150,8 +150,10 @@
           comp.connect(panner);
         }
         this._lanes.push({
-          stem: r.lane.stem, url: r.lane.url, buffer: r.buffer, gain: gain, panner: panner,
+          stem: r.lane.stem, url: r.lane.url, buffer: r.buffer, originalBuffer: r.buffer, gain: gain, panner: panner,
           comp: comp, input: comp || panner || gain, source: null,
+          compressor: Object.assign({thresholdDb:-24,ratio:2,attackMs:10,releaseMs:100,makeupDb:0,wetPct:0,preset:"Off"}, r.lane.compressor || {}),
+          __compressing: false,
         });
       }
       this.duration = this._lanes.reduce((m, l) => Math.max(m, l.buffer.duration), 0);
@@ -320,6 +322,66 @@
       for (const lane of this._lanes) {
         if (lane.comp) lane.comp.gain.value = on ? Math.SQRT2 : 1;
       }
+    }
+
+    // ---- compressor (offline) -------------------------------------------
+    static applyCompressorToBuffer(buf, params, wasm) {
+      const p = params || {};
+      const start = (typeof performance !== "undefined") ? performance.now() : Date.now();
+      const channels = buf.numberOfChannels;
+      const length = buf.length;
+      const rate = buf.sampleRate;
+      const ctx = (typeof OfflineAudioContext === "function") ? new OfflineAudioContext(channels, length, rate) : null;
+      const out = ctx ? ctx.createBuffer(channels, length, rate) : (window.WaveformPlayer && window.WaveformPlayer._makeBuffer ? window.WaveformPlayer._makeBuffer(channels, length, rate) : null);
+      // Fallback: build an AudioBuffer-like object if no context factory available.
+      const buffer = out || { numberOfChannels: channels, length: length, sampleRate: rate, duration: length / rate, getChannelData: function (c) { return this._data[c]; }, _data: [] };
+      if (!out) for (let c = 0; c < channels; c++) buffer._data.push(new Float32Array(length));
+      const wasmImpl = wasm || window.AudioFXCompressor;
+      for (let c = 0; c < channels; c++) {
+        const src = buf.getChannelData(c);
+        const channel = new Float32Array(src);
+        const result = (wasmImpl && wasmImpl.compress)
+          ? wasmImpl.compress(channel, rate, "vca", p.thresholdDb || 0, p.ratio || 1, p.attackMs || 1, p.releaseMs || 10, p.makeupDb || 0, (p.wetPct === undefined ? 0 : p.wetPct))
+          : channel;
+        const target = out ? out.getChannelData(c) : buffer._data[c];
+        (result instanceof Float32Array ? result : new Float32Array(result || channel)).forEach((v, i) => { target[i] = v; });
+      }
+      const latencyMs = ((typeof performance !== "undefined") ? performance.now() : Date.now()) - start;
+      return { buffer: (out || buffer), latencyMs: latencyMs };
+    }
+
+    async applyCompressor(laneOrStem, params) {
+      const lane = typeof laneOrStem === "string"
+        ? this._lanes.find((l) => l.stem === laneOrStem)
+        : laneOrStem;
+      if (!lane) return null;
+      if (lane.__compressing) return lane;
+      lane.__compressing = true;
+      if (params) lane.compressor = Object.assign({}, lane.compressor, params);
+      const wasPlaying = this.state === "playing";
+      const pos = wasPlaying ? this.position() : this._pos;
+      if (wasPlaying) this.pause();
+      try {
+        if (!lane.originalBuffer) lane.originalBuffer = lane.buffer;
+        const { buffer } = WaveformPlayer.applyCompressorToBuffer(lane.originalBuffer, lane.compressor, window.AudioFXCompressor);
+        lane.buffer = buffer;
+        try {
+          const inData = lane.originalBuffer.getChannelData(0);
+          const outData = buffer.getChannelData(0);
+          let inSq = 0, outSq = 0;
+          for (let i = 0; i < inData.length; i++) inSq += inData[i] * inData[i];
+          for (let i = 0; i < outData.length; i++) outSq += outData[i] * outData[i];
+          const inRms = Math.sqrt(inSq / inData.length) || 1e-9;
+          const outRms = Math.sqrt(outSq / outData.length) || 1e-9;
+          lane.compressor = lane.compressor || {};
+          lane.compressor.reductionDb = Math.max(0, 20 * Math.log10(inRms / outRms));
+        } catch (_) { /* cosmetic */ }
+        this.duration = this._lanes.reduce((m, l) => Math.max(m, (l.buffer && l.buffer.duration) || 0), 0);
+        if (wasPlaying) this.play(pos, this._run && this._run.loop);
+      } finally {
+        lane.__compressing = false;
+      }
+      return lane.buffer;
     }
 
     // ---- metronome -------------------------------------------------------

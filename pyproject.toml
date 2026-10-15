@@ -24,6 +24,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "maturin>=1.0",
     "pytest>=8",
     "ruff>=0.5",
     "mypy>=1.10",
@@ -93,7 +94,7 @@ strict = true
 
 # Third-party libraries without stubs
 [[tool.mypy.overrides]]
-module = ["librosa.*", "soundfile.*", "multipart.*"]
+module = ["librosa.*", "soundfile.*", "multipart.*", "audiofx"]
 ignore_missing_imports = true
 
 [tool.ruff]

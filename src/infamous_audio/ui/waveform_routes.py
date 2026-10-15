@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlencode
 
 import numpy as np
@@ -23,6 +23,7 @@ from infamous_audio.application.ports import WavMetadata
 from infamous_audio.domain.loudness import (
     LoudnessStats,
     NormalizeMethod,
+    finalize_mix_bus,
     normalization_gain,
 )
 from infamous_audio.domain.markers import Marker, region_markers
@@ -691,6 +692,12 @@ def _store(project: Project) -> RegionStore:
     return RegionStore(project.regions_path)
 
 
+def _plugin_store(project: Project) -> Any:
+    from infamous_audio.ui.plugins import PluginStore
+
+    return PluginStore(project.path / "plugins.json")
+
+
 def _sample_rate(project: Project, token: str, files: list[SourceFile]) -> int | None:
     if not files:
         return None
@@ -1091,6 +1098,25 @@ def mixdown_region(
             data = np.vstack(
                 [data, np.zeros((n_frames - data.shape[0], data.shape[1]), dtype=np.float32)]
             )
+
+        # Apply compressor if present for this stem
+        from infamous_audio.domain.compressor import apply_compressor
+        from infamous_audio.ui.plugins import PluginStore
+
+        _ps = PluginStore(project.path / "plugins.json")
+        comp = _ps.get_compressor(item.stem.name)
+        if comp is not None:
+            data = apply_compressor(
+                data,
+                rate,
+                comp.get("threshold_db", -24.0),
+                comp.get("ratio", 2.0),
+                comp.get("attack_ms", 10.0),
+                comp.get("release_ms", 100.0),
+                comp.get("makeup_db", 0.0),
+                comp.get("wet_pct", 0.0),
+            )
+
         mix = mix_map[item.stem.name]
         arrays.append(
             apply_pan(data, mix.pan, compensate_mono=_current_settings.mono_pan_compensation)
@@ -1106,16 +1132,17 @@ def mixdown_region(
             a = np.repeat(a, out_ch, axis=1)
         mixed = mixed + a
 
-    peak = float(np.max(np.abs(mixed)))
-    if peak > 1.0:
-        mixed = mixed * np.float32(0.9999 / peak)
-
     loop_count = max(1, body.loop_count)
     if loop_count > 1:
         mixed = np.tile(mixed, (loop_count, 1))
-        peak2 = float(np.max(np.abs(mixed)))
-        if peak2 > 1.0:
-            mixed = mixed * np.float32(0.9999 / peak2)
+
+    mixed = finalize_mix_bus(
+        mixed,
+        int(rate),
+        mode=_current_settings.mix_render_mode,
+        target_lufs=_current_settings.normalize_target_lufs,
+        ceiling_db=_current_settings.normalize_peak_ceiling_db,
+    )
 
     warnings: list[str] = []
     slug = _single_underscore(slugify(region.name))
@@ -1301,6 +1328,25 @@ def bounce_mix(container: ContainerDep, name: str, body: BounceRequest) -> Bounc
                 status_code=400,
                 detail=f"Sample rate mismatch: {item.file.name} is {sr} Hz, expected {rate} Hz.",
             )
+
+        # Apply compressor if present for this stem
+        from infamous_audio.domain.compressor import apply_compressor
+        from infamous_audio.ui.plugins import PluginStore
+
+        _ps = PluginStore(project.path / "plugins.json")
+        comp = _ps.get_compressor(item.stem.name)
+        if comp is not None:
+            data = apply_compressor(
+                data,
+                sr,
+                comp.get("threshold_db", -24.0),
+                comp.get("ratio", 2.0),
+                comp.get("attack_ms", 10.0),
+                comp.get("release_ms", 100.0),
+                comp.get("makeup_db", 0.0),
+                comp.get("wet_pct", 0.0),
+            )
+
         arrays.append(
             apply_pan(data, mix.pan, compensate_mono=_current_settings.mono_pan_compensation)
             * np.float32(mix.gain)
@@ -1323,9 +1369,13 @@ def bounce_mix(container: ContainerDep, name: str, body: BounceRequest) -> Bounc
     for a in padded[1:]:
         mixed = mixed + a
 
-    peak = float(np.max(np.abs(mixed)))
-    if peak > 1.0:
-        mixed = mixed * np.float32(0.9999 / peak)
+    mixed = finalize_mix_bus(
+        mixed,
+        int(rate),
+        mode=_current_settings.mix_render_mode,
+        target_lufs=_current_settings.normalize_target_lufs,
+        ceiling_db=_current_settings.normalize_peak_ceiling_db,
+    )
 
     project.mixdowns_dir.mkdir(parents=True, exist_ok=True)
     version = _next_bounce_version(project.mixdowns_dir)
@@ -1395,3 +1445,48 @@ def download_region_file(container: ContainerDep, name: str, filename: str) -> F
             media = "application/json" if sidecar else "audio/wav"
             return FileResponse(str(target), media_type=media, filename=filename)
     raise HTTPException(status_code=404, detail="File not found.")
+
+
+@router.get("/projects/{name}/waveforms/compressor/{stem}")
+def get_compressor_settings(container: ContainerDep, name: str, stem: str) -> dict[str, Any]:
+    """Return compressor settings and history for a stem."""
+    project = _project(container, name)
+    store = _plugin_store(project)
+    current = store.get_compressor(stem)
+    history = store.get_history(stem)
+    return {"current": current, "history": history}
+
+
+class CompressorSettings(BaseModel):
+    model: str = "vca"
+    threshold_db: float = Field(ge=-60.0, le=0.0)
+    ratio: float = Field(ge=1.0, le=20.0)
+    attack_ms: float = Field(ge=0.1, le=100.0)
+    release_ms: float = Field(ge=10.0, le=1000.0)
+    makeup_db: float = Field(ge=0.0, le=24.0)
+    wet_pct: float = Field(ge=0.0, le=100.0)
+    preset: str | None = None
+    history: list[dict[str, Any]] | None = None
+
+
+@router.post("/projects/{name}/waveforms/compressor/{stem}")
+def set_compressor_settings(
+    container: ContainerDep, name: str, stem: str, body: CompressorSettings
+) -> dict[str, Any]:
+    """Save compressor settings for a stem."""
+    project = _project(container, name)
+    store = _plugin_store(project)
+    current = body.model_dump(exclude={"history"})
+    store.set_compressor(stem, current)
+    if body.history is not None:
+        store.set_history(stem, body.history)
+    return {"ok": True}
+
+
+@router.delete("/projects/{name}/waveforms/compressor/{stem}")
+def remove_compressor_settings(container: ContainerDep, name: str, stem: str) -> dict[str, Any]:
+    """Remove compressor settings for a stem."""
+    project = _project(container, name)
+    store = _plugin_store(project)
+    store.remove_compressor(stem)
+    return {"ok": True}

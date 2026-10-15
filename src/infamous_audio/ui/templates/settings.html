@@ -81,6 +81,13 @@
                  value="{{ settings.normalize_peak_ceiling_db }}"
                  class="input input-bordered w-full" />
         </label>
+        <label class="form-control">
+          <span class="label-text mb-1">Mix render mode</span>
+          <select name="mix_render_mode" class="select select-bordered w-full">
+            <option value="loudness" {% if settings.mix_render_mode == "loudness" %}selected{% endif %}>Loudness — bounce hits the target LUFS</option>
+            <option value="peak" {% if settings.mix_render_mode == "peak" %}selected{% endif %}>Peak — keep mix level, limit to ceiling</option>
+          </select>
+        </label>
       </div>
     </div>
   </div>
