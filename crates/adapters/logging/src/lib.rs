@@ -1,0 +1,319 @@
+//! Logging adapter: a `tracing` subscriber that writes JSON Lines files with the schema of
+//! architecture spec section 3.2, applies `LogSettings` at runtime and answers log queries.
+
+mod filter;
+mod json_layer;
+mod writer;
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use infamous_application::{LogControl, LogSettings, PortError, SettingsError};
+use serde_json::{Map, Value};
+use tracing_subscriber::layer::SubscriberExt;
+use tracing_subscriber::{EnvFilter, Registry, reload};
+
+pub use json_layer::SCHEMA_VERSION;
+pub use writer::{FILE_PREFIX, FILE_SUFFIX, LoggingStatus};
+
+use filter::directives;
+use json_layer::JsonLinesLayer;
+use writer::SwitchableWriter;
+
+/// Fields written on every log line (spec section 3.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StaticFields {
+    session_id: String,
+    service_version: String,
+}
+
+impl StaticFields {
+    /// Fields for one process run.
+    pub fn new(session_id: impl Into<String>, service_version: impl Into<String>) -> Self {
+        Self {
+            session_id: session_id.into(),
+            service_version: service_version.into(),
+        }
+    }
+
+    fn to_map(&self) -> Map<String, Value> {
+        let mut map = Map::new();
+        map.insert("log.schema_version".into(), Value::from(SCHEMA_VERSION));
+        map.insert("service.name".into(), Value::from("infamous-audio"));
+        map.insert(
+            "service.version".into(),
+            Value::from(self.service_version.clone()),
+        );
+        map.insert("session.id".into(), Value::from(self.session_id.clone()));
+        map.insert("os.type".into(), Value::from(std::env::consts::OS));
+        map
+    }
+}
+
+/// Everything needed to start logging.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoggingConfig {
+    /// Initial log settings.
+    pub settings: LogSettings,
+    /// Per-process fields.
+    pub fields: StaticFields,
+}
+
+impl LoggingConfig {
+    /// Configuration with OTLP export disabled.
+    pub fn new(settings: LogSettings, fields: StaticFields) -> Self {
+        Self { settings, fields }
+    }
+}
+
+/// Why logging could not start.
+#[derive(Debug, thiserror::Error)]
+pub enum LoggingError {
+    /// The initial settings are invalid.
+    #[error("invalid log settings: {0}")]
+    InvalidSettings(#[from] SettingsError),
+    /// The filter directives were rejected.
+    #[error("invalid log filter: {0}")]
+    Filter(String),
+}
+
+struct Inner {
+    settings: Mutex<LogSettings>,
+    filter: reload::Handle<EnvFilter, Registry>,
+    writer: SwitchableWriter,
+    status: Mutex<LoggingStatus>,
+}
+
+/// Handle to the running logging system; implements the `LogControl` port.
+#[derive(Clone)]
+pub struct LoggingRuntime {
+    inner: Arc<Inner>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Builds the subscriber. The caller installs the returned `Dispatch` (globally in apps,
+/// scoped in tests) and keeps the runtime to change settings and to shut down.
+pub fn build(config: &LoggingConfig) -> Result<(tracing::Dispatch, LoggingRuntime), LoggingError> {
+    config.settings.validate()?;
+    let filter = EnvFilter::try_new(directives(&config.settings))
+        .map_err(|e| LoggingError::Filter(e.to_string()))?;
+    let (filter_layer, filter_handle) = reload::Layer::new(filter);
+    let (writer, status) =
+        SwitchableWriter::open(&config.settings.directory, config.settings.retention_days);
+    let subscriber = Registry::default()
+        .with(filter_layer)
+        .with(JsonLinesLayer::new(writer.clone(), config.fields.to_map()));
+    let runtime = LoggingRuntime {
+        inner: Arc::new(Inner {
+            settings: Mutex::new(config.settings.clone()),
+            filter: filter_handle,
+            writer,
+            status: Mutex::new(status),
+        }),
+    };
+    Ok((tracing::Dispatch::new(subscriber), runtime))
+}
+
+impl LoggingRuntime {
+    /// Where output currently goes.
+    pub fn status(&self) -> LoggingStatus {
+        lock(&self.inner.status).clone()
+    }
+
+    /// Flushes and closes the log file. Call before the process exits.
+    pub fn shutdown(&self) {
+        self.inner.writer.close();
+    }
+}
+
+impl LogControl for LoggingRuntime {
+    fn current(&self) -> LogSettings {
+        lock(&self.inner.settings).clone()
+    }
+
+    fn apply(&self, settings: &LogSettings) -> Result<(), PortError> {
+        let filter =
+            EnvFilter::try_new(directives(settings)).map_err(|e| PortError(e.to_string()))?;
+        self.inner
+            .filter
+            .reload(filter)
+            .map_err(|e| PortError(e.to_string()))?;
+        let mut current = lock(&self.inner.settings);
+        if current.directory != settings.directory
+            || current.retention_days != settings.retention_days
+        {
+            let status = self
+                .inner
+                .writer
+                .switch_to(&settings.directory, settings.retention_days);
+            *lock(&self.inner.status) = status;
+        }
+        *current = settings.clone();
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use infamous_application::{LogControl, LogLevel, LogSettings};
+    use std::path::Path;
+
+    fn config(dir: &Path) -> LoggingConfig {
+        LoggingConfig::new(
+            LogSettings::with_directory(dir.to_path_buf()),
+            StaticFields::new("session-1", "0.11.0"),
+        )
+    }
+
+    fn lines(dir: &Path) -> Vec<serde_json::Value> {
+        let mut out = Vec::new();
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        files.sort();
+        for file in files {
+            for line in std::fs::read_to_string(file).unwrap().lines() {
+                out.push(serde_json::from_str(line).unwrap());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn writes_one_json_line_per_event_with_the_schema_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, runtime) = build(&config(dir.path())).unwrap();
+        tracing::dispatcher::with_default(&dispatch, || {
+            let span =
+                tracing::info_span!("command", command.id = 4_u64, command.kind = "QueryLogs");
+            let _entered = span.enter();
+            tracing::info!(outcome = "ok", "command finished");
+        });
+        runtime.shutdown();
+        let lines = lines(dir.path());
+        assert_eq!(lines.len(), 1);
+        let line = &lines[0];
+        assert_eq!(line["log.schema_version"], 1);
+        assert_eq!(line["service.name"], "infamous-audio");
+        assert_eq!(line["service.version"], "0.11.0");
+        assert_eq!(line["session.id"], "session-1");
+        assert_eq!(line["os.type"], std::env::consts::OS);
+        assert_eq!(line["level"], "info");
+        assert_eq!(line["message"], "command finished");
+        assert_eq!(line["outcome"], "ok");
+        assert_eq!(line["command.id"], 4);
+        assert_eq!(line["command.kind"], "QueryLogs");
+        let timestamp = line["timestamp"].as_str().unwrap();
+        assert!(
+            time::OffsetDateTime::parse(timestamp, &time::format_description::well_known::Rfc3339)
+                .is_ok()
+        );
+        assert_eq!(line["trace_id"].as_str().unwrap().len(), 32);
+        assert_eq!(line["span_id"].as_str().unwrap().len(), 16);
+    }
+
+    #[test]
+    fn events_in_one_root_span_share_a_trace_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, runtime) = build(&config(dir.path())).unwrap();
+        tracing::dispatcher::with_default(&dispatch, || {
+            for _ in 0..2 {
+                let root = tracing::info_span!("command");
+                let _r = root.enter();
+                tracing::info!("first");
+                let child = tracing::info_span!("job");
+                let _c = child.enter();
+                tracing::info!("second");
+            }
+        });
+        runtime.shutdown();
+        let lines = lines(dir.path());
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[0]["trace_id"], lines[1]["trace_id"]);
+        assert_ne!(lines[0]["span_id"], lines[1]["span_id"]);
+        assert_ne!(lines[0]["trace_id"], lines[2]["trace_id"]);
+    }
+
+    #[test]
+    fn level_changes_apply_at_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.settings.level = LogLevel::Warn;
+        let (dispatch, runtime) = build(&cfg).unwrap();
+        tracing::dispatcher::with_default(&dispatch, || {
+            tracing::info!("hidden");
+            runtime
+                .apply(&LogSettings {
+                    level: LogLevel::Info,
+                    ..cfg.settings.clone()
+                })
+                .unwrap();
+            tracing::info!("visible");
+        });
+        runtime.shutdown();
+        let messages: Vec<_> = lines(dir.path())
+            .iter()
+            .map(|l| l["message"].clone())
+            .collect();
+        assert_eq!(messages, ["visible"]);
+        assert_eq!(runtime.current().level, LogLevel::Info);
+    }
+
+    #[test]
+    fn disabled_logging_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.settings.enabled = false;
+        let (dispatch, runtime) = build(&cfg).unwrap();
+        tracing::dispatcher::with_default(&dispatch, || tracing::error!("not written"));
+        runtime.shutdown();
+        assert!(lines(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn directory_changes_apply_at_runtime() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let cfg = config(first.path());
+        let (dispatch, runtime) = build(&cfg).unwrap();
+        tracing::dispatcher::with_default(&dispatch, || {
+            tracing::info!("one");
+            runtime
+                .apply(&LogSettings {
+                    directory: second.path().to_path_buf(),
+                    ..cfg.settings.clone()
+                })
+                .unwrap();
+            tracing::info!("two");
+        });
+        runtime.shutdown();
+        assert_eq!(lines(first.path())[0]["message"], "one");
+        assert_eq!(lines(second.path())[0]["message"], "two");
+        assert_eq!(
+            runtime.status(),
+            LoggingStatus::Writing(second.path().to_path_buf())
+        );
+    }
+
+    #[test]
+    fn unwritable_directory_degrades_to_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("not-a-directory");
+        std::fs::write(&blocker, b"x").unwrap();
+        let (dispatch, runtime) = build(&config(&blocker)).unwrap();
+        tracing::dispatcher::with_default(&dispatch, || tracing::info!("still running"));
+        runtime.shutdown();
+        assert!(matches!(runtime.status(), LoggingStatus::Degraded { .. }));
+    }
+
+    #[test]
+    fn invalid_settings_are_rejected_at_build() {
+        let mut cfg = config(Path::new("/tmp"));
+        cfg.settings.retention_days = 0;
+        assert!(matches!(build(&cfg), Err(LoggingError::InvalidSettings(_))));
+    }
+}
