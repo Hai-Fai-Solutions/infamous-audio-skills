@@ -179,23 +179,29 @@ impl LogControl for LoggingRuntime {
         lock(&self.inner.settings).clone()
     }
 
+    /// Applies `settings` all or nothing: when the directory cannot be used, the error is
+    /// returned and the filter, the settings and the status stay as they were. A degraded
+    /// logger retries its directory on every apply.
     fn apply(&self, settings: &LogSettings) -> Result<(), PortError> {
         let filter =
             EnvFilter::try_new(directives(settings)).map_err(|e| PortError(e.to_string()))?;
+        let mut current = lock(&self.inner.settings);
+        let mut status = lock(&self.inner.status);
+        let degraded = matches!(*status, LoggingStatus::Degraded { .. });
+        if current.directory != settings.directory
+            || current.retention_days != settings.retention_days
+            || degraded
+        {
+            self.inner
+                .writer
+                .try_switch_to(&settings.directory, settings.retention_days)
+                .map_err(PortError)?;
+            *status = LoggingStatus::Writing(settings.directory.clone());
+        }
         self.inner
             .filter
             .reload(filter)
             .map_err(|e| PortError(e.to_string()))?;
-        let mut current = lock(&self.inner.settings);
-        if current.directory != settings.directory
-            || current.retention_days != settings.retention_days
-        {
-            let status = self
-                .inner
-                .writer
-                .switch_to(&settings.directory, settings.retention_days);
-            *lock(&self.inner.status) = status;
-        }
         *current = settings.clone();
         Ok(())
     }
@@ -343,6 +349,55 @@ mod tests {
             runtime.status(),
             LoggingStatus::Writing(second.path().to_path_buf())
         );
+    }
+
+    #[test]
+    fn apply_with_unusable_directory_fails_and_keeps_logging() {
+        let first = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let blocker = other.path().join("a-file");
+        std::fs::write(&blocker, b"x").unwrap();
+        let cfg = config(first.path());
+        let (dispatch, runtime) = build(&cfg).unwrap();
+        let rejected = LogSettings {
+            directory: blocker.clone(),
+            ..cfg.settings.clone()
+        };
+        tracing::dispatcher::with_default(&dispatch, || {
+            tracing::info!("before");
+            assert!(runtime.apply(&rejected).is_err());
+            assert_eq!(runtime.current(), cfg.settings);
+            assert_eq!(
+                runtime.status(),
+                LoggingStatus::Writing(first.path().to_path_buf())
+            );
+            tracing::info!("after");
+        });
+        runtime.shutdown();
+        let messages: Vec<_> = lines(first.path())
+            .iter()
+            .map(|l| l["message"].clone())
+            .collect();
+        assert_eq!(messages, ["before", "after"]);
+    }
+
+    #[test]
+    fn apply_retries_a_degraded_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("logs");
+        std::fs::write(&target, b"x").unwrap();
+        let cfg = LoggingConfig::new(
+            LogSettings::with_directory(target.clone()),
+            StaticFields::new("session-1", "0.11.0"),
+        );
+        let (dispatch, runtime) = build(&cfg).unwrap();
+        assert!(matches!(runtime.status(), LoggingStatus::Degraded { .. }));
+        std::fs::remove_file(&target).unwrap();
+        runtime.apply(&cfg.settings).unwrap();
+        assert_eq!(runtime.status(), LoggingStatus::Writing(target.clone()));
+        tracing::dispatcher::with_default(&dispatch, || tracing::info!("retried"));
+        runtime.shutdown();
+        assert_eq!(lines(&target)[0]["message"], "retried");
     }
 
     #[test]

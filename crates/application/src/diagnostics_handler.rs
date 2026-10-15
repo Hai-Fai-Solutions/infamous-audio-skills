@@ -116,6 +116,8 @@ mod tests {
                 message: "disk full".into()
             })
         );
+        assert_eq!(control.current(), settings());
+        assert!(control.applied().is_empty());
     }
 
     #[test]

@@ -49,26 +49,39 @@ impl SwitchableWriter {
         (writer, status)
     }
 
-    /// Moves output to `directory`; the previous file is flushed and closed.
+    /// Moves output to `directory`, or degrades to stderr if the files cannot be opened.
+    /// The previous target is flushed and closed.
     pub fn switch_to(&self, directory: &Path, retention_days: u32) -> LoggingStatus {
-        match open_files(directory, retention_days) {
-            Ok((writer, guard)) => {
-                *self.lock() = Target::File {
-                    writer,
-                    _guard: guard,
-                };
-                LoggingStatus::Writing(directory.to_path_buf())
-            }
+        match self.try_switch_to(directory, retention_days) {
+            Ok(()) => LoggingStatus::Writing(directory.to_path_buf()),
             Err(reason) => {
-                *self.lock() = Target::Stderr;
+                self.replace(Target::Stderr);
                 LoggingStatus::Degraded { reason }
             }
         }
     }
 
+    /// Moves output to `directory` only if its files can be opened. On failure nothing
+    /// changes: the current target keeps receiving output.
+    pub fn try_switch_to(&self, directory: &Path, retention_days: u32) -> Result<(), String> {
+        let (writer, guard) = open_files(directory, retention_days)?;
+        self.replace(Target::File {
+            writer,
+            _guard: guard,
+        });
+        Ok(())
+    }
+
     /// Flushes and closes the file; later output goes to stderr.
     pub fn close(&self) {
-        *self.lock() = Target::Stderr;
+        self.replace(Target::Stderr);
+    }
+
+    /// Installs `next` and drops the previous target after the lock is released, so the
+    /// previous worker's flush cannot stall threads that are logging.
+    fn replace(&self, next: Target) {
+        let previous = std::mem::replace(&mut *self.lock(), next);
+        drop(previous);
     }
 
     fn lock(&self) -> MutexGuard<'_, Target> {
