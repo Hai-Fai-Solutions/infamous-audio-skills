@@ -100,6 +100,9 @@ pub enum GraphError {
     /// Pan outside −1…+1 or not finite.
     #[error("pan out of range on stem {0:?}")]
     PanOutOfRange(StemId),
+    /// A trim or fader value is not finite.
+    #[error("non-finite mix value on stem {0:?}")]
+    NonFiniteMix(StemId),
 }
 
 impl GraphSpec {
@@ -141,6 +144,9 @@ impl GraphSpec {
             }
             if !stem.mix.pan.is_finite() || stem.mix.pan.abs() > 1.0 {
                 return Err(GraphError::PanOutOfRange(stem.id));
+            }
+            if !stem.mix.trim.0.is_finite() || !stem.mix.fader.0.is_finite() {
+                return Err(GraphError::NonFiniteMix(stem.id));
             }
             check_slots("input", &stem.input_slots, MAX_INPUT_SLOTS)?;
             check_slots("insert", &stem.insert_slots, MAX_INSERT_SLOTS)?;
@@ -277,6 +283,22 @@ mod tests {
         assert_eq!(
             graph(vec![s]).validate(),
             Err(GraphError::PanOutOfRange(StemId(1)))
+        );
+    }
+
+    #[test]
+    fn non_finite_mix_gains_are_rejected() {
+        let mut s = stem(1, 10);
+        s.mix.fader = Db(f32::NAN);
+        assert_eq!(
+            graph(vec![s]).validate(),
+            Err(GraphError::NonFiniteMix(StemId(1)))
+        );
+        let mut s = stem(1, 10);
+        s.mix.trim = Db(f32::NAN);
+        assert_eq!(
+            graph(vec![s]).validate(),
+            Err(GraphError::NonFiniteMix(StemId(1)))
         );
     }
 

@@ -59,6 +59,9 @@ impl EffectRegistry {
             "gain",
             Box::new(|params, _| {
                 let db = params.get("db").copied().unwrap_or(0.0);
+                if !db.is_finite() {
+                    return Err("gain db must be finite".to_owned());
+                }
                 Ok(Box::new(GainEffect::new(Db(db))) as Box<dyn AudioEffect>)
             }),
         );
@@ -67,7 +70,7 @@ impl EffectRegistry {
             Box::new(|params, rate| {
                 let hz = params.get("hz").copied().unwrap_or(1_000.0);
                 let q = params.get("q").copied().unwrap_or(0.707);
-                if hz <= 0.0 || hz >= rate.0 as f32 / 2.0 || q <= 0.0 {
+                if !(hz > 0.0 && hz < rate.0 as f32 / 2.0 && q > 0.0) {
                     return Err("cutoff or q out of range".to_owned());
                 }
                 Ok(Box::new(LowPass::new(Hz(hz), q, rate)) as Box<dyn AudioEffect>)
@@ -94,5 +97,38 @@ impl EffectRegistry {
             kind: slot.kind.0.clone(),
             message,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use infamous_domain::{EffectKind, SlotId};
+    use std::collections::BTreeMap;
+
+    fn slot(kind: &str, params: &[(&str, f32)]) -> EffectSlot {
+        EffectSlot {
+            id: SlotId(1),
+            kind: EffectKind(kind.into()),
+            bypassed: false,
+            params: params
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), *v))
+                .collect::<BTreeMap<String, f32>>(),
+        }
+    }
+
+    #[test]
+    fn non_finite_parameters_are_rejected() {
+        let registry = EffectRegistry::with_builtin();
+        let rate = SampleRate(48_000);
+        assert!(matches!(
+            registry.create(&slot("gain", &[("db", f32::NAN)]), rate),
+            Err(CompileError::EffectFailed { kind, .. }) if kind == "gain"
+        ));
+        assert!(matches!(
+            registry.create(&slot("lowpass", &[("hz", f32::NAN), ("q", 0.7)]), rate),
+            Err(CompileError::EffectFailed { kind, .. }) if kind == "lowpass"
+        ));
     }
 }

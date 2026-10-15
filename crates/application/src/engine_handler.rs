@@ -47,6 +47,9 @@ impl<E: AudioEngine> EngineHandler<E> {
         if !mix.pan.is_finite() || mix.pan.abs() > 1.0 {
             return Err(AppError::InvalidGraph(GraphError::PanOutOfRange(stem)));
         }
+        if !mix.trim.0.is_finite() || !mix.fader.0.is_finite() {
+            return Err(AppError::InvalidGraph(GraphError::NonFiniteMix(stem)));
+        }
         self.engine.set_mix(stem, &mix).map_err(port)?;
         spec.mix = mix;
         Ok(vec![Event::MixChanged { stem, mix }])
@@ -216,6 +219,39 @@ mod tests {
             Err(AppError::InvalidGraph(_))
         ));
         assert_eq!(engine.calls().len(), before);
+    }
+
+    #[test]
+    fn non_finite_gain_changes_nothing() {
+        let (mut h, engine) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        let before = engine.calls().len();
+        let err = run(
+            &mut h,
+            Command::SetGain {
+                stem: StemId(1),
+                fader: Db(f32::NAN),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::InvalidGraph(GraphError::NonFiniteMix(_))
+        ));
+        assert_eq!(engine.calls().len(), before);
+        // The stored mix did not change: a follow-up event shows the default fader.
+        let events = run(
+            &mut h,
+            Command::Mute {
+                stem: StemId(1),
+                muted: true,
+            },
+        )
+        .unwrap();
+        match &events[0] {
+            Event::MixChanged { mix, .. } => assert_eq!(mix.fader, Db::default()),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]
