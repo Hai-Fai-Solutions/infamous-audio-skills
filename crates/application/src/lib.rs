@@ -9,6 +9,7 @@ mod diagnostics;
 mod diagnostics_handler;
 mod error;
 mod event;
+mod middleware;
 mod pipeline;
 mod ports;
 
@@ -23,5 +24,6 @@ pub use diagnostics::{
 pub use diagnostics_handler::DiagnosticsHandler;
 pub use error::AppError;
 pub use event::Event;
+pub use middleware::{MetricsMiddleware, TracingMiddleware};
 pub use pipeline::{CommandHandler, Middleware, Next, Pipeline};
 pub use ports::{Clock, LogControl, LogStore, Metrics, Outcome, PortError};

@@ -18,5 +18,9 @@ infamous-mir.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+serde_json.workspace = true
+tracing-subscriber.workspace = true
+
 [lints]
 workspace = true
