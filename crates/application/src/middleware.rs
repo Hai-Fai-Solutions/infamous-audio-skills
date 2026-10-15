@@ -3,11 +3,21 @@
 use crate::{AppError, Clock, Command, CommandId, Event, Metrics, Middleware, Next, Outcome};
 
 /// Runs each command inside a `command` span carrying `command.id` and `command.kind`, and logs
-/// its outcome. Every log line written while the command runs inherits these fields.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct TracingMiddleware;
+/// its outcome and `duration_ms`. Every log line written while the command runs inherits these
+/// fields.
+#[derive(Debug, Clone, Copy)]
+pub struct TracingMiddleware<C> {
+    clock: C,
+}
 
-impl Middleware for TracingMiddleware {
+impl<C: Clock> TracingMiddleware<C> {
+    /// Middleware timing commands with `clock`.
+    pub fn new(clock: C) -> Self {
+        Self { clock }
+    }
+}
+
+impl<C: Clock> Middleware for TracingMiddleware<C> {
     fn handle(
         &mut self,
         id: CommandId,
@@ -18,10 +28,23 @@ impl Middleware for TracingMiddleware {
         let span =
             tracing::error_span!("command", command.id = id.0, command.kind = command.kind());
         let _entered = span.enter();
+        let started = self.clock.now();
         let result = next.run(id, command);
+        let elapsed = self.clock.now().saturating_duration_since(started);
+        let duration_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
         match &result {
-            Ok(events) => tracing::info!(outcome = "ok", events = events.len(), "command finished"),
-            Err(error) => tracing::warn!(outcome = "error", error = %error, "command failed"),
+            Ok(events) => tracing::info!(
+                outcome = "ok",
+                events = events.len(),
+                duration_ms = duration_ms,
+                "command finished"
+            ),
+            Err(error) => tracing::warn!(
+                outcome = "error",
+                error = %error,
+                duration_ms = duration_ms,
+                "command failed"
+            ),
         }
         result
     }
@@ -127,7 +150,7 @@ mod tests {
     fn tracing_middleware_logs_inside_a_command_span() {
         let lines = captured_lines(|| {
             Pipeline::new(Succeed)
-                .with(TracingMiddleware)
+                .with(TracingMiddleware::new(FakeClock::new()))
                 .dispatch(CommandId(9), &Command::GetLogSettings)
                 .unwrap();
         });
@@ -136,6 +159,19 @@ mod tests {
         assert_eq!(line["span"]["command.id"], 9);
         assert_eq!(line["span"]["command.kind"], "GetLogSettings");
         assert_eq!(line["fields"]["outcome"], "ok");
+        assert_eq!(line["fields"]["duration_ms"], 0);
+    }
+
+    #[test]
+    fn tracing_middleware_logs_the_command_duration_in_milliseconds() {
+        let clock = FakeClock::new();
+        let lines = captured_lines(|| {
+            Pipeline::new(Slow(clock.clone()))
+                .with(TracingMiddleware::new(clock.clone()))
+                .dispatch(CommandId(2), &Command::GetLogSettings)
+                .unwrap();
+        });
+        assert_eq!(lines.last().unwrap()["fields"]["duration_ms"], 5);
     }
 
     #[test]
@@ -144,7 +180,7 @@ mod tests {
         let lines = captured_lines(|| {
             result = Some(
                 Pipeline::new(Fail)
-                    .with(TracingMiddleware)
+                    .with(TracingMiddleware::new(FakeClock::new()))
                     .dispatch(CommandId(1), &Command::GetLogSettings),
             );
         });
@@ -153,6 +189,7 @@ mod tests {
         assert_eq!(line["level"], "WARN");
         assert_eq!(line["fields"]["outcome"], "error");
         assert_eq!(line["fields"]["error"], "Test failed: boom");
+        assert!(line["fields"]["duration_ms"].is_u64());
     }
 
     #[test]

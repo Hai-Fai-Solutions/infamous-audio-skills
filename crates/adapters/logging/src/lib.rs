@@ -432,6 +432,13 @@ mod tests {
         }
     }
 
+    struct SystemClock;
+    impl infamous_application::Clock for SystemClock {
+        fn now(&self) -> std::time::Instant {
+            std::time::Instant::now()
+        }
+    }
+
     #[test]
     fn warn_lines_keep_command_context_at_warn_level() {
         let dir = tempfile::tempdir().unwrap();
@@ -440,7 +447,7 @@ mod tests {
         let (dispatch, runtime) = build(&cfg).unwrap();
         tracing::dispatcher::with_default(&dispatch, || {
             let mut pipeline = infamous_application::Pipeline::new(AlwaysFails)
-                .with(infamous_application::TracingMiddleware);
+                .with(infamous_application::TracingMiddleware::new(SystemClock));
             let _ = pipeline.dispatch(
                 infamous_application::CommandId(5),
                 &infamous_application::Command::GetLogSettings,
@@ -453,5 +460,6 @@ mod tests {
         assert_eq!(lines[0]["command.id"], 5);
         assert_eq!(lines[0]["command.kind"], "GetLogSettings");
         assert_eq!(lines[0]["trace_id"].as_str().unwrap().len(), 32);
+        assert!(lines[0]["duration_ms"].is_u64());
     }
 }

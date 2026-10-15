@@ -160,7 +160,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     }
 
     let pipeline = Pipeline::new(DiagnosticsHandler::new(runtime.clone(), FileLogStore))
-        .with(TracingMiddleware)
+        .with(TracingMiddleware::new(SystemClock))
         .with(MetricsMiddleware::new(
             OtelMetrics::new(runtime.meter()),
             SystemClock,
