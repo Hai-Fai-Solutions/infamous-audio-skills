@@ -19,7 +19,7 @@
   `Debug, Clone, Copy, PartialEq, PartialOrd` (`FrameCount`, `SampleRate` also `Eq, Ord, Hash`).
   `xtask`: `Layer::Units`; every layer except `Tool` may depend on `Units`.
 
-- [ ] **Step 1: Write the failing tests in `crates/units/src/lib.rs`**
+- [x] **Step 1: Write the failing tests in `crates/units/src/lib.rs`**
 
 ```rust
 #[cfg(test)]
@@ -49,7 +49,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Register the crate first: add `"crates/units"` to `members` and
 `infamous-units = { path = "crates/units" }` to `[workspace.dependencies]` in the root
@@ -59,7 +59,7 @@ Register the crate first: add `"crates/units"` to `members` and
 Run: `cargo test -p infamous-units`
 Expected: FAIL to compile (`Db` etc. not found).
 
-- [ ] **Step 3: Implement above the tests**
+- [x] **Step 3: Implement above the tests**
 
 ```rust
 //! Unit newtypes shared by every layer: decibels, frequencies, time and frame counts.
@@ -132,12 +132,12 @@ impl SampleRate {
 }
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-units`
 Expected: PASS (3 tests).
 
-- [ ] **Step 5: Add the dependency edges and update `arch-check`**
+- [x] **Step 5: Add the dependency edges and update `arch-check`**
 
 Add `infamous-units.workspace = true` under `[dependencies]` of `crates/domain/Cargo.toml`,
 `crates/dsp/Cargo.toml` and `crates/mir/Cargo.toml` (create the section if absent; `mir` already
@@ -183,7 +183,7 @@ In `xtask/src/arch.rs`:
     }
 ```
 
-- [ ] **Step 6: Verify and commit**
+- [x] **Step 6: Verify and commit**
 
 Run: `cargo test -p xtask && cargo xtask arch-check && cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all --check && cargo deny check`
 Expected: all pass, `arch-check: ok`.

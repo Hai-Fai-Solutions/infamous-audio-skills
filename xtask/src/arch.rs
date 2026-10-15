@@ -10,6 +10,8 @@ use std::process::Command;
 /// Architectural layer of a crate, derived from its directory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
+    /// `crates/units`
+    Units,
     /// `crates/domain`
     Domain,
     /// `crates/dsp`
@@ -35,6 +37,7 @@ impl Layer {
     pub fn of(relative_dir: &Path) -> Option<Self> {
         let parts: Vec<&str> = relative_dir.iter().filter_map(|p| p.to_str()).collect();
         match parts.as_slice() {
+            ["crates", "units"] => Some(Self::Units),
             ["crates", "domain"] => Some(Self::Domain),
             ["crates", "dsp"] => Some(Self::Dsp),
             ["crates", "mir"] => Some(Self::Mir),
@@ -51,17 +54,18 @@ impl Layer {
     /// Whether a crate in this layer may depend on a crate in `target`.
     pub fn may_depend_on(self, target: Self) -> bool {
         match self {
-            Self::Domain | Self::Dsp | Self::UiKit | Self::Tool => false,
-            Self::Mir => target == Self::Dsp,
-            Self::Application => matches!(target, Self::Domain | Self::Dsp | Self::Mir),
-            Self::Adapter => {
-                matches!(
-                    target,
-                    Self::Application | Self::Domain | Self::Dsp | Self::Mir
-                )
+            Self::Units | Self::UiKit | Self::Tool => false,
+            Self::Domain | Self::Dsp => target == Self::Units,
+            Self::Mir => matches!(target, Self::Units | Self::Dsp),
+            Self::Application => {
+                matches!(target, Self::Units | Self::Domain | Self::Dsp | Self::Mir)
             }
+            Self::Adapter => matches!(
+                target,
+                Self::Units | Self::Application | Self::Domain | Self::Dsp | Self::Mir
+            ),
             Self::App => target != Self::Tool,
-            Self::Plugin => matches!(target, Self::Dsp | Self::UiKit),
+            Self::Plugin => matches!(target, Self::Units | Self::Dsp | Self::UiKit),
         }
     }
 }
@@ -250,6 +254,17 @@ mod tests {
             dir: PathBuf::from(dir),
             path_deps: deps.iter().map(|d| (*d).to_owned()).collect(),
         }
+    }
+
+    #[test]
+    fn units_is_the_bottom_layer() {
+        assert_eq!(Layer::of(Path::new("crates/units")), Some(Layer::Units));
+        assert!(Layer::Domain.may_depend_on(Layer::Units));
+        assert!(Layer::Dsp.may_depend_on(Layer::Units));
+        assert!(Layer::Adapter.may_depend_on(Layer::Units));
+        assert!(!Layer::Units.may_depend_on(Layer::Dsp));
+        assert!(!Layer::Domain.may_depend_on(Layer::Dsp));
+        assert!(!Layer::Dsp.may_depend_on(Layer::Domain));
     }
 
     #[test]

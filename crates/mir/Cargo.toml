@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 infamous-dsp.workspace = true
+infamous-units.workspace = true
 
 [lints]
 workspace = true

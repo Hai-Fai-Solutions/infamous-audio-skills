@@ -4,6 +4,7 @@ members = [
     "crates/domain",
     "crates/application",
     "crates/dsp",
+    "crates/units",
     "crates/mir",
     "crates/adapters/logging",
     "apps/cli",
@@ -25,6 +26,7 @@ infamous-application = { path = "crates/application" }
 infamous-domain = { path = "crates/domain" }
 infamous-dsp = { path = "crates/dsp" }
 infamous-mir = { path = "crates/mir" }
+infamous-units = { path = "crates/units" }
 infamous-adapter-logging = { path = "crates/adapters/logging" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
