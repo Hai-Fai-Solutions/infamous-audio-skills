@@ -58,6 +58,7 @@ rewrite and is removed; the last Python version stays available as tag `v0.11.0`
 ```
 Cargo.toml                 workspace
 crates/
+  units/           unit newtypes (Db, Hz, FrameCount, Seconds); depends on nothing, usable by every layer
   domain/          pure model: Project, Stem, Region, TempoMap, Beat, MidiSong, EffectChain,
                    ParamValue; invariants. No I/O, no threads, no serde
   dsp/             realtime-safe algorithms: compressor, filters, gain/pan, loudness, peaks.
@@ -65,7 +66,7 @@ crates/
   mir/             analysis algorithms: onsets, beat tracking, pitch (pYIN), drum classification
   application/     use cases, command layer, undo history, ports (traits)
   adapters/
-    engine/        cpal + audio graph + CLAP hosting (clack-host)     → AudioEngine, Telemetry
+    engine/        cpal + audio graph (CLAP host added in sub-project 2) → AudioEngine, Telemetry
     storage/       project format (serde DTOs ↔ domain)               → ProjectRepository
     settings/      settings.toml                                      → SettingsRepository
     audio-files/   decode (symphonia), resample (rubato), write WAV   → AudioFiles
@@ -90,14 +91,15 @@ Allowed dependencies (arrows point inward only):
 
 | Crate | May depend on |
 |---|---|
-| `domain` | nothing of ours |
-| `dsp` | nothing of ours |
-| `mir` | `dsp` |
-| `application` | `domain`, `dsp`, `mir` |
-| `adapters/*` | `application`, `domain`, `dsp`, `mir`, external libraries |
+| `units` | nothing of ours |
+| `domain` | `units` |
+| `dsp` | `units` |
+| `mir` | `units`, `dsp` |
+| `application` | `units`, `domain`, `dsp`, `mir` |
+| `adapters/*` | `units`, `application`, `domain`, `dsp`, `mir`, external libraries |
 | `ui-kit` | nothing of ours (Vizia only) |
 | `apps/*` | everything (composition roots) |
-| `plugins/*` | `dsp`, `ui-kit`, plugin framework |
+| `plugins/*` | `units`, `dsp`, `ui-kit`, plugin framework |
 
 Enforcement: Cargo only prevents cycles, so `cargo xtask arch-check` reads `cargo metadata` in CI
 and pre-commit and fails on any edge not in this table. It replaces `tests/test_architecture.py`.
@@ -222,7 +224,7 @@ files without conversion. The schema is versioned (`log.schema_version`) and cov
 - **Sources:** on import each stem is decoded once (symphonia), resampled to the project rate
   (`rubato`) and stored as a raw f32 cache file; peaks come from the same pass. Reader threads
   prefetch from the cache into ring buffers; the audio thread only reads ring buffers.
-- **CLAP hosting:** lifecycle on the main thread, `process()` on the audio thread; parameter
+- **CLAP hosting** (moved to sub-project 2, see `2026-10-15-audio-engine-design.md`): lifecycle on the main thread, `process()` on the audio thread; parameter
   changes as sample-accurate CLAP events; state through the CLAP state extension; latency
   compensation across stems when a plugin reports latency. The host is generic (D12).
 - **Live warp:** a stretch node per stem (`timestretch` realtime engine) follows the tempo map.
@@ -396,8 +398,8 @@ Code rules:
 | # | Sub-project | Depends on | Milestone |
 |---|---|---|---|
 | 0 | Architecture overview (this document) | – | M1 |
-| 1 | Audio engine | 0 | M1 |
-| 2 | Plugin SDK + compressor | 0, 1 | M1 |
+| 1 | Audio engine (starts by removing the Python implementation); see `2026-10-15-audio-engine-design.md` | 0 | M1 |
+| 2 | Plugin SDK + compressor + CLAP host | 0, 1 | M1 |
 | 3 | ui-kit | 0 | M1 |
 | 4 | App shell | 1, 2, 3 | M1 |
 | 5 | Waveform editor | 3, 4 | M2 |
