@@ -60,6 +60,15 @@ impl OfflineRenderer for OfflineEngine {
                     ),
                 });
             }
+            if info.sample_rate != spec.sample_rate {
+                return Err(CompileError::Source {
+                    stem: stem.id,
+                    message: format!(
+                        "source is at {}, the project is at {}",
+                        info.sample_rate.0, spec.sample_rate.0
+                    ),
+                });
+            }
             Ok(Box::new(DirectInput::new(reader)))
         })
         .map_err(|e| PortError(e.to_string()))?;
@@ -98,9 +107,15 @@ impl OfflineRenderer for OfflineEngine {
 #[cfg(test)]
 mod tests {
     use crate::testing::*;
-    use infamous_domain::{Channels, EffectKind, EffectSlot, SlotId};
-    use infamous_units::Db;
+    use crate::{EffectRegistry, MemorySourceOpener, OfflineEngine};
+    use infamous_application::{
+        CancelToken, OfflineRenderer, PortError, RenderRequest, RenderSink,
+    };
+    use infamous_domain::{CacheKey, Channels, EffectKind, EffectSlot, GraphSpec, SlotId};
+    use infamous_dsp::{AudioEffect, ChannelSupport, DelayLine};
+    use infamous_units::{Db, FrameCount, SampleRate};
     use std::collections::BTreeMap;
+    use std::sync::Arc;
 
     fn lowpass_slot(id: u32) -> EffectSlot {
         EffectSlot {
@@ -118,6 +133,75 @@ mod tests {
             bypassed: false,
             params: BTreeMap::from([("db".to_owned(), db)]),
         }
+    }
+
+    struct Sink(Vec<f32>);
+
+    impl RenderSink for Sink {
+        fn write(&mut self, block: &[f32]) -> Result<(), PortError> {
+            self.0.extend_from_slice(block);
+            Ok(())
+        }
+    }
+
+    /// Right becomes the inverted left: a stateless `StereoOnly` effect.
+    struct Negate;
+
+    impl AudioEffect for Negate {
+        fn channel_support(&self) -> ChannelSupport {
+            ChannelSupport::StereoOnly
+        }
+        fn reset(&mut self) {}
+        fn process(&mut self, channels: &mut [&mut [f32]]) {
+            let (l, r) = channels.split_at_mut(1);
+            for (a, b) in l[0].iter().zip(r[0].iter_mut()) {
+                *b = -*a;
+            }
+        }
+    }
+
+    /// A 10-frame latency effect, like the chain tests' `Latent` but with per-channel state
+    /// (the master chain runs it on both channels).
+    struct Latent10([DelayLine; 2]);
+
+    impl AudioEffect for Latent10 {
+        fn channel_support(&self) -> ChannelSupport {
+            ChannelSupport::Either
+        }
+        fn latency(&self) -> u32 {
+            10
+        }
+        fn reset(&mut self) {
+            for line in &mut self.0 {
+                line.reset();
+            }
+        }
+        fn process(&mut self, channels: &mut [&mut [f32]]) {
+            for (c, line) in channels.iter_mut().zip(&mut self.0) {
+                line.process(c);
+            }
+        }
+    }
+
+    /// Like `testing::render_all`, but with an explicit registry.
+    fn render_with(
+        registry: EffectRegistry,
+        spec: &GraphSpec,
+        sources: Vec<(&str, Channels, Vec<f32>)>,
+        block: u32,
+    ) -> Vec<f32> {
+        let engine = OfflineEngine::new(registry, Arc::new(opener(sources)));
+        let mut sink = Sink(Vec::new());
+        let request = RenderRequest {
+            spec,
+            start: FrameCount(0),
+            end: spec.length(),
+            block_frames: block,
+        };
+        engine
+            .render(&request, &mut sink, &CancelToken::new(), &mut |_| {})
+            .unwrap();
+        sink.0
     }
 
     #[test]
@@ -308,5 +392,111 @@ mod tests {
                 .render(&request, &mut Null, &CancelToken::new(), &mut |_| {})
                 .is_err()
         );
+    }
+
+    #[test]
+    fn widening_chain_output_is_identical_for_any_block_size() {
+        let x = sine(440.0, 0.5, 2_000);
+        let mut s = stem(1, "a", Channels::Mono, 2_000);
+        s.insert_slots = vec![EffectSlot {
+            id: SlotId(9),
+            kind: EffectKind("negate".into()),
+            bypassed: false,
+            params: BTreeMap::new(),
+        }];
+        let spec = graph(vec![s]);
+        let registry = || {
+            let mut r = EffectRegistry::with_builtin();
+            r.register("negate", Box::new(|_, _| Ok(Box::new(Negate))));
+            r
+        };
+        let reference = render_with(registry(), &spec, vec![("a", Channels::Mono, x.clone())], 7);
+        for block in [64, 500] {
+            let out = render_with(
+                registry(),
+                &spec,
+                vec![("a", Channels::Mono, x.clone())],
+                block,
+            );
+            assert_eq!(reference, out, "block size {block}");
+        }
+        // The widening StereoOnly stage inverts the right channel of every frame.
+        assert!(
+            reference
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|fr| fr[1] == -fr[0])
+        );
+    }
+
+    #[test]
+    fn latent_stems_and_master_are_aligned_after_the_latency_drop() {
+        let frames = 500;
+        let a = ramp_signal(frames);
+        let mut b = ramp_signal(frames);
+        b.reverse();
+        let mut sa = stem(1, "a", Channels::Mono, frames as u64);
+        sa.insert_slots = vec![EffectSlot {
+            id: SlotId(9),
+            kind: EffectKind("latent10".into()),
+            bypassed: false,
+            params: BTreeMap::new(),
+        }];
+        let sb = stem(2, "b", Channels::Mono, frames as u64);
+        let mut spec = graph(vec![sa, sb]);
+        spec.master.slots = vec![EffectSlot {
+            id: SlotId(10),
+            kind: EffectKind("latent10".into()),
+            bypassed: false,
+            params: BTreeMap::new(),
+        }];
+        let mut registry = EffectRegistry::with_builtin();
+        registry.register(
+            "latent10",
+            Box::new(|_, _| Ok(Box::new(Latent10([DelayLine::new(10), DelayLine::new(10)])))),
+        );
+        let out = render_with(
+            registry,
+            &spec,
+            vec![
+                ("a", Channels::Mono, a.clone()),
+                ("b", Channels::Mono, b.clone()),
+            ],
+            64,
+        );
+        assert_eq!(out.len(), 2 * frames);
+        for k in 0..frames {
+            assert_eq!(out[2 * k], a[k] + b[k], "frame {k}");
+            assert_eq!(out[2 * k + 1], a[k] + b[k], "frame {k}");
+        }
+    }
+
+    #[test]
+    fn a_source_at_a_different_rate_is_a_compile_error() {
+        let mut o = MemorySourceOpener::new();
+        o.insert(
+            CacheKey("a".to_owned()),
+            Channels::Mono,
+            SampleRate(44_100),
+            vec![0.5; 100],
+        );
+        let spec = graph(vec![stem(1, "a", Channels::Mono, 100)]);
+        let engine = OfflineEngine::new(EffectRegistry::with_builtin(), Arc::new(o));
+        let request = RenderRequest {
+            spec: &spec,
+            start: FrameCount(0),
+            end: FrameCount(100),
+            block_frames: 64,
+        };
+        let err = engine
+            .render(
+                &request,
+                &mut Sink(Vec::new()),
+                &CancelToken::new(),
+                &mut |_| {},
+            )
+            .unwrap_err();
+        assert!(err.0.contains("project is at"), "{}", err.0);
     }
 }
