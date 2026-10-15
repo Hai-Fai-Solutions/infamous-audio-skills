@@ -8,6 +8,11 @@ use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::logs::SdkLoggerProvider;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::trace::SdkTracerProvider;
+use std::time::Duration;
+
+/// Upper bound for one export request and for each provider shutdown, so an unresponsive
+/// collector cannot stall the process.
+const EXPORT_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// OTLP export configuration, applied at startup.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +67,7 @@ impl Providers {
             let exporter = SpanExporter::builder()
                 .with_http()
                 .with_endpoint(format!("{base}/v1/traces"))
+                .with_timeout(EXPORT_TIMEOUT)
                 .build()
                 .map_err(|e| e.to_string())?;
             Some(
@@ -77,6 +83,7 @@ impl Providers {
             let exporter = MetricExporter::builder()
                 .with_http()
                 .with_endpoint(format!("{base}/v1/metrics"))
+                .with_timeout(EXPORT_TIMEOUT)
                 .build()
                 .map_err(|e| e.to_string())?;
             SdkMeterProvider::builder()
@@ -92,6 +99,7 @@ impl Providers {
             let exporter = LogExporter::builder()
                 .with_http()
                 .with_endpoint(format!("{base}/v1/logs"))
+                .with_timeout(EXPORT_TIMEOUT)
                 .build()
                 .map_err(|e| e.to_string())?;
             Some(
@@ -115,15 +123,15 @@ impl Providers {
         self.tracer.as_ref().map(|p| p.tracer("infamous-audio"))
     }
 
-    /// Flushes and stops every provider. Export errors are ignored: shutdown must not hang
-    /// or fail because a collector is unreachable.
+    /// Flushes and stops every provider, each for at most `EXPORT_TIMEOUT`. Export errors are
+    /// ignored: shutdown must not hang or fail because a collector is unreachable.
     pub fn shutdown(&self) {
         if let Some(tracer) = &self.tracer {
-            let _ = tracer.shutdown();
+            let _ = tracer.shutdown_with_timeout(EXPORT_TIMEOUT);
         }
-        let _ = self.meter.shutdown();
+        let _ = self.meter.shutdown_with_timeout(EXPORT_TIMEOUT);
         if let Some(logger) = &self.logger {
-            let _ = logger.shutdown();
+            let _ = logger.shutdown_with_timeout(EXPORT_TIMEOUT);
         }
     }
 }
@@ -170,9 +178,12 @@ mod tests {
     #[test]
     fn unreachable_collector_does_not_block_shutdown() {
         let dir = tempfile::tempdir().unwrap();
+        // Accepts TCP connections into the backlog but never answers: a silent collector.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = silent.local_addr().unwrap().port();
         let telemetry = TelemetrySettings {
             enabled: true,
-            endpoint: "http://127.0.0.1:9".into(),
+            endpoint: format!("http://127.0.0.1:{port}"),
             ..TelemetrySettings::default()
         };
         let (dispatch, runtime) = build(&config(dir.path(), telemetry)).unwrap();
@@ -183,10 +194,9 @@ mod tests {
             tracing::info!("exported nowhere");
         });
         runtime.shutdown();
-        assert!(
-            started.elapsed() < Duration::from_secs(10),
-            "took {:?}",
-            started.elapsed()
-        );
+        let elapsed = started.elapsed();
+        println!("silent collector shutdown took {elapsed:?}");
+        drop(silent);
+        assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
     }
 }
