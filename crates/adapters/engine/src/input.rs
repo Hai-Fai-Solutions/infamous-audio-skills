@@ -1,0 +1,92 @@
+//! Where a voice gets its frames from: the stream of a worker thread (live) or a direct reader
+//! (offline).
+
+use infamous_application::SourceReader;
+use infamous_units::FrameCount;
+
+/// A source of interleaved frames for one stem.
+pub(crate) trait StemInput: Send {
+    /// Channels of the delivered frames (1 or 2).
+    fn channels(&self) -> usize;
+
+    /// Writes up to `frames` interleaved frames into `out` and returns how many were delivered;
+    /// the caller silences the rest. Must not block, allocate or lock when used live.
+    fn pull(&mut self, out: &mut [f32], frames: usize) -> usize;
+
+    /// Repositions the input at `start`, optionally looping over `[start, end)`.
+    fn restart(&mut self, start: u64, loop_region: Option<(u64, u64)>);
+
+    /// Whether at least `min_frames` are buffered (or the source has ended).
+    fn ready(&mut self, min_frames: usize) -> bool;
+}
+
+/// Frames that can be read from `position` before the loop wraps.
+pub(crate) fn run_length(position: u64, loop_region: Option<(u64, u64)>, want: usize) -> usize {
+    match loop_region {
+        Some((_, end)) if position < end => (end - position).min(want as u64) as usize,
+        _ => want,
+    }
+}
+
+/// Position after reading up to the loop end.
+pub(crate) fn wrap(position: u64, loop_region: Option<(u64, u64)>) -> u64 {
+    match loop_region {
+        Some((start, end)) if position == end => start,
+        _ => position,
+    }
+}
+
+/// Reads straight from a [`SourceReader`]; used by offline renders and tests.
+pub(crate) struct DirectInput {
+    reader: Box<dyn SourceReader>,
+    channels: usize,
+    position: u64,
+    loop_region: Option<(u64, u64)>,
+}
+
+impl DirectInput {
+    pub fn new(reader: Box<dyn SourceReader>) -> Self {
+        let channels = reader.info().channels.count();
+        Self {
+            reader,
+            channels,
+            position: 0,
+            loop_region: None,
+        }
+    }
+}
+
+impl StemInput for DirectInput {
+    fn channels(&self) -> usize {
+        self.channels
+    }
+
+    fn pull(&mut self, out: &mut [f32], frames: usize) -> usize {
+        let ch = self.channels;
+        let mut done = 0;
+        while done < frames {
+            let limit = run_length(self.position, self.loop_region, frames - done);
+            let slice = &mut out[done * ch..(done + limit) * ch];
+            let read = self
+                .reader
+                .read(FrameCount(self.position), slice)
+                .unwrap_or(0);
+            done += read;
+            self.position += read as u64;
+            if read < limit {
+                break;
+            }
+            self.position = wrap(self.position, self.loop_region);
+        }
+        done
+    }
+
+    fn restart(&mut self, start: u64, loop_region: Option<(u64, u64)>) {
+        self.position = start;
+        self.loop_region = loop_region;
+    }
+
+    fn ready(&mut self, _min_frames: usize) -> bool {
+        true
+    }
+}

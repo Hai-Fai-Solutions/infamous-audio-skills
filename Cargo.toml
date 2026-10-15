@@ -8,6 +8,7 @@ members = [
     "crates/mir",
     "crates/adapters/logging",
     "crates/adapters/audio-files",
+    "crates/adapters/engine",
     "apps/cli",
     "xtask",
 ]
@@ -30,12 +31,15 @@ infamous-mir = { path = "crates/mir" }
 infamous-units = { path = "crates/units" }
 infamous-adapter-logging = { path = "crates/adapters/logging" }
 infamous-adapter-audio-files = { path = "crates/adapters/audio-files" }
+infamous-adapter-engine = { path = "crates/adapters/engine" }
 anyhow = "1"
+assert_no_alloc = "1.1"
 blake3 = "1"
 clap = { version = "4", features = ["derive"] }
 ebur128 = "0.1"
 hound = "3.5"
 rubato = "0.16"
+rtrb = "0.3"
 serde_json = "1"
 symphonia = { version = "0.5", default-features = false, features = ["all"] }
 thiserror = "2"
