@@ -34,8 +34,8 @@ Success criteria:
 | E5 | The engine runs at the project rate; the device is opened at the project rate when it accepts it, otherwise at its preferred rate with one output resampler | Exports are device-independent; device changes only touch the output stage |
 | E6 | Source preparation (decode, resample, f32 cache) is part of this sub-project | The engine needs real inputs; cache format, writer and reader are designed together |
 | E7 | A warp stage and a `TimeMap` are reserved in the chain; only the identity map is implemented here | Sub-project 6 plugs in the stretcher and tempo maps without reworking reader, prefetch and seek |
-| E8 | Live changes take effect at the next block with a short equal-power crossfade (about 5–10 ms); parameters ramp over a few milliseconds | No clicks, no zipper noise, playback never stops |
-| E9 | The master chain is open for user effects; a true-peak safety limiter follows it, on by default and switchable; export finalising (`mix_render_mode`) is unchanged from v0.11.0 | Cubase-style master with protection against DAC clipping |
+| E8 | Live changes take effect at the next block with a short crossfade (about 5–10 ms); parameters ramp over a few milliseconds. Chain swaps use a `Linear` fade (correlated signals — both chains process the same source); source swaps use an `EqualPower` fade (unrelated signals) | No clicks, no zipper noise, playback never stops |
+| E9 | The master chain is open for user effects; a true-peak safety limiter follows it, on by default and switchable. Export finalising (`mix_render_mode`) is unchanged from v0.11.0: one static gain, no running limiter (see §4) | Cubase-style master with protection against DAC clipping |
 | E10 | Sample-accurate gapless loop and fast click-free seeks are part of the core | Looping changes how prefetch works; adding it later reopens the reader |
 | E11 | Stems have a trim before the chain, up to 3 input slots (mic-amp style) and up to 8 insert slots; master chain up to 8 slots | Channel-strip layout; limits are domain constants |
 | E12 | Effect channel layout is declared per effect and the compiler widens or duplicates as needed | A stereo imager or reverb fits without special cases |
@@ -58,7 +58,7 @@ The repository becomes Rust-only. The old version stays reachable at tag `v0.11.
 | CI jobs `check`, `separator`, `e2e`; workflows `separator-release.yml`, Python `release.yml` | delete |
 | Python hooks (ruff, mypy) and mise tasks `install`, `test`, `coverage`, `lint`, `format`, `typecheck`, `separator-test`, `check`, `licenses`, `build`, `run`, `ui`, `e2e`, `docs`, `docs-build`, `build-ext`, `build-wasm` | delete |
 | `rust/audiofx` | keep, outside the workspace until sub-project 2; its Rust tests run in the Rust CI job |
-| Commitizen configuration (lives in `pyproject.toml`) | move to `.cz.toml`, `version_provider = "cargo"`, `version_files` as today |
+| Commitizen configuration (lives in `pyproject.toml`) | move to `.cz.toml`, `version_provider = "scm"`, `version_files` as today |
 | The three `SKILL.md` files | move to top-level `skills/` with a note that they describe the v0.11.0 commands (updated in sub-project 9) |
 | `README.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md`, `AGENTS.md` | rewrite for the Rust project |
 | `docs/deployment`, `docs/separation*.md` | delete; `docs/superpowers/` stays |
@@ -117,9 +117,11 @@ master bus → master chain (≤8) → safety limiter (switchable) → output re
   setting `mono_pan_compensation`, default on); stereo → balance, centre is a bit-exact
   pass-through. Mute and solo: solo overrides mute; both ramp.
 - **Latency compensation:** effects report latency; other stems are delayed to stay aligned.
-  Position telemetry reports what is being heard (latency and device buffer included).
+  Position telemetry reports what is being heard: the transport position minus the total
+  latency (voice PDC + master + device buffer), clamped at zero.
 - **Safety limiter:** transparent true-peak limiter, 4× oversampled measurement, ceiling −1 dBFS by
-  default, switchable (setting `safety_limiter`, default on).
+  default, switchable (setting `safety_limiter`, default on). `Db::from_linear(0.0)` is `Db(-120.0)`
+  (the `FLOOR` constant): the loudness fallback path depends on this, matching v0.11.0.
 
 ## 3. Threads, queues and the real-time core
 
@@ -138,10 +140,10 @@ master bus → master chain (≤8) → safety limiter (switchable) → output re
 - **Reader threads:** a small pool fills one lock-free ring buffer per stem from the cache files,
   about 2 seconds ahead.
 - **Compile:** `GraphSpec` becomes a flat `Schedule` on the main thread: nodes in processing order,
-  all buffers preallocated for the maximum block size. A change arrives as one boxed schedule, is
-  swapped at a block boundary with the E8 crossfade, and the old one returns through the retire
-  queue. A graph that does not compile (for example an invalid layout) is rejected before the
-  swap.
+  all buffers preallocated for the maximum block size. A change arrives as per-stem and per-graph
+  messages that apply at a block boundary with the E8 crossfade (preserving effect state and
+  avoiding resets on unchanged stems); replaced objects return through the retire queue. A graph
+  that does not compile (for example an invalid layout) is rejected before the swap.
 - **Transport:** positions are frames at the project rate. Seek: fade out, reposition, readers
   refill, fade in; target under 50 ms from seek to sound on an SSD with 24 stems. If a ring is not
   filled in time, that stem plays silence, the underrun is counted, and nothing blocks. Loop:
@@ -159,7 +161,7 @@ master bus → master chain (≤8) → safety limiter (switchable) → output re
 sub-project 4 wraps it unchanged):
 
 1. Decode with symphonia. 1 or 2 channels; more is a typed error, not a silent downmix.
-2. Resample to the project rate with rubato (high-quality sinc), in chunks.
+2. Resample to the project rate with rubato's `SincFixedIn` (high-quality sinc), in chunks.
 3. Write the cache file to a temporary name and rename when complete.
 
 | Cache file part | Content |
@@ -179,9 +181,10 @@ touching the engine.
 
 - Formats: WAV 32-bit float and 24-bit PCM; no dithering in v1.
 - Finalise: `loudness` or `peak`, as in v0.11.0 (defaults −23 LUFS integrated, −1 dBFS true-peak
-  ceiling). `loudness` measures integrated loudness (`ebur128`) in a first pass, applies the gain,
-  then the same true-peak limiter. The values arrive as parameters; the settings holding them
-  belong to sub-project 4.
+  ceiling). `loudness` measures integrated loudness (`ebur128`) in a first pass and applies one
+  static gain that targets the loudness and then clamps to the ceiling; there is no running
+  limiter during export. `peak` applies one down-only static gain to the ceiling. The values
+  arrive as parameters; the settings holding them belong to sub-project 4.
 - Runs as a job: progress, cancel, temp-then-rename.
 
 ## 5. Devices, failures and diagnostics
@@ -221,13 +224,13 @@ underruns, rate, buffer and the resampling flag. A `profiling` cargo feature ena
 
 0. Remove the Python implementation (with golden reference outputs).
 1. `units` crate and the `arch-check` update.
-2. `dsp` primitives: ramps, pan, crossfade, true-peak limiter, loudness.
-3. Domain types: stem, mix state, slots, loop, `TimeMap`.
-4. `audio-files`: decode, resample, cache, `PrepareSource`.
-5. Engine core: compile, schedule and offline render, with the determinism tests.
-6. Transport: loop, seek, prefetch readers.
-7. Live graph changes: swap with crossfade, parameter ramps.
-8. Device backend (cpal), output resampler, fake backend, smoke test.
-9. Application layer: commands, handlers, ports, `GetEngineHealth`, metrics sampler, audio-thread
-   log queue.
-10. Export (`RenderMix`) with loudness finalising, and the stress benchmark.
+2. `dsp` primitives: ramps, pan, crossfade, delay, effect trait.
+3. `dsp` true-peak measurement, safety limiter and loudness.
+4. Domain types: stem, mix state, slots, loop, `TimeMap`.
+5. Application layer: engine and source ports, commands, handlers, router, health.
+6. `audio-files`: decode, resample, cache, `PrepareSource`.
+7. Engine core: compile, schedule and offline render, with the determinism tests.
+8. Streams, prefetch readers and the live transport (play, pause, seek, loop).
+9. Live graph changes: swap with crossfade, parameter ramps, stems added and removed.
+10. Device backend (cpal), output resampler, fake backend, `NativeEngine`, health.
+11. Export (`RenderMix`) with loudness finalising, and the stress benchmark.

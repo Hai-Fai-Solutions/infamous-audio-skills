@@ -336,7 +336,7 @@ MySong.infamous/
 
 Code rules:
 
-- Unit newtypes (`Db`, `Hz`, `Seconds`, `SampleCount`, `Bpm`) instead of bare numbers.
+- Unit newtypes (`Db`, `Hz`, `Seconds`, `FrameCount`, `SampleRate`) instead of bare numbers.
 - No `unwrap`/`expect` outside tests (clippy lint). Library crates use `thiserror`; only `apps/*`
   use `anyhow`.
 - Ports injected through constructors; no global state; concrete adapters created only in
