@@ -5,7 +5,7 @@
 **Goal:** Create the Rust workspace that every later sub-project builds on: layered crates with
 enforced dependency rules, licence policy, lint rules, CI on Linux and macOS, structured logging
 with runtime-changeable settings, the command layer with its middleware chain, opt-in
-OpenTelemetry export, and a small `infamous` CLI that proves the whole path end to end.
+OpenTelemetry export, and a small `infamous-audio` CLI that proves the whole path end to end.
 
 **Architecture:** Clean architecture as separate crates (`domain`, `dsp`, `mir`, `application`,
 `adapters/*`, `apps/*`). `cargo xtask arch-check` fails CI on any dependency edge not allowed by
@@ -3491,7 +3491,7 @@ git commit -m "feat(logging): add opt-in OTLP export and OpenTelemetry metrics a
 
 ---
 
-### Task 10: The `infamous` CLI — first composition root, end to end
+### Task 10: The `infamous-audio` CLI — first composition root, end to end
 
 **Files:**
 - Create: `apps/cli/Cargo.toml`, `apps/cli/src/main.rs`, `apps/cli/src/render.rs`,
@@ -3503,9 +3503,9 @@ git commit -m "feat(logging): add opt-in OTLP export and OpenTelemetry metrics a
   `MetricsMiddleware`, `Command`, `Event`, `LogQuery`, `LogSettings`, `LogLevel`, `Clock`
   (Tasks 4–6); `build`, `LoggingConfig`, `StaticFields`, `TelemetrySettings`, `FileLogStore`,
   `OtelMetrics`, `LoggingRuntime` (Tasks 7–9).
-- Produces: binary `infamous` with
-  `infamous [--log-dir DIR] [--log-level LEVEL] [--otel-endpoint URL] logs query [--since-minutes N] [--level L] [--target T] [--text S] [--command-id N] [--limit N] [--json]`
-  and `infamous [...] logs settings`. Exit 0 on success, 1 on error (message on stderr).
+- Produces: binary `infamous-audio` with
+  `infamous-audio [--log-dir DIR] [--log-level LEVEL] [--otel-endpoint URL] logs query [--since-minutes N] [--level L] [--target T] [--text S] [--command-id N] [--limit N] [--json]`
+  and `infamous-audio [...] logs settings`. Exit 0 on success, 1 on error (message on stderr).
   `render::human(&LogRecord) -> String`, `render::json(&LogRecord) -> String`,
   `default_log_dir() -> anyhow::Result<PathBuf>`.
 
@@ -3532,7 +3532,7 @@ license.workspace = true
 publish.workspace = true
 
 [[bin]]
-name = "infamous"
+name = "infamous-audio"
 path = "src/main.rs"
 
 [dependencies]
@@ -3559,13 +3559,13 @@ workspace = true
 `apps/cli/tests/cli.rs`:
 
 ```rust
-//! End-to-end tests of the `infamous` binary.
+//! End-to-end tests of the `infamous-audio` binary.
 
 use std::path::Path;
 use std::process::{Command, Output};
 
-fn infamous(log_dir: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_infamous"))
+fn infamous_audio(log_dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
         .arg("--log-dir")
         .arg(log_dir)
         .args(args)
@@ -3576,9 +3576,9 @@ fn infamous(log_dir: &Path, args: &[&str]) -> Output {
 #[test]
 fn a_command_is_logged_and_queryable_by_the_next_run() {
     let dir = tempfile::tempdir().unwrap();
-    let first = infamous(dir.path(), &["logs", "query", "--json"]);
+    let first = infamous_audio(dir.path(), &["logs", "query", "--json"]);
     assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
-    let second = infamous(dir.path(), &["logs", "query", "--json"]);
+    let second = infamous_audio(dir.path(), &["logs", "query", "--json"]);
     assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
     let lines: Vec<serde_json::Value> = String::from_utf8(second.stdout)
         .unwrap()
@@ -3596,7 +3596,7 @@ fn a_command_is_logged_and_queryable_by_the_next_run() {
 #[test]
 fn settings_shows_the_effective_directory() {
     let dir = tempfile::tempdir().unwrap();
-    let out = infamous(dir.path(), &["logs", "settings"]);
+    let out = infamous_audio(dir.path(), &["logs", "settings"]);
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains(&dir.path().display().to_string()), "{text}");
@@ -3606,14 +3606,14 @@ fn settings_shows_the_effective_directory() {
 #[test]
 fn invalid_query_fails_with_a_message() {
     let dir = tempfile::tempdir().unwrap();
-    let out = infamous(dir.path(), &["logs", "query", "--limit", "0"]);
+    let out = infamous_audio(dir.path(), &["logs", "query", "--limit", "0"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&out.stderr).contains("invalid log query"));
 }
 
 #[test]
 fn relative_log_dir_is_rejected() {
-    let out = Command::new(env!("CARGO_BIN_EXE_infamous"))
+    let out = Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
         .args(["--log-dir", "relative/logs", "logs", "settings"])
         .output()
         .unwrap();
@@ -3716,7 +3716,7 @@ that value.
 - [ ] **Step 5: Implement `main.rs`**
 
 ```rust
-//! `infamous`: command line interface of the Rust rewrite and its first composition root.
+//! `infamous-audio`: command line interface of the Rust rewrite and its first composition root.
 //! It wires the logging adapter into the application and exposes the diagnostics commands.
 
 // A command line tool prints its results.
@@ -3737,7 +3737,7 @@ use infamous_application::{
 };
 
 #[derive(Parser)]
-#[command(name = "infamous", version, about = "infamous-audio (Rust)")]
+#[command(name = "infamous-audio", version, about = "infamous-audio (Rust)")]
 struct Cli {
     /// Log directory (absolute). Default: the platform log directory.
     #[arg(long, global = true)]
@@ -3942,7 +3942,7 @@ Expected: all clean.
 
 ```bash
 git add Cargo.toml Cargo.lock apps/cli/
-git commit -m "feat(cli): add infamous CLI as first composition root with logs query and settings"
+git commit -m "feat(cli): add infamous-audio CLI as first composition root with logs query and settings"
 ```
 
 ---
@@ -4103,8 +4103,8 @@ Append to `ARCHITECTURE.md`:
 ````markdown
 ## Rust workspace (rewrite in progress)
 
-The Rust rewrite lives in a Cargo workspace at the repo root and replaces the Python code module
-by module. Design: `docs/superpowers/specs/2026-10-15-rust-architecture-overview-design.md`.
+The Rust rewrite lives in a Cargo workspace at the repo root and replaces the Python
+implementation (hard rewrite; the last Python version is tag `v0.11.0`). Design: `docs/superpowers/specs/2026-10-15-rust-architecture-overview-design.md`.
 
 | Crate | Layer | May depend on |
 |---|---|---|
@@ -4124,9 +4124,9 @@ Every action is a `Command` executed by `Application::execute` through a middlew
 names:
 
 ```sh
-infamous logs query --level warn            # readable
-infamous logs query --command-id 12 --json  # for scripts and AI tools
-infamous logs settings
+infamous-audio logs query --level warn            # readable
+infamous-audio logs query --command-id 12 --json  # for scripts and AI tools
+infamous-audio logs settings
 ```
 
 Default log directory: `~/.local/state/infamous-audio/logs` (Linux),
@@ -4164,5 +4164,5 @@ along with the existing Python jobs.
 - Engine metrics (`audio.*`) and the lock-free audio-thread log queue: sub-project 1.
 - `tracing-tracy` profiling feature: sub-project 1, where the audio callback exists.
 - `JobRunner` decorator: with the job adapter (sub-project 4).
-- The binary is named `infamous`, not `infamous-audio` as in spec section 3, because the Python
-  CLI keeps that name until it is retired in M3; the rename happens then.
+- Removing the Python implementation: a separate cleanup step (hard rewrite, spec D2); this plan
+  neither depends on Python nor maintains it.

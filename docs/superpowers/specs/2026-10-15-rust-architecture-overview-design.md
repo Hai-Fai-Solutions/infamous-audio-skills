@@ -28,7 +28,7 @@ spec builds on. Each sub-project gets its own spec → plan → implementation c
 | # | Decision | Rationale |
 |---|---|---|
 | D1 | Full replacement of Python by Rust, including the CLI used by the Claude skills | One language, one engine for live playback and export |
-| D2 | Rust code lives in this repo; Python is retired module by module | Golden tests against the Python reference; existing CI, signing and history stay |
+| D2 | Hard rewrite in this repo: the Python implementation is not kept working during the rewrite. Reference outputs for golden tests are captured from the last Python release, tag `v0.11.0` | No effort spent keeping two implementations alive; the Python version stays available at its tag; existing CI, signing and history stay |
 | D3 | Platforms: Linux and macOS, both must work; Windows later | Linux is the development platform; macOS for bandmates |
 | D4 | GUI: Vizia | One component library for the app and the plugin editors (baseview); CSS theming with hot reload; built-in knob, slider and XY pad views |
 | D5 | Effects are our own CLAP plugins, hosted by the app via `clack-host`. The plugin framework (nice-plug or nih-plug) is chosen in sub-project 2 | Same plugin in the app and in DAWs; install, uninstall, enable and disable per plugin |
@@ -52,8 +52,8 @@ spec builds on. Each sub-project gets its own spec → plan → implementation c
 
 ## 1. Crate layout and dependency rules
 
-The Cargo workspace lives at the repo root. Python (`src/`) stays alongside until each part is
-replaced.
+The Cargo workspace lives at the repo root. The Python code (`src/`) is not maintained during the
+rewrite and is removed; the last Python version stays available as tag `v0.11.0`.
 
 ```
 Cargo.toml                 workspace
@@ -76,7 +76,6 @@ crates/
     jobs/          worker pool, GPU queue                             → JobRunner
     logging/       tracing subscriber, log files, log query           → LogStore
     legacy-import/ old Python projects → new format                   → ProjectImporter
-    python-sidecar/ calls the Python CLI for not-yet-ported analysis  (transition only)
     mcp/           diagnostics MCP server (later: control)
   ui-kit/          Vizia components and themes; knows nothing about the app
 apps/
@@ -104,8 +103,7 @@ Enforcement: Cargo only prevents cycles, so `cargo xtask arch-check` reads `carg
 and pre-commit and fails on any edge not in this table. It replaces `tests/test_architecture.py`.
 
 The existing `rust/audiofx` crate is split: the algorithm moves to `dsp`, the preset analysis to
-`mir`, the plugin to `plugins/compressor`. Its WASM and PyO3 bridges stay until the web UI and
-the Python server are retired (M2).
+`mir`, the plugin to `plugins/compressor`. Its WASM and PyO3 bridges are not carried over.
 
 ## 2. Command layer, state and data flow
 
@@ -262,8 +260,8 @@ Every expensive function splits into a cached expensive stage and an instant che
   stage of the same kind (debounced); cancellation is cooperative per chunk.
 - **Results through commands:** a finished job becomes an `Edit` (for example, "add separated
   stems"), so it is undoable and logged under its job span.
-- **Transition:** the `python-sidecar` adapter implements the same port by calling the existing
-  Python CLI until a Rust port passes its golden tests.
+- **No transition adapters:** a function that has not been ported yet is simply unavailable until
+  its sub-project lands; nothing calls back into Python.
 
 ## 6. Plugins
 
@@ -326,7 +324,7 @@ MySong.infamous/
 |---|---|
 | `domain`, `application` | Test-first unit tests; application tested through commands and events with in-memory fakes for every port |
 | `dsp` | Unit and property tests (`proptest`): no NaN or infinity, bounded output, bypass identity, identical output for any block size |
-| `mir` | Golden tests against Python reference outputs (beat and onset F-measure, pitch cent error) on short committed clips and synthetic signals |
+| `mir` | Golden tests against reference outputs captured from the Python implementation at tag `v0.11.0` (beat and onset F-measure, pitch cent error) on short committed clips and synthetic signals |
 | `engine` | Device-less render tests; `assert_no_alloc`; stress test (24 stems, several plugins, 128-sample buffer) with `criterion` timing against the callback budget |
 | `plugins/*` | `clap-validator` in CI, state fixtures from older versions, fuzz test of `process()` |
 | `ui-kit` | Control logic (value mapping, step snapping, fine drag) as pure functions with unit tests; component gallery app for visual review in every theme |
@@ -349,16 +347,19 @@ Code rules:
 
 - **Branches:** `design/rust-rewrite` holds specs; each sub-project uses a feature branch merged
   to `main` by PR.
-- **Retiring Python:** a module is deleted only when its Rust replacement passes the golden tests,
-  is used by the app or CLI, and one release shipped with both.
+- **Hard rewrite:** the Python implementation is not kept working. Python code, its CI jobs, hooks
+  and packaging can be removed at any point once no Rust work needs them. Golden reference outputs
+  are generated by a one-off script run against a checkout of tag `v0.11.0`, so deleting the Python
+  code does not block the golden tests.
 - **Versioning:** one repo version; commitizen also updates the workspace `Cargo.toml`.
 - **CI:** Rust jobs on `ubuntu-latest` and `macos-latest` (fmt, clippy, tests, arch-check, deny,
-  audit, clap-validator, stress test reporting only). Python jobs remain until their code is gone.
+  audit, clap-validator, stress test reporting only). Python jobs are removed together with the Python
+  code.
 - **Release:** Linux AppImage; macOS signed and notarized `.dmg` with every bundled `.clap` signed;
   Rust CLI binaries on GitHub Releases. Requires a paid Apple Developer account and signing
   secrets in GitHub.
 
-| Milestone | Sub-projects | Retires |
+| Milestone | Sub-projects | Old feature it replaces |
 |---|---|---|
 | M1 "Hear it" | 0 architecture, 1 engine, 2 plugin SDK + compressor, 3 ui-kit, 4 app shell (import, mixer, live compressor, logging, diagnostics MCP, legacy import) | – |
 | M2 "Edit it" | 5 waveform editor, 6 tempo + live warp | web UI, WASM bridge, FastAPI |
