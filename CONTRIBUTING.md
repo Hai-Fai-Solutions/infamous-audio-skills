@@ -13,8 +13,8 @@ mise install                # toolchain and tools
 mise run precommit-install   # git hooks (once after clone)
 ```
 
-Time-stretching tests need Rubber Band: `brew install rubberband` (macOS) or
-`apt install rubberband-cli` (Debian/Ubuntu).
+The v0.11.0-era Claude Code skills in `skills/` still need Rubber Band: `brew install rubberband`
+(macOS) or `apt install rubberband-cli` (Debian/Ubuntu).
 
 ### Optional: CodeGraph for AI assistants
 
@@ -59,7 +59,7 @@ Examples:
 ```
 feat(cli): add --md flag to tempo analyze
 fix(domain): clamp beat times to track length
-docs(readme): add uv installation instructions
+refactor(cli): rename the test helper to run_cli
 ```
 
 ## Branches and pull requests
@@ -84,7 +84,7 @@ Open a PR against `main`. CI runs `mise run rs-check`; it must be green before m
 - **CI** (`secrets` job) scans every commit in a PR and every push to `main`, and cannot be
   skipped. The repo is private on GitHub Free, which has no branch protection or rulesets, so
   a red check does not block merging: do not merge a PR with a failing `secrets` job. If the
-  org moves to GitHub Team, mark `check` and `secrets` as required in a ruleset for `main`.
+  org moves to GitHub Team, mark `secrets` as required in a ruleset for `main`.
 
 `mise run secrets-scan` scans the whole history. If a finding is a false positive, add the
 path or a regex to `.gitleaks.toml`, or append the finding's fingerprint to `.gitleaksignore`.

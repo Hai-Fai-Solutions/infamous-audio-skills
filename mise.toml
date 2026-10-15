@@ -32,6 +32,10 @@ run = "cargo bench -p infamous-adapter-engine"
 description = "Install git hooks via pre-commit (safe to re-run; repairs hook loops with Entire)"
 run = ["uvx pre-commit install", "sh scripts/repair-entire-hooks.sh"]
 
+[tasks.codegraph-install]
+description = "Optional: install the CodeGraph CLI (code intelligence for AI assistants) if missing; needs node/npm"
+run = "command -v codegraph >/dev/null 2>&1 && codegraph --version || npm install -g @colbymchenry/codegraph"
+
 [tasks.secrets-scan]
 description = "Scan the full commit history for committed secrets"
 run = "gitleaks git --redact --verbose"

@@ -3,6 +3,8 @@
 
 # Audio sessions that happen to share a folder with this repo
 *.wav
+# …except the committed golden reference fixtures
+!crates/adapters/engine/tests/golden/*.wav
 *.WAV
 *.mp3
 *.mid
@@ -15,9 +17,6 @@
 .claude/settings.local.json
 .claude/skills/
 .entire/logs/
-
-# Built documentation (served by the UI at /manual)
-site/
 
 # CodeGraph index (local, rebuilt with `codegraph init`)
 .codegraph/
