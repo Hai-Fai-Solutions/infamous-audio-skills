@@ -42,7 +42,7 @@
   - Fakes: `FakeEngine` (`new()`, `calls()`, `fail_with(&str)`, `set_health(EngineHealth)`),
     `EngineCall` enum.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `crates/application/src/engine_handler.rs` (tests only for now):
 
@@ -216,12 +216,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-application`
 Expected: FAIL to compile.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `crates/application/Cargo.toml`: add `infamous-units.workspace = true` under `[dependencies]`.
 
@@ -973,12 +973,12 @@ Update the CLI composition root so the workspace keeps compiling: in `apps/cli/s
 `CommandHandler`); no change is needed unless the compiler reports an exhaustive `match` on
 `Command` or `Event` in `apps/cli` — if it does, add a catch-all arm that prints nothing.
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test --workspace --all-features`
 Expected: PASS, including the 8 engine-handler tests and the router test.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all --check && cargo xtask arch-check`
 Expected: clean.

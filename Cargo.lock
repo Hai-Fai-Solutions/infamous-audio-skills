@@ -576,6 +576,7 @@ dependencies = [
  "infamous-domain",
  "infamous-dsp",
  "infamous-mir",
+ "infamous-units",
  "serde_json",
  "thiserror",
  "tracing",

@@ -7,7 +7,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::diagnostics::{LogQuery, LogQueryResult, LogRecord, LogSettings};
+use crate::engine_ports::{AudioEngine, EngineHealth};
 use crate::ports::{Clock, LogControl, LogStore, Metrics, Outcome, PortError};
+use infamous_domain::{GraphSpec, LoopRegion, StemId, StemMix};
+use infamous_units::{FrameCount, SampleRate};
 
 /// `LogControl` that stores settings in memory and records every successful apply.
 #[derive(Debug, Clone)]
@@ -149,6 +152,114 @@ impl Default for FakeClock {
 impl Clock for FakeClock {
     fn now(&self) -> Instant {
         self.base + self.offset.get()
+    }
+}
+
+/// One call received by [`FakeEngine`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum EngineCall {
+    /// `load`
+    Load(GraphSpec),
+    /// `set_mix`
+    SetMix(StemId, StemMix),
+    /// `set_safety_limiter`
+    SetSafetyLimiter(bool),
+    /// `play`
+    Play,
+    /// `pause`
+    Pause,
+    /// `seek`
+    Seek(FrameCount),
+    /// `set_loop`
+    SetLoop(Option<LoopRegion>),
+}
+
+/// `AudioEngine` that records its calls; clones share state.
+#[derive(Debug, Clone)]
+pub struct FakeEngine {
+    calls: Rc<RefCell<Vec<EngineCall>>>,
+    failure: Rc<RefCell<Option<String>>>,
+    health: Rc<RefCell<EngineHealth>>,
+}
+
+impl FakeEngine {
+    /// An engine that accepts everything and reports idle health.
+    pub fn new() -> Self {
+        Self {
+            calls: Rc::default(),
+            failure: Rc::default(),
+            health: Rc::new(RefCell::new(EngineHealth {
+                dsp_load: 0.0,
+                xruns: 0,
+                underruns: 0,
+                sample_rate: SampleRate(48_000),
+                buffer_frames: 256,
+                resampling: false,
+                playing: false,
+                position: FrameCount(0),
+            })),
+        }
+    }
+
+    /// Calls received so far.
+    pub fn calls(&self) -> Vec<EngineCall> {
+        self.calls.borrow().clone()
+    }
+
+    /// Makes every later call fail with `message`.
+    pub fn fail_with(&self, message: &str) {
+        *self.failure.borrow_mut() = Some(message.to_owned());
+    }
+
+    /// Stops failing.
+    pub fn clear_failure(&self) {
+        *self.failure.borrow_mut() = None;
+    }
+
+    /// Replaces the reported health.
+    pub fn set_health(&self, health: EngineHealth) {
+        *self.health.borrow_mut() = health;
+    }
+
+    fn record(&self, call: EngineCall) -> Result<(), PortError> {
+        if let Some(message) = self.failure.borrow().clone() {
+            return Err(PortError(message));
+        }
+        self.calls.borrow_mut().push(call);
+        Ok(())
+    }
+}
+
+impl Default for FakeEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AudioEngine for FakeEngine {
+    fn load(&mut self, spec: &GraphSpec) -> Result<(), PortError> {
+        self.record(EngineCall::Load(spec.clone()))
+    }
+    fn set_mix(&mut self, stem: StemId, mix: &StemMix) -> Result<(), PortError> {
+        self.record(EngineCall::SetMix(stem, *mix))
+    }
+    fn set_safety_limiter(&mut self, enabled: bool) -> Result<(), PortError> {
+        self.record(EngineCall::SetSafetyLimiter(enabled))
+    }
+    fn play(&mut self) -> Result<(), PortError> {
+        self.record(EngineCall::Play)
+    }
+    fn pause(&mut self) -> Result<(), PortError> {
+        self.record(EngineCall::Pause)
+    }
+    fn seek(&mut self, position: FrameCount) -> Result<(), PortError> {
+        self.record(EngineCall::Seek(position))
+    }
+    fn set_loop(&mut self, region: Option<LoopRegion>) -> Result<(), PortError> {
+        self.record(EngineCall::SetLoop(region))
+    }
+    fn health(&self) -> EngineHealth {
+        *self.health.borrow()
     }
 }
 
