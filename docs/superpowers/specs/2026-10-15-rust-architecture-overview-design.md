@@ -38,7 +38,7 @@ spec builds on. Each sub-project gets its own spec → plan → implementation c
 | D9 | Diagnostics MCP server ships with the app shell (M1); full control via MCP later | AI-assisted debugging from the first usable version at low risk |
 | D15 | Observability: `tracing` with OTel-named structured fields, command middleware, opt-in OTLP export; no Prometheus scrape endpoint; crash reports and usage statistics opt-in in sub-project 11 | Matches desktop audio practice (local diagnostics, opt-in reporting) while keeping traces and metrics available for development |
 | D10 | New clean project format plus a one-time importer for old projects | No legacy format in the new design; old projects stay untouched |
-| D11 | License: core and our plugins stay MIT; buy a license before accepting GPL; GPL only as a separately distributed, out-of-process add-on; `cargo-deny` blocks GPL crates in the core | Keeps every distribution option open |
+| D11 | License: core and our plugins stay MIT; buy a license before accepting GPL; GPL only as a separately distributed, out-of-process add-on; `cargo-deny` blocks GPL crates in the core; MPL-2.0 allowed for unmodified dependencies | Keeps every distribution option open |
 | D12 | Third-party CLAP plugins: host written generically from day one; enabled only behind an experimental setting (sandboxed scan, crash list) until out-of-process hosting exists | Keeps M1 focused; adding support later is a switch, not a rewrite |
 | D13 | Plugin editors always open as floating windows, kept above the app with CLAP `set_transient()` | CLAP does not support embedding on Wayland; one behavior everywhere |
 | D14 | Bevy is not used for the UI | Cannot render inside a DAW plugin window; breaking release every 3–4 months; ECS conflicts with the layered architecture |
@@ -376,6 +376,7 @@ Code rules:
 | Rubber Band | GPL or commercial (£590 with attribution) | not needed if `timestretch` or Signalsmith quality suffices; buy before any GPL use |
 | aubio | GPL; no public commercial license | not used; beat tracking is our own port of the librosa algorithm |
 | ASIO | GPLv3 or Steinberg proprietary | Windows only; later |
+| MPL-2.0 dependencies (e.g. option-ext) | file-level copyleft | allowed when unmodified (user decision 2026-10-15) |
 
 ## 11. Platform risks (Linux)
 

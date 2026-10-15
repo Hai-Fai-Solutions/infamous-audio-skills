@@ -11,6 +11,8 @@ yanked = "deny"
 [licenses]
 allow = [
     "MIT",
+    # MPL-2.0 (file-level copyleft) is allowed for unmodified dependencies; modified MPL files must be published under MPL.
+    "MPL-2.0",
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception",
     "BSD-2-Clause",
