@@ -24,7 +24,7 @@
   - `FinalizeMode::{Loudness, Peak}`;
     `finalize_gain(mode, lufs: Option<f64>, true_peak: f64, target_lufs: f64, ceiling_db: f64) -> f64`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add to `crates/dsp/src/lib.rs`: `mod true_peak; mod limiter; mod loudness;` and
 `pub use true_peak::{true_peak, TruePeakDetector, TruePeakMeter, TRUE_PEAK_LATENCY};`
@@ -220,12 +220,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-dsp`
 Expected: FAIL to compile.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `true_peak.rs`:
 
@@ -552,7 +552,7 @@ pub fn finalize_gain(mode: FinalizeMode, lufs: Option<f64>, true_peak: f64, targ
 }
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-dsp`
 Expected: PASS. If `output_never_exceeds_the_ceiling` fails by a hair, print the measured true
@@ -560,7 +560,7 @@ peak: a failure above `ceiling × 1.04` means a bug in the min/average windowing
 `needed`, `mins` and the audio delay use the same `look`); a failure inside that band is a
 tolerance question and must be reported, not silently widened.
 
-- [ ] **Step 5: Lint, licence check and commit**
+- [x] **Step 5: Lint, licence check and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all --check && cargo xtask arch-check && cargo deny check`
 Expected: clean (stop and report if `ebur128` brings a licence that is not allowed).
