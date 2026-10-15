@@ -82,7 +82,14 @@ fn validated_header(file: &File) -> Result<(Header, SourceInfo), String> {
     file.read_exact_at(&mut bytes, 0)
         .map_err(|e| format!("cannot read the header: {e}"))?;
     let header = Header::parse(&bytes)?;
-    let expected = HEADER_LEN + header.frames * u64::from(header.channels) * 4;
+    let frames_bytes = header
+        .frames
+        .checked_mul(u64::from(header.channels))
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| "implausible frame count".to_owned())?;
+    let expected = HEADER_LEN
+        .checked_add(frames_bytes)
+        .ok_or_else(|| "implausible frame count".to_owned())?;
     if length != expected {
         return Err(format!(
             "cache file has {length} bytes, expected {expected}"
@@ -94,7 +101,12 @@ fn validated_header(file: &File) -> Result<(Header, SourceInfo), String> {
 
 fn key_hash(key: &CacheKey) -> u64 {
     let hex = key.0.split('-').next().unwrap_or("");
-    u64::from_str_radix(&hex[..hex.len().min(16)], 16).unwrap_or(0)
+    // Slice bytes, not `&str`: a byte 16 inside a multibyte char must not panic.
+    let bytes = &hex.as_bytes()[..hex.len().min(16)];
+    std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|s| u64::from_str_radix(s, 16).ok())
+        .unwrap_or(0)
 }
 
 /// The cache directory with its entries `{key}.f32`.
@@ -404,5 +416,36 @@ mod tests {
             cache.fingerprint(&a).unwrap(),
             cache.fingerprint(&c).unwrap()
         );
+    }
+
+    #[test]
+    fn a_crafted_oversized_header_is_an_error_not_a_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = FileSourceCache::new(dir.path());
+        let k = key("huge");
+        let mut header = [0_u8; 32];
+        header[0..4].copy_from_slice(&MAGIC);
+        header[4..8].copy_from_slice(&VERSION.to_le_bytes());
+        header[8..12].copy_from_slice(&48_000_u32.to_le_bytes());
+        header[12..16].copy_from_slice(&1_u32.to_le_bytes());
+        // frames = 2^62: times 4 channels-per-frame bytes this overflows u64.
+        header[16..24].copy_from_slice(&(1_u64 << 62).to_le_bytes());
+        fs::write(dir.path().join(format!("{}.f32", k.0)), header).unwrap();
+        assert_eq!(cache.lookup(&k).unwrap(), None);
+        assert!(cache.open(&k).is_err());
+    }
+
+    #[test]
+    fn a_non_ascii_key_does_not_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = FileSourceCache::new(dir.path());
+        let k = CacheKey("日本語-48000-d1-r1".to_owned());
+        write_entry(&cache, &k, Channels::Mono, &[0.25, 0.5]);
+        let info = cache.lookup(&k).unwrap().unwrap();
+        assert_eq!(info.frames.0, 2);
+        let mut reader = cache.open(&k).unwrap();
+        let mut out = vec![0.0_f32; 2];
+        assert_eq!(reader.read(FrameCount(0), &mut out).unwrap(), 2);
+        assert_eq!(out, [0.25, 0.5]);
     }
 }
