@@ -195,7 +195,6 @@ mod tests {
         });
         runtime.shutdown();
         let elapsed = started.elapsed();
-        println!("silent collector shutdown took {elapsed:?}");
         drop(silent);
         assert!(elapsed < Duration::from_secs(10), "took {elapsed:?}");
     }
