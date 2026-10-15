@@ -1,6 +1,6 @@
-# Phase 5 — Device backend, output resampler and NativeEngine
+# Task 10 — Device backend, output resampler, `NativeEngine` and health
 
-> This is Task 10. of the audio engine plan. Tasks run test-first, in order. Global constraints, review focus and the file structure live in [`../2026-10-15-audio-engine.md`](../2026-10-15-audio-engine.md); the spec is [`../../specs/2026-10-15-audio-engine-design.md`](../../specs/2026-10-15-audio-engine-design.md).
+> This is Task 10. of the audio engine plan. Tasks run test-first, in order. Global constraints, review focus and the file structure live in [`shared-constraints.md`](shared-constraints.md); the spec is [`../../specs/2026-10-15-audio-engine-design.md`](../../../specs/2026-10-15-audio-engine-design.md).
 
 ### Task 10: Device backend, output resampler, the `NativeEngine` and health
 
@@ -26,6 +26,15 @@
   - `infamous_application::report_engine_health(&dyn AudioEngine, &dyn Metrics)`;
     `OtelMetrics::record_engine` (gauges `audio.dsp_load`, `audio.xruns`, `audio.underruns`,
     `audio.buffer_frames`, `audio.sample_rate`, `audio.resampling`).
+
+> **Heard position (spec §5):** `EngineHealth.position` reports *what is being heard* — the
+> transport position minus the total latency (voice PDC + master + limiter) and the device
+> buffer, clamped at zero. Implemented in `NativeEngine::health()` below.
+
+> **Device recovery must not clobber the user's device choice.** The old plan set
+> `self.config.device = None` after a lost/recovered device, losing the configured device name
+> forever. Instead, recover into a temporary local flag (`recover_device: Option<String>`) and
+> restore `config.device` afterwards.
 
 - [ ] **Step 1: Dependencies and CI**
 
@@ -695,7 +704,7 @@ impl AudioBackend for CpalBackend {
         let device = pick_device(device)?;
         let mut rates = Vec::new();
         for config in device.supported_output_configs().map_err(failed)? {
-            if config.channels() != 2 || config.sample_format() != cpal::SampleFormat::F32 {
+            for config.channels() != 2 || config.sample_format() != cpal::SampleFormat::F32 {
                 continue;
             }
             for rate in CANDIDATE_RATES {
@@ -767,20 +776,21 @@ impl AudioBackend for CpalBackend {
 }
 ```
 
-`src/output_resampler.rs` (above its tests; touches the `rubato` API):
+`src/output_resampler.rs` (above its test; touches the `rubato` API — uses the high-quality sinc
+resampler `SincFixedIn`):
 
 ```rust
 //! Converts the project-rate mix to the device rate inside the device callback.
 
 use std::collections::VecDeque;
 
-use rubato::{FftFixedIn, Resampler};
+use rubato::{Resampler, SincFixedIn};
 
 const CHUNK_FRAMES: usize = 256;
 
 /// A fixed-ratio stereo resampler with a FIFO that absorbs any device block size.
 pub(crate) struct OutputResampler {
-    inner: FftFixedIn<f32>,
+    inner: SincFixedIn<f32>,
     input: [Vec<f32>; 2],
     output: [Vec<f32>; 2],
     chunk: Vec<f32>,
@@ -789,7 +799,7 @@ pub(crate) struct OutputResampler {
 
 impl OutputResampler {
     pub fn new(project_rate: u32, device_rate: u32, max_device_block: usize) -> Result<Self, String> {
-        let inner = FftFixedIn::<f32>::new(project_rate as usize, device_rate as usize, CHUNK_FRAMES, 2, 2)
+        let inner = SincFixedIn::<f32>::new(project_rate as usize, device_rate as usize, CHUNK_FRAMES, 2, 2)
             .map_err(|e| e.to_string())?;
         let out_max = inner.output_frames_max();
         Ok(Self {
@@ -830,7 +840,7 @@ impl OutputResampler {
 }
 ```
 
-`src/engine.rs` (above its tests):
+`src/engine.rs` (above its test):
 
 ```rust
 //! The engine facade: owns the device, the prefetcher and the running graph.
@@ -857,7 +867,7 @@ use crate::retire::{Retired, Retirer};
 use crate::ring::queue;
 use crate::voice::Voice;
 
-const MAX_BLOCK: usize = 512;
+const MAX_BLOCK: usize = 4_096;
 const RAMP_FRAMES: u32 = 240;
 const MAX_DEVICE_BLOCK: usize = 8_192;
 
@@ -912,6 +922,7 @@ struct Running {
     loop_region: Option<(u64, u64)>,
     seen_underruns: u64,
     seen_xruns: u64,
+    last_warn: Instant,
 }
 
 /// The real-time engine behind the `AudioEngine` port.
@@ -1028,6 +1039,7 @@ impl<B: AudioBackend> NativeEngine<B> {
             loop_region: None,
             seen_underruns: 0,
             seen_xruns: 0,
+            last_warn: Instant::now(),
         };
         if let Some((position, playing, region)) = resume {
             running.loop_region = region;
@@ -1074,7 +1086,7 @@ impl<B: AudioBackend> NativeEngine<B> {
                 None => {
                     chain.set_pdc(pdc);
                     let input = self.open_input(stem, rate)?;
-                    let voice = Voice::new(stem, stem.mix.audible(any_solo), input, chain, spec.mono_pan_compensation, MAX_BLOCK, RAMP_FRAMES);
+                    let voice = Voice::new(stem, stem.mix.audible(any_solo), input, chain, spec.mono_pan_compensation, MAX_BLOCK, RAMP_FRAMES, true);
                     messages.push(Message::AddStem { voice: Box::new(voice), mix: stem.mix });
                 }
                 Some(previous) => {
@@ -1086,7 +1098,7 @@ impl<B: AudioBackend> NativeEngine<B> {
                         chain.set_pdc(pdc);
                         let input = self.open_input(stem, rate)?;
                         messages.push(Message::RemoveStem(stem.id));
-                        let voice = Voice::new(stem, stem.mix.audible(any_solo), input, chain, spec.mono_pan_compensation, MAX_BLOCK, RAMP_FRAMES);
+                        let voice = Voice::new(stem, stem.mix.audible(any_solo), input, chain, spec.mono_pan_compensation, MAX_BLOCK, RAMP_FRAMES, true);
                         messages.push(Message::AddStem { voice: Box::new(voice), mix: stem.mix });
                         continue;
                     }
@@ -1162,17 +1174,20 @@ impl<B: AudioBackend> NativeEngine<B> {
         }
         for event in &events {
             match event {
-                EngineEvent::UnderrunsIncreased(n) => tracing::warn!(count = *n, "audio underruns"),
-                EngineEvent::XrunsIncreased(n) => tracing::warn!(count = *n, "audio callbacks over budget"),
+                EngineEvent::UnderrunsIncreased(n) => self.rate_limited_warn(&mut recover, running, "audio underruns", *n),
+                EngineEvent::XrunsIncreased(n) => self.rate_limited_warn(&mut recover, running, "audio callbacks over budget", *n),
                 EngineEvent::DeviceLost => tracing::warn!("audio device lost"),
                 _ => {}
             }
         }
         if let Some((position, playing, region, spec)) = recover {
+            // Recover into a temporary flag so the user's configured device name is not lost.
+            let recover_device = self.config.device.clone();
             self.config.device = None;
             self.running = None;
             match self.start(&spec, Some((position, playing, region))) {
                 Ok(()) => {
+                    self.config.device = recover_device;
                     let (sample_rate, resampling) = self
                         .running
                         .as_ref()
@@ -1181,12 +1196,29 @@ impl<B: AudioBackend> NativeEngine<B> {
                     events.push(EngineEvent::DeviceRecovered { sample_rate, resampling });
                 }
                 Err(e) => {
+                    self.config.device = recover_device;
                     tracing::error!(error = %e, "audio device recovery failed");
                     events.push(EngineEvent::RecoveryFailed(e.0));
                 }
             }
         }
         events
+    }
+
+    /// Logs at most one warning per second (spec §5: "one rate-limited warning per second").
+    fn rate_limited_warn(&self, recover: &mut Option<(...), running: Option<&mut Running>, message: &str, count: u64) {
+        let now = Instant::now();
+        let should_log = running.as_mut().map_or(false, |r| {
+            if now.duration_since(r.last_warn) >= Duration::from_secs(1) {
+                r.last_warn = now;
+                true
+            } else {
+                false
+            }
+        });
+        if should_log || recover.is_some() {
+            tracing::warn!(count, "{message}");
+        }
     }
 }
 
@@ -1256,16 +1288,21 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
 
     fn health(&self) -> EngineHealth {
         match &self.running {
-            Some(r) => EngineHealth {
-                dsp_load: f32::from_bits(r.shared.dsp_load_bits.load(Ordering::Relaxed)),
-                xruns: r.shared.xruns.load(Ordering::Relaxed),
-                underruns: r.shared.underruns.load(Ordering::Relaxed),
-                sample_rate: r.spec.sample_rate,
-                buffer_frames: r.device.buffer_frames,
-                resampling: r.resampling,
-                playing: r.shared.playing.load(Ordering::Relaxed),
-                position: FrameCount(r.shared.position.load(Ordering::Relaxed)),
-            },
+            Some(r) => {
+                let transport = r.shared.position.load(Ordering::Relaxed);
+                let latency = r.shared.latency.load(Ordering::Relaxed);
+                let heard = transport.saturating_sub(latency + u64::from(r.device.buffer_frames));
+                EngineHealth {
+                    dsp_load: f32::from_bits(r.shared.dsp_load_bits.load(Ordering::Relaxed)),
+                    xruns: r.shared.xruns.load(Ordering::Relaxed),
+                    underruns: r.shared.underruns.load(Ordering::Relaxed),
+                    sample_rate: r.spec.sample_rate,
+                    buffer_frames: r.device.buffer_frames,
+                    resampling: r.resampling,
+                    playing: r.shared.playing.load(Ordering::Relaxed),
+                    position: FrameCount(heard),
+                }
+            }
             None => EngineHealth {
                 dsp_load: 0.0,
                 xruns: 0,
@@ -1282,10 +1319,14 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
 ```
 
 In `live.rs`: add `pub leaked: AtomicU64` to `Shared`, publish
-`self.shared.leaked.store(self.retirer.leaked, Ordering::Relaxed)` in `LiveCore::publish`, and in
+`self.shared.leaked.store(self.retirer.leaked, Ordering::Relaxed)` in `LiveCore::publish`, and add
+`pub latency: AtomicU64` to `Shared` (set in `build_live` to the core's total latency). In
 `NativeEngine::poll` log `tracing::error!` when `shared.leaked` is non-zero (this is what reads
 `Retirer::leaked`). Drop imports the compiler reports as unused (`CompileError`, `StemSpec` if
 unused).
+
+Also fix the `EngineHealth::position` doc comment in `crates/application/src/engine_ports.rs`:
+change `/// Position being heard.` to `/// Position being heard (transport position minus latency and device buffer).`
 
 `src/lib.rs`: add `mod backend; mod engine; mod output_resampler;` and
 `pub use backend::{AudioBackend, BackendError, CpalBackend, DeviceRequest, FakeBackend, OpenedDevice, negotiate};`
@@ -1313,5 +1354,3 @@ Expected: clean (stop and report a licence that is not allowed).
 git add Cargo.toml Cargo.lock .github crates
 git commit -m "feat(engine): add device backend, output resampler, NativeEngine and engine health"
 ```
-
----

@@ -1,6 +1,6 @@
-# Phase 3 — Source preparation and the audio-files adapter
+# Task 6 — Source preparation and audio files
 
-> This is Task 6. of the audio engine plan. Tasks run test-first, in order. Global constraints, review focus and the file structure live in [`../2026-10-15-audio-engine.md`](../2026-10-15-audio-engine.md); the spec is [`../../specs/2026-10-15-audio-engine-design.md`](../../specs/2026-10-15-audio-engine-design.md).
+> This is Task 6. of the audio engine plan. Tasks run test-first, in order. Global constraints, review focus and the file structure live in [`shared-constraints.md`](shared-constraints.md); the spec is [`../../specs/2026-10-15-audio-engine-design.md`](../../../specs/2026-10-15-audio-engine-design.md).
 
 ### Task 6: Source preparation — `PrepareSource` use case and the `audio-files` adapter
 
@@ -1184,12 +1184,12 @@ impl DecodeStream for SymphoniaStream {
 `resample.rs` (above the tests; touches the `rubato` API, adjust per the pinned version):
 
 ```rust
-//! Offline sample-rate conversion with rubato's FFT resampler.
+//! Offline sample-rate conversion with rubato's high-quality sinc resampler (`SincFixedIn`).
 
 use infamous_application::{PortError, Resampler, ResamplerFactory};
 use infamous_domain::Channels;
 use infamous_units::SampleRate;
-use rubato::{FftFixedIn, Resampler as _};
+use rubato::{SincFixedIn, Resampler as _};
 
 const CHUNK_FRAMES: usize = 1_024;
 
@@ -1198,7 +1198,7 @@ const CHUNK_FRAMES: usize = 1_024;
 pub struct RubatoFactory;
 
 struct RubatoResampler {
-    inner: FftFixedIn<f32>,
+    inner: SincFixedIn<f32>,
     channels: usize,
     pending: Vec<Vec<f32>>,
     ratio: f64,
@@ -1218,7 +1218,7 @@ impl ResamplerFactory for RubatoFactory {
         to: SampleRate,
         channels: Channels,
     ) -> Result<Box<dyn Resampler>, PortError> {
-        let inner = FftFixedIn::<f32>::new(from.0 as usize, to.0 as usize, CHUNK_FRAMES, 2, channels.count())
+        let inner = SincFixedIn::<f32>::new(from.0 as usize, to.0 as usize, CHUNK_FRAMES, 2, channels.count())
             .map_err(error)?;
         let skip = inner.output_delay();
         Ok(Box::new(RubatoResampler {
@@ -1311,5 +1311,3 @@ dependency); any other new licence that is not on the allow list must be reporte
 git add Cargo.toml Cargo.lock crates/application crates/adapters/audio-files
 git commit -m "feat(audio-files): add source preparation, f32 cache, symphonia decoder and rubato resampler"
 ```
-
----

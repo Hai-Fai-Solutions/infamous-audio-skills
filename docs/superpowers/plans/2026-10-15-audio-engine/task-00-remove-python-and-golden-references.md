@@ -1,6 +1,6 @@
 # Phase 0 — Remove the Python implementation and capture golden references
 
-> This is Task 0. of the audio engine plan. Tasks run test-first, in order. Global constraints, review focus and the file structure live in [`../2026-10-15-audio-engine.md`](../2026-10-15-audio-engine.md); the spec is [`../../specs/2026-10-15-audio-engine-design.md`](../../specs/2026-10-15-audio-engine-design.md).
+> This is Task 0. of the audio engine plan. Tasks run test-first, in order. Global constraints, review focus and the file structure live in [`shared-constraints.md`](shared-constraints.md); the spec is [`../../specs/2026-10-15-audio-engine-design.md`](../../../specs/2026-10-15-audio-engine-design.md).
 
 ### Task 0: Remove the Python implementation (with golden reference outputs)
 
@@ -444,5 +444,3 @@ unchanged).
 git add -A
 git commit -m "chore: remove the Python implementation (hard rewrite, last version v0.11.0)"
 ```
-
----

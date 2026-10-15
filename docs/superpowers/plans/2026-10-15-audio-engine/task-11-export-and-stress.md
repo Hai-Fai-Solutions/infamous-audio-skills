@@ -1,6 +1,6 @@
-# Phase 6 — Export with loudness finalising, WAV output and stress benchmark
+# Task 11 — Export with loudness finalising, WAV output and stress benchmark
 
-> This is Task 11. of the audio engine plan. Tasks run test-first, in order. Global constraints, review focus and the file structure live in [`../2026-10-15-audio-engine.md`](../2026-10-15-audio-engine.md); the spec is [`../../specs/2026-10-15-audio-engine-design.md`](../../specs/2026-10-15-audio-engine-design.md).
+> This is Task 11. of the audio engine plan. Tasks run test-first, in order. Global constraints, review focus and the file structure live in [`shared-constraints.md`](shared-constraints.md); the spec is [`../../specs/2026-10-15-audio-engine-design.md`](../../../specs/2026-10-15-audio-engine-design.md).
 
 ### Task 11: Export with loudness finalising, WAV output, the stress benchmark and docs
 
