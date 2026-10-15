@@ -3,7 +3,9 @@
 
 mod filter;
 mod json_layer;
+mod metrics;
 mod store;
+mod telemetry;
 mod writer;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -14,7 +16,9 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{EnvFilter, Registry, reload};
 
 pub use json_layer::SCHEMA_VERSION;
+pub use metrics::OtelMetrics;
 pub use store::FileLogStore;
+pub use telemetry::TelemetrySettings;
 pub use writer::{FILE_PREFIX, FILE_SUFFIX, LoggingStatus};
 
 use filter::directives;
@@ -58,12 +62,25 @@ pub struct LoggingConfig {
     pub settings: LogSettings,
     /// Per-process fields.
     pub fields: StaticFields,
+    /// OTLP export (default: disabled).
+    pub telemetry: TelemetrySettings,
 }
 
 impl LoggingConfig {
     /// Configuration with OTLP export disabled.
     pub fn new(settings: LogSettings, fields: StaticFields) -> Self {
-        Self { settings, fields }
+        Self {
+            settings,
+            fields,
+            telemetry: TelemetrySettings::default(),
+        }
+    }
+
+    /// Replaces the OTLP export settings.
+    #[must_use]
+    pub fn with_telemetry(mut self, telemetry: TelemetrySettings) -> Self {
+        self.telemetry = telemetry;
+        self
     }
 }
 
@@ -76,6 +93,9 @@ pub enum LoggingError {
     /// The filter directives were rejected.
     #[error("invalid log filter: {0}")]
     Filter(String),
+    /// The OTLP exporters could not be created.
+    #[error("cannot start telemetry export: {0}")]
+    Telemetry(String),
 }
 
 struct Inner {
@@ -83,6 +103,7 @@ struct Inner {
     filter: reload::Handle<EnvFilter, Registry>,
     writer: SwitchableWriter,
     status: Mutex<LoggingStatus>,
+    providers: telemetry::Providers,
 }
 
 /// Handle to the running logging system; implements the `LogControl` port.
@@ -98,21 +119,37 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// Builds the subscriber. The caller installs the returned `Dispatch` (globally in apps,
 /// scoped in tests) and keeps the runtime to change settings and to shut down.
 pub fn build(config: &LoggingConfig) -> Result<(tracing::Dispatch, LoggingRuntime), LoggingError> {
+    use tracing_subscriber::Layer as _;
     config.settings.validate()?;
     let filter = EnvFilter::try_new(directives(&config.settings))
         .map_err(|e| LoggingError::Filter(e.to_string()))?;
     let (filter_layer, filter_handle) = reload::Layer::new(filter);
     let (writer, status) =
         SwitchableWriter::open(&config.settings.directory, config.settings.retention_days);
+    let providers = telemetry::Providers::start(&config.telemetry, &config.fields.service_version)
+        .map_err(LoggingError::Telemetry)?;
+    let trace_layer = providers
+        .tracer()
+        .map(|tracer| tracing_opentelemetry::layer().with_tracer(tracer));
+    let log_layer = providers.logger.as_ref().map(|logger| {
+        opentelemetry_appender_tracing::layer::OpenTelemetryTracingBridge::new(logger).with_filter(
+            tracing_subscriber::filter::filter_fn(|meta| {
+                !telemetry::is_telemetry_internal(meta.target())
+            }),
+        )
+    });
     let subscriber = Registry::default()
         .with(filter_layer)
-        .with(JsonLinesLayer::new(writer.clone(), config.fields.to_map()));
+        .with(JsonLinesLayer::new(writer.clone(), config.fields.to_map()))
+        .with(trace_layer)
+        .with(log_layer);
     let runtime = LoggingRuntime {
         inner: Arc::new(Inner {
             settings: Mutex::new(config.settings.clone()),
             filter: filter_handle,
             writer,
             status: Mutex::new(status),
+            providers,
         }),
     };
     Ok((tracing::Dispatch::new(subscriber), runtime))
@@ -124,8 +161,15 @@ impl LoggingRuntime {
         lock(&self.inner.status).clone()
     }
 
-    /// Flushes and closes the log file. Call before the process exits.
+    /// Meter for application metrics; exports only when OTLP metrics are enabled.
+    pub fn meter(&self) -> opentelemetry::metrics::Meter {
+        use opentelemetry::metrics::MeterProvider as _;
+        self.inner.providers.meter.meter("infamous-audio")
+    }
+
+    /// Flushes and closes the log file and stops telemetry export. Call before exit.
     pub fn shutdown(&self) {
+        self.inner.providers.shutdown();
         self.inner.writer.close();
     }
 }

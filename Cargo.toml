@@ -33,6 +33,11 @@ tracing-appender = "0.2"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 uuid = { version = "1", features = ["v4"] }
 tempfile = "3"
+opentelemetry = { version = "0.33", features = ["trace", "metrics", "logs"] }
+opentelemetry_sdk = { version = "0.33", features = ["trace", "metrics", "logs"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace", "metrics", "logs"] }
+tracing-opentelemetry = "0.34"
+opentelemetry-appender-tracing = "0.33"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
