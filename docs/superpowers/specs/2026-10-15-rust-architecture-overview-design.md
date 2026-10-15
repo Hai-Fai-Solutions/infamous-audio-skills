@@ -36,6 +36,7 @@ spec builds on. Each sub-project gets its own spec → plan → implementation c
 | D7 | Every user action is a `Command` through one entry point | Undo/redo, logging, and a later MCP control interface reuse the same path |
 | D8 | Own fixed-topology audio graph behind the `AudioEngine` port | Our routing is static; avoids coupling to Firewheel's Bevy roadmap. Firewheel stays an adapter option |
 | D9 | Diagnostics MCP server ships with the app shell (M1); full control via MCP later | AI-assisted debugging from the first usable version at low risk |
+| D15 | Observability: `tracing` with OTel-named structured fields, command middleware, opt-in OTLP export; no Prometheus scrape endpoint; crash reports and usage statistics opt-in in sub-project 11 | Matches desktop audio practice (local diagnostics, opt-in reporting) while keeping traces and metrics available for development |
 | D10 | New clean project format plus a one-time importer for old projects | No legacy format in the new design; old projects stay untouched |
 | D11 | License: core and our plugins stay MIT; buy a license before accepting GPL; GPL only as a separately distributed, out-of-process add-on; `cargo-deny` blocks GPL crates in the core | Keeps every distribution option open |
 | D12 | Third-party CLAP plugins: host written generically from day one; enabled only behind an experimental setting (sandboxed scan, crash list) until out-of-process hosting exists | Keeps M1 focused; adding support later is a switch, not a rewrite |
@@ -160,6 +161,56 @@ the Python server are retired (M2).
 - The diagnostics MCP server (M1) exposes only these use cases. Control commands over MCP come
   later through the same command layer.
 - Logs stay local; they contain paths and parameters, never audio data.
+
+### 3.1 Command middleware
+
+`Application::execute` runs every command through a chain of decorators around the command
+handler. Each middleware is a small type in `application` with its own tests:
+
+```
+execute(cmd) → TracingMiddleware → MetricsMiddleware → … → CommandHandler
+```
+
+- `TracingMiddleware` opens the `command{id, kind}` span and records outcome and duration.
+- `MetricsMiddleware` records `command.count` and `command.duration` by kind and outcome.
+- Later middleware (MCP audit, usage counting) joins the same chain without touching handlers.
+- Jobs get the same treatment through a decorator on the `JobRunner` port.
+
+### 3.2 Structured log schema
+
+Field names follow the OpenTelemetry semantic conventions so collectors ingest the JSON Lines
+files without conversion. The schema is versioned (`log.schema_version`) and covered by a test.
+
+| Field | Source |
+|---|---|
+| `timestamp`, `level`, `target`, `message` | every event |
+| `trace_id`, `span_id` | span context |
+| `command.id`, `command.kind`, `job.id`, `job.kind` | middleware |
+| `session.id`, `service.name`, `service.version`, `os.type` | set once at startup |
+
+### 3.3 Metrics and OpenTelemetry export
+
+- Metrics from day one: `command.count`, `command.duration`; from sub-project 1 on:
+  `audio.dsp_load`, `audio.xruns`, `audio.callback.duration` (histogram); later: `job.duration`,
+  `job.failures`, `cache.hits`, `cache.misses`, `plugin.load_failures`.
+- The audio thread only increments atomics; a metrics thread samples them. The same values feed
+  `EngineHealth` and the MCP server.
+- Export: an opt-in OTLP layer (`tracing-opentelemetry`, `opentelemetry-otlp` over HTTP/protobuf)
+  added in the composition root. Settings `otel.enabled` (default off), `otel.endpoint` (default
+  `http://localhost:4318`), `otel.signals` (traces, metrics, logs). No data leaves the machine
+  unless configured.
+- Development stack: `docker compose` with `grafana/otel-lgtm` (Grafana, Tempo, Loki, Prometheus).
+- Prometheus is not a direct target; it can receive the same metrics over OTLP.
+- Profiling the audio callback: `tracing-tracy` behind a `profiling` cargo feature, off in
+  release builds.
+
+### 3.4 Crash reports and usage statistics (sub-project 11, M5)
+
+- Crash reports: opt-in per crash with a preview of the full report, self-hosted Sentry, minidumps
+  including native crashes.
+- Usage statistics: separate opt-in consent (GDPR), aggregated counts only (command kinds, plugins
+  used, session length; no file names, paths, project names or audio), a "what would be sent"
+  view, self-hosted backend behind a `UsageReporter` port, fed by a `UsageMiddleware`.
 
 ## 4. Audio engine and realtime model
 
@@ -313,7 +364,7 @@ Code rules:
 | M2 "Edit it" | 5 waveform editor, 6 tempo + live warp | web UI, WASM bridge, FastAPI |
 | M3 "Script it" | 7 transcription, 9 Rust CLI + skills | Python CLI, librosa, Rubber Band dependency |
 | M4 "Split it" | 8 separation (demucs-rs) | PyTorch separation helper |
-| M5 "Share it" | 10 plugin distribution, third-party CLAP (experimental) | – |
+| M5 "Share it" | 10 plugin distribution, third-party CLAP (experimental), 11 crash reports and usage statistics | – |
 
 ## 10. Licensing
 
@@ -353,7 +404,9 @@ Code rules:
 | 8 | Stem separation | 4 | M4 |
 | 9 | Rust CLI + skills | 6, 7 | M3 |
 | 10 | Plugin distribution | 2, 4 | M5 |
+| 11 | Crash reports and usage statistics | 4 | M5 |
 
 The implementation plan for sub-project 0 covers the workspace skeleton: crates with the dependency
 rules, `xtask arch-check`, `cargo-deny`, lint configuration, the CI matrix, the logging adapter and
-the command-layer skeleton with in-memory fakes. Each further sub-project gets its own spec.
+the command-layer skeleton with its middleware chain (tracing, metrics) and in-memory fakes, and the
+opt-in OTLP layer. Each further sub-project gets its own spec.
