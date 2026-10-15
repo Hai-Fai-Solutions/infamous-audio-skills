@@ -119,18 +119,6 @@ where
 
     fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
         let mut line = self.static_fields.clone();
-        let timestamp = OffsetDateTime::now_utc()
-            .format(&Rfc3339)
-            .unwrap_or_default();
-        line.insert("timestamp".into(), Value::String(timestamp));
-        line.insert(
-            "level".into(),
-            Value::String(level_name(event.metadata().level()).into()),
-        );
-        line.insert(
-            "target".into(),
-            Value::String(event.metadata().target().into()),
-        );
         if let Some(scope) = ctx.event_scope(event) {
             for span in scope.from_root() {
                 if let Some(data) = span.extensions().get::<SpanData>() {
@@ -143,6 +131,19 @@ where
         let mut visitor = JsonVisitor::default();
         event.record(&mut visitor);
         line.extend(visitor.0);
+        // Core keys go last so no span or event field can overwrite them.
+        let timestamp = OffsetDateTime::now_utc()
+            .format(&Rfc3339)
+            .unwrap_or_default();
+        line.insert("timestamp".into(), Value::String(timestamp));
+        line.insert(
+            "level".into(),
+            Value::String(level_name(event.metadata().level()).into()),
+        );
+        line.insert(
+            "target".into(),
+            Value::String(event.metadata().target().into()),
+        );
         if let Ok(mut text) = serde_json::to_string(&line) {
             text.push('\n');
             // Logging cannot report its own write failures; a failed line is dropped.

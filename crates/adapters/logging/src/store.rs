@@ -28,6 +28,9 @@ pub struct FileLogStore;
 
 impl LogStore for FileLogStore {
     fn query(&self, directory: &Path, query: &LogQuery) -> Result<LogQueryResult, PortError> {
+        if query.limit == 0 {
+            return Ok(LogQueryResult::default());
+        }
         let mut window: VecDeque<LogRecord> = VecDeque::new();
         let mut matched = 0_usize;
         let mut skipped = 0_usize;
@@ -263,6 +266,23 @@ mod tests {
         let messages: Vec<_> = result.records.iter().map(|r| r.message.as_str()).collect();
         assert_eq!(messages, ["m997", "m998", "m999"]);
         assert!(result.truncated);
+    }
+
+    #[test]
+    fn zero_limit_returns_an_empty_result() {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "infamous.2026-10-15.jsonl",
+            &[line("2026-10-15T10:00:00Z", "info", "a", "m", None)],
+        );
+        let query = LogQuery {
+            limit: 0,
+            ..LogQuery::recent()
+        };
+        let result = FileLogStore.query(dir.path(), &query).unwrap();
+        assert!(result.records.is_empty());
+        assert!(!result.truncated);
     }
 
     #[test]

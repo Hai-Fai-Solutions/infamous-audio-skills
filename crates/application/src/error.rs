@@ -6,10 +6,10 @@ use crate::diagnostics::{QueryError, SettingsError};
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AppError {
     /// Log settings failed validation.
-    #[error("invalid log settings: {0}")]
+    #[error("invalid log settings")]
     InvalidSettings(#[from] SettingsError),
     /// Log query failed validation.
-    #[error("invalid log query: {0}")]
+    #[error("invalid log query")]
     InvalidQuery(#[from] QueryError),
     /// An adapter behind a port failed.
     #[error("{port} failed: {message}")]

@@ -88,7 +88,7 @@ impl LoggingConfig {
 #[derive(Debug, thiserror::Error)]
 pub enum LoggingError {
     /// The initial settings are invalid.
-    #[error("invalid log settings: {0}")]
+    #[error("invalid log settings")]
     InvalidSettings(#[from] SettingsError),
     /// The filter directives were rejected.
     #[error("invalid log filter: {0}")]
@@ -266,6 +266,21 @@ mod tests {
         );
         assert_eq!(line["trace_id"].as_str().unwrap().len(), 32);
         assert_eq!(line["span_id"].as_str().unwrap().len(), 16);
+    }
+
+    #[test]
+    fn event_fields_cannot_overwrite_core_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dispatch, runtime) = build(&config(dir.path())).unwrap();
+        tracing::dispatcher::with_default(&dispatch, || {
+            tracing::info!(level = "hijack", timestamp = "forged", "real message");
+        });
+        runtime.shutdown();
+        let lines = lines(dir.path());
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["level"], "info");
+        assert_eq!(lines[0]["message"], "real message");
+        assert_ne!(lines[0]["timestamp"], "forged");
     }
 
     #[test]

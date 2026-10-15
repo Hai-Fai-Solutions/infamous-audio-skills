@@ -141,7 +141,13 @@ fn invalid_query_fails_with_a_message() {
     let dir = tempfile::tempdir().unwrap();
     let out = infamous_audio(dir.path(), &["logs", "query", "--limit", "0"]);
     assert_eq!(out.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("invalid log query"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("invalid log query"), "{stderr}");
+    assert_eq!(
+        stderr.matches("limit must be between 1 and 10000").count(),
+        1,
+        "{stderr}"
+    );
 }
 
 #[test]

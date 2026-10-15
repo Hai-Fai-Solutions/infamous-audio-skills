@@ -12,6 +12,18 @@ fn timestamp(record: &LogRecord) -> String {
         .unwrap_or_else(|| record.timestamp_unix_ms.to_string())
 }
 
+/// Fields that repeat on every line of one process run; the human output leaves them out.
+/// The JSON output keeps them.
+const PER_PROCESS_FIELDS: [&str; 7] = [
+    "log.schema_version",
+    "service.name",
+    "service.version",
+    "session.id",
+    "os.type",
+    "trace_id",
+    "span_id",
+];
+
 /// One readable line per record.
 pub fn human(record: &LogRecord) -> String {
     let mut line = format!(
@@ -29,7 +41,9 @@ pub fn human(record: &LogRecord) -> String {
         line.push_str(&format!(" [session {short}]"));
     }
     for (key, value) in &record.fields {
-        line.push_str(&format!(" {key}={value}"));
+        if !PER_PROCESS_FIELDS.contains(&key.as_str()) {
+            line.push_str(&format!(" {key}={value}"));
+        }
     }
     line
 }
@@ -72,6 +86,26 @@ mod tests {
     fn human_line_shows_time_level_target_message_and_command() {
         assert_eq!(
             human(&record()),
+            "2025-10-15T10:00:00Z warn  infamous_application: command failed [command 3] command.kind=QueryLogs"
+        );
+    }
+
+    #[test]
+    fn human_line_hides_per_process_fields() {
+        let mut noisy = record();
+        for key in [
+            "log.schema_version",
+            "service.name",
+            "service.version",
+            "session.id",
+            "os.type",
+            "trace_id",
+            "span_id",
+        ] {
+            noisy.fields.insert(key.to_owned(), "x".to_owned());
+        }
+        assert_eq!(
+            human(&noisy),
             "2025-10-15T10:00:00Z warn  infamous_application: command failed [command 3] command.kind=QueryLogs"
         );
     }

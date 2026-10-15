@@ -83,7 +83,7 @@ fn parse_level(text: &str) -> Result<LogLevel, String> {
     LogLevel::parse(text).ok_or_else(|| format!("unknown level {text:?}"))
 }
 
-/// Wall-clock based monotonic clock for metrics.
+/// Monotonic clock for durations.
 struct SystemClock;
 
 impl Clock for SystemClock {
