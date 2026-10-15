@@ -46,3 +46,6 @@ rust/*/target/
 
 # wasm-pack build output (served by the UI, rebuilt on demand)
 src/infamous_audio/ui/static/wasm/
+
+# Local audio samples (not committed)
+/samples/
