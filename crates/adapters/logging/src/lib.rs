@@ -3,6 +3,7 @@
 
 mod filter;
 mod json_layer;
+mod store;
 mod writer;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -13,6 +14,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{EnvFilter, Registry, reload};
 
 pub use json_layer::SCHEMA_VERSION;
+pub use store::FileLogStore;
 pub use writer::{FILE_PREFIX, FILE_SUFFIX, LoggingStatus};
 
 use filter::directives;
