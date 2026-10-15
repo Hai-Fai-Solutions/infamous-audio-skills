@@ -2,6 +2,8 @@
 python = "3.11.17"
 uv = "latest"
 "aqua:gitleaks/gitleaks" = "8.30.1"
+rust = "1.99.0"
+"aqua:rustwasm/wasm-pack" = "0.15.0"
 
 [env]
 _.file = ".env"
@@ -10,6 +12,18 @@ PYTHONDONTWRITEBYTECODE = "1"
 [tasks.install]
 description = "Install all dependencies (including dev)"
 run = ["uv sync", "uv run infamous-audio skills install"]
+
+[tasks.build-ext]
+description = "Build the audiofx PyO3 extension into .venv (requires the mise rust toolchain)"
+run = "uv run maturin develop --manifest-path rust/audiofx/Cargo.toml --features py"
+
+[tasks.build-wasm]
+description = "Build the audiofx WASM bundle into ui/static/wasm (requires rust + wasm-pack)"
+run = [
+    "rustup target add wasm32-unknown-unknown",
+    # --out-dir is relative to the crate dir (rust/audiofx), hence ../../ to reach src/
+    "wasm-pack build rust/audiofx --target web --out-dir ../../src/infamous_audio/ui/static/wasm -- --features wasm",
+]
 
 [tasks.test]
 description = "Run the test suite (no coverage)"
