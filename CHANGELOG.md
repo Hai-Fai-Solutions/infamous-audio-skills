@@ -1,3 +1,26 @@
+## v0.11.0 (2026-10-15)
+
+### Feat
+
+- **ui**: fix compressor panel open and wire up real presets
+- **routes**: finalize mix renders via mix_render_mode (loudness default, true-peak ceiling)
+- **settings**: add mix_render_mode (loudness|peak, default loudness)
+- **loudness**: add finalize_mix_bus with loudness/peak modes
+- **signal**: add 4x-oversampled true_peak helper
+- compressor detail panel + wasm bridge (WIP, known broken)
+- **audiofx**: add Python domain layer, plugin store, UI routes, tests
+- **audiofx**: add analysis, history, wasm bridge, py bridge
+- **audiofx**: implement VCA compressor algorithm with tests
+- add stub modules for audiofx crate
+- scaffold audiofx crate with type definitions
+
+### Fix
+
+- **ci**: build audiofx Rust artifacts in check and e2e jobs
+- **architecture**: keep json out of the domain layer
+- add chrome debug browser skill
+- **audiofx**: alias compress import in py_bridge to avoid redefinition
+
 ## v0.10.0 (2026-10-14)
 
 ### Feat
