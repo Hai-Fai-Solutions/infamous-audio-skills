@@ -23,6 +23,8 @@ struct SymphoniaStream {
     decoder: Box<dyn Decoder>,
     track_id: u32,
     info: DecodedInfo,
+    /// Reused for every packet; it only grows when a packet is larger than any before.
+    sample_buffer: Option<SampleBuffer<f32>>,
 }
 
 fn error(context: &str, e: impl std::fmt::Display) -> PortError {
@@ -75,6 +77,7 @@ impl AudioDecoder for SymphoniaDecoder {
                 sample_rate: SampleRate(rate),
                 channels,
             },
+            sample_buffer: None,
         }))
     }
 
@@ -112,8 +115,14 @@ impl DecodeStream for SymphoniaStream {
             }
             match self.decoder.decode(&packet) {
                 Ok(decoded) => {
-                    let mut buffer =
-                        SampleBuffer::<f32>::new(decoded.capacity() as u64, *decoded.spec());
+                    let needed = decoded.capacity() * decoded.spec().channels.count();
+                    let buffer = match &mut self.sample_buffer {
+                        Some(buffer) if buffer.capacity() >= needed => buffer,
+                        slot => slot.insert(SampleBuffer::new(
+                            decoded.capacity() as u64,
+                            *decoded.spec(),
+                        )),
+                    };
                     buffer.copy_interleaved_ref(decoded);
                     out.extend_from_slice(buffer.samples());
                     return Ok(true);
