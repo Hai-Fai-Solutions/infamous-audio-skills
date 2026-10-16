@@ -177,6 +177,10 @@ impl LiveCore {
             .all(|v| v.ready(MIN_FILL_FRAMES))
     }
 
+    fn can_play_from(&self, position: u64) -> bool {
+        self.loop_region.is_some() || position < self.length
+    }
+
     fn begin_playing(&mut self) {
         if self.all_ready() {
             self.phase = Phase::Running;
@@ -227,15 +231,20 @@ impl LiveCore {
 
     fn apply_message(&mut self, message: Message) {
         match message {
-            Message::Play => {
+            Message::Play => match self.phase {
                 // At (or past) the project end without a loop there is nothing to play:
                 // `advance` would stop again on the very next block.
-                if self.phase == Phase::Paused
-                    && (self.loop_region.is_some() || self.position < self.length)
-                {
-                    self.begin_playing();
+                Phase::Paused if self.can_play_from(self.position) => self.begin_playing(),
+                Phase::FadeOut(After::Pause) => {
+                    // Still audible: fade back in from where the fade-out got to.
+                    self.phase = Phase::Running;
+                    self.gain.set_target(1.0, self.fade_frames);
                 }
-            }
+                Phase::FadeOut(After::SeekPaused(target)) if self.can_play_from(target) => {
+                    self.phase = Phase::FadeOut(After::Seek(target));
+                }
+                _ => {}
+            },
             Message::Pause => match self.phase {
                 Phase::Running => {
                     self.phase = Phase::FadeOut(After::Pause);
@@ -251,6 +260,7 @@ impl LiveCore {
                 let target = target.min(self.length);
                 match self.phase {
                     Phase::Running | Phase::FadeOut(_) => {
+                        // A pause that is already pending stays pending.
                         let after = if matches!(
                             self.phase,
                             Phase::FadeOut(After::Pause | After::SeekPaused(_))
@@ -873,5 +883,98 @@ mod tests {
         // …and playback resumes producing output.
         let audible = wait_until(|| Rig::left(&r.run(1)).iter().any(|v| *v != 0.0));
         assert!(audible, "no output after the seek");
+    }
+
+    /// A rig whose transport is forced into `phase` (the fade states with a fade in progress).
+    fn rig_in(phase: Phase) -> Rig {
+        let mut r = rig(vec![("a", Channels::Mono, quiet_ramp(300_000))], |_| {});
+        r.core.phase = phase;
+        if matches!(phase, Phase::Running | Phase::FadeOut(_)) {
+            r.core.gain = Ramp::new(1.0);
+        }
+        if matches!(phase, Phase::FadeOut(_)) {
+            r.core.gain.set_target(0.0, 240);
+        }
+        r
+    }
+
+    fn after_message(phase: Phase, message: Message) -> Phase {
+        let mut r = rig_in(phase);
+        r.core.apply(message);
+        r.core.phase
+    }
+
+    #[test]
+    fn every_transport_state_and_message_combine_correctly() {
+        use After::{Pause as P, Seek as S, SeekPaused as SP};
+        use Phase::{FadeOut, Paused, Running, Syncing};
+        let fade = FadeOut;
+        // (state, Play, Pause, Seek(500))
+        let table = [
+            (Syncing, Syncing, Paused, Syncing),
+            (Running, Running, fade(P), fade(S(500))),
+            (fade(P), Running, fade(P), fade(SP(500))),
+            (fade(S(9)), fade(S(9)), fade(SP(9)), fade(S(500))),
+            (fade(SP(9)), fade(S(9)), fade(SP(9)), fade(SP(500))),
+        ];
+        for (state, play, pause, seek) in table {
+            assert_eq!(
+                after_message(state, Message::Play),
+                play,
+                "{state:?} + Play"
+            );
+            assert_eq!(
+                after_message(state, Message::Pause),
+                pause,
+                "{state:?} + Pause"
+            );
+            assert_eq!(
+                after_message(state, Message::Seek(500)),
+                seek,
+                "{state:?} + Seek"
+            );
+        }
+        // From `Paused`, Play starts (or waits for the streams) and the others stay paused.
+        assert!(matches!(
+            after_message(Paused, Message::Play),
+            Running | Syncing
+        ));
+        assert_eq!(after_message(Paused, Message::Pause), Paused);
+        assert_eq!(after_message(Paused, Message::Seek(500)), Paused);
+    }
+
+    #[test]
+    fn play_during_a_pause_fade_resumes() {
+        let mut r = rig(vec![("a", Channels::Mono, quiet_ramp(300_000))], |_| {});
+        r.send(Message::Play);
+        assert!(wait_until(|| {
+            Rig::left(&r.run(4)).iter().any(|v| *v != 0.0)
+        }));
+        r.run(10);
+        r.send(Message::Pause);
+        r.send(Message::Play);
+        r.run(10);
+        assert!(r.shared.playing.load(Ordering::Relaxed));
+        let tail = Rig::left(&r.run(2));
+        assert!(tail.iter().any(|v| *v != 0.0), "playback did not resume");
+    }
+
+    #[test]
+    fn pause_seek_play_in_one_batch_ends_playing_at_the_seek_target() {
+        let mut r = rig(vec![("a", Channels::Mono, quiet_ramp(300_000))], |_| {});
+        r.send(Message::Play);
+        assert!(wait_until(|| {
+            Rig::left(&r.run(4)).iter().any(|v| *v != 0.0)
+        }));
+        r.run(10);
+        r.send(Message::Pause);
+        r.send(Message::Seek(100_000));
+        r.send(Message::Play);
+        let reached = wait_until(|| {
+            r.run(1);
+            r.shared.position.load(Ordering::Relaxed) > 100_000
+        });
+        assert!(reached, "never resumed at the seek target");
+        assert!(r.shared.playing.load(Ordering::Relaxed));
     }
 }
