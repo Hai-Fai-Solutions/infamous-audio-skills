@@ -105,8 +105,9 @@ impl Voice {
     }
 
     /// Starts the pending fade-in once the input has buffered; true when the fade began.
+    /// A stem removed before its fade-in started is swept instead.
     pub fn begin_fade_in_when_ready(&mut self, min_frames: usize) -> bool {
-        if self.fade_in_pending && self.ready(min_frames) {
+        if self.fade_in_pending && !self.removing && self.ready(min_frames) {
             self.fade_in_pending = false;
             self.level.set_target(self.level_target, self.ramp_frames);
             return true;
@@ -257,6 +258,7 @@ impl Voice {
     /// Starts fading the stem out; it is removed once silent.
     pub fn mark_removed(&mut self) {
         self.removing = true;
+        self.fade_in_pending = false;
         self.level.set_target(0.0, self.ramp_frames);
     }
 

@@ -964,6 +964,49 @@ mod tests {
     }
 
     #[test]
+    fn add_then_remove_before_ready_leaves_no_ghost_stem() {
+        // A stem added live and removed again before its fresh stream can buffer must be
+        // swept — not fade in later and mix at full level forever (the removed-while-pending
+        // ghost). gap 0/1 remove it before the stream is ready (swept at parked silence);
+        // gap 2 is the ghost window (readiness lands on the removal block itself); gap 3
+        // removes it after the fade-in began (a normal ramp-down).
+        for gap in [0, 1, 2, 3] {
+            let backend = FakeBackend::new(vec![48_000], 48_000);
+            let mut e = engine(
+                vec![
+                    ("a", Channels::Mono, vec![0.1; 200_000]),
+                    ("b", Channels::Mono, vec![0.2; 200_000]),
+                ],
+                backend.clone(),
+            );
+            let mut spec = graph(vec![stem(1, "a", Channels::Mono, 200_000)]);
+            e.load(&spec).unwrap();
+            e.play().unwrap();
+            drive_until_sound(&backend, 256);
+            // Add stem b live…
+            spec.stems.push(stem(2, "b", Channels::Mono, 200_000));
+            e.load(&spec).unwrap();
+            // …and remove it again before its stream can buffer MIN_FILL_FRAMES.
+            for _ in 0..gap {
+                backend.drive(256);
+            }
+            spec.stems.truncate(1);
+            e.load(&spec).unwrap();
+            // Drain; only stem a (0.1) may remain — a ghost stem would mix at 0.3 forever.
+            for _ in 0..60 {
+                backend.drive(256);
+            }
+            let out = backend.drive(256);
+            for v in &out[out.len() - 4..] {
+                assert!(
+                    (v - 0.1).abs() < 1e-6,
+                    "gap {gap}: ghost stem still audible: {v}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_resampled_callback_never_allocates() {
         use assert_no_alloc::assert_no_alloc;
         // End to end over the fake: the device only offers 44.1 kHz, so the project rate is
