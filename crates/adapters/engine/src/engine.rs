@@ -78,6 +78,11 @@ pub enum EngineEvent {
 /// frames of the project rate.
 type Resume = (u64, bool, Option<(u64, u64)>);
 
+/// Whether a leaked-object count needs logging: only when it differs from the last logged count.
+fn should_log_leaked(leaked: u64, last_logged: u64) -> bool {
+    leaked != last_logged
+}
+
 /// `resume` re-expressed in frames of rate `to`, keeping the same time positions.
 fn rescale_resume(resume: Resume, from: SampleRate, to: SampleRate) -> Resume {
     let rescale = |frames: u64| to.frames_in(FrameCount(frames).to_seconds(from)).0;
@@ -102,6 +107,8 @@ struct Running {
     seen_underruns: u64,
     seen_read_errors: u64,
     seen_xruns: u64,
+    /// The leaked count last written to the log, so a steady count is logged once.
+    logged_leaked: u64,
     last_warn: Instant,
 }
 
@@ -250,6 +257,7 @@ impl<B: AudioBackend> NativeEngine<B> {
             seen_underruns: 0,
             seen_read_errors: 0,
             seen_xruns: 0,
+            logged_leaked: 0,
             last_warn: Instant::now(),
         };
         if let Some((position, playing, region)) = resume {
@@ -435,9 +443,10 @@ impl<B: AudioBackend> NativeEngine<B> {
                 events.push(EngineEvent::XrunsIncreased(xruns - running.seen_xruns));
                 running.seen_xruns = xruns;
             }
+            // This is what reads `Retirer::leaked`: objects the audio thread could not queue.
             let leaked = running.shared.leaked.load(Ordering::Relaxed);
-            if leaked > 0 {
-                // This is what reads `Retirer::leaked`: objects the audio thread could not queue.
+            if should_log_leaked(leaked, running.logged_leaked) {
+                running.logged_leaked = leaked;
                 tracing::error!(count = leaked, "retired objects leaked on the audio thread");
             }
             if running.lost.load(Ordering::Relaxed) {
@@ -665,6 +674,14 @@ mod tests {
 
     fn one_stem(frames: u64) -> infamous_domain::GraphSpec {
         graph(vec![stem(1, "a", Channels::Mono, frames)])
+    }
+
+    #[test]
+    fn leaked_objects_are_logged_only_when_the_count_changes() {
+        assert!(!should_log_leaked(0, 0));
+        assert!(should_log_leaked(2, 0));
+        assert!(!should_log_leaked(2, 2));
+        assert!(should_log_leaked(3, 2));
     }
 
     #[test]
