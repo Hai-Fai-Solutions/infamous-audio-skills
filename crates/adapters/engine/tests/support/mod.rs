@@ -60,3 +60,39 @@ pub fn compressor() -> PathBuf {
 pub fn fixture() -> PathBuf {
     plugin_library("infamous-plugin-fixture")
 }
+
+use infamous_application::{LocateError, PluginLocation, PluginLocator};
+use infamous_domain::PluginId;
+
+/// Resolves a plugin id straight to the built cdylib of the corresponding workspace plugin, so
+/// the host tests load the real plugins without going through the filesystem catalog.
+pub struct PathLocator;
+
+impl PathLocator {
+    /// A locator that knows the compressor and the test fixture.
+    pub fn with_test_plugins() -> Self {
+        Self
+    }
+}
+
+impl PluginLocator for PathLocator {
+    fn locate(&self, id: &PluginId) -> Result<PluginLocation, LocateError> {
+        let path = match id.0.as_str() {
+            COMPRESSOR_ID => compressor(),
+            FIXTURE_ID => fixture(),
+            _ => return Err(LocateError::NotInstalled(id.clone())),
+        };
+        Ok(PluginLocation {
+            path,
+            // Every workspace crate takes its version from `[workspace.package]`, so this
+            // compile-time version is also the version of the freshly built plugin.
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+        })
+    }
+}
+
+/// CLAP id of the compressor plugin (`plugins/compressor`).
+pub const COMPRESSOR_ID: &str = "com.hai-fai.infamous.compressor";
+
+/// CLAP id of the test fixture plugin (`plugins/test-fixture`).
+pub const FIXTURE_ID: &str = "com.hai-fai.infamous.test-fixture";
