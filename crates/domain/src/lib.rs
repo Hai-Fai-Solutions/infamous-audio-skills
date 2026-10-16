@@ -4,6 +4,7 @@
 //! Errors are returned as values.
 
 mod graph;
+mod plugin;
 mod stem;
 mod transport;
 
@@ -11,5 +12,6 @@ pub use graph::{
     GraphError, GraphSpec, MAX_INPUT_SLOTS, MAX_INSERT_SLOTS, MAX_MASTER_SLOTS, MAX_STEMS,
     MasterSpec, StemSpec,
 };
+pub use plugin::{EffectState, PluginId};
 pub use stem::{BusId, CacheKey, Channels, EffectKind, EffectSlot, SlotId, StemId, StemMix};
 pub use transport::{LoopError, LoopRegion, TimeMap};

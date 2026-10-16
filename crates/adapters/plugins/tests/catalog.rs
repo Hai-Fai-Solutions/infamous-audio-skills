@@ -1,0 +1,296 @@
+//! The folder catalog over temporary folders and a fake scanner.
+
+#![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use infamous_adapter_plugins::{
+    BundleScanner, CatalogConfig, FolderCatalog, Manifest, ManifestEntry, PluginDirs, ScanError,
+    ScannedPlugin, hash_bundle,
+};
+use infamous_application::{LocateError, PluginCatalog, PluginLocator, PluginOrigin, PluginStatus};
+use infamous_domain::PluginId;
+
+/// Answers scans by file name.
+#[derive(Clone, Default)]
+struct FakeScanner(Arc<HashMap<String, Result<Vec<ScannedPlugin>, ScanError>>>);
+
+impl BundleScanner for FakeScanner {
+    fn scan(&self, bundle: &Path) -> Result<Vec<ScannedPlugin>, ScanError> {
+        let name = bundle.file_name().unwrap().to_string_lossy().into_owned();
+        self.0
+            .get(&name)
+            .cloned()
+            .unwrap_or_else(|| Err(ScanError(format!("no fake answer for {name}"))))
+    }
+}
+
+fn plugin(id: &str) -> ScannedPlugin {
+    ScannedPlugin {
+        id: id.to_owned(),
+        name: id.to_uppercase(),
+        vendor: "Vendor".into(),
+        version: "1.0.0".into(),
+        description: None,
+        features: vec!["audio-effect".into()],
+    }
+}
+
+struct Env {
+    dir: tempfile::TempDir,
+    scanner: FakeScanner,
+}
+
+impl Env {
+    /// One first-party bundle `fp.clap` (id `fp`) with a valid manifest, one third-party bundle
+    /// `tp.clap` (id `tp`) in the third-party folder.
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let bundled = dir.path().join("bundled");
+        fs::create_dir_all(&bundled).unwrap();
+        fs::write(bundled.join("fp.clap"), b"first party").unwrap();
+        let manifest = Manifest {
+            schema: Manifest::SCHEMA,
+            plugins: vec![ManifestEntry {
+                file: "fp.clap".into(),
+                sha256: hash_bundle(&bundled.join("fp.clap")).unwrap(),
+                id: "fp".into(),
+                version: "1.0.0".into(),
+            }],
+        };
+        fs::write(
+            bundled.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let third = dir.path().join("third");
+        fs::create_dir_all(&third).unwrap();
+        fs::write(third.join("tp.clap"), b"third party").unwrap();
+        let answers = HashMap::from([
+            ("fp.clap".to_owned(), Ok(vec![plugin("fp")])),
+            ("tp.clap".to_owned(), Ok(vec![plugin("tp")])),
+        ]);
+        Self {
+            dir,
+            scanner: FakeScanner(Arc::new(answers)),
+        }
+    }
+
+    fn config(&self, allow_third_party: bool) -> CatalogConfig {
+        let root = self.dir.path();
+        CatalogConfig {
+            bundled_dir: root.join("bundled"),
+            dirs: PluginDirs {
+                managed: root.join("managed"),
+                state_file: root.join("state/plugins-state.json"),
+                third_party: vec![root.join("third")],
+            },
+            allow_third_party,
+        }
+    }
+
+    fn open(&self, allow_third_party: bool) -> FolderCatalog {
+        FolderCatalog::open(
+            self.config(allow_third_party),
+            Box::new(self.scanner.clone()),
+        )
+        .unwrap()
+    }
+}
+
+fn id(text: &str) -> PluginId {
+    PluginId(text.to_owned())
+}
+
+fn status_of(catalog: &FolderCatalog, plugin: &str) -> PluginStatus {
+    catalog
+        .list()
+        .into_iter()
+        .find(|p| p.id.0 == plugin)
+        .unwrap_or_else(|| panic!("{plugin} is not listed"))
+        .status
+}
+
+#[test]
+fn a_bundled_plugin_is_available_and_third_party_is_hidden_by_default() {
+    let env = Env::new();
+    let catalog = env.open(false);
+    let list = catalog.list();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].id, id("fp"));
+    assert_eq!(list[0].origin, PluginOrigin::FirstParty);
+    assert_eq!(list[0].status, PluginStatus::Available);
+}
+
+#[test]
+fn install_then_enable_makes_the_plugin_locatable_and_survives_a_restart() {
+    let env = Env::new();
+    let catalog = env.open(false);
+    assert_eq!(
+        catalog.locate(&id("fp")),
+        Err(LocateError::NotInstalled(id("fp")))
+    );
+    catalog.install(&id("fp")).unwrap();
+    assert_eq!(status_of(&catalog, "fp"), PluginStatus::Disabled);
+    assert_eq!(
+        catalog.locate(&id("fp")),
+        Err(LocateError::Disabled(id("fp")))
+    );
+    assert!(env.dir.path().join("managed/fp.clap").exists());
+
+    catalog.set_enabled(&id("fp"), true).unwrap();
+    let location = catalog.locate(&id("fp")).unwrap();
+    assert_eq!(location.path, env.dir.path().join("managed/fp.clap"));
+    assert_eq!(location.version, "1.0.0");
+    drop(catalog);
+
+    let reopened = env.open(false);
+    assert_eq!(status_of(&reopened, "fp"), PluginStatus::Enabled);
+}
+
+#[test]
+fn disabling_hides_the_plugin_from_the_engine() {
+    let env = Env::new();
+    let catalog = env.open(false);
+    catalog.install(&id("fp")).unwrap();
+    catalog.set_enabled(&id("fp"), true).unwrap();
+    catalog.set_enabled(&id("fp"), false).unwrap();
+    assert_eq!(
+        catalog.locate(&id("fp")),
+        Err(LocateError::Disabled(id("fp")))
+    );
+}
+
+#[test]
+fn an_available_plugin_cannot_be_enabled_before_it_is_installed() {
+    let env = Env::new();
+    let catalog = env.open(false);
+    assert!(catalog.set_enabled(&id("fp"), true).is_err());
+    assert!(catalog.set_enabled(&id("nope"), true).is_err());
+}
+
+#[test]
+fn uninstall_returns_the_plugin_to_available_and_removes_the_file() {
+    let env = Env::new();
+    let catalog = env.open(false);
+    catalog.install(&id("fp")).unwrap();
+    catalog.set_enabled(&id("fp"), true).unwrap();
+    catalog.uninstall(&id("fp")).unwrap();
+    assert_eq!(status_of(&catalog, "fp"), PluginStatus::Available);
+    assert!(!env.dir.path().join("managed/fp.clap").exists());
+    // Installing again starts disabled: the enabled flag went with the plugin.
+    catalog.install(&id("fp")).unwrap();
+    assert_eq!(status_of(&catalog, "fp"), PluginStatus::Disabled);
+}
+
+#[test]
+fn a_bundle_that_does_not_match_the_manifest_is_broken_and_cannot_be_installed() {
+    let env = Env::new();
+    fs::write(env.dir.path().join("bundled/fp.clap"), b"tampered").unwrap();
+    let catalog = env.open(false);
+    assert!(matches!(
+        status_of(&catalog, "fp"),
+        PluginStatus::Broken { reason } if reason.contains("does not match")
+    ));
+    assert!(catalog.install(&id("fp")).is_err());
+    assert!(!env.dir.path().join("managed/fp.clap").exists());
+}
+
+#[test]
+fn an_installed_copy_that_changed_is_broken() {
+    let env = Env::new();
+    let catalog = env.open(false);
+    catalog.install(&id("fp")).unwrap();
+    fs::write(env.dir.path().join("managed/fp.clap"), b"edited").unwrap();
+    catalog.rescan().unwrap();
+    assert!(matches!(
+        status_of(&catalog, "fp"),
+        PluginStatus::Broken { .. }
+    ));
+}
+
+#[test]
+fn a_bundle_that_cannot_be_scanned_is_listed_as_broken() {
+    let mut env = Env::new();
+    env.scanner = FakeScanner(Arc::new(HashMap::from([(
+        "fp.clap".to_owned(),
+        Err(ScanError("crashed while loading".into())),
+    )])));
+    let catalog = env.open(false);
+    let entry = &catalog.list()[0];
+    assert!(matches!(
+        &entry.status,
+        PluginStatus::Broken { reason } if reason == "crashed while loading"
+    ));
+}
+
+#[test]
+fn third_party_plugins_appear_disabled_when_the_setting_is_on() {
+    let env = Env::new();
+    let catalog = env.open(true);
+    let list = catalog.list();
+    assert_eq!(list.len(), 2);
+    let third = list.iter().find(|p| p.id.0 == "tp").unwrap();
+    assert_eq!(third.origin, PluginOrigin::ThirdParty);
+    assert_eq!(third.status, PluginStatus::Disabled);
+    assert!(catalog.install(&id("tp")).is_err());
+    assert!(catalog.uninstall(&id("tp")).is_err());
+}
+
+#[test]
+fn a_third_party_plugin_active_during_a_crash_needs_confirmation() {
+    let env = Env::new();
+    let catalog = env.open(true);
+    catalog.set_enabled(&id("tp"), true).unwrap();
+    catalog.locate(&id("tp")).unwrap();
+    // The process dies here: no clean shutdown.
+    std::mem::forget(catalog);
+
+    let reopened = env.open(true);
+    assert_eq!(status_of(&reopened, "tp"), PluginStatus::NeedsConfirmation);
+    assert!(matches!(
+        reopened.locate(&id("tp")),
+        Err(LocateError::Unusable { .. })
+    ));
+    reopened.set_enabled(&id("tp"), true).unwrap();
+    assert!(reopened.locate(&id("tp")).is_ok());
+}
+
+#[test]
+fn a_clean_shutdown_leaves_no_suspects() {
+    let env = Env::new();
+    let catalog = env.open(true);
+    catalog.set_enabled(&id("tp"), true).unwrap();
+    catalog.locate(&id("tp")).unwrap();
+    drop(catalog);
+    let reopened = env.open(true);
+    assert_eq!(status_of(&reopened, "tp"), PluginStatus::Enabled);
+}
+
+#[test]
+fn first_party_plugins_never_enter_the_crash_list() {
+    let env = Env::new();
+    let catalog = env.open(false);
+    catalog.install(&id("fp")).unwrap();
+    catalog.set_enabled(&id("fp"), true).unwrap();
+    catalog.locate(&id("fp")).unwrap();
+    std::mem::forget(catalog);
+    let reopened = env.open(false);
+    assert_eq!(status_of(&reopened, "fp"), PluginStatus::Enabled);
+}
+
+#[test]
+fn rescan_picks_up_files_added_later() {
+    let env = Env::new();
+    let catalog = env.open(true);
+    fs::write(env.dir.path().join("third/late.clap"), b"x").unwrap();
+    let list = catalog.rescan().unwrap();
+    // The fake has no answer for it, so it shows up as broken rather than being ignored.
+    assert!(list.iter().any(|p| matches!(
+        &p.status,
+        PluginStatus::Broken { reason } if reason.contains("late.clap")
+    )));
+}

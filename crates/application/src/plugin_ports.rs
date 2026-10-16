@@ -1,0 +1,103 @@
+//! Ports for finding, installing and enabling plugins.
+
+use std::path::PathBuf;
+
+use infamous_domain::PluginId;
+
+use crate::ports::PortError;
+
+/// Who made a plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginOrigin {
+    /// Ships with the app and is verified by hash.
+    FirstParty,
+    /// Found in a system plugin folder; only usable with the experimental setting.
+    ThirdParty,
+}
+
+/// Where a plugin is in its life cycle (spec section 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginStatus {
+    /// Ships with the app but is not installed yet.
+    Available,
+    /// Installed and switched off; not loaded.
+    Disabled,
+    /// Installed and ready to load.
+    Enabled,
+    /// Cannot be used; the reason is shown to the user.
+    Broken {
+        /// Why.
+        reason: String,
+    },
+    /// Was active during a crash; enabling it again asks for confirmation first.
+    NeedsConfirmation,
+}
+
+/// What the catalog knows about one plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginInfo {
+    /// CLAP id.
+    pub id: PluginId,
+    /// Display name.
+    pub name: String,
+    /// Vendor.
+    pub vendor: String,
+    /// Version string of the installed or available file.
+    pub version: String,
+    /// One-line description.
+    pub description: Option<String>,
+    /// CLAP feature tags.
+    pub features: Vec<String>,
+    /// First or third party.
+    pub origin: PluginOrigin,
+    /// Life-cycle state.
+    pub status: PluginStatus,
+}
+
+/// The file to load for a plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginLocation {
+    /// The CLAP bundle.
+    pub path: PathBuf,
+    /// Version of the file at `path`.
+    pub version: String,
+}
+
+/// Why a plugin cannot be loaded right now.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LocateError {
+    /// No such plugin is installed.
+    #[error("plugin {0:?} is not installed")]
+    NotInstalled(PluginId),
+    /// The plugin is installed but switched off.
+    #[error("plugin {0:?} is disabled")]
+    Disabled(PluginId),
+    /// The plugin is installed but unusable (failed verification, scan failure, crash suspect).
+    #[error("plugin {id:?} cannot be used: {reason}")]
+    Unusable {
+        /// The plugin.
+        id: PluginId,
+        /// Why.
+        reason: String,
+    },
+}
+
+/// Finds the file of an enabled plugin. Used by the audio engine when it creates an effect.
+pub trait PluginLocator: Send + Sync {
+    /// The file to load for `id`, or why there is none.
+    fn locate(&self, id: &PluginId) -> Result<PluginLocation, LocateError>;
+}
+
+/// The plugin catalog: what exists, what is installed and what is enabled.
+pub trait PluginCatalog: PluginLocator {
+    /// Every known plugin.
+    fn list(&self) -> Vec<PluginInfo>;
+    /// Looks at the plugin folders again and returns the new list.
+    fn rescan(&self) -> Result<Vec<PluginInfo>, PortError>;
+    /// Installs an available plugin into the app-managed folder (disabled until enabled).
+    fn install(&self, id: &PluginId) -> Result<(), PortError>;
+    /// Removes an installed plugin; first-party plugins become available again.
+    fn uninstall(&self, id: &PluginId) -> Result<(), PortError>;
+    /// Enables or disables an installed plugin. Enabling a crash suspect confirms it.
+    fn set_enabled(&self, id: &PluginId, enabled: bool) -> Result<(), PortError>;
+}

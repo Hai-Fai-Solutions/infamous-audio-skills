@@ -1,0 +1,444 @@
+//! The folder-based plugin catalog.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use infamous_application::{
+    LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PluginOrigin,
+    PluginStatus, PortError,
+};
+use infamous_domain::PluginId;
+
+use crate::layout::PluginDirs;
+use crate::manifest::{MANIFEST_FILE, Manifest, ManifestEntry, hash_bundle};
+use crate::scanner::{BundleScanner, ScannedPlugin};
+use crate::state::CatalogState;
+
+/// Where the catalog looks and what it may use.
+#[derive(Debug, Clone)]
+pub struct CatalogConfig {
+    /// Read-only folder with the first-party bundles that ship with the app, and their manifest.
+    pub bundled_dir: PathBuf,
+    /// Installed-plugin folder, state file and third-party folders.
+    pub dirs: PluginDirs,
+    /// The experimental setting: list and load third-party plugins.
+    pub allow_third_party: bool,
+}
+
+struct Entry {
+    info: PluginInfo,
+    path: PathBuf,
+}
+
+struct Inner {
+    entries: Vec<Entry>,
+    state: CatalogState,
+}
+
+/// The catalog over the bundled, installed and (optionally) third-party plugin folders.
+pub struct FolderCatalog {
+    config: CatalogConfig,
+    scanner: Box<dyn BundleScanner>,
+    inner: Mutex<Inner>,
+}
+
+fn port(message: impl Into<String>) -> PortError {
+    PortError(message.into())
+}
+
+fn io_error(context: &str, error: io::Error) -> PortError {
+    port(format!("{context}: {error}"))
+}
+
+/// The `.clap` files and directories in `dir`, sorted by name; a missing folder has none.
+fn bundles_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(read) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = read
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "clap"))
+        .collect();
+    found.sort();
+    found
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+/// Checks a first-party bundle against the manifest of its folder.
+fn verify(bundle: &Path, manifest: Option<&Manifest>) -> Result<(), String> {
+    let manifest = manifest.ok_or("the folder has no manifest")?;
+    let entry = manifest
+        .entry_for_file(&file_name(bundle))
+        .ok_or("the manifest does not list this file")?;
+    let hash = hash_bundle(bundle).map_err(|e| format!("cannot read the file: {e}"))?;
+    if hash == entry.sha256 {
+        Ok(())
+    } else {
+        Err("the file does not match the manifest (changed or damaged)".to_owned())
+    }
+}
+
+fn info_from(scanned: ScannedPlugin, origin: PluginOrigin, status: PluginStatus) -> PluginInfo {
+    PluginInfo {
+        id: PluginId(scanned.id),
+        name: scanned.name,
+        vendor: scanned.vendor,
+        version: scanned.version,
+        description: scanned.description,
+        features: scanned.features,
+        origin,
+        status,
+    }
+}
+
+fn broken(bundle: &Path, origin: PluginOrigin, reason: String) -> Entry {
+    Entry {
+        info: PluginInfo {
+            id: PluginId(stem(bundle)),
+            name: file_name(bundle),
+            vendor: String::new(),
+            version: String::new(),
+            description: None,
+            features: Vec::new(),
+            origin,
+            status: PluginStatus::Broken { reason },
+        },
+        path: bundle.to_path_buf(),
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    if from.is_dir() {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        fs::copy(from, to).map(|_| ())
+    }
+}
+
+fn remove_tree(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+impl FolderCatalog {
+    /// Opens the catalog: reads the saved state, treats plugins that were active at the last
+    /// (unclean) exit as crash suspects, and scans the folders.
+    pub fn open(config: CatalogConfig, scanner: Box<dyn BundleScanner>) -> Result<Self, PortError> {
+        let mut state = CatalogState::load(&config.dirs.state_file);
+        state.recover_from_crash();
+        state
+            .save(&config.dirs.state_file)
+            .map_err(|e| io_error("cannot save the plugin state", e))?;
+        let catalog = Self {
+            config,
+            scanner,
+            inner: Mutex::new(Inner {
+                entries: Vec::new(),
+                state,
+            }),
+        };
+        catalog.refresh(&mut catalog.lock());
+        Ok(catalog)
+    }
+
+    /// Records a clean exit: no plugin is active any more. Also done on drop.
+    pub fn shutdown(&self) {
+        let mut inner = self.lock();
+        if inner.state.active.is_empty() {
+            return;
+        }
+        inner.state.active.clear();
+        if let Err(error) = inner.state.save(&self.config.dirs.state_file) {
+            tracing::warn!(%error, "cannot save the plugin state at shutdown");
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn save(&self, inner: &Inner) -> Result<(), PortError> {
+        inner
+            .state
+            .save(&self.config.dirs.state_file)
+            .map_err(|e| io_error("cannot save the plugin state", e))
+    }
+
+    /// Rebuilds the entry list from the folders.
+    fn refresh(&self, inner: &mut Inner) {
+        let mut entries: Vec<Entry> = Vec::new();
+        let installed = self.first_party(&self.config.dirs.managed, true, &inner.state);
+        let available = self.first_party(&self.config.bundled_dir, false, &inner.state);
+        let third_party = if self.config.allow_third_party {
+            self.third_party(&inner.state)
+        } else {
+            Vec::new()
+        };
+        for entry in installed.into_iter().chain(available).chain(third_party) {
+            if entries.iter().any(|e| e.info.id == entry.info.id) {
+                tracing::debug!(id = %entry.info.id.0, "ignoring a second plugin with the same id");
+            } else {
+                entries.push(entry);
+            }
+        }
+        entries.sort_by(|a, b| a.info.name.cmp(&b.info.name));
+        inner.entries = entries;
+    }
+
+    fn first_party(&self, dir: &Path, installed: bool, state: &CatalogState) -> Vec<Entry> {
+        let manifest = match Manifest::read(dir) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                tracing::warn!(dir = %dir.display(), %error, "unreadable plugin manifest");
+                None
+            }
+        };
+        let mut entries = Vec::new();
+        for bundle in bundles_in(dir) {
+            if let Err(reason) = verify(&bundle, manifest.as_ref()) {
+                entries.push(broken(&bundle, PluginOrigin::FirstParty, reason));
+                continue;
+            }
+            match self.scanner.scan(&bundle) {
+                Ok(plugins) => {
+                    for scanned in plugins {
+                        let status = match (installed, state.enabled.contains(&scanned.id)) {
+                            (false, _) => PluginStatus::Available,
+                            (true, true) => PluginStatus::Enabled,
+                            (true, false) => PluginStatus::Disabled,
+                        };
+                        entries.push(Entry {
+                            info: info_from(scanned, PluginOrigin::FirstParty, status),
+                            path: bundle.clone(),
+                        });
+                    }
+                }
+                Err(error) => entries.push(broken(&bundle, PluginOrigin::FirstParty, error.0)),
+            }
+        }
+        entries
+    }
+
+    fn third_party(&self, state: &CatalogState) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        for dir in &self.config.dirs.third_party {
+            for bundle in bundles_in(dir) {
+                match self.scanner.scan(&bundle) {
+                    Ok(plugins) => {
+                        for scanned in plugins {
+                            let status = if state.suspects.contains(&scanned.id) {
+                                PluginStatus::NeedsConfirmation
+                            } else if state.enabled.contains(&scanned.id) {
+                                PluginStatus::Enabled
+                            } else {
+                                PluginStatus::Disabled
+                            };
+                            entries.push(Entry {
+                                info: info_from(scanned, PluginOrigin::ThirdParty, status),
+                                path: bundle.clone(),
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        entries.push(broken(&bundle, PluginOrigin::ThirdParty, error.0));
+                    }
+                }
+            }
+        }
+        entries
+    }
+
+    fn write_installed_manifest(&self, manifest: &Manifest) -> Result<(), PortError> {
+        let dir = &self.config.dirs.managed;
+        fs::create_dir_all(dir).map_err(|e| io_error("cannot create the plugin folder", e))?;
+        let json = serde_json::to_vec_pretty(manifest).map_err(|e| port(e.to_string()))?;
+        let temporary = dir.join(format!("{MANIFEST_FILE}.tmp"));
+        fs::write(&temporary, json).map_err(|e| io_error("cannot write the manifest", e))?;
+        fs::rename(temporary, dir.join(MANIFEST_FILE))
+            .map_err(|e| io_error("cannot write the manifest", e))
+    }
+
+    fn installed_manifest(&self) -> Manifest {
+        Manifest::read(&self.config.dirs.managed)
+            .ok()
+            .flatten()
+            .unwrap_or(Manifest {
+                schema: Manifest::SCHEMA,
+                plugins: Vec::new(),
+            })
+    }
+}
+
+impl Drop for FolderCatalog {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn find<'a>(inner: &'a Inner, id: &PluginId) -> Result<&'a Entry, PortError> {
+    inner
+        .entries
+        .iter()
+        .find(|e| &e.info.id == id)
+        .ok_or_else(|| port(format!("unknown plugin {}", id.0)))
+}
+
+impl PluginLocator for FolderCatalog {
+    fn locate(&self, id: &PluginId) -> Result<PluginLocation, LocateError> {
+        let mut inner = self.lock();
+        let entry = inner
+            .entries
+            .iter()
+            .find(|e| &e.info.id == id)
+            .ok_or_else(|| LocateError::NotInstalled(id.clone()))?;
+        let location = PluginLocation {
+            path: entry.path.clone(),
+            version: entry.info.version.clone(),
+        };
+        let third_party = entry.info.origin == PluginOrigin::ThirdParty;
+        match &entry.info.status {
+            PluginStatus::Enabled => {}
+            PluginStatus::Available => return Err(LocateError::NotInstalled(id.clone())),
+            PluginStatus::Disabled => return Err(LocateError::Disabled(id.clone())),
+            PluginStatus::Broken { reason } => {
+                return Err(LocateError::Unusable {
+                    id: id.clone(),
+                    reason: reason.clone(),
+                });
+            }
+            PluginStatus::NeedsConfirmation => {
+                return Err(LocateError::Unusable {
+                    id: id.clone(),
+                    reason: "it was active during a crash; confirm it before loading it again"
+                        .to_owned(),
+                });
+            }
+        }
+        if third_party
+            && inner.state.active.insert(id.0.clone())
+            && let Err(error) = inner.state.save(&self.config.dirs.state_file)
+        {
+            tracing::warn!(%error, "cannot record the active plugin for crash detection");
+        }
+        Ok(location)
+    }
+}
+
+impl PluginCatalog for FolderCatalog {
+    fn list(&self) -> Vec<PluginInfo> {
+        self.lock().entries.iter().map(|e| e.info.clone()).collect()
+    }
+
+    fn rescan(&self) -> Result<Vec<PluginInfo>, PortError> {
+        let mut inner = self.lock();
+        self.refresh(&mut inner);
+        Ok(inner.entries.iter().map(|e| e.info.clone()).collect())
+    }
+
+    fn install(&self, id: &PluginId) -> Result<(), PortError> {
+        let mut inner = self.lock();
+        let entry = find(&inner, id)?;
+        if entry.info.origin != PluginOrigin::FirstParty
+            || entry.info.status != PluginStatus::Available
+        {
+            return Err(port(format!("{} is not available for installation", id.0)));
+        }
+        let source = entry.path.clone();
+        let name = file_name(&source);
+        let bundled = Manifest::read(&self.config.bundled_dir)
+            .map_err(|e| io_error("cannot read the bundled manifest", e))?
+            .and_then(|m| m.entry_for_file(&name).cloned())
+            .ok_or_else(|| port("the bundled manifest does not list this plugin"))?;
+
+        let managed = &self.config.dirs.managed;
+        fs::create_dir_all(managed).map_err(|e| io_error("cannot create the plugin folder", e))?;
+        let partial = managed.join(format!("{name}.partial"));
+        let target = managed.join(&name);
+        let _ = remove_tree(&partial);
+        copy_tree(&source, &partial).map_err(|e| io_error("cannot copy the plugin", e))?;
+        let copied = hash_bundle(&partial).map_err(|e| io_error("cannot read the copy", e))?;
+        if copied != bundled.sha256 {
+            let _ = remove_tree(&partial);
+            return Err(port(
+                "the copy does not match the manifest; nothing was installed",
+            ));
+        }
+        let _ = remove_tree(&target);
+        fs::rename(&partial, &target).map_err(|e| io_error("cannot install the plugin", e))?;
+
+        let mut manifest = self.installed_manifest();
+        manifest.plugins.retain(|e| e.file != name);
+        manifest.plugins.push(ManifestEntry { ..bundled });
+        self.write_installed_manifest(&manifest)?;
+        self.refresh(&mut inner);
+        Ok(())
+    }
+
+    fn uninstall(&self, id: &PluginId) -> Result<(), PortError> {
+        let mut inner = self.lock();
+        let entry = find(&inner, id)?;
+        let managed = &self.config.dirs.managed;
+        if entry.info.origin != PluginOrigin::FirstParty || !entry.path.starts_with(managed) {
+            return Err(port(format!("{} is not an installed plugin", id.0)));
+        }
+        let name = file_name(&entry.path);
+        remove_tree(&entry.path).map_err(|e| io_error("cannot remove the plugin", e))?;
+        let mut manifest = self.installed_manifest();
+        manifest.plugins.retain(|e| e.file != name);
+        self.write_installed_manifest(&manifest)?;
+        inner.state.enabled.remove(&id.0);
+        self.save(&inner)?;
+        self.refresh(&mut inner);
+        Ok(())
+    }
+
+    fn set_enabled(&self, id: &PluginId, enabled: bool) -> Result<(), PortError> {
+        let mut inner = self.lock();
+        match &find(&inner, id)?.info.status {
+            PluginStatus::Available => {
+                return Err(port(format!("{} is not installed", id.0)));
+            }
+            PluginStatus::Broken { reason } => {
+                return Err(port(format!("{} cannot be used: {reason}", id.0)));
+            }
+            _ => {}
+        }
+        if enabled {
+            inner.state.enabled.insert(id.0.clone());
+            inner.state.suspects.remove(&id.0);
+        } else {
+            inner.state.enabled.remove(&id.0);
+            inner.state.active.remove(&id.0);
+        }
+        self.save(&inner)?;
+        let status = if enabled {
+            PluginStatus::Enabled
+        } else {
+            PluginStatus::Disabled
+        };
+        if let Some(entry) = inner.entries.iter_mut().find(|e| &e.info.id == id) {
+            entry.info.status = status;
+        }
+        Ok(())
+    }
+}
