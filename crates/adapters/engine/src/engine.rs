@@ -839,6 +839,131 @@ mod tests {
     }
 
     #[test]
+    fn a_layout_change_replaces_the_stem_without_a_click() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        // The same ramp on both sides of the swap: a mono source, then a stereo source whose
+        // two channels carry identical content — so the expected output is unchanged.
+        let ramp = ramp_signal(200_000);
+        let stereo: Vec<f32> = ramp.iter().flat_map(|&v| [v, v]).collect();
+        let mut e = engine(
+            vec![("m", Channels::Mono, ramp), ("s", Channels::Stereo, stereo)],
+            backend.clone(),
+        );
+        let mut spec = graph(vec![stem(1, "m", Channels::Mono, 200_000)]);
+        e.load(&spec).unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+        // Swap late enough that a level discontinuity would be audible (ramp level ≥ 0.03).
+        assert!(wait_until(|| {
+            backend.drive(256);
+            e.health().position.0 > 30_000
+        }));
+        spec.stems[0] = stem(1, "s", Channels::Stereo, 200_000);
+        e.load(&spec).unwrap();
+        // The layout change takes the RemoveStem + AddStem path: the old voice fades out
+        // immediately, and the new one (a fresh stream that must first sync to the transport)
+        // starts its 240-frame fade-in only once its stream can deliver. The ramp advances
+        // 1e-6 per frame and each voice's level ramps over 240 frames, so a click — a jump
+        // of the signal level — would sit far above this bound.
+        let mut window: Vec<f32> = Vec::new();
+        for _ in 0..40 {
+            window.extend(backend.drive(256));
+        }
+        let left: Vec<f32> = window.iter().step_by(2).copied().collect();
+        let right: Vec<f32> = window.iter().skip(1).step_by(2).copied().collect();
+        let step = max_step(&left).max(max_step(&right));
+        // Measured 0.00013 post-fix (the 0.031 signal over a 240-frame ramp); pre-fix the
+        // new stem entered at full level: a step of 0.031.
+        assert!(step < 0.005, "step {step}");
+        // The stereo stem lands: both channels keep playing the same content (the compensated
+        // mono level equals the W3C balance pass-through of the stereo stem at pan 0).
+        let tail = left.len() - 512;
+        for i in tail..left.len() {
+            assert!((left[i] - right[i]).abs() < 1e-6, "channel mismatch at {i}");
+            assert!(left[i] > 0.0, "tail went silent at {i}");
+        }
+    }
+
+    fn max_step(channel: &[f32]) -> f32 {
+        channel
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0_f32, f32::max)
+    }
+
+    #[test]
+    fn a_stream_backed_stem_added_while_playing_fades_in_without_a_click() {
+        // Task 9's add-stem test with a prefetch-stream input instead of `DirectInput` — the
+        // live engine's `apply_diff` shape: the stream must sync to the transport before the
+        // level ramps, or the stem enters at full level (a step of its whole amplitude).
+        let registry = EffectRegistry::with_builtin();
+        let opener: Arc<dyn SourceOpener> = Arc::new(opener(vec![
+            ("a", Channels::Mono, vec![0.1; 200_000]),
+            ("b", Channels::Mono, vec![0.2; 200_000]),
+        ]));
+        let prefetcher = Prefetcher::new(2);
+        let (mut messages, message_rx) = message_ring(64);
+        let (retire_tx, _retired) = queue::<Retired>(64);
+        let shared = Arc::new(Shared::default());
+        let spec = graph(vec![stem(1, "a", Channels::Mono, 200_000)]);
+        let mut live = build_live(
+            &spec,
+            &registry,
+            &opener,
+            &prefetcher,
+            96_000,
+            message_rx,
+            Arc::clone(&shared),
+        )
+        .unwrap()
+        .with_retirer(Retirer::new(retire_tx));
+        let mut out = vec![0.0_f32; 512];
+        assert!(messages.push(Message::Play).is_ok());
+        assert!(wait_until(|| {
+            live.process(&mut out, 256);
+            out.iter().any(|v| *v != 0.0)
+        }));
+        // Advance the transport, so the added stem's stream must sync to a non-zero position.
+        for _ in 0..120 {
+            live.process(&mut out, 256);
+        }
+        // The second stem's voice, built exactly like `apply_diff` builds one — stream-backed.
+        let spec_b = stem(2, "b", Channels::Mono, 200_000);
+        let ctx = CompileContext {
+            registry: &registry,
+            max_block: 4_096,
+            ramp_frames: 240,
+        };
+        let chain = stem_chain(&spec_b, &ctx, RATE).unwrap();
+        let reader = opener.open(&spec_b.source).unwrap();
+        let input = open_stream(&prefetcher, reader, 96_000);
+        let voice =
+            Voice::new(&spec_b, true, Box::new(input), chain, true, 4_096, 240).with_fade_in();
+        assert!(
+            messages
+                .push(Message::AddStem {
+                    voice: Box::new(voice),
+                    mix: spec_b.mix,
+                })
+                .is_ok()
+        );
+        let mut window: Vec<f32> = Vec::new();
+        for _ in 0..40 {
+            live.process(&mut out, 256);
+            window.extend_from_slice(&out);
+        }
+        let left: Vec<f32> = window.iter().step_by(2).copied().collect();
+        let step = max_step(&left);
+        // Both signals are constant, so every step comes from the new stem's entry: a full
+        // level jump (0.2) would be ten times this bound; the 240-frame ramp steps 0.0008
+        // (measured 0.000833 post-fix; 0.20000002 pre-fix, the stem entering at full level).
+        assert!(step < 0.02, "step {step}");
+        // The added stem becomes audible on top of the constant 0.1 at its full 0.2 level.
+        let last = left[left.len() - 1];
+        assert!((last - 0.3).abs() < 1e-4, "{last}");
+    }
+
+    #[test]
     fn the_resampled_callback_never_allocates() {
         use assert_no_alloc::assert_no_alloc;
         // End to end over the fake: the device only offers 44.1 kHz, so the project rate is

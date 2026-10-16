@@ -38,6 +38,11 @@ pub(crate) struct Voice {
     swap: Option<SourceSwap>,
     removing: bool,
     ramp_frames: u32,
+    /// The stem was added while playing: its level ramp starts only once the input has
+    /// buffered, so it does not fade in while silent and then enter at full level.
+    fade_in_pending: bool,
+    /// The mix's level gain, kept current while the fade-in ramp is parked at silence.
+    level_target: f32,
 }
 
 fn trim_gain(mix: &StemMix) -> f32 {
@@ -78,6 +83,8 @@ impl Voice {
             swap: None,
             removing: false,
             ramp_frames,
+            fade_in_pending: false,
+            level_target: level_gain(&spec.mix, audible),
         }
     }
 
@@ -85,20 +92,34 @@ impl Voice {
         self.chain.total_latency()
     }
 
-    /// Starts the level at silence and ramps it to the mix level over `ramp_frames`, so a stem
-    /// added while playing fades in instead of clicking.
+    /// Arms the fade-in from silence to the mix level over `ramp_frames`, so a stem added
+    /// while playing fades in instead of clicking. The ramp starts once the input has
+    /// buffered [`Self::begin_fade_in_when_ready`]'s `min_frames`: a stream-backed stem
+    /// added during playback must not fade in while its stream is still syncing (it would
+    /// enter at full level when the first frames arrive).
     #[must_use]
     pub fn with_fade_in(mut self) -> Self {
-        let target = self.level.value();
         self.level = Ramp::new(0.0);
-        self.level.set_target(target, self.ramp_frames);
+        self.fade_in_pending = true;
         self
+    }
+
+    /// Starts the pending fade-in once the input has buffered; true when the fade began.
+    pub fn begin_fade_in_when_ready(&mut self, min_frames: usize) -> bool {
+        if self.fade_in_pending && self.ready(min_frames) {
+            self.fade_in_pending = false;
+            self.level.set_target(self.level_target, self.ramp_frames);
+            return true;
+        }
+        false
     }
 
     pub fn set_mix(&mut self, mix: &StemMix, audible: bool) {
         self.trim.set_target(trim_gain(mix), self.ramp_frames);
-        self.level
-            .set_target(level_gain(mix, audible), self.ramp_frames);
+        self.level_target = level_gain(mix, audible);
+        if !self.fade_in_pending {
+            self.level.set_target(self.level_target, self.ramp_frames);
+        }
         self.pan.set_target(mix.pan, self.ramp_frames);
     }
 

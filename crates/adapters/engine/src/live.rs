@@ -351,6 +351,9 @@ impl LiveCore {
                             voice.postpone_swap(again, SWAP_HORIZON);
                         }
                     }
+                    // A stem added while playing starts its level ramp on the first block
+                    // its stream can actually deliver, so it never enters at full level.
+                    voice.begin_fade_in_when_ready(MIN_FILL_FRAMES);
                 }
                 self.core.process_block(out, frames, &mut self.retirer);
                 for voice in &mut self.core.voices {
