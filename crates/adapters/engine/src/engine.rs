@@ -90,7 +90,11 @@ fn rescale_resume(resume: Resume, from: SampleRate, to: SampleRate) -> Resume {
     (
         rescale(position),
         playing,
-        region.map(|(start, end)| (rescale(start), rescale(end))),
+        region.map(|(start, end)| {
+            // A loop that is only a few frames long must not collapse into an empty one.
+            let start = rescale(start);
+            (start, rescale(end).max(start + 1))
+        }),
     )
 }
 
@@ -1326,6 +1330,13 @@ mod tests {
             (480_000, true, Some((48_000, 96_000)))
         );
         assert_eq!(rescale_resume((0, false, None), from, to), (0, false, None));
+        // A one-frame loop must not collapse into an empty one when the rate shrinks.
+        for start in 0..1_000 {
+            let resume = (0, false, Some((start, start + 1)));
+            let (_, _, region) = rescale_resume(resume, to, from);
+            let (new_start, new_end) = region.unwrap();
+            assert!(new_end > new_start, "{start}: {new_start}..{new_end}");
+        }
         assert_eq!(
             rescale_resume((480_000, false, None), to, from),
             (441_000, false, None)
