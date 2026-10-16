@@ -1,0 +1,33 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M520FV13P6KHK2Z5MNS1D10P",
+  "strategy": "manual-commit",
+  "branch": "design/rust-rewrite",
+  "checkpoints_count": 8,
+  "files_touched": [
+    "docs/superpowers/reviews/2026-10-16-subproject-1-audio-engine-review.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 36,
+    "cache_creation_tokens": 94409,
+    "cache_read_tokens": 1502310,
+    "output_tokens": 10302,
+    "api_call_count": 16,
+    "subagent_tokens": {
+      "input_tokens": 72,
+      "cache_creation_tokens": 272300,
+      "cache_read_tokens": 4660753,
+      "output_tokens": 6353,
+      "api_call_count": 36
+    }
+  }
+}
