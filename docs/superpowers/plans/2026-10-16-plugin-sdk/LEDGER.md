@@ -17,7 +17,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 2 | done | dbe802e | v0.11.0 compressor ported into `crates/dsp/src/compressor` (settings + DSP, curve V1 with the linear-envelope knee) and `Milliseconds` added to `crates/units`; red step failed as predicted, bit-identity test against the verbatim v0.11.0 copy green, clippy/fmt/arch-check/`rs-check` clean. |
 | 3 | done | 6406690 | Four `.f32` fixtures captured from the `v0.11.0` tag by `capture_compressor_v0_11_0.sh` and committed; the four golden tests pass with a worst-case difference of exactly 0 (< 1e-5), clippy/fmt/arch-check/`rs-check` green. |
 | 4 | done | 4701273 | Five v0.11.0 factory presets in `crates/dsp/src/compressor/preset.rs` and the `analysis.rs` port (`SignalFeatures`, `analyse`, `choose_preset`, `suggest_compressor_preset`) in `crates/mir/src/preset_suggestion.rs`; red step failed as predicted; clippy/fmt/arch-check/`rs-check` green. |
-| 5 | pending | | |
+| 5 | done | a2ad1bb | Branch A taken: `rust/audiofx` deleted (tracked files + untracked `target/`), the five wiring files edited as a unit, `nice-plug` workspace dep added; branch check OK and `rs-check` green. |
 | 6 | pending | | |
 | 7 | pending | | |
 | 8 | pending | | |
@@ -66,3 +66,14 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   (`cannot find type 'CompressorPreset'`/`Db`/`Milliseconds` in `dsp`, and `mir` failed as a
   consequence on the unresolved `preset::CompressorPreset`); all 9 new tests pass (3 `preset`, 6
   `preset_suggestion`); clippy, `fmt --all --check`, `arch-check` and `mise run rs-check` green.
+- 2026-10-16 — Task 5 done at `a2ad1bb`: **Branch A (delete `rust/audiofx`)** — preconditions held
+  first (`cargo test --manifest-path rust/audiofx/Cargo.toml` 16 pass, `cargo test -p infamous-dsp`
+  47 + 4 golden pass, `cargo test -p infamous-mir` 6 pass; both Step-2 red checks failed exactly as
+  predicted), then the six edits applied as a unit: `git rm -r rust` + `rm -rf rust` (untracked
+  `target/` taken), `exclude` removed from `Cargo.toml`, the `Test audiofx` step from `ci.yml`, the
+  `rs-check` entry from `mise.toml`, `rust/*/target/` from `.gitignore`, the split-promise sentence
+  from `ARCHITECTURE.md`, plus this task's `nice-plug` workspace dependency; `Cargo.lock` unchanged;
+  branch A check OK, no `rust/` dir, `mise run rs-check` green. One plan-internal discrepancy: the
+  Step-3 grep allow-list omits `crates/dsp/tests/golden/capture_compressor_v0_11_0.sh` (tag-based
+  `git archive v0.11.0 rust/audiofx` references), which Branch-A prose already declares non-blocking
+  — proceeded on the prose, no working-tree dependency exists.
