@@ -53,6 +53,7 @@ Success criteria:
 | U12 | **Stepped dial positions are index-based and even** (index / (n-1) of the sweep) regardless of the plain values (1, 3, 7, 10 dB sit at equal angles) | Readable control; the plain value is looked up from the step list and converted to the binding's normalised value through its `ValueRange` |
 | U13 | **CSS contract**: all colours, sizes and fonts come from CSS custom properties (tokens) defined in a theme file; widget CSS only references `var(--ui-...)`. A test fails if a widget stylesheet contains a literal colour | Theming by replacing one small file; no hard-coded look in Rust |
 | U14 | **ui-kit never logs and never touches the audio thread** (overview section 3). Errors are returned; composition roots log them with the fields in section 10. Meters read a wait-free `MeterSource` snapshot (atomics owned by the engine/plugin) | Keeps the layer rules and the realtime rule enforceable |
+| U17 | **The gallery is `apps/gallery`**, not a `ui-kit` example | A dev-dependency on `vizia` would be compiled even for `--no-default-features` and break the headless guarantee |
 | U15 | **Selector without popups in v1**: segmented buttons (up to 5 options) or previous/next arrows with the current label; no dropdown | Avoids depending on Vizia popup internals; covers the compressor presets. A dropdown is a follow-up |
 | U16 | **No text entry in v1** (typing a value into a dial or slider) | Not in the old UI either; a follow-up widget |
 
@@ -80,9 +81,14 @@ crates/ui-kit/
     gui/     (feature "gui")
       sync.rs  theme.rs  fonts.rs  dial.rs  slider.rs  meter.rs  toggle.rs
       selector.rs  layout.rs  panel.rs
-  examples/gallery.rs        (feature "gui"; depends on `vizia` as a dev-dependency)
-  tests/                     headless integration tests
+  tests/                     headless integration tests (theme contract)
+apps/gallery/                binary crate `infamous-gallery`: every widget, both themes (depends on `vizia`)
 ```
+
+The gallery is an app, not an example of `ui-kit`: a dev-dependency is built for every test run,
+even with `--no-default-features`, so `vizia` as a dev-dependency would defeat the headless build
+(found by experiment on 2026-10-16). As an `apps/*` composition root it may depend on `ui-kit` and
+`vizia`.
 
 Layer rule (already in `xtask/src/arch.rs`): `ui-kit` may depend on nothing of ours; `plugins/*` and
 `apps/*` may depend on it; adapters, `application`, `domain`, `dsp`, `mir` may not. Plan Task 1 pins
@@ -164,7 +170,7 @@ value text below (hidden with `.show_value(false)`).
 |---|---|---|
 | Drag up/down | `1 / 200` normalised per pixel | one step per 24 px of travel, accumulated; snaps on each step |
 | Fine modifier (Shift) | drag and scroll and key steps x 0.1 | 48 px per step; keys unchanged |
-| Scroll | `0.01` per notch; trackpad pixel deltas converted at 40 px per notch | one step per notch (fractions accumulate) |
+| Scroll | `0.01` per notch; the view passes Vizia's scroll `y` unchanged (lines; the winit backend divides pixel deltas by 20) | one step per notch (fractions accumulate) |
 | Arrow keys | Up/Right `+0.01`, Down/Left `-0.01` | +-1 step |
 | PageUp / PageDown | `+-0.1` | +-1 step |
 | Home / End | min / max | first / last step |
@@ -176,7 +182,8 @@ four steps sit at 0, 1/3, 2/3 and 1 of the sweep; the binding receives `(plain -
 
 **LabeledSlider** - title (left), live status value (right, formatted, updates while dragging),
 below it: left margin label, track with thumb, right margin label. Margin labels default to the
-formatted min and max and can be overridden ("Soft", "Hard"). Horizontal or vertical. Press on the
+formatted min and max and can be overridden ("Soft", "Hard"). The composite is horizontal; the bare
+`SliderTrack` also has a vertical orientation (faders). Press on the
 track sets the value to the pointer position and the drag follows it; with the fine modifier held
 the drag is relative at x 0.1 and does not jump. Scroll, keys (arrows 0.01, Page 0.1, Home/End) and
 double-click reset as for the dial. The status value is also the accessibility text value.
@@ -216,17 +223,26 @@ classes and set layout; spacing comes from tokens.
 ## 7. Theming
 
 - Three files: `tokens-dark.css` and `tokens-light.css` (only `--ui-*` custom properties on `:root`),
-  and `widgets.css` (class rules using `var(--ui-...)`). Tokens: surface, panel, text, text-dim,
-  accent, accent-dim, warn, danger, track, tick, focus ring, radius, space 1-4, font family, font
-  sizes, dial size, slider track height.
-- `ThemeSet { id: ThemeId, tokens: &'static str }` is pure data; `gui::install(cx, ThemeId)` adds
-  the font bytes, the tokens, then `widgets.css`. `gui::ThemeManager` is a Vizia model with events
-  `Select(ThemeId)`, `Reload` and `AddUserCss(PathBuf)`: selection rebuilds the stylesheet list
-  (tokens, widgets, user files in order); `Reload` re-reads file-backed sheets (Vizia's
-  `reload_styles`), so editing a user CSS file and pressing Reload (F5 in debug) updates a running UI.
-- **How users override:** a CSS file in the settings folder (`<config>/infamous-audio/ui/user.css`,
-  loaded last, so it can redefine tokens or restyle a class). The app wires the path; ui-kit only
-  offers `AddUserCss`.
+  and `widgets.css` (class rules using `var(--ui-...)`). Tokens are colours only: surface, panel, text,
+  text-dim, accent, accent-dim, warn, danger, track, tick, thumb, focus, meter-low/mid/high. Lengths
+  (radius, spacing, sizes, fonts) are plain values in `widgets.css`; whether `var()` works for
+  lengths in Vizia 0.4.0 is unverified, and a user restyles those through a class rule instead.
+- Vizia's stylesheet list is append-only (no public removal), so themes are not swapped by replacing
+  sheets. Both token sets are loaded once, scoped by a class: `.ui-theme-dark { --ui-...: ... }` and
+  `.ui-theme-light { ... }`; the window root carries exactly one of the two classes. Verified in
+  Vizia 0.4.0 by a headless test: a widget's `var(--ui-surface)` resolves per root class and
+  changes when the class changes. Pitfall: `Context::toggle_class` does nothing on the root (it has
+  no class list); use `EventContext::toggle_class` inside `with_current(Entity::root(), ..)`.
+- `ThemeId` (name, root class, token CSS) and `widgets_css()` are pure data. `gui::install(cx,
+  theme, user_css)` adds both token sheets, `widgets.css`, then the optional user file, then activates
+  the class and builds the `ThemeManager` model, which understands `ThemeEvent::Select(ThemeId)` and
+  `ThemeEvent::Reload` (Vizia's `reload_styles`, re-reading file-backed sheets; F5 does the same in
+  debug builds).
+- **How users override:** a CSS file in the settings folder (`<config>/infamous-audio/ui/user.css`),
+  passed to `install` by the app and loaded last, so it can redefine tokens (`.ui-theme-dark {
+  --ui-accent: #ff0066; }`) or restyle a class. It is read from disk, so edits need only `Reload`.
+  A file added after startup is not supported (Vizia only exposes `add_stylesheet` on the build
+  context).
 - Dark is the default; light is selected through settings. Plugins default to dark and may follow the
   host theme later.
 - `include_style!` reads files from disk in debug builds and embeds them in release builds; ui-kit
@@ -247,10 +263,10 @@ drawn by CSS and Vizia's `ArcTrack`/`Ticks` views.
 | Input logic | table tests per input (drag, fine, scroll, keys, reset, stepped accumulation), asserting exact `Effect` sequences including gesture pairing and disabled input |
 | Binding | `MemoryBinding` call log; failing-begin aborts gesture; widget dropped mid-gesture closes it |
 | Theme contract | pure test: `widgets.css` has no literal colour (`#`, `rgb(`, `oklch(`, named) and every `var(--ui-x)` it uses exists in both token files; both token files define the same set |
-| Views (Vizia) | build each view in a headless `Context::default()` (no window), emit window events, assert binding calls and classes. The plan's Task 0 confirms that this works in 0.4.0 |
+| Views (Vizia) | build each view in a headless `Context` (wrapped in `BackendContext`), deliver `WindowEvent`s with `EventManager::flush_events`, assert binding calls and signals. Confirmed working in 0.4.0 on 2026-10-16 (the plan's `testing::Harness`); pointer positions need layout and are covered by the pure `track_fraction` tests instead |
 | Pixel goldens | **Not in CI** (U4). Skia text and anti-aliasing differ between Linux, macOS, GPU and software GL; a tolerance that survives that also hides real regressions. Instead: model-level snapshots (arc angles, tick positions, label strings as text goldens) plus the gallery |
-| Gallery | `examples/gallery.rs` shows every widget in every theme; `--screenshot <dir>` writes PNGs; CI runs it under Xvfb with `--smoke-test` (opens, draws 60 frames, exits 0) and uploads screenshots as a non-gating artifact |
-| Headless guard | CI step: `cargo test -p infamous-ui-kit --no-default-features` and `cargo tree -p infamous-ui-kit --no-default-features` must not contain `vizia` or `skia` |
+| Gallery | `apps/gallery` shows every widget in either theme (`--light`); `--smoke-test` closes the window after two seconds. CI runs it under Xvfb and takes a screenshot of the X root window with ImageMagick `import` as a non-gating artifact (no screenshot code in the gallery) |
+| Headless guard | `mise run ui-kit-headless` (also a CI step): `cargo test -p infamous-ui-kit --no-default-features` and `cargo tree -p infamous-ui-kit --no-default-features -e normal,dev,build` must not mention `vizia` or `skia` |
 
 ## 10. Logging fields
 
@@ -273,8 +289,8 @@ user action can be followed from click to engine:
 |---|---|---|
 | `rs-check` steps (fmt, clippy, test, arch-check, deny) | yes (Skia prebuilt binaries are downloaded by `skia-bindings` at build time; system packages for X11/GL/fontconfig, exact list recorded by Task 20) | yes |
 | Headless guard | yes | - |
-| Gallery smoke under Xvfb | yes | non-gating (a window may not be available on the runner) |
-| Screenshot artifact | yes | - |
+| Gallery smoke under Xvfb | yes (non-gating until it has passed on CI once) | non-gating (a window may not be available on the runner) |
+| Screenshot artifact | yes (ImageMagick `import`) | - |
 
 Build cost: `skia-bindings` downloads a prebuilt Skia per target; the first build needs network
 access, and a cache (`Swatinem/rust-cache`) keeps later runs short. An air-gapped build is not
