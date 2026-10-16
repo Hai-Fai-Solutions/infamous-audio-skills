@@ -1,0 +1,1450 @@
+since our audio plugins started off now as rust wasm and backend executables. brainstorm with me: does it make sense to switch fully to rust for the backend? shall we drop the web frontend in favoiur of a real desktop application? like a simple daw with sameish featureset? research, also check /home/chris/develop/knowledge-base-ai where we  collected info on rust audio tooling and started researching GUI frameworks in that context. enrich the wiki if needed.
+
+---
+
+ingest what is found into the wiki please. use the wikis helathchecks etc afterwars to confirm everything was ingested ok
+
+---
+
+keep ion mind: we are building if possible an audio application with realtime-like features. users should not have to wait on results, working with audio  plugins while hearing the impact etc
+
+---
+
+i would go for a for now. will it feature realtime a like editing?
+
+---
+
+wait.
+
+---
+
+if we went for clap plugins, we could restructure into a monorepo and just build clap plugins on our own, allowing users to switch them on/off or install/uninstall them? we would also be able to start a github project, and devbelop this in multirepo setting?
+
+---
+
+and our python implementation would be replaced by rust.... what gui would we use? i would like to be able to customize the look and feel later. and we need to be able to build reusable UI components. for example : Radial Dailers. free and with steps (1, 3,7, 10 db gain reduction for example), sliders with a title, left and right margin shown and status value?
+
+---
+
+yes
+
+---
+
+no, we design it first, then create the iomplementation plan
+
+---
+
+yes. adhere to clean architecture and clean code please.
+
+---
+
+a
+
+---
+
+we work on a new branch please
+
+---
+
+c start with linux and macos, both have to work
+
+---
+
+C allow gpl where not opossible otherwise. but can we check if an alternnative licence can be chosen, bought?
+
+---
+
+b
+
+---
+
+c,
+
+---
+
+agreed
+
+---
+
+yes
+
+---
+
+yes. we also need logging (settings: enabled/disabled, loglevels).
+
+---
+
+yes. we also need logging (settings: enabled/disabled, loglevels, log location).
+
+---
+
+yes. we also need logging (settings: enabled/disabled, loglevels, log location) -> mcp shall surface this. perfect for debugging with ai
+
+---
+
+A
+
+---
+
+Firewheel : interesting. what if we used the gameengine to render ui as well?
+
+---
+
+yes
+
+---
+
+yes
+
+---
+
+why not allow any clap plugin? explain
+
+---
+
+letzs follow your recommandation
+
+---
+
+yes
+
+---
+
+yes
+
+---
+
+for linux you mentioned wayland will become a problem?
+
+---
+
+yes
+
+---
+
+ok
+
+---
+
+to support diagnostics from day 1 - would it make sense to build in otel, via middleware hooks for example? and structured logging please for the later aggregation. prmoetheus makes sense as well?
+
+---
+
+what do other software devs in that area/domain do?
+
+---
+
+i would later also be able to follow what users do, what is almost not used etc?
+
+---
+
+iongest our research in the wiki please? /home/chris/develop/knowledge-base-ai
+
+---
+
+comit everythign in the wiki please, and push
+
+---
+
+ok, where are we standing now?
+
+---
+
+1: yes, the rest: lets write the first 2 plans please
+
+---
+
+what are those open pints?
+
+---
+
+lets write the plan for subproject 0
+
+---
+
+subagent -driven. use agents wisely. haiku where possible, sonnet and opus ONLY for reviews if needed
+
+---
+
+please also make sure: we do not need to keep python working module per module. this is a hard rewrite
+
+---
+
+<agent-message from="ad9d850c7a5fd0708">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  - **Status:** DONE
+  - **Commits created:** 621d57d build(rust): add workspace scaffold with lint policy and inner skeleton crates
+  - **Verification:** cargo build --workspace, clippy --all-targets -D warnings, and fmt --check all pass with no warnings on 1.99.0. audiofx tests pass (16/16, unchanged). Pre-commit and commit-msg hooks passed without --no-verify.
+  - **Concerns:** None blocking. Step 1 (branch creation) was skipped per the ruling, and work stayed on feat/rust-workspace-foundation.
+  - **Report file:** /home/chris/develop/hai-fa-solutions/infamous-audio-skills-foundation/.superpowers/sdd/2026-10-15-rust-workspace-foundation/task-1-report.md
+</agent-message>
+
+---
+
+<agent-message from="a5add22c71da1a376">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Spec Compliance
+  - ✅ Spec compliant. The diff matches the brief verbatim on every point I checked:
+    - **`Cargo.toml`:** resolver, members, exclude, `[workspace.package]` values, the three path deps, and every lint entry, including `all` at priority -1.
+    - **Toolchain and clippy config:** `rust-toolchain.toml` and `clippy.toml` (clippy.toml:1-4).
+    - **Skeleton crates:** the three `Cargo.toml` files and `lib.rs` doc comments. Only `infamous-mir` depends on `infamous-dsp`, which matches the dependency rules in global-constraints.md. All three set `[lints] workspace = true`.
+    - **`.gitignore`:** `/target/` sits directly below `rust/*/target/`.
+    - **File set:** the 11 files match the brief's `git add` set. Step 1 was skipped by controller ruling.
+  - ⚠️ Cannot verify from the diff: the build, clippy and fmt results, and the `rust/audiofx` test run (16 passed). These are the implementer's claims and I did not re-run them. `Cargo.lock` (version 4, three packages, mir→dsp edge only) is consistent with a clean build. The `rust-toolchain.toml` pin of 1.99.0 is as specified.
+  - ⚠️ Global-constraints.md says the toolchain is pinned in `mise.toml` as well. Task 1's file list doesn't include `mise.toml`, so this is presumably a later task. I didn't check.
+  
+  ### Strengths
+  - Exact fidelity to the brief with no extra files or scope creep.
+  - Lint policy is centralised in the workspace, and every crate inherits it.
+  - `rust/audiofx` is excluded and `Cargo.lock` is committed.
+  - The doc comments satisfy `missing_docs` without placeholder code.
+  
+  ### Issues
+  #### Critical (Must Fix)
+  None.
+  #### Important (Should Fix)
+  None.
+  #### Minor (Nice to Have)
+  - Nothing worth blocking on. The `[workspace.dependencies]` entries for domain and mir are unused until later tasks, as the brief intends.
+  
+  ### Assessment
+  **Task quality:** Approved
+  **Reasoning:** The diff reproduces the brief exactly and the dependency graph follows the architecture rules. No defects found. The claimed build and test results are unverified by me.
+</agent-message>
+
+---
+
+<agent-message from="a618eeffacb41fc66">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  Commit: 5c7f92d build(rust): add cargo xtask arch-check enforcing the layer rules
+  Tests: cargo test -p xtask, 8 passed (RED: 34 compile errors before implementation; GREEN: all 8 ok). Full clippy -D warnings, fmt --check, and workspace tests clean.
+  arch-check: real workspace ok (exit 0); non-cyclic violation dsp->domain gives "must not depend on" (exit 1); brief's dsp->mir case hits a cargo cycle error (exit 101), which the brief accepts; reverted and ok again (exit 0). git status clean for crates/dsp.
+  Concerns: parse_metadata includes dev/build path deps, so a test-only edge from a lower layer would be flagged; may need a rule later. Empty temp dir possibly left under /tmp from an early mktemp call (outside repo).
+  Report: /home/chris/develop/hai-fa-solutions/infamous-audio-skills-foundation/.superpowers/sdd/2026-10-15-rust-workspace-foundation/task-2-report.md
+</agent-message>
+
+---
+
+<task-notification>
+<task-id>a618eeffacb41fc66</task-id>
+<tool-use-id>toolu_01MGLM52nt3ocADhUDot9VuD</tool-use-id>
+<output-file>/tmp/claude-1000/-home-chris-develop-hai-fa-solutions-infamous-audio-skills/dc6b33d4-8c43-4a52-9c77-672e4d1e1be4/tasks/a618eeffacb41fc66.output</output-file>
+<status>completed</status>
+<summary>Agent "Implement Task 2: xtask arch-check" finished</summary>
+<note>This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim.</note>
+<result>This agent's report was delivered to you as a message from "a618eeffacb41fc66" (its SubagentHandback call). Read it there; it is not repeated here.
+</result>
+<usage><subagent_tokens>82852</subagent_tokens><tool_uses>20</tool_uses><duration_ms>223838</duration_ms></usage>
+</task-notification>
+
+---
+
+<agent-message from="ae3d9e10652f314f0">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Spec Compliance
+  - ✅ Files and registration: xtask/Cargo.toml, xtask/src/main.rs, xtask/src/arch.rs and .cargo/config.toml exist. Cargo.toml has the xtask member and serde_json = "1" (diff lines 152, 169). The alias matches the brief.
+  - ✅ Interfaces: Layer::of (arch.rs:240), may_depend_on (257), check (352) and parse_metadata (404) match the specified signatures. Exit codes are 0 ok, 1 violations, 2 usage or tool error (main.rs:614-642).
+  - ✅ Layer table (arch.rs:257-270) matches the global constraints:
+    - domain, dsp, ui-kit and xtask depend on nothing of ours.
+    - mir depends only on dsp.
+    - application depends on domain, dsp and mir.
+    - adapters depend on application, domain, dsp and mir, so adapter-to-adapter is forbidden.
+    - apps may depend on everything except xtask.
+    - plugins depend only on dsp and ui-kit.
+  - ✅ Tests: all 8 brief tests are present with the same names and assertions. Changes from the brief are fmt rewrapping and the added xtask member. Cargo.lock is committed.
+  - ✅ Step 7: the cycle case the brief allows was hit, so the implementer also tried a non-cyclic violation. Per the report it gave "arch-check: infamous-dsp (Dsp) must not depend on infamous-domain (Domain)" with exit 1, then was reverted. I did not re-run this.
+  - ⚠️ I did not re-run the clippy, fmt or test claims, as instructed. The report's output is consistent with the diff.
+  
+  ### Strengths
+  - The code is the brief's code verbatim, so there is no scope creep and no extras.
+  - check is pure and separate from I/O (load_workspace), so it is unit-testable.
+  - A violation is reported once: unclassified crates are reported, and edges to them are skipped (arch.rs:373-374), which avoids duplicate noise.
+  - Error paths use Result and ExitCode, with no unwrap, expect or panic outside tests. The $CARGO env var is honoured.
+  - The report's self-review is honest about the dev and build dependency behaviour.
+  
+  ### Issues
+  **Critical:** none.
+  
+  **Important:** none.
+  
+  **Minor**
+  - The Unclassified message (arch.rs:327) does not list xtask or crates/ui-kit among the known layer directories. This is cosmetic.
+  - Plan-mandated: parse_metadata (arch.rs:433) counts dev and build path dependencies as layer edges. A test-only dependency pointing outward would be flagged. The report notes this, and it is not a problem for the current crates.
+  - Tests have no direct case for an app depending on xtask or for mir depending on domain. This is brief-mandated coverage, not a defect.
+  
+  ### Assessment
+  **Task quality: Approved**
+  
+  **Reasoning:** The implementation matches the brief verbatim, and the layer table matches the global constraints exactly. Error handling, exit codes and tests are sound, with no defects of consequence.
+</agent-message>
+
+---
+
+<agent-message from="aacc30100a16710d2">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE. Commit 9a31315 build(rust): add cargo-deny licence, advisory and source policy (files: deny.toml new, mise.toml +1 line).
+  
+  Verification: cargo-deny 0.20.2. `cargo deny check` exit 0 (advisories, bans, licenses, sources ok). GPL-3.0-only probe failed as expected (exit 4, error[rejected] on crates/dsp/Cargo.toml:7). Re-run after revert: licenses ok.
+  
+  Concerns:
+  - Brief's `git checkout crates/dsp/Cargo.toml deny.toml` failed because deny.toml was untracked. Reverted by hand (git checkout of Cargo.toml, sed ignore=false back to true). Working tree is clean.
+  - Seven license-not-encountered warnings for allow-list entries, expected with no third-party crates yet.
+  - "cargo:cargo-deny" = "latest" follows the brief but is not reproducible.
+  
+  Report: /home/chris/develop/hai-fa-solutions/infamous-audio-skills-foundation/.superpowers/sdd/2026-10-15-rust-workspace-foundation/task-3-report.md
+</agent-message>
+
+---
+
+<agent-message from="ad493de597db0c57b">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Verdict: Approved. The diff matches the brief and the licence rule is enforced. I judged this from the diff, report and brief and did not re-run cargo-deny.
+  
+  ### Spec Compliance
+  - ✅ `mise.toml:7` adds `"cargo:cargo-deny" = "latest"`, exactly as the brief specifies.
+  - ✅ `deny.toml` matches the brief verbatim (36 lines): graph, advisories, licenses allow-list, private ignore, bans and sources.
+  - ✅ GPL is absent from the allow list.
+  - ✅ `yanked`, `wildcards`, `unknown-registry` and `unknown-git` are all set to deny.
+  - ✅ Only the two intended files changed.
+  - ✅ Step 4 (GPL rejection proof) is reported as done. The cited failure on `crates/dsp/Cargo.toml:7` with exit 4 is plausible and the files were reverted. I did not re-run it.
+  - ✅ The Step 4 revert deviation is legitimate. `git checkout` cannot restore an untracked `deny.toml`, so the implementer reverted by hand and the committed file matches the brief.
+  - ⚠️ The seven `license-not-encountered` warnings are unverified. They are expected while the workspace has no third-party dependencies and are noise for now. They will disappear as dependencies arrive. If they stay noisy, set `unused-allowed-license = "allow"` (a later decision, not needed now).
+  
+  ### Strengths
+  - Real enforcement. Anything outside the explicit allow list is rejected, including every GPL variant, and the proof run shows the rejection happens.
+  - `[licenses.private] ignore = true` is sound here because workspace crates are `publish = false` and MIT. It is the setting the proof run had to flip, which shows it is understood.
+  - `all-features = true` makes the check cover optional dependency graphs.
+  - The report states its caveats honestly.
+  
+  ### Issues
+  **Critical:** none.
+  
+  **Important:** none.
+  
+  **Minor**
+  - `mise.toml:7`: `"cargo:cargo-deny" = "latest"` is not reproducible. It is also inconsistent with the other tools, which are pinned (`rust = "1.99.0"`, `wasm-pack` 0.15.0, `gitleaks` 8.30.1). It is plan-mandated, so it is not a defect. The installed version was 0.20.2. A later task should pin `0.20.2` or use `aqua:EmbarkStudios/cargo-deny` so CI and local runs agree. A newer cargo-deny can change config keys or add advisories.
+  - `deny.toml`: a CC0-1.0 entry is the only slightly permissive item. Fine as written.
+  - `deny.toml:2`: the comment cites "spec D11 and section 10", which I did not check.
+  
+  ### Assessment
+  Task quality: Approved. Reasoning: The implementation follows the brief exactly and the allow-list policy genuinely blocks GPL. The only notable point is the unpinned tool version, which the plan mandated and which should be pinned in a later task.
+</agent-message>
+
+---
+
+<agent-message from="ae337d031b83b2a7c">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  
+  Commits:
+  - 94ca433 feat(application): add diagnostics vocabulary, commands, events, errors, ports and fakes
+  
+  Tests: 8 passed (7 diagnostics + 1 fakes). RED was a compile failure (57 errors, types not defined). GREEN at 7 tests, then 8 after the fakes test.
+  
+  Verification: clippy -D warnings clean; arch-check ok; cargo deny check ok (advisories, bans, licenses, sources), with a warning-level syn duplicate from thiserror/tracing; rustfmt clean on the new crate.
+  
+  Concerns:
+  - cargo-deny is not on PATH; I ran the mise-installed binary at ~/.local/share/mise/installs/cargo-cargo-deny/latest/bin/cargo-deny.
+  - I ran cargo fmt on diagnostics.rs (line wrapping only, no logic change) so the crate passes the standard rustfmt check.
+  - lib.rs doc links to crate::Application, which does not exist yet (brief's text). Needs a target in the use-case task.
+  - The fakes feature has no consumer yet.
+  
+  Report: /home/chris/develop/hai-fa-solutions/infamous-audio-skills-foundation/.superpowers/sdd/2026-10-15-rust-workspace-foundation/task-4-report.md
+</agent-message>
+
+---
+
+<task-notification>
+<task-id>ae337d031b83b2a7c</task-id>
+<tool-use-id>toolu_01Cns1BQnvrxG7zLXwZSJ44z</tool-use-id>
+<output-file>/tmp/claude-1000/-home-chris-develop-hai-fa-solutions-infamous-audio-skills/dc6b33d4-8c43-4a52-9c77-672e4d1e1be4/tasks/ae337d031b83b2a7c.output</output-file>
+<status>completed</status>
+<summary>Agent "Implement Task 4: application vocabulary" finished</summary>
+<note>This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim.</note>
+<result>This agent's report was delivered to you as a message from "ae337d031b83b2a7c" (its SubagentHandback call). Read it there; it is not repeated here.
+</result>
+<usage><subagent_tokens>103138</subagent_tokens><tool_uses>32</tool_uses><duration_ms>468293</duration_ms></usage>
+</task-notification>
+
+---
+
+<task-notification>
+<task-id>ae337d031b83b2a7c</task-id>
+<summary>Agent "Implement Task 4: application vocabulary" was resumed by the user</summary>
+<note>The user resumed this agent from its transcript view; it is running again. Do not treat its work as cancelled or relaunch it; its result arrives in a later task-notification for this task-id.</note>
+</task-notification>
+
+---
+
+<agent-message from="ae337d031b83b2a7c">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  
+  Commits:
+  - 94ca433 feat(application): add diagnostics vocabulary, commands, events, errors, ports and fakes
+  
+  Tests: 8 passed (7 diagnostics + 1 fakes). RED was a compile failure (57 errors, types not defined). GREEN at 7 tests, then 8 after the fakes test was added.
+  
+  Verification:
+  - cargo clippy --workspace --all-targets --all-features -- -D warnings: exit 0, no warnings.
+  - cargo xtask arch-check: arch-check: ok.
+  - cargo deny check (mise-installed binary, since cargo-deny is not on PATH): advisories ok, bans ok, licenses ok, sources ok. Warning only: syn duplicate (2.0.119 via tracing-attributes, 3.0.9 via thiserror-impl).
+  - cargo fmt -p infamous-application -- --check: passes after formatting.
+  - cargo doc -p infamous-application --no-deps: no warnings.
+  
+  Files changed: Cargo.toml, Cargo.lock, crates/application/{Cargo.toml, src/lib.rs, diagnostics.rs, command.rs, event.rs, error.rs, ports.rs, fakes.rs}.
+  
+  Concerns:
+  - cargo-deny not on PATH; ran ~/.local/share/mise/installs/cargo-cargo-deny/latest/bin/cargo-deny.
+  - diagnostics.rs was reformatted with cargo fmt (line wrapping only, no logic change).
+  - lib.rs doc links to crate::Application, which does not exist yet (brief's text verbatim). Needs a target in the use-case task.
+  - The fakes feature has no consumer yet.
+  
+  Full report: /home/chris/develop/hai-fa-solutions/infamous-audio-skills-foundation/.superpowers/sdd/2026-10-15-rust-workspace-foundation/task-4-report.md
+</agent-message>
+
+---
+
+<agent-message from="af724b8f4dd043745">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Spec Compliance
+  - ✅ The workspace changes match the brief:
+    - Cargo.toml adds the `crates/application` member and the `infamous-application`, `thiserror` and `tracing` workspace dependencies.
+    - The crate manifest is verbatim and has the `fakes` feature.
+    - Cargo.lock changes are the expected additions.
+  - ✅ The dependency constraint holds. `crates/application/Cargo.toml:10-14` depends only on domain, dsp, mir, thiserror and tracing.
+  - ✅ Diagnostics types match the brief:
+    - Defaults are enabled, `Info`, retention 7, max 365 (`diagnostics.rs:375-390`).
+    - Validation covers an absolute directory, retention 1..=365 and module-name charset (`diagnostics.rs:393-404`).
+    - `LogQuery` has DEFAULT_LIMIT 100 and MAX_LIMIT 10_000, and `matches` applies all five filters (`diagnostics.rs:445-487`).
+    - `LogLevel` ordering, parse and `Display` via `pad` are present.
+  - ✅ `Command`, `CommandId`, `Event`, `AppError` and the ports match the brief. `thiserror` is used for `SettingsError`, `QueryError`, `AppError` and `PortError`.
+  - ✅ The fakes are all `Clone` and share state through `Rc`. A `FakeClock` clone sees `advance` calls because the offset is a shared `Rc<Cell>` (`fakes.rs:895-914`). Ports are injected as trait objects, not constructed internally.
+  - ✅ `lib.rs` re-exports the full surface. `fakes` is gated by `cfg(any(test, feature = "fakes"))`.
+  - ✅ There are no `unwrap`, `expect` or `panic` calls outside tests. The one `unwrap` is in `fakes.rs:955`, inside `#[cfg(test)]`.
+  - ✅ Test count is 7 in diagnostics plus 1 in fakes, which matches the brief's 8.
+  - ⚠️ I did not run the suite, clippy or `arch-check`. Clippy with `unwrap_used = "deny"` could flag the test `unwrap` unless the lint is relaxed for tests. The brief's code does the same, so I could not verify it.
+  - ⚠️ I did not read the report.
+  
+  ### Strengths
+  - The code follows the brief verbatim, with rustfmt rewrapping only.
+  - `FakeLogStore` keeps its record list in an immutable `Rc<Vec>`. Truncation and "newest wins" are computed correctly, and `limit == 0` cannot panic because of `saturating_sub` (`fakes.rs:862-863`).
+  - `FakeLogControl::apply` fails before mutating anything, so a failed apply leaves the previous settings in place and records nothing. That matches the `LogControl` contract.
+  - The `query_matches_combine_all_filters` test checks both sides of every filter, including the `since` boundary at 1_000 and 1_001.
+  - Public items are documented, and `missing_docs` stays clean.
+  
+  ### Issues
+  **Critical:** none.
+  
+  **Important:** none.
+  
+  **Minor**
+  - `diagnostics.rs:407-412`, plan-mandated: `is_valid_module` accepts malformed names such as `":"`, `"a:b"` or `"::"`. The error text says '::' but a single ':' passes. No test covers this.
+  - `fakes.rs`: `FakeLogControl` (including `fail_with` and `applied`), `RecordingMetrics` and `FakeClock::advance` have no direct tests. Later middleware tests will cover them, but nothing covers them here.
+  - `fakes.rs`: the fakes use `Rc` and `RefCell`, so they are `!Send`. This is fine for the single-threaded design but limits reuse from composition roots.
+  - `Cargo.toml`: the `crates/application` member is placed between domain and dsp, not in alphabetical order. This is cosmetic.
+  - `crates/application/Cargo.toml:14` and `crates/application/Cargo.toml:10-12`: `tracing` and the domain, dsp and mir crates are declared but unused. The brief says this is expected for now. They add no code noise, but they pull `syn` 2 and `once_cell` into Cargo.lock.
+  
+  ### Assessment
+  Task quality: Approved
+  Reasoning: The implementation matches the brief's interfaces, defaults, limits and dependency constraints, and the validation, query matching and fake semantics are correct. The only gaps are minor test-coverage and polish items, most of them plan-mandated.
+</agent-message>
+
+---
+
+list me the models used in our subagents?
+
+---
+
+<agent-message from="ab0694c77dd3bc005">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  Commit: 211d414 feat(application): add command pipeline, Application::execute and diagnostics handler
+  Tests: 17 passed in infamous-application (RED: compile failure on missing types, as expected; GREEN: all pass). clippy -D warnings, fmt --check, and arch-check all clean.
+  Concerns: Application::execute advances the command id even when the command fails. This matches the brief but the brief does not say so explicitly; flagging for later tasks.
+  Report: /home/chris/develop/hai-fa-solutions/infamous-audio-skills-foundation/.superpowers/sdd/2026-10-15-rust-workspace-foundation/task-5-report.md
+</agent-message>
+
+---
+
+<agent-message from="abf5cdf7f50383994">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Verdict: Approved. Task 5 matches the brief and the pipeline code is sound. Only minor test-strength gaps remain. I read the diff and report and did not re-run the suite or clippy, so "17 passed" and "clippy clean" are unverified.
+  
+  ### Spec Compliance
+  - ✅ Traits and types: `CommandHandler`, `Middleware`, `Next::run`, `Pipeline::{new, with, dispatch}`, `Application::{new, execute}` and `DiagnosticsHandler::new` match the brief's signatures (pipeline.rs:241-311, app.rs:25-45, diagnostics_handler.rs:57-95). The code is verbatim apart from rustfmt rewrapping.
+  - ✅ `lib.rs` wiring: the three `mod` lines and four `pub use` lines are as specified. `app.rs` holds the implementation rather than being empty. That is a harmless deviation because Step 3 fills it.
+  - ✅ Binding points:
+    - Every action goes through `Application::execute`.
+    - Middleware order: first added is outermost. The `Vec` is walked front to back by `split_first_mut` (pipeline.rs:267), and the order test asserts it (pipeline.rs:371-389).
+    - Ids start at 1 and increase by 1 (app.rs:35, 41-42), and the numbering test asserts it (pipeline.rs:403-420).
+    - Ports are injected through the constructors.
+    - Validation runs before `apply` (diagnostics_handler.rs:74) and before `query` (diagnostics_handler.rs:82).
+    - Production code has no `unwrap`, `expect` or `panic`.
+    - Port errors map to `AppError::Port` with `"LogControl"` and `"LogStore"`.
+  - ✅ Tests: all 6 handler tests and 3 pipeline tests from the brief are present, with assertions unchanged.
+  - ⚠️ The "17 passed" and "clippy clean" claims are unverified because I did not re-run anything. The code looks consistent with them.
+  
+  ### Strengths
+  - `Next` consumes `self`, so a middleware can call `run` at most once. The slice split gives disjoint `&mut` borrows with no unsafe code and no interior mutability.
+  - The ordering test asserts the full before/handler/after sequence. The short-circuit test asserts the handler never ran.
+  - The id test checks the ids the middleware actually observes.
+  - The handler tests assert rejection without apply (`applied()` is empty and `current()` is unchanged) and rejection before any store read.
+  - The report is honest about ids advancing on failure.
+  
+  ### Issues
+  **Critical:** none.
+  
+  **Important:** none.
+  
+  **Minor:**
+  - `adapter_failure_becomes_port_error` (diagnostics_handler.rs:158-170) checks only the error mapping. It does not assert that the previous settings are still active (`control.current() == settings()`). The binding point "adapter failure leaves previous settings active" therefore rests on the fake's behavior and is not tested. The brief mandates this test as written (plan-mandated).
+  - `next_id += 1` (app.rs:42) would panic on `u64` overflow in a debug build. This is unreachable in practice, and `wrapping_add` or `saturating_add` would remove it.
+  - There is no test that a failing command through `Application` still consumes an id. The report flags this as a judgment call, so a test would pin the behavior down.
+  
+  ### Assessment
+  Task quality: Approved
+  Reasoning: The implementation matches the brief, and the borrow and ordering logic is sound. The tests assert real behavior (order, short-circuit, ids, rejection without apply). Only minor test-strength gaps remain.
+</agent-message>
+
+---
+
+<agent-message from="a4bb3df628088f02e">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  Commit: c053401 feat(application): add tracing and metrics middleware (branch feat/rust-workspace-foundation, not pushed)
+  Tests: cargo test -p infamous-application: 21 passed, 0 failed (RED confirmed first: E0425/E0433 on missing middleware types). JSON paths in the tests were not changed.
+  Verification: clippy --workspace --all-targets --all-features -D warnings clean; fmt --check clean; arch-check: ok; cargo deny: advisories/bans/licenses/sources ok.
+  Concerns:
+  1. The brief's code was not rustfmt-clean, so I ran cargo fmt --all (whitespace only) to satisfy the fmt check. Later tasks will hit the same issue.
+  2. The MetricsMiddleware doc comment mentions command.count/command.duration, but the middleware only calls record_command. Kept as written; wording may need a fix later.
+  Report: /home/chris/develop/hai-fa-solutions/infamous-audio-skills-foundation/.superpowers/sdd/2026-10-15-rust-workspace-foundation/task-6-report.md
+</agent-message>
+
+---
+
+<agent-message from="afc1262f026b9adbb">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Verdict: Approved
+  
+  ### Spec Compliance
+  - ✅ `TracingMiddleware` (`crates/application/src/middleware.rs:406-425`): unit struct that opens the `command` span with `command.id` and `command.kind`. It holds the enter guard across `next.run`, logs `outcome` at INFO (ok) or WARN (error), and returns the result unchanged.
+  - ✅ `MetricsMiddleware<M: Metrics, C: Clock>::new(metrics, clock)` (`:428-438`). It takes the start and end timestamps from the injected `Clock` (`:447-449`). It records on both success and error, because the recording sits after `next.run` with no early return. It passes the kind, the `Outcome` and the duration to `record_command`.
+  - ✅ Dependencies: `tracing-subscriber` and `serde_json` appear only under `[dev-dependencies]` in `crates/application/Cargo.toml`. The application crate gains no adapter or OpenTelemetry dependency.
+  - ✅ The workspace dependency features match the brief (`env-filter`, `json`, `registry`). `lib.rs` has the `mod middleware;` line and the `pub use` re-export.
+  - ✅ The code and the four tests match the brief verbatim apart from rustfmt rewrapping. The diff touches only the five files the brief lists.
+  - ⚠️ I did not re-run the suite or clippy. The report's claims of 21 passing tests and a clean `arch-check` are unverified. The test assertions (`span.name`, `span["command.id"]`, `fields.outcome`) look consistent with tracing-subscriber's JSON format.
+  
+  ### Strengths
+  - The tests check real behavior. The tracing tests parse captured JSON for span fields, level, outcome and the error text. The metrics tests use `FakeClock` with a 5ms advance and also check the failure path.
+  - The enter guard is correct for synchronous code. The final event is emitted inside the span and the guard drops after it.
+  - The error is formatted with `%error` (Display) and is not swallowed.
+  - Cargo.lock changes are only the new tracing-subscriber dependency tree.
+  
+  ### Issues
+  **Critical:** none.
+  
+  **Important:** none.
+  
+  **Minor:**
+  1. `middleware.rs:427`: the doc comment says the middleware "Records `command.count` and `command.duration`". It actually calls `Metrics::record_command`. The metric names belong to the adapter. This wording comes from the brief and is fine, but it could be reworded later.
+  2. `middleware.rs:539-553`: the failure test does not assert that the span fields are present on the WARN line. Only the success test covers span inheritance.
+  
+  ### Assessment
+  **Task quality: Approved.**
+  **Reasoning:** The implementation matches the brief and the spec 3.1 binding points. The guard and duration handling are correct, the tests assert real behavior, and the dependency boundaries hold. The remaining items are cosmetic.
+</agent-message>
+
+---
+
+<agent-message from="ac357485fb62bfc0c">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE_WITH_CONCERNS (all gates green; minor concerns below)
+  Commit: 10f5bbc feat(logging): add JSON Lines logging adapter with runtime settings and file rotation (branch feat/rust-workspace-foundation, not pushed)
+  Tests: 9/9 pass in infamous-adapter-logging (RED: compile failure on missing build/LoggingConfig/directives, captured; GREEN: 9 passed, exit 0).
+  Gates: cargo fmt --check exit 0; clippy --workspace --all-targets --all-features -D warnings exit 0; cargo xtask arch-check "arch-check: ok"; mise exec -- cargo deny check: advisories/bans/licenses/sources ok. deny.toml untouched.
+  API adjustments: none; brief code compiled as written.
+  Files: Cargo.toml, Cargo.lock, crates/adapters/logging/{Cargo.toml, src/lib.rs, src/filter.rs, src/writer.rs, src/json_layer.rs}.
+  Concerns:
+  1. LoggingConfig::new doc says "OTLP export disabled" (copied from brief; no OTLP field yet). Misleading wording.
+  2. apply() does not call settings.validate(); relies on DiagnosticsHandler validating first.
+  3. apply() stores settings even when a directory switch degrades to stderr (status reports Degraded, no error returned).
+  4. LoggingRuntime not yet wired to a composition root (expected).
+  Full report: /home/chris/develop/hai-fa-solutions/infamous-audio-skills-foundation/.superpowers/sdd/2026-10-15-rust-workspace-foundation/task-7-report.md
+  Raw outputs: /tmp/claude-1000/-home-chris-develop-hai-fa-solutions-infamous-audio-skills/a10c5d7b-135d-4293-b00a-feb349d20013/scratchpad/task7-{red,green,clippy,arch,deny}.txt
+</agent-message>
+
+---
+
+<agent-message from="ac1e81660f73c932b">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Verdict: Approved. The code matches the brief verbatim apart from rustfmt. I found no Critical or Important defects in the lock usage, the flush-on-shutdown path or the id propagation. I did not run anything.
+  
+  ### Spec Compliance
+  - ✅ Public interfaces match the brief: `StaticFields::new`, `LoggingConfig::new`, `build`, `LoggingRuntime` (Clone, implements `LogControl`, with `status` and `shutdown`), `LoggingStatus`, `LoggingError`, `FILE_PREFIX` and `FILE_SUFFIX`. Daily rotation is set at writer.rs:1234 and retention comes from `max_log_files`.
+  - ✅ Schema fields: `log.schema_version`=1, `service.name`="infamous-audio", `service.version`, `session.id`, `os.type`, RFC 3339 `timestamp`, lowercase `level`, `target`, span and event fields (including `message`), `trace_id` as 32 hex and `span_id` as 16 hex (json_layer.rs:787-818, lib.rs:863-874).
+  - ✅ Runtime changes to level, enabled and directory go through a reload handle and `switch_to` (lib.rs:961-980).
+  - ✅ An unwritable directory degrades to stderr with a `Degraded{reason}` status, and the process keeps running (writer.rs:1212-1215). The test uses a file as the directory.
+  - ✅ The Cargo manifest depends only on `infamous-application` among workspace crates.
+  - ✅ No `unwrap`, `expect` or `panic` outside tests. Poisoned locks are handled via `PoisonError::into_inner`, and `unwrap_or_default` is used for the timestamp.
+  - ✅ Task scope: the workspace member, the workspace dependencies and all 7 + 2 tests are present. The `LoggingConfig::new` doc comment mentioning OTLP is the expected Task 9 forward reference.
+  - ⚠️ Not verified: clippy, `cargo deny` and `arch-check` results, and that the tests pass.
+  - ⚠️ `apply` does not call `settings.validate()`. Whether the application layer validates before calling is unverified.
+  
+  ### Strengths
+  - **Lock use:** `on_event` takes the `extensions()` read guard per span and drops it inside the loop. The write, which locks the writer's `Mutex`, happens after the loop (json_layer.rs:801-818), so no span lock is held while the writer lock is taken. In `make_writer` the mutex guard is released before any write, because only a cloned `NonBlocking` or stderr is returned (writer.rs:1246-1249). I found no deadlock or re-entrancy path.
+  - **Parent trace id:** `on_new_span` reads the parent's extensions and then takes the child's `extensions_mut`. These are different spans, so there is no self-lock (json_layer.rs:762-774). The `from_root` walk lets the innermost span's `trace_id` and `span_id` win, and span fields are overridden by event fields.
+  - **Reload ordering:** The filter is built and reloaded before any state changes. A bad directive therefore returns `Err` with nothing mutated (lib.rs:962-967). Because `switch_to` never fails, a degraded directory switch still returns `Ok` and is reported through `status()`. That fits the "keep running" requirement.
+  - **Shutdown flush:** `close()` replaces the target, which drops the `WorkerGuard` and flushes. `switch_to` flushes the previous file the same way.
+  - The tests cover each requirement, including a trace-id split across two root spans.
+  
+  ### Issues
+  **Critical:** none.
+  
+  **Important:** none. One item is worth confirming against the brief rather than fixing:
+  - **Span context lost under a stricter level (plan-mandated design):** `EnvFilter` sits in the stack as a global layer (lib.rs:930-932), so info-level spans are disabled when the level is `warn` or `error`. Warn and error events then carry no `trace_id`, `span_id` or span fields such as `command.id`. The tests only run at info level, so this is not covered. Later command-middleware tasks that rely on span context at warn level will need to account for it.
+  
+  **Minor:**
+  1. **Concurrent `apply` calls:** The filter reload happens before the settings lock is taken (lib.rs:962-968). Two concurrent `apply` calls can leave the filter from one and the settings and directory from the other. Taking the lock first would fix this.
+  2. **Blocking on flush:** `*self.lock() = ...` (writer.rs:1206, 1213, 1221) drops the old `WorkerGuard` while holding the writer mutex. The guard's join can block for up to about 1 second, which stalls every logging thread. In `apply` the settings lock is also held across that flush. Moving the old target out of the lock before dropping it avoids the stall.
+  3. **Stale status after shutdown:** `shutdown()` leaves `status()` as `Writing(dir)` even though output now goes to stderr (lib.rs:951-953).
+  4. **Lines outside any span:** They have no `trace_id` or `span_id`, whereas the brief lists both as schema fields. Event fields can also overwrite static or core keys such as `level`, `target` and `timestamp` (json_layer.rs:810-812).
+  5. **Id entropy:** `new_span_id` uses the high half of a v4 UUID (json_layer.rs:750), which contains the fixed version nibble. The span id's 13th hex digit is therefore always `4`, and the trace id carries 6 fixed bits. The ids are still unique enough, but they are not uniform.
+  6. **Dropped lines:** The non-blocking appender drops lines when its buffer is full, and write failures are silently discarded (json_layer.rs:815-816). This is an acceptable trade-off but should be documented.
+  7. **No startup stderr notice:** Nothing is printed when logging degrades at startup. The reason is only available through `status()`.
+  
+  ### Assessment
+  Task quality: Approved.
+  Reasoning: Everything the brief specifies is implemented, and the lock, flush and reload paths hold up on inspection. The remaining items are polish, plus one design caveat that bears on the later middleware tasks (span context at warn level).
+</agent-message>
+
+---
+
+<agent-message from="ac357485fb62bfc0c">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE (Fix round 1 complete; the earlier Task 7 DONE_WITH_CONCERNS report still stands)
+  Commits:
+  - 10f5bbc feat(logging): add JSON Lines logging adapter with runtime settings and file rotation
+  - 747e100 fix(application): keep command span context at warn and error log levels
+  Tests: cargo test -p infamous-application -p infamous-adapter-logging all pass (application 21, logging 10 including new warn_lines_keep_command_context_at_warn_level). RED confirmed first: the warn line had command.id null, with the info_span in place.
+  Gates: clippy --workspace --all-targets --all-features -D warnings exit 0; cargo fmt --all --check exit 0; cargo xtask arch-check ok.
+  Concerns:
+  1. The report file lives under .superpowers/, which .gitignore ignores (line 41), so it is not in git. It is written at the requested path on disk only.
+  2. Carried over from the first round: LoggingConfig::new doc wording about OTLP; apply() does not call validate(); apply() stores settings even when a directory switch degrades to stderr.
+  Report: /home/chris/develop/hai-fa-solutions/infamous-audio-skills-foundation/.superpowers/sdd/2026-10-15-rust-workspace-foundation/task-7-report.md (Fix round 1 section appended)
+</agent-message>
+
+---
+
+<agent-message from="a74345e3533a4eb34">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  F1: ADDRESSED
+  - crates/application/src/middleware.rs:17-19 now opens the span with `tracing::error_span!("command", command.id = id.0, command.kind = command.kind())`, with the one-line comment on line 17 explaining why. Same fields as before; outcome events are unchanged (info for ok, warn for error).
+  - crates/adapters/logging/src/lib.rs:334-355 holds `warn_lines_keep_command_context_at_warn_level`. It sets level=Warn, runs Pipeline(AlwaysFails) with TracingMiddleware, and asserts one line with level "warn" (351), command.id 5 (352), command.kind "GetLogSettings" (353) and a 32-char trace_id (354).
+  
+  New breakage in the fix diff: none. The change is one span level plus a test. ERROR spans stay enabled at warn and error, and a level of off still disables them, so the change is consistent with the existing filter. No Critical, Important or Minor issues found.
+  
+  Test evidence present in report: yes. The report gives the RED run (`cargo test -p infamous-adapter-logging warn_lines_keep`, FAILED, left Null right 5, exit=101) and the GREEN run (`cargo test -p infamous-application -p infamous-adapter-logging`, 10 + 21 passed, exit=0). Clippy, fmt and arch-check are also recorded as exit 0.
+  
+  Out of scope:
+  - The report's RED panic cites lib.rs:349:9, but in the current file line 349 is `let lines = lines(dir.path());` and the command.id assertion is at line 352. The message (left Null, right 5) matches the command.id assertion, so the RED evidence still supports the claim, but the cited line number is stale. Cosmetic only.
+  - The diff's test sets level=Warn, so it does not cover level=error. The fix's comment says "whenever logging is on", which is accurate, but no test covers the error case. Not required by the finding.
+  
+  Verdict: all findings addressed
+</agent-message>
+
+---
+
+<agent-message from="ab6ba855c98578283">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  
+  Commits:
+  - d62e8dc feat(logging): add FileLogStore answering log queries from the JSON Lines files
+  
+  Tests: 15 unit tests pass (10 pre-existing plus 5 new in store::tests) and the roundtrip integration test passes. The brief says 14 unit tests; the actual count is 15.
+  Clippy (-D warnings, --all-features) clean, fmt --check clean, arch-check ok.
+  
+  Concerns:
+  - The brief's "14 unit tests" count is off by one (actual 15).
+  - FileLogStore does not validate limit itself (limit 0 would keep one record); DiagnosticsHandler calls query.validate() first, so this is not reachable through the application path.
+  
+  Report: /home/chris/develop/hai-fa-solutions/infamous-audio-skills-foundation/.superpowers/sdd/2026-10-15-rust-workspace-foundation/task-8-report.md
+</agent-message>
+
+---
+
+<task-notification>
+<task-id>ab6ba855c98578283</task-id>
+<tool-use-id>toolu_01Qa8pLvUUCPfw423RW9ueUi</tool-use-id>
+<output-file>/tmp/claude-1000/-home-chris-develop-hai-fa-solutions-infamous-audio-skills/dc6b33d4-8c43-4a52-9c77-672e4d1e1be4/tasks/ab6ba855c98578283.output</output-file>
+<status>completed</status>
+<summary>Agent "Implement Task 8: FileLogStore" finished</summary>
+<note>This agent stopped with background work of its own still running. It may resume on its own when that work completes or reports, and the same task-id notifies again if it does; the result below may be interim.</note>
+<result>This agent's report was delivered to you as a message from "ab6ba855c98578283" (its SubagentHandback call). Read it there; it is not repeated here.
+</result>
+<usage><subagent_tokens>90884</subagent_tokens><tool_uses>23</tool_uses><duration_ms>225437</duration_ms></usage>
+</task-notification>
+
+---
+
+<agent-message from="ae778ca4cd9022599">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ### Verdict: Approved (Task 8, FileLogStore)
+  
+  ### Spec Compliance
+  - ✅ Matches the brief. `crates/adapters/logging/src/store.rs` is the brief's code verbatim apart from rustfmt. `lib.rs` adds `mod store;` and `pub use store::FileLogStore;`. The unit and integration tests are the same as in the brief.
+  - ✅ Files are read in sorted-name (date) order (`store.rs:109-133`). Only `infamous.*.jsonl` is matched via `FILE_PREFIX` and `FILE_SUFFIX`, and `unrelated.txt` is ignored.
+  - ✅ Memory is bounded by `limit` (`store.rs:94-97`). The window keeps the newest matches and `truncated = matched > limit`. `limit_keeps_newest_and_reports_truncation` asserts `m997..m999` and the truncation flag.
+  - ✅ Malformed lines (bad JSON, bad timestamp, bad level, half-written line) are skipped and counted, and valid records are still returned (`store.rs:81-91`). The test asserts `skipped_lines == 4` and one good record.
+  - ✅ A missing directory returns an empty result (`store.rs:112`).
+  - ✅ There is no `unwrap`, `expect` or `panic` outside tests.
+  - ⚠️ I did not run clippy or the tests. The unit test count differs from the brief by one, as you said.
+  
+  ### Strengths
+  - I/O errors are handled in a principled way. A directory that cannot be listed, other than NotFound, or a log file that cannot be opened returns `PortError`. Unreadable lines inside an opened file are counted as skipped instead of aborting (`store.rs:81`).
+  - Records are streamed through a `VecDeque`, so memory is O(limit) and not O(file size).
+  - `crates/adapters/logging/tests/roundtrip.rs` exercises the real writer and the real reader together. It checks `command.id` filtering and the `command.kind` field mapping, which catches schema drift between the two sides.
+  - Non-string JSON field values are stringified rather than dropped (`store.rs:153-156`).
+  
+  ### Issues
+  **Critical:** none.
+  
+  **Important:** none.
+  
+  **Minor**
+  1. `store.rs:94-97` (plan-mandated): with `limit == 0` the window is not bounded. `window.len() == 0` is true only when it is empty, so after one push `len` is 1, never equals 0, and the window grows without limit. `LogQuery::validate` rejects 0 (`crates/application/src/diagnostics.rs:160`), so this is unreachable through the validated path. `FileLogStore` is a public type with a public `limit` field, so a direct caller could hit it. A `>=` comparison, or an early return when `limit == 0`, would fix it.
+  2. `store.rs:123`: `filter_map(Result::ok)` silently drops directory entries that fail to read. Those entries are neither skipped nor counted in `skipped_lines`. This is low risk.
+  3. Test gap: no test covers a non-NotFound I/O error, an empty line, or `limit` equal to the match count (the `truncated == false` boundary).
+  
+  ### Assessment
+  **Task quality: Approved.**
+  **Reasoning:** The implementation meets every binding point: date order, memory bounded by `limit`, skip-and-count for bad lines, an empty result for a missing directory, and no panics. The only finding is a plan-mandated `limit == 0` edge case that upstream validation blocks.
+</agent-message>
+
+---
+
+<agent-message from="aa3bcd84d2c301b0b">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE
+  Commit: 45e7e13 feat(logging): add opt-in OTLP export and OpenTelemetry metrics adapter (branch feat/rust-workspace-foundation, not pushed)
+  Tests: infamous-adapter-logging 19 unit + 1 roundtrip pass (4 new Task 9 tests); cargo test --workspace all ok; Tasks 7 and 8 tests still pass.
+  Pins: opentelemetry, opentelemetry_sdk, opentelemetry-otlp, opentelemetry-appender-tracing = "0.33" (0.33.1 resolved); tracing-opentelemetry = "0.34" (0.34.0, which requires opentelemetry 0.33). One version of each opentelemetry crate; no "*" left. No API renames were needed.
+  Shutdown: unreachable_collector_does_not_block_shutdown finishes in about 1.7 s (three runs: 1.70, 1.69, 1.77 s).
+  Checks: clippy -D warnings (all-features) exit 0; fmt --check pass; arch-check ok; mise exec -- cargo deny check exit 0 (advisories, bans, licenses, sources ok; only unused-allowance warnings). deny.toml not edited.
+  TDD: RED was E0432 for OtelMetrics and TelemetrySettings (2 errors, import stage). GREEN after implementation.
+  Concerns: the unreachable-collector shutdown takes about 1.7 s, so a real collector outage could delay shutdown; the exporter timeout was not tuned. The metrics periodic-reader path is not covered by tests (the test uses force_flush). Patch versions float within 0.33 except where Cargo.lock pins them.
+  Report: /home/chris/develop/hai-fa-solutions/infamous-audio-skills-foundation/.superpowers/sdd/2026-10-15-rust-workspace-foundation/task-9-report.md
+</agent-message>
+
+---
+
+<agent-message from="a3e1fa8608cbad3ef">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Verdict: Approved. The task matches the brief. The two real gaps, both Minor, are below.
+  
+  ### Spec Compliance
+  - ✅ Off by default: `TelemetrySettings::default()` is disabled with endpoint `http://localhost:4318` and all three signals true (telemetry.rs:1659-1669, tested).
+  - ✅ When disabled, `Providers::start` returns early (telemetry.rs:1685-1691). It builds only a local `SdkMeterProvider` with no reader, so there is no exporter, no HTTP client and no background thread. `tracer()` and `logger` are `None`, so no OTel layers are added.
+  - ✅ Signals are selectable through the `traces`, `metrics` and `logs` flags. Exporters are HTTP/proto at `{base}/v1/{traces,metrics,logs}`. A trailing `/` on the endpoint is trimmed. The service name is `infamous-audio`.
+  - ✅ `command.count` (u64 counter) and `command.duration` (f64 histogram, unit `s`) carry the attributes `command.kind` and `outcome` (metrics.rs:1574-1595).
+  - ✅ Interfaces match the brief: `with_telemetry`, the `telemetry` field, `LoggingRuntime::meter`, `shutdown` flushing the providers, `OtelMetrics::new`, and `LoggingError::Telemetry`.
+  - ✅ Versions are pinned with no `*`. In the Cargo.lock part of the diff, `opentelemetry`, `-sdk`, `-otlp`, `-appender-tracing`, `-http` and `-proto` are all 0.33.1, and `tracing-opentelemetry` is 0.34.0. The report says cargo-deny passes, and `deny.toml` was not edited. I did not re-run it.
+  - ✅ The new code has no `unwrap`, `expect` or `panic` outside tests.
+  - ⚠️ I did not re-run the suite or cargo-deny. The shutdown time of about 1.7 s is the report's claim.
+  - ⚠️ I did not check the behaviour of `PeriodicReader` and the batch processors against an unreachable collector beyond that one timing claim.
+  
+  ### Strengths
+  - The disabled path is clean, as described above.
+  - Layer ordering is correct: the reloadable `EnvFilter` is the first layer in the `Registry`. A plain `EnvFilter` layer gates `enabled` for the whole subscriber, so the OTel trace and log layers obey the level filter too (lib.rs:1505-1510).
+  - Shutdown order is tracer, meter, logger, then `writer.close()` (lib.rs:1538-1539). Provider shutdown errors are deliberately discarded, so an unreachable collector cannot fail it.
+  - A telemetry-start failure is mapped to a typed `LoggingError::Telemetry` with the exporter's message and propagated with `?`.
+  - The brief's builder code compiled against 0.33 without changes, so no renames needed handling.
+  
+  ### Issues
+  Critical: none.
+  
+  Important: none.
+  
+  Minor:
+  1. The feedback filter (telemetry.rs:1765-1769) matches by prefix on `opentelemetry`, `reqwest`, `hyper`, `h2` and `tower`. It misses `tracing_opentelemetry`, which does not start with `opentelemetry`. It also misses other transport-stack targets such as `rustls`, `tokio` and `want`. This is plan-mandated, and the logs-only bridge is the path that matters. Consider adding `tracing_opentelemetry` and `rustls`.
+  2. `is_telemetry_internal` has no unit test, and nothing tests that the signal flags are honoured individually.
+  3. The trace layer is not filtered by target (lib.rs:1495-1497, noted in the report). If the exporter stack emits `reqwest` or `hyper` spans at a verbose level, they would be exported as traces. This is plan-mandated and low risk at the default levels.
+  4. `start` builds the signals in sequence. If the metrics or logs exporter fails after the tracer provider exists, the tracer provider is dropped without an explicit shutdown. This is rare and relies on drop behaviour.
+  5. The shutdown bound is only empirical, with the batch and periodic exporters left at defaults. The report discloses this.
+</agent-message>
+
+---
+
+<agent-message from="a597a064bf10f1653">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: BLOCKED at Step 8 (cargo-deny licence rejection). Nothing committed; changes left in the working tree.
+  Commits: none. The commit message is ready for after the licence decision: "feat(cli): add infamous-audio CLI as first composition root with logs query and settings".
+  Tests: RED then GREEN. cli unit tests 3/3 pass, cli end-to-end tests 4/4 pass. Workspace tests, clippy -D warnings, fmt --check and xtask arch-check all pass.
+  Concern: cargo deny fails on option-ext 0.2.0 (MPL-2.0), pulled in by dirs 6 -> dirs-sys -> option-ext. Decision needed: (a) allow MPL-2.0 in deny.toml, or (b) drop dirs and read XDG_STATE_HOME/HOME from std::env (changes default_log_dir). I did not edit deny.toml.
+  Deviation: added #![allow(clippy::unwrap_used)] to apps/cli/tests/cli.rs, because clippy.toml exempts only #[test] fns and the brief's helper is a plain fn.
+  Report: /home/chris/develop/hai-fa-solutions/infamous-audio-skills-foundation/.superpowers/sdd/2026-10-15-rust-workspace-foundation/task-10-report.md
+</agent-message>
+
+---
+
+<agent-message from="a597a064bf10f1653">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE. Ruling (option b) applied; dirs dropped; deny.toml untouched.
+  Commit: 5a98346 feat(cli): add infamous-audio CLI as first composition root with logs query and settings
+  Tests: RED (E0425, log_dir_from missing) then GREEN. cli unit 6/6, cli integration 4/4; workspace tests all ok; clippy -D warnings, fmt --check, arch-check and cargo deny (licenses ok) all pass.
+  Concerns: the Step 7 manual run predates the ruling (it used the dirs-based default); the explicit --log-dir path it used is unaffected. The report file is under .superpowers and is not tracked by git.
+  Report: /home/chris/develop/hai-fa-solutions/infamous-audio-skills-foundation/.superpowers/sdd/2026-10-15-rust-workspace-foundation/task-10-report.md
+</agent-message>
+
+---
+
+but the dirs crate is mit OR apache
+
+---
+
+<agent-message from="ad9c3f8d54d60c7b0">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Verdict: Approved. No Critical or Important issues.
+  
+  ### Spec Compliance
+  - ✅ Binary `infamous-audio` (apps/cli/Cargo.toml:9-11), package `infamous-cli`, `apps/cli` member registered; workspace deps anyhow and clap added.
+  - ✅ R1: `dirs` is absent from the diff and Cargo.lock (no dirs, dirs-sys or option-ext). `default_log_dir` delegates to the pure `log_dir_from` (apps/cli/src/main.rs:507-535). macOS gives $HOME/Library/Logs/infamous-audio. Linux uses $XDG_STATE_HOME/infamous-audio/logs when that value is absolute, otherwise $HOME/.local/state/infamous-audio/logs. Missing or empty HOME is an error. Four unit tests (main.rs:651-681) cover those cases.
+  - ✅ R2: `#![allow(clippy::unwrap_used)]` at apps/cli/tests/cli.rs:3 is accepted.
+  - ✅ Exit 0/1 with `error: ...` on stderr (main.rs:537-545); e2e tests assert code 1.
+  - ✅ Relative `--log-dir` is rejected with a message containing "absolute" (e2e test at cli.rs:838). This relies on `build`'s validation from an earlier task.
+  - ✅ OTLP is enabled only when `--otel-endpoint` is given (main.rs:556-563); otherwise `TelemetrySettings::default()`, which is off by default.
+  - ✅ `runtime.shutdown()` runs after the command, on both success and failure, because `result` is captured first (main.rs:576-581).
+  - ✅ The app depends only on workspace crates, and anyhow is used only in the app.
+  - ⚠️ Not re-run: cargo-deny, clippy and arch-check results are taken from the report.
+  
+  ### Strengths
+  - Wiring order is correct. The logger is built and installed globally (main.rs:566-567) before the Pipeline and Application are created, so everything the command does is logged.
+  - `render` is cleanly separated and has an exact-string test and a JSON round-trip test.
+  - All stdout output goes through `println!`; skipped-line and truncation notes go to stderr. With `--json`, stdout is one JSON object per line.
+  - The e2e tests check real behavior across two processes: the first run's `command finished` record, with its `command.kind` and `command_id`, appears in the second run's output. They also cover exit codes and stderr content.
+  - No `unwrap` or `panic` in production code. The `since_minutes` arithmetic is checked and saturating.
+  
+  ### Issues
+  Critical: none.
+  Important: none.
+  
+  Minor
+  - main.rs:567: if `set_global_default` fails, `?` returns before `runtime.shutdown()`. Practically unreachable in a fresh process, but it is a small gap in "shutdown on every path".
+  - main.rs:497: the doc comment says "Wall-clock based monotonic clock", but the code uses `Instant::now()`, which is monotonic and not wall-clock.
+  - apps/cli/Cargo.toml:398,404: `serde_json` is listed in both `[dependencies]` and `[dev-dependencies]`. The dev-dependency entry is redundant (the brief's own text has this too).
+  - No e2e test covers `--otel-endpoint`, `--log-level`, the human (non-`--json`) output, or `--since-minutes`.
+  - task-10-report.md still says "BLOCKED… nothing committed" in its headline, although the ruling section and the commit show otherwise. This is a stale report, not a code issue.
+  
+  ### Assessment
+  Task quality: Approved.
+  Reasoning: The diff meets every binding point and both rulings. Logger install, handler wiring and shutdown order are correct, error handling and exit codes are sound, and the e2e tests assert real cross-run behavior. Only polish issues remain.
+</agent-message>
+
+---
+
+<agent-message from="ac72591c065f8b63e">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE (Steps 1-6 and local commit of Step 7). Not pushed, no PR (per ruling).
+  
+  Commit: 0aaed19 ci(rust): run Rust checks on Linux and macOS and add hooks, tasks and docs (on feat/rust-workspace-foundation, based on 5a98346).
+  
+  Verification: `mise run rs-check` exit 0 (fmt, clippy, tests, arch-check, cargo deny: advisories/bans/licenses/sources ok). `uv run pre-commit run --all-files` exit 0 (all hooks Passed, including Python ruff/mypy). Rust hooks cargo-fmt, cargo-arch-check, cargo-clippy (pre-push) each Passed. `cz bump --dry-run --yes` exit 0, "bump: version 0.11.0 → 0.12.0", no tag or commit; it does not list Cargo.toml because the dry run exits before version_files, so I verified the config by running commitizen's update function on a scratch copy (changes only the workspace version line). cargo-deny 0.20.2 confirmed. actionlint on ci.yml clean; compose config valid.
+  
+  Concerns:
+  - CI rust/rust-deny jobs not run on GitHub (needs push/PR).
+  - uv.lock is stale (0.10.0 vs 0.11.0); uv run rewrites it. Left out of the commit (restored), pre-existing.
+  - grafana/otel-lgtm:latest unpinned (per brief); compose stack not started end to end.
+  - deny.toml has 4 unused license allowances (warnings only).
+  - rs-check needed no fix: cargo deny resolves inside mise run.
+  
+  Report: /home/chris/develop/hai-fa-solutions/infamous-audio-skills-foundation/.superpowers/sdd/2026-10-15-rust-workspace-foundation/task-11-report.md
+</agent-message>
+
+---
+
+<agent-message from="a2dab128d4ba6747e">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Verdict: Approved. Task 11 matches the brief and both rulings. I found no Critical or Important issues. I did not check the cargo-deny-action version or mise-action behaviour against upstream.
+  
+  ### Spec Compliance
+  - ✅ CI jobs `rust` and `rust-deny`, `.github/workflows/ci.yml` lines 32-76 of the diff. They are identical to the brief: matrix ubuntu-latest and macos-latest, fmt, clippy `-D warnings --all-targets --all-features`, tests, `cargo xtask arch-check`, `fail-fast: false`, the PR-only `if`, and `contents: read`. The existing Python jobs are untouched; the diff only appends after them.
+  - ✅ Pre-commit hooks, `.pre-commit-config.yaml` lines 93-114 of the diff.
+    - `cargo-fmt` and `cargo-arch-check` run at the commit stage.
+    - `cargo-clippy` has `stages: [pre-push]`.
+    - `default_install_hook_types` already includes `pre-push`, so the clippy hook gets installed.
+    - The arch-check `files` regex matches `Cargo.toml` at any depth.
+  - ✅ Mise tasks, `mise.toml` lines 216-236 of the diff. `rs-check`, `rs-test`, `observability-up` and `observability-down` match the brief.
+  - ✅ R2: `mise.toml` pins `"cargo:cargo-deny" = "0.20.2"`.
+  - ✅ R1: no push or PR in the report, and the diff has only a local commit.
+  - ✅ Commitizen: `version_files = ["Cargo.toml:^version ="]`. `Cargo.toml` line 16 is the only line matching `^version`, and it reads `version = "0.11.0"`.
+  - ✅ `dev/observability/compose.yaml` is identical to the brief.
+  - ✅ ARCHITECTURE.md matches the code.
+    - The binary is `infamous-audio`: `apps/cli/Cargo.toml` has `[[bin]] name = "infamous-audio"`, with package `infamous-cli`.
+    - `logs query` has `--level`, `--command-id` and `--json` (`apps/cli/src/main.rs` lines 55-77).
+    - `logs settings` exists, and `--otel-endpoint` is a global flag.
+    - OTLP is off unless `--otel-endpoint` is given (`main.rs` lines 142-148).
+    - The macOS log directory `Library/Logs/infamous-audio` (`main.rs` line 104) and the Linux `.local/state` fallback (`main.rs` line 111) match the documented paths.
+    - It documents the hard rewrite and the last Python tag `v0.11.0`.
+  - ⚠️ The report says `uv run cz bump --dry-run --yes` showed 0.11.0 → 0.12.0. The brief expects the output to list `Cargo.toml` among the files it would update, and the report's excerpt does not show that. I did not re-run it. The regex looks correct.
+  - ⚠️ CI has not run on GitHub. The report says actionlint is clean and `mise run rs-check` passes locally.
+  
+  ### Strengths
+  - The change is scoped to the brief's file list and applied verbatim.
+  - The report left the incidental `uv.lock` rewrite out of the commit.
+  - `rust-toolchain.toml` pins 1.99.0, the same as `mise.toml`, so `jdx/mise-action` with `install_args: rust` and the local toolchain stay consistent.
+  - `deny.toml` uses the current `[graph]` and `yanked` keys, so it should load in both the pinned 0.20.2 and the action's cargo-deny.
+  
+  ### Issues
+  Critical: none.
+  
+  Important: none.
+  
+  Minor:
+  1. `Cargo.lock` is not covered by `version_files`. After a bump, the workspace crate versions in `Cargo.lock` go stale, and any later `--locked` build would fail. This is plan-mandated, and CI does not use `--locked` today.
+  2. `rust-deny` uses `cargo-deny-action@v2` unpinned, while local cargo-deny is pinned to 0.20.2. Policy results could drift between CI and local runs. This is plan-mandated.
+  3. The `rust` and `rust-deny` jobs run only on `pull_request`, not on pushes to `main`. This is plan-mandated.
+  4. `grafana/otel-lgtm:latest` is unpinned. This is a dev-only stack.
+  
+  ### Assessment
+  Task quality: Approved. Reasoning: The CI, hook, mise, commitizen and docs changes follow the brief and both rulings. The documented binary name, flags and log paths match the actual code. The remaining points are plan-mandated nits.
+</agent-message>
+
+---
+
+yes
+
+---
+
+this affects the dirs crate decision?
+
+---
+
+<agent-message from="ad6b4a92251388b0d">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  ## Whole-branch review: 6413e81..0aaed19 (sub-project 0, Rust workspace foundation)
+  
+  **Verdict: not ready yet. It can merge after the three Important fixes below** (black-holed collector timeout, `--command-id` across runs, `SetLogSettings` with an unusable directory). The structure is sound; the problems are in how the logging pieces behave at runtime.
+  
+  How I checked: I read the ledger, the plan's Global Constraints and Review Focus, spec §1–3 and §8–10, and every source file on the branch. I built `infamous-audio` and ran it against log directories in the scratchpad. Focused tests pass for `infamous-adapter-logging`, `infamous-application` and `infamous-cli`. `cargo deny check` is ok (4 license-not-encountered warnings, 3 duplicate-crate warnings). The worktree is untouched; only the ignored `target/` changed.
+  
+  ### Strengths
+  - **Layering holds.** The dependency edges match spec §1 exactly. `arch-check` classifies crates by directory and rejects adapter→adapter edges. Concrete adapters (`LoggingRuntime`, `FileLogStore`, `OtelMetrics`, `SystemClock`) are created only in `apps/cli/src/main.rs:150-160` and passed in through constructors.
+  - **Logic sits in the right layer.** Query filtering (`LogQuery::matches`) and settings validation live in `application`; the adapter only reads files and switches writers. The CLI only parses arguments and prints.
+  - **The log path is consistent end to end.**
+    - `command.id` is a u64 all the way: `record_u64` → JSON number → `as_u64` → `LogRecord.command_id` → JSON number in `--json` output.
+    - `trace_id` and `span_id` are inherited from the root span, and the innermost span's id wins.
+    - The ERROR-level command span ruling is proven at warn level by `warn_lines_keep_command_context_at_warn_level`.
+    - `roundtrip.rs` and the CLI end-to-end test check that one run's lines can be read back by the next.
+  - **The subscriber is installed globally exactly once,** in the composition root; tests use scoped dispatch.
+  - **`shutdown()` runs on every non-panic path** after `build` succeeds. `tracing-appender` 0.2.5 prunes old files on open (rolling.rs:616), so retention also works for short-lived CLI runs.
+  - **Two processes writing the same daily file** is safe enough: the file is opened in append mode with one write per line, and the store skips any torn line.
+  - **Review Focus coverage:** all five tests exist and pass — `unwritable_directory_degrades_to_stderr`, `skips_and_counts_malformed_lines`, `invalid_settings_are_rejected_and_not_applied` (plus `relative_directory_is_rejected` and `module_names_must_be_filter_safe`), `limit_keeps_newest_and_reports_truncation`, `unreachable_collector_does_not_block_shutdown`. Focus #5's test only covers the fast-failure case, though; see I1.
+  
+  ### Issues
+  
+  **Critical:** none.
+  
+  **Important (should fix)**
+  
+  **I1. A collector that never answers breaks the 10-second shutdown bound (Review Focus #5).**
+  - Where: `crates/adapters/logging/src/telemetry.rs:61-105` (exporters built without a timeout) and `:120-128` (three provider shutdowns in sequence).
+  - What happens: with `--otel-endpoint http://10.255.255.1:4318`, `infamous-audio logs settings` took **11 010 ms**. The log shows `BatchSpanProcessor.Shutdown.Timeout` followed by 5-second export errors.
+  - Why the test misses it: it uses `127.0.0.1:9`, which refuses the connection immediately (about 1.7 s). A firewalled endpoint or a dropped VPN — the realistic "unreachable" — costs the user over 10 s on every CLI call.
+  - Fix:
+    - Set `.with_timeout(Duration::from_secs(2))` on each exporter builder.
+    - Use `shutdown_with_timeout` on the providers, or run the three shutdowns in parallel.
+    - Change the test to a local `TcpListener` that accepts connections and never replies. That is deterministic in CI.
+  
+  **I2. `--command-id` returns commands from every run.**
+  - Where: `crates/application/src/app.rs:16,22`; filter at `diagnostics.rs:179-181`; flag at `apps/cli/src/main.rs:70`.
+  - What happens: `Application` numbers commands from 1 in each process, and every CLI call is a new process. `logs query --command-id 1` returned all three earlier runs (three different `session.id`s). The desktop app will repeat ids across restarts within the 7-day retention window. The diagnostics MCP server (M1) will rely on this filter.
+  - The spec does not say whether ids are unique across runs, but a user expects a command id to identify one command.
+  - Fix (pick one):
+    - add `session_id: Option<String>` to `LogQuery` plus a `--session` flag, and make the command-id filter default to the newest session that contains that id; or
+    - make `CommandId` unique across processes.
+  - Add an end-to-end test with two runs.
+  
+  **I3. `SetLogSettings` with an unusable directory succeeds and silently moves logging to stderr.**
+  - Where: `crates/adapters/logging/src/lib.rs:182-201`; `writer.rs:53-66`.
+  - What happens: `apply` reloads the filter first, then `switch_to`. If the new directory can't be opened, the working file writer is dropped, the status becomes `Degraded`, and `apply` still returns `Ok`. The handler then emits `LogSettingsChanged`, and later `QueryLogs` reads the bad directory and returns nothing.
+  - Why it matters: the port contract promises "on error the previous settings stay active". A user who mistypes a directory gets success and loses their logs. Also, re-applying the same directory after fixing permissions never retries, because the directory is unchanged.
+  - No CLI setter exists yet, so this is not reachable from the CLI today, but the desktop app and MCP are next.
+  - Fix:
+    - Open the new writer before touching the filter or the stored settings, and return `PortError` on failure.
+    - Retry when the status is `Degraded` even if the directory is the same.
+    - Add an adapter test asserting the old directory still receives lines (this also covers the deferred T5-a).
+  
+  **I4. Degraded logging is never shown to the user.**
+  - Where: `apps/cli/src/main.rs:152-153` and `217-231`.
+  - What happens: with an unwritable `--log-dir`, every call prints a raw JSON line to stderr with no explanation, and `logs settings` still prints `directory: …` as if logging there worked. `LoggingRuntime::status()` is never read. Review Focus #1 says the status "reports Degraded with the reason", but nobody can see it.
+  - Fix: after `build`, if the status is `Degraded`, print one line to stderr: `note: cannot write logs to X (reason); logging to stderr`. Have `logs settings` print the status as well.
+  
+  **I5. `TracingMiddleware` does not record duration (spec §3.1).**
+  - Where: `crates/application/src/middleware.rs:18-25`.
+  - What's wrong: the spec says it "records outcome and duration"; only `outcome` and `events` are written. The plan dropped duration.
+  - Why it matters: file logs — the default and the only local diagnostics — can't show slow commands. Metrics and OTel span durations exist only when OTLP is turned on.
+  - Fix: add a `duration_ms` field, measured with `Instant` or an injected `Clock`, and assert it in the warn-level adapter test.
+  
+  **Minor (nice to have)**
+  - **M1. Every validation error prints its message twice.** `error.rs:9,12` and `logging/src/lib.rs:91` combine `{0}` with `#[from]`, which also makes the inner error the source, so anyhow's `{:#}` prints it again. Reproduced: `error: invalid log query: limit must be between 1 and 10000, got 0: limit must be between 1 and 10000, got 0`. The same happens for a relative `--log-dir`. Fix: drop `{0}` from the message, or write a manual `From` impl with no source.
+  - **M2. Human-readable output is noisy.** `apps/cli/src/render.rs:27` prints every field, so each line carries `log.schema_version`, `service.name`, `service.version`, `session.id`, `os.type`, `span_id` and `trace_id` (about 250 characters of noise). Hide the per-process fields in human mode; `--json` keeps everything. Messages containing newlines also break the one-line-per-record layout.
+  - **M3. Spec §3 says "human-readable to console", but there is no console layer,** and the degraded fallback writes JSON to stderr. Either record a ruling that the CLI has no console output, or add a human-format stderr layer at warn and above.
+  - **M4. File `trace_id`s don't match OTel `trace_id`s when OTLP is on** (documented in `json_layer.rs:3-4`), so you can't jump from a file line to its trace in Tempo. Reading `OtelData` from the span extensions when it is present would fix this later.
+  - **M5. Spec §8 lists cargo-deny in pre-commit; only `arch-check`, `fmt` and `clippy` hooks were added.**
+  - **M6. `--otel-endpoint` with an unreachable collector exits 0 with no message;** the errors only appear in the log file.
+  - **M7. The default log directory is computed in the CLI** (`main.rs:93-121`). The desktop composition root will need the same function; it belongs in the logging adapter.
+  - **M8. A relative `--log-dir` is rejected** rather than resolved against the current directory. The behaviour is tested and deliberate; resolving it would be friendlier.
+  
+  ### Deferred-minor triage (from the ledger)
+  - **T2** Unclassified message omits `xtask` and `ui-kit` — can wait: message text only.
+  - **T2** dev/build path deps count as layer edges — can wait: strict on purpose, per the plan.
+  - **T3** license-not-encountered warnings (now 4) — can wait: cosmetic; `unused-allowed-license = "allow"` silences them.
+  - **T4** `is_valid_module` accepts a single `:` — can wait: no settings setter exposed yet. Fix when SetLogSettings gets a UI or MCP surface.
+  - **T4** fakes lack direct tests — can wait: covered indirectly.
+  - **T5** adapter-failure test doesn't assert previous settings stay — **fix before merge, together with I3** (the real adapter breaks that contract).
+  - **T5** no test that a failed command consumes an id; `next_id` overflow — can wait: u64 overflow is unrealistic. Revisit with I2.
+  - **T6** MetricsMiddleware doc names adapter instruments — can wait: doc only.
+  - **T6** failure tracing test doesn't assert span fields on the WARN line — can wait: now covered by `warn_lines_keep_command_context_at_warn_level`.
+  - **T7** concurrent `apply()` can mix filter and settings — can wait; must be fixed before a second thread (MCP server, sub-project 4) calls `apply`.
+  - **T7** old WorkerGuard dropped while the writer mutex is held (up to ~1 s flush stall) — can wait: only on a directory switch. Fold it into the I3 rework.
+  - **T7** `status()` stale after shutdown — can wait.
+  - **T7** lines outside spans lack trace/span ids — can wait: there is no span context to take them from.
+  - **T7** event fields can overwrite core keys — can wait: nothing logs `level`, `target` or `timestamp` today. It's cheap, though (insert the core keys last), and protects the versioned schema.
+  - **T7** span-id nibble not uniform — can wait: confirmed hex position 12 is always `4`; ids are still unique enough.
+  - **T7** dropped lines (lossy non-blocking writer) undocumented — can wait.
+  - **T7** no stderr notice on degraded startup — **fix before merge** (this is I4).
+  - **T8** window unbounded when `limit == 0` is called directly — can wait: the validated path rejects 0. A one-line guard is cheap.
+  - **T8** unreadable directory entries silently dropped; no tests for other I/O errors or `limit ==` match count — can wait.
+  - **T9** feedback filter misses `tracing_opentelemetry`/`rustls`; trace layer not target-filtered — can wait: matters only at debug/trace with OTLP on.
+  - **T9** `is_telemetry_internal` and per-signal flags untested — can wait.
+  - **T9** partial-start failure drops the tracer provider without shutdown — can wait: the SDK's Drop shuts it down.
+  - **T9** shutdown bound only empirical (~1.7 s) — **fix before merge**: measured 11.0 s with a black-holed endpoint (I1).
+  - **T10** `set_global_default` failure returns before `shutdown()` — can wait: nothing has been written, and Drop flushes.
+  - **T10** SystemClock doc says "Wall-clock based monotonic" — can wait: trivial doc fix, bundle it with the others.
+  - **T10** `serde_json` duplicated in dev-deps — can wait.
+  - **T10** no end-to-end tests for `--otel-endpoint`, `--log-level`, human output, `--since-minutes` — can wait, but add the `--otel-endpoint` one with I1.
+  - **T11** `Cargo.lock` not in `version_files` — can wait until a release workflow builds with `--locked`.
+  - **T11** cargo-deny-action unpinned vs local 0.20.2 — can wait; pinning is cheap and stops CI and local from diverging.
+  - **T11** Rust jobs run on PRs only — can wait: matches the existing jobs; `main` only receives PRs.
+  - **T11** `otel-lgtm:latest` — can wait: dev stack only.
+  - **Open user question (MPL-2.0 / `dirs`)** — not a merge blocker; it's the user's decision.
+  
+  ### Declined to judge
+  - Python CI jobs and hooks still running: spec §9 allows removing them "at any point".
+  - `--log-level` sets the writing level, not a query filter: deliberate and documented in `--help`.
+  - Logs (with paths) exported over OTLP when opted in: the spec itself allows `otel.signals=logs` while also saying "logs stay local".
+  - Lost buffered lines on a panic, and no panic hook: crash handling is sub-project 11, and panics are denied by lint.
+  - `Application`/`Pipeline` not `Send`: no multi-threaded caller until sub-project 4.
+  - Spec's `engine=debug` vs the implemented targets like `infamous_adapter_engine`: there is no engine crate yet.
+  - No "no matching records" message on an empty query: silence is acceptable for a scriptable CLI.
+  - `logs query` logging its own run into the files it reads: inherent to "every command is logged" (spec D7, §3).
+  - Variable-width RFC 3339 timestamps (trailing zeros trimmed): cosmetic.
+  - Field values flattened to strings in `LogRecord.fields`: the plan specifies the type.
+  - `cargo-audit` replaced by cargo-deny advisories: same RustSec database; the ledger accepted it.
+  
+  ### Recommendations
+  1. Fix I1, I3 (with T5-a) and I4 first. They are small and local to `telemetry.rs`, `lib.rs`/`writer.rs` and `main.rs`.
+  2. Decide I2 now with a ledger ruling (a session filter or globally unique ids), before the MCP server builds on `QueryLogs`.
+  3. Add duration to `TracingMiddleware` (I5) and fix the doubled error messages (M1) in the same pass; both are one-liners.
+  4. Record a ruling on the console-format deviation (M3) so later sub-projects don't rediscover it.
+  
+  ### Assessment
+  **Ready to merge? With fixes.** The layering, end-to-end log schema and CI foundation are correct and consistent. But a black-holed collector exceeds the 10 s shutdown bound (measured 11.0 s), `--command-id` returns commands from every run, and `SetLogSettings` with an unusable directory reports success while logs silently move to stderr. These should be fixed, or explicitly ruled on, before sub-projects 1–4 build on them.
+  
+</agent-message>
+
+---
+
+<agent-message from="a41b67854a5477e17">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE_WITH_CONCERNS
+  Commits:
+  - c89e79d fix(logging): bound OTLP export and shutdown time when the collector does not answer
+  - ba1052a feat(diagnostics): filter log queries by session so command ids are unambiguous
+  - 0789c7d fix(logging): reject unusable log directories in SetLogSettings and retry degraded ones
+  - c7c36a3 feat(cli): report degraded logging on stderr and in logs settings
+  - 571b5e9 feat(application): record command duration in the tracing middleware
+  - 4fd0756 fix: tidy error messages, human log output, schema key protection and small guards
+  - ed4ca04 build(rust): allow MPL-2.0 for unmodified dependencies
+  - a231149 test(logging): remove debug print from the silent collector test (follow-up)
+  Tests: mise run rs-check exit 0; workspace 69 passed, 0 failed. F1 silent-collector shutdown 10.0045 s before, 3.0010 s after.
+  Concerns:
+  - F7 MPL-2.0 allowance is inert: option-ext is not in the dependency graph (cargo deny warns license-not-encountered). Allowance added as briefed.
+  - F3: if the filter reload (step 3) fails after a successful directory switch, the error is returned with the new directory already active. Brief order followed; flagging for review.
+  - F5 and F2 e2e: test and implementation landed in one step, so separate RED was not captured there (F5 has behavioural RED via zeroed duration_ms).
+  - Report left uncommitted in the worktree (.superpowers is not tracked by git status).
+  Report: /home/chris/develop/hai-fa-solutions/infamous-audio-skills-foundation/.superpowers/sdd/2026-10-15-rust-workspace-foundation/final-fixes-report.md
+</agent-message>
+
+---
+
+<agent-message from="acc147d21484ed1e2">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  All seven findings are addressed, and I found no new Critical or Important breakage in the fix diff. I judged from the diff and the report's evidence and did not re-run any tests.
+  
+  **Findings**
+  - **F1: ADDRESSED.** `telemetry.rs` sets `.with_timeout(EXPORT_TIMEOUT)` (2 s) on the span, metric and log exporters, and `Providers::shutdown` uses `shutdown_with_timeout(EXPORT_TIMEOUT)` on all three providers. The test `unreachable_collector_does_not_block_shutdown` binds a live `TcpListener` on `127.0.0.1:0` that never answers and asserts under 10 s. The report shows RED at 10.0 s and GREEN at 3.0 s.
+  - **F2: ADDRESSED.**
+    - `LogRecord.session_id` and `LogQuery.session_id` exist in `diagnostics.rs`, with the `is_none_or` clause in `matches`.
+    - `store.rs` has `parse_record` reading `session.id`, and `KNOWN_FIELDS` now has 6 entries.
+    - `main.rs` has `--session`, and `render.rs` shows ` [session <first 8 chars>]` in human output and `session_id` in JSON.
+    - The e2e test `command_id_with_session_selects_one_run` is present, along with store, render and `matches` tests.
+  - **F3: ADDRESSED.**
+    - Behaviour: `writer.rs` `try_switch_to` opens the files first and replaces the target only on success. `LogControl::apply` builds the filter, then switches the directory if it changed or the status is `Degraded`, then reloads the filter, then stores the settings. A failed switch returns `Err` with settings and status unchanged. The old `WorkerGuard` is dropped outside the lock, because the `MutexGuard` temporary ends with the `mem::replace` statement and `drop(previous)` runs after it.
+    - Tests: `apply_with_unusable_directory_fails_and_keeps_logging` and `apply_retries_a_degraded_directory` have RED and GREEN in the report. The `diagnostics_handler.rs` assertions (`control.current()` unchanged, `applied()` empty) are present.
+    - Your edge-case question: the reload-after-switch case is practically unreachable. The `EnvFilter` is already built before any side effect, and `reload` fails only when the subscriber is gone, which means logging no longer exists anyway. It does not matter, so no handling is needed.
+  - **F4: ADDRESSED.** `main.rs` prints `note: cannot write log files (...); logging to stderr` on stderr when the status is `Degraded`, and `show_settings` prints a `status: writing to <dir>` or `status: degraded (...)` line. The e2e test `unwritable_log_dir_reports_degraded_status` has RED and GREEN, and `settings_shows_the_effective_directory` also asserts the status line.
+  - **F5: ADDRESSED.** `middleware.rs` defines `TracingMiddleware<C: Clock>` with `new(clock)`. Both the ok and error events carry `duration_ms` as a `u64`, saturating via `try_from`. The CLI uses `TracingMiddleware::new(SystemClock)`, and the logging adapter test is updated. The `FakeClock` test (handler advances 5 ms, expects 5) has a RED capture by forcing 0.
+  - **F6: ADDRESSED.**
+    - Error messages: `error.rs` and `lib.rs` drop the `{0}` while keeping `#[from]`. The CLI test asserts the limit text appears exactly once.
+    - Human output: `render.rs` filters the 7 per-process fields via `PER_PROCESS_FIELDS`; JSON keeps them.
+    - Core keys: `json_layer.rs` inserts `timestamp`, `level` and `target` after the span and event fields. The `event_fields_cannot_overwrite_core_keys` test has RED and GREEN.
+    - `limit == 0`: `store.rs` has the guard, with the test `zero_limit_returns_an_empty_result`.
+    - `SystemClock` doc: it now reads "Monotonic clock for durations."
+  - **F7: ADDRESSED.** `deny.toml` lists `"MPL-2.0"` with the rule comment above it. Spec D11 and a new row in section 10 are updated. The `cargo deny` output in the report ends with "licenses ok", and the unused-allowance warning is expected.
+  
+  **New breakage in the fix diff:** none Critical or Important. One minor point:
+  - Minor, `crates/adapters/logging/src/lib.rs`, `apply` (all-or-nothing `apply`): while the logger is degraded and the directory is still unusable, every `SetLogSettings` fails, including a pure level change, because `apply` retries the directory on every call. This is consistent with the all-or-nothing contract and arguably intended.
+  
+  **Test evidence present in report:** yes. It has RED and GREEN for F1, F2, F3, F4 and F6, and a behavioural RED for F5. F3's handler assertions were added as a guard with no RED, and the report discloses that. The verbatim `mise run rs-check` output at exit 0 shows 69 tests passing, clippy `-D warnings`, `arch-check` and `cargo deny` (advisories, bans, licenses and sources all ok).
+  
+  **Out of scope:**
+  - The human session tag is truncated to 8 characters, so two sessions sharing a prefix look the same. `--session` takes the full id, and the implementer flagged this.
+  - The report's `rs-check` output includes a JSON log line printed to stdout by `unwritable_directory_degrades_to_stderr`. That is existing behaviour (stderr fallback) and not a defect.
+  
+  **Verdict:** all findings addressed
+</agent-message>
+
+---
+
+1
+
+---
+
+Remove python code.
+
+---
+
+Sub-project 1, the audio engine -> included as first task : "remove python code"
+
+---
+
+B
+
+---
+
+a
+
+---
+
+A
+
+---
+
+a
+
+---
+
+if a, what happens if my audiodevice has a different setting?
+
+---
+
+yes
+
+---
+
+A. and can we close those two subagents hanging around?
+
+---
+
+a i doubt we need realtime warping. rerendering should be fine ???
+
+---
+
+revert my saying. we need the timemap and the warpstage
+
+---
+
+a
+
+---
+
+c is what cubase and co do? why is it different than a?
+
+---
+
+a' it is - your recommendation.
+
+---
+
+A.
+
+---
+
+yes
+
+---
+
+in the "Per-stem chain in the callback": effect->gain/pan. do we not need a pregain before effects? if possible, have 2-3 slots of plugins before effects (like a simulated mcrophone amplifier). how would i put a stero effect in our chain. lets say a stereo imager?
+
+---
+
+yes
+
+---
+
+good for now. all signal chains on tracks are mon destructive?
+
+---
+
+yes
+
+---
+
+commit please.
+
+---
+
+write the plan, then review bith together with opus, fix and commit
+
+---
+
+Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.
+
+---
+
+<task-notification>
+<task-id>a412a8007d29adc10</task-id>
+<tool-use-id>toolu_01NLMDy2WTsuwJG2kwqCe2QF</tool-use-id>
+<output-file>/tmp/claude-1000/-home-chris-develop-hai-fa-solutions-infamous-audio-skills/dc6b33d4-8c43-4a52-9c77-672e4d1e1be4/tasks/a412a8007d29adc10.output</output-file>
+<status>killed</status>
+<summary>Agent "Opus review and fix of spec and plan" was stopped by user</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>Apply the Task 10 RecordingMetrics change (prose step) and compile.</result>
+</task-notification>
+
+---
+
+did we commit oru spec and plan?
+
+---
+
+commit these : .claude/settings.json, .codex/config.toml, .gemini/settings.json, .opencode/plugins/entire.ts and GEMINI.md.
+
+---
+
+The 12 spec and plan doc files are still staged and uncommitted-> commti them
+
+---
+
+and then push our branch
+
+---
+
+review-low: we just pushed subproject 1 to our current branch - other agents implemented it. review against our design an plan.
+
+---
+
+<task-notification>
+<task-id>aa557a6f494164234</task-id>
+<tool-use-id>toolu_01LEcRbBzvKmu5uG7Ssp3AXz</tool-use-id>
+<output-file>/tmp/claude-1000/-home-chris-develop-hai-fa-solutions-infamous-audio-skills/a10c5d7b-135d-4293-b00a-feb349d20013/tasks/aa557a6f494164234.output</output-file>
+<status>completed</status>
+<summary>Agent "/code-review low review the sub-project 1 (audio …" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>1. `crates/adapters/engine/src/voice.rs:~145` (`replace_source_now`) and the swap-finish branch in `process_block` — These swap `self.input` but never update `self.in_channels`, which is cached once in `Voice::new`. If the replacement source has a different channel count, `process_block` mis-strides the interleaved buffer by the stale `ch`. The mono/stereo read then gives garbled audio and the second channel is dropped. This is flagged from the hunk alone. If a swap is guaranteed to keep the same channel layout elsewhere, it won't happen.
+
+2. `crates/adapters/engine/src/voice.rs:~320` (crossfade branch of `process_block`) — The swap's `input.pull` writes into `interleaved_b`, but it is indexed with the old input's `ch`. A swapped source with different channels gives wrong samples during the fade. This is the same root cause as finding 1.
+
+3. `crates/adapters/audio-files/src/decode.rs:~95` — `SymphoniaError::ResetRequired` returns `Ok(false)`, which is end of stream. A decode that hits a reset mid-file is silently truncated and cached as complete, where it should be an error. Wrong behaviour is visible in the hunk, but whether ordinary files trigger it is unconfirmed.
+
+I read only part of the diff: the audio-files cache, decode and resample start, plus the engine's chain, compile, core and voice. I did not cover the rest of the engine (`engine.rs`, `live.rs`, `render.rs`, `prefetch.rs`) or the application crate.</result>
+<usage><subagent_tokens>70260</subagent_tokens><tool_uses>5</tool_uses><duration_ms>27150</duration_ms></usage>
+</task-notification>
+
+---
+
+please do a deeper review - high
+
+---
+
+please write down the review findings in a review markdown with implementation tasks to fix everything
+
+---
+
+the review documents should always state to which subproject they belong
+
+---
+
+<task-notification>
+<task-id>a70a8fed0af185f7f</task-id>
+<tool-use-id>toolu_01JSmrn9Ym9wfSbgKgecJthV</tool-use-id>
+<output-file>/tmp/claude-1000/-home-chris-develop-hai-fa-solutions-infamous-audio-skills/a10c5d7b-135d-4293-b00a-feb349d20013/tasks/a70a8fed0af185f7f.output</output-file>
+<status>completed</status>
+<summary>Agent "/code-review high review the sub-project 1 (audio…" finished</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>```json
+[
+  {
+    "file": "crates/adapters/engine/src/live.rs",
+    "line": 298,
+    "summary": "`LiveCore.length` is set once in `LiveCore::new` and never updated. `AddStem`, `RemoveStem` and `ReplaceSource` change the stems but not the project length that Play, Seek, `advance` and the end-of-project stop all use.",
+    "failure_scenario": "Load an empty or short graph, then `load()` a graph with longer stems. `apply_diff` sends `AddStem` or `ReplaceSource`, but `self.length` stays at the old value. With an empty first graph the length is 0, so `Message::Play` is ignored (`position &lt; length` is false) and `Seek` clamps to 0. With a short project, playback stops at `position &gt;= self.length`, cutting off the longer stem. Removing the longest stem leaves a silent tail. `apply_diff` and `Message` carry no project-length update at all."
+  },
+  {
+    "file": "crates/adapters/engine/src/voice.rs",
+    "line": 298,
+    "summary": "`in_channels` is cached in `Voice::new` and not refreshed when a crossfaded source swap completes. `replace_source_now` doesn't refresh it either. The swapped-in input is never checked against the voice's channel count. (Known finding.)",
+    "failure_scenario": "`ReplaceSource` and `Voice::begin_source_swap` accept any `Box&lt;dyn StemInput&gt;`. If the new input's `channels()` differs from the original, the swap fade mixes both inputs with the old stride. After the swap, `process_block` still indexes `interleaved[i*ch]` with the stale `ch`. L/R are interleaved wrongly, and a mono source swapped in under a stereo voice plays at the wrong pitch and speed, with the right channel taken from the wrong samples. `NativeEngine::apply_diff` currently avoids this by using remove+add, so it is latent on that path only."
+  },
+  {
+    "file": "crates/adapters/audio-files/src/decode.rs",
+    "line": 100,
+    "summary": "`SymphoniaError::ResetRequired` is returned as `Ok(false)`, which the caller treats as a normal end of stream. Symphonia raises it when the track list changes mid-stream, for example chained Ogg streams. (Known finding.)",
+    "failure_scenario": "A chained Ogg/Vorbis file hits `ResetRequired` after its first logical stream. `PrepareSource` sees EOF, commits a valid-looking but truncated cache entry and reports success. The cache key doesn't change, so every later import is a cache hit on the truncated audio, and the rest of the file is silently lost. It should be a typed error, or the decoder should be re-created."
+  },
+  {
+    "file": "crates/adapters/engine/src/live.rs",
+    "line": 249,
+    "summary": "`SetLoop` is implemented as `apply(Seek(self.position))`. This overwrites a pending user seek target and rewinds the transport during the fade-out. It also resets all effect state.",
+    "failure_scenario": "(1) `Seek(10 s)` then `SetLoop` arrive in the same callback batch, or within the 5 ms fade. `Seek` sets `FadeOut(After::Seek(10 s))`, then `SetLoop` replaces it with `Seek(current position)`. The user's seek is lost. (2) Editing the loop while playing: the target is the position at message time, but the transport keeps advancing for about 240 frames of fade-out. Restart then jumps back, so about 5 ms of audio repeats. There is an audible dip, and `restart_voices` calls `chain.reset()` on every voice, cutting reverb tails. This conflicts with E13, which says effect state continues across a loop wrap, and with the no-interruption goal of E8. Only the readers need re-pointing at the new loop region, not a full transport seek."
+  },
+  {
+    "file": "crates/adapters/engine/src/live.rs",
+    "line": 211,
+    "summary": "`Message::Play` is honoured only from `Phase::Paused`. A Play that arrives during `FadeOut(After::Pause)` or `FadeOut(After::SeekPaused)` is dropped.",
+    "failure_scenario": "The UI or a script sends Pause, Seek(0), Play, or toggles pause/play quickly. These are popped in one callback or within the 5 ms fade. Pause sets `FadeOut(Pause)`, Seek turns it into `FadeOut(SeekPaused(0))`, and Play hits `phase != Paused` and is ignored. The transport lands in `Paused` and never plays, with no error to the caller. The handler should turn the pending `After` into a Seek/Play variant."
+  },
+  {
+    "file": "crates/adapters/engine/src/live.rs",
+    "line": 335,
+    "summary": "Stem removal only completes inside the `Running`/`FadeOut` branch of `process_chunk`. In `Paused` and `Syncing` the voice's fade-out never runs, so the voice, its `mixes` entry and its solo flag stay.",
+    "failure_scenario": "While paused, `load()` a graph without a soloed stem. `RemoveStem` calls `mark_removed`, but `Phase::Paused` only zero-fills and never calls `process_block`, so `is_removed()` is never evaluated. `self.mixes` still holds the removed stem's `solo=true`. `apply_mixes` computes `any_solo` from it, so every remaining stem is muted when playback resumes until the removed voice has faded for 5 ms. The doomed stem is also audible during that fade. Removed voices occupy voice capacity indefinitely, and a re-added stem with the same id coexists with the old voice. Removal should not depend on the transport phase."
+  },
+  {
+    "file": "crates/adapters/engine/src/voice.rs",
+    "line": 141,
+    "summary": "`replace_chain` retires the in-flight `ChainFade` immediately and starts a new fade from the current chain. The same code is in `MasterRuntime::replace_chain` at core.rs:24-30.",
+    "failure_scenario": "Two chain replacements within 5 ms, for example dragging an effect parameter that rebuilds the chain. The second one drops the previous fading-out chain while its gain is still partly up. Output jumps from the partly blended signal to the new chain alone, which is an audible click. This breaks the E8 requirement of no clicks on live structural changes. The fade should be chained or queued, not cut."
+  },
+  {
+    "file": "crates/adapters/engine/src/prefetch.rs",
+    "line": 90,
+    "summary": "Read errors from the `SourceReader` are swallowed with `.unwrap_or(0)`, so they are treated as end of stream, or as silence padding in a loop. No counter or event is raised. `DirectInput::pull` in input.rs:624-628 has the same problem for offline export.",
+    "failure_scenario": "A cache file is truncated or replaced while playing, or hits an I/O error. `read` returns `Err`, which becomes 0 frames. Without a loop, the job sets `at_end` and `end_generation`, so the stem goes permanently silent and `ready()` reports true. No underrun or error is reported. In an offline render the failed read becomes silence, so `RenderMix` writes a WAV with a hole and reports success. The spec says a truncated file gives a read error; here the error is dropped, not surfaced or counted."
+  },
+  {
+    "file": "crates/adapters/engine/src/live.rs",
+    "line": 379,
+    "summary": "The underrun test `last_delivered &lt; frames &amp;&amp; self.position &lt; voice.length` also fires when a stem simply ends partway through a block. `self.position` is the block start, before `advance`.",
+    "failure_scenario": "A stem shorter than the project, or any stem near the transport end, plays its last block with `last_delivered &lt; frames` while `position &lt; voice.length`. A spurious underrun is counted once per play-through of every such stem. This feeds `EngineHealth.underruns`, the `audio.underruns` metric, `UnderrunsIncreased` events and warnings, and misleads the buffer-size advice."
+  },
+  {
+    "file": "crates/adapters/engine/src/engine.rs",
+    "line": 503,
+    "summary": "When `load()` is called with a different project sample rate, `start` resumes with the old rate's raw frame position and loop region (`Resume = (u64, bool, Option&lt;(u64,u64)&gt;)`). Nothing rescales them to the new rate.",
+    "failure_scenario": "Playing at 44.1 kHz at frame 441 000 (10 s) while the project switches to 48 kHz. The engine rebuilds and sends `SetLoop(old region)`, `Seek(441000)` and `Play`. Playback resumes at 441000 / 48000 = 9.19 s, and the loop region now covers the wrong span of audio. The spec says a project-rate change should resume at the same position. Position and loop bounds need converting through seconds."
+  }
+]
+```
+
+I reviewed against the spec, shared constraints and task files and did not rewrite any code. The full workspace test run passed, clippy was clean, and `arch-check` was ok. Every test name listed in the task files exists in the repo.
+
+I read all files in `crates/adapters/engine`, `crates/adapters/audio-files`, `crates/application` and `crates/dsp`, plus `crates/domain` and `crates/units`. I read `apps/cli` and the stress bench too, but not `live_changes_tests.rs` in full.
+
+I traced E4, E8, E9 and E11 and the real-time rules and found no defects in them. I did not find an allocation or lock reachable from `LiveCore::process`, and the retire queue leaks instead of freeing when full. The pan law, balance, crossfade shapes and `finalize_gain` match the spec.
+
+Lower-severity items I left out of the ten:
+- `apply_diff`, `pdc_of` and `build_voices` each rebuild every stem chain just to compute latency.
+- `decode.rs` allocates a new `SampleBuffer` per packet.
+- `poll` logs `tracing::error!` for leaked retired objects on every call, with no rate limit.
+- The cpal backend's rate list is restricted to six candidate rates, so a project at 32 kHz or 22.05 kHz always resamples.
+- A `ChainRuntime` rebuilt only because its PDC changed also resets effect state.</result>
+<usage><subagent_tokens>225828</subagent_tokens><tool_uses>30</tool_uses><duration_ms>336029</duration_ms></usage>
+</task-notification>
+
+---
+
+yes
+
+---
+
+yes - subagents chosen wisely: haiku where meaningful, sonnet.
+
+---
+
+<agent-message from="acf9d88e7b4760f28">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: DONE_WITH_CONCERNS
+  
+  Commits:
+  - F1: bf1b3ce `fix(engine): keep the project length in sync with the stems`
+  - F5: d333079 `fix(engine): honour play and pause arriving during a transport fade`
+  - F6: d24118f `fix(engine): finish stem removal regardless of transport phase`. This is amended from a571190, because clippy rejected a test; use d24118f.
+  
+  Tests: `cargo test -p infamous-adapter-engine` passes 68 lib and 3 golden tests, the device smoke test is ignored, and `mise run rs-check` exits 0 on the final tree.
+  
+  Concerns:
+  - **F1:** I removed the `length` parameter from `LiveCore::new` and derive the length from the non-removing voices instead. This is done in a new `sync_length()` that runs after every `apply` and after each processed chunk, so it also covers a finished source swap. It clamps `position` only when no loop is set, because the existing `loop_past_the_source_plays_silence_then_resumes` test requires a loop that extends past the source. A swap's new length counts only once the swap finishes. The removed parameter is why `build_live` and the test rig changed.
+  - **F5:**
+    - Play during a pause fade cancels the fade and ramps the gain back up from where the fade-out had got to. It does not wait for the fade to finish.
+    - Play during `SeekPaused(t)` becomes `Seek(t)`, unless `t` is at the project end with no loop, in which case it is ignored.
+    - The state-by-message table is a test in `live.rs`, not a separate pure function in `transport.rs`. `SetLoop` now calls `apply_message(Seek)` directly, so it no longer syncs the length twice.
+  - **F6:** The removed stem's mix entry is dropped as soon as `RemoveStem` is handled. In `Paused` or `Syncing` the voice is retired at once; in other phases it fades out and is swept as before. The old "replacement voice with the same id" mix cleanup is gone, since removal no longer touches the mix when the fade completes. A repeated `RemoveStem` ignores a voice that is already being removed. I moved the `added_stem` test helper to `testing.rs` so the `live.rs` and `live_changes_tests.rs` tests share it.
+  - **Spec:** Nothing conflicts with E8 or E13. No allocation or locking was added on the audio thread.
+</agent-message>
+
+---
+
+<agent-message from="acfc2c8b8be75c3a4">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: F4 and F9 are done, test-first (I saw each new test fail before the fix). `mise run rs-check` exits 0, and the engine package tests were stable over repeated runs.
+  
+  Commits:
+  - F4: a7b1b28 `fix(engine): apply loop changes without seeking or resetting effects`
+  - F9: 7433262 `fix(engine): do not count a stem ending mid-block as an underrun`
+  
+  Tests: the engine package has 72 lib tests plus 3 integration tests, all passing. The new tests are `set_loop_does_not_discard_a_pending_seek`, `set_loop_while_playing_keeps_position_continuous`, `set_loop_keeps_effect_tails` and `a_stem_ending_mid_block_is_not_an_underrun`. The earlier transport tests and `live_changes_tests` stay green.
+  
+  How the fixes work:
+  - **F4:** `SetLoop` no longer calls `Seek`. It stores the new region and calls a new `Voice::reaim`, which re-points the stream input at `self.position` without `chain.reset()` and with no transport fade or phase change. A pending `After::Seek` keeps its target and picks up the new region when its fade ends. An unchanged region is a no-op. `LiveCore::restart_voices` and the new `reaim_voices` share one helper, `aim_voices`.
+  - **F9:** the check now compares `last_delivered` against `frames_due`. Inside an active loop that is `frames`. Otherwise it is `min(frames, length - position)`.
+  
+  Concerns:
+  - **Stream refill gap:** for live stream inputs, `reaim` reuses the stream's existing restart. It discards the buffered ring and refills from the worker thread, so a loop edit during playback can produce a brief silence (about the prefetch latency). That silence is not counted as an underrun. Transport position stays exactly continuous, which the test asserts. I did not build a gap-free scheme, where the reader keeps the buffered frames that both loop regions agree on and falls back to a restart otherwise. That would need a new reader command and more reader/consumer coordination. Say so if you want it.
+  - **E13 wrap rule:** the review asks for the E13 wrap rules if the position falls outside the new region. A position at or past the new loop end simply plays on without looping, which is how `advance` and the stream's region filter already behave. I added no explicit wrap and found no spec conflict.
+</agent-message>
+
+---
+
+<agent-message from="a596f0338a32eb3ef">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Status: F2, F7 and F10 are done and committed. `mise run rs-check` exits 0, covering fmt, clippy, tests, arch-check and cargo deny.
+  
+  Commits:
+  - F2: 50b8b24 fix(engine): handle channel-count changes when swapping a stem source
+  - F7: 72f3281 fix(engine): crossfade overlapping chain replacements without clicks
+  - F10: 51ee495 fix(engine): resume at the same time position when the project rate changes
+  
+  Tests: 258 workspace tests passed, 0 failed. The engine crate has 79 lib tests, including 3 new voice tests for F2, one voice test and one core (master) test for F7, and one rescale unit test and one engine-level rate-change test for F10.
+  
+  Test-first: the F7 and F10 tests were seen failing before the fix (F10 resumed at 441000 instead of 480000). The F2 code and tests were written together, so I did not watch those tests fail first.
+  
+  F2 decision: reject a mismatching swap with a typed error; do not support a layout change in place.
+  - **Why:** the spec fixes a stem's layout at declaration. E4 and section 2 say "chain channels follow the stem (1 or 2)", and the chain, PDC delay lines and pan law are all compiled for that count. Refreshing `in_channels` would leave the chain built for the wrong layout.
+  - **Existing behaviour:** `NativeEngine::apply_diff` already replaces the whole voice (remove plus add) on a layout change, and `open_input` already rejects a source that does not match the stem's layout.
+  - **What I added:** `Voice::replace_source_now` and `Voice::begin_source_swap` now return `Result<(), ChannelMismatch>`. On a mismatch they retire the incoming input and keep the current source and any pending swap.
+  - **Live path:** `live.rs` discards that `Err`, since the engine never sends a mismatching input and nothing may be logged on the audio thread.
+  
+  F7: a new `ChainTransition` in `chain.rs`, used by both `Voice` and `MasterRuntime`.
+  - **Behaviour:** a replacement that arrives during a running fade waits until that fade finishes. A newer waiting replacement supersedes an older one, which was never audible, and retires it. A chain is retired only once its fade gain is zero. There are no new allocations.
+  - **Test threshold:** the step limit is 0.004, derived from the fade's own slope (0.4 × 1.75 / 240 = 0.0029 per sample). The old behaviour jumped by about 0.17 to 0.24.
+  
+  F10: `rescale_resume` converts position and loop bounds through seconds when the project rate changes.
+  
+  Concerns:
+  - Under F7, a rapid second replacement takes effect only after the first 5 ms fade completes, so a changed parameter lags by up to one extra fade.
+  - The F10 conversion rounds to the nearest frame, which can differ by one frame.
+</agent-message>
