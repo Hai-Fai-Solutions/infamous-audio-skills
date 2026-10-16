@@ -201,6 +201,27 @@ impl Voice {
         }
     }
 
+    /// Re-bases a pending source swap after the transport moved: a swap that has not started
+    /// fading switches `SWAP_HORIZON` frames after the new position; a crossfade already in
+    /// progress restarts the incoming input at the new position so it stays transport-aligned
+    /// while the fade finishes.
+    pub fn rebase_pending_swap(
+        &mut self,
+        start: u64,
+        switch_pos: u64,
+        horizon: u64,
+        region: Option<(u64, u64)>,
+    ) {
+        if let Some(swap) = self.swap.as_mut() {
+            if swap.fade.is_some() {
+                swap.input
+                    .restart(start, region.filter(|(_, end)| start < *end));
+            } else {
+                self.postpone_swap(switch_pos, horizon);
+            }
+        }
+    }
+
     /// Counts played frames down towards the swap.
     pub fn consume_swap_time(&mut self, frames: u64) {
         if let Some(swap) = self.swap.as_mut()

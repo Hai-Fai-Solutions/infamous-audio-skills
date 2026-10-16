@@ -311,3 +311,46 @@ fn structural_changes_do_not_allocate_on_the_audio_thread() {
     });
     assert_eq!(r.shared.xruns.load(Ordering::Relaxed), 0);
 }
+
+#[test]
+fn seek_during_a_pending_source_swap_stays_aligned() {
+    let mut r = rig(vec![("a", Channels::Mono, ramp_signal(400_000))]);
+    r.start();
+    // The replacement carries a 0.5 offset, so the frames of the swapped-in source stay
+    // distinguishable from the first one.
+    let b: Vec<f32> = (0..300_000).map(|n| 0.5 + n as f32 * 1e-6).collect();
+    let replacement = opener(vec![("b", Channels::Mono, b)]);
+    let reader = replacement
+        .open(&infamous_domain::CacheKey("b".into()))
+        .unwrap();
+    let input = crate::prefetch::open_stream(&r.prefetcher, reader, 16_384);
+    r.send(Message::ReplaceSource {
+        stem: StemId(1),
+        input: Box::new(input),
+        length: 300_000,
+    });
+    r.run(5); // 1 280 frames into the 4 800-frame swap horizon
+    r.send(Message::Seek(100_000));
+    // Wait until the transport really runs again: `position` advancing past the target means
+    // the restart was acknowledged and the seek fade-out completed (the block in which the
+    // seek lands still reports `position == 100_000` while silent).
+    assert!(wait_until(|| {
+        let out = r.run(1);
+        out.iter().any(|v| *v != 0.0) && r.shared.position.load(Ordering::Relaxed) > 100_000
+    }));
+    let out = r.run(60); // far past the (re-based) swap completion
+    let tail = out[out.len() - 1];
+    assert!(
+        tail >= 0.5,
+        "expected the swapped source at the tail, got {tail}"
+    );
+    let frame = ((tail - 0.5) * 1e6).round() as i64;
+    let position = r.shared.position.load(Ordering::Relaxed) as i64;
+    let latency = 48 + infamous_dsp::TRUE_PEAK_LATENCY as i64 - 1;
+    let drift = frame - (position - latency);
+    assert!(
+        drift.abs() <= 1_000,
+        "played frame {frame}, position {position} (expected {}), drift {drift}",
+        position - latency
+    );
+}

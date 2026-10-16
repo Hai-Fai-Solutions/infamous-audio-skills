@@ -136,7 +136,9 @@ impl LiveCore {
 
     fn restart_voices(&mut self, start: u64) {
         let region = self.loop_region.filter(|(_, end)| start < *end);
+        let switch_pos = advance(start, SWAP_HORIZON, self.loop_region, self.length);
         for voice in &mut self.core.voices {
+            voice.rebase_pending_swap(start, switch_pos, SWAP_HORIZON, region);
             voice.restart(start, region);
         }
     }
