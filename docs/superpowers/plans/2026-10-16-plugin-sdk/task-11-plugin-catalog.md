@@ -93,7 +93,7 @@ not fatal" test that `shared-constraints.md` calls `a_broken_bundle_is_reported_
 `a_first_party_plugin_whose_hash_does_not_match_is_rejected`. Use the names in the test file; the
 other pair is the review document's shorthand for the same tests.
 
-- [ ] **Step 1: Write the failing tests for the vocabulary**
+- [x] **Step 1: Write the failing tests for the vocabulary**
 
 Create `crates/domain/src/plugin.rs` with **only** its `#[cfg(test)]` module, and declare the
 module in `crates/domain/src/lib.rs` (`mod plugin;` after `mod graph;` and
@@ -133,7 +133,7 @@ is tested through the catalog adapter, and the `tests/catalog.rs` written in Ste
 imports `infamous_application::{LocateError, PluginCatalog, PluginLocator, PluginOrigin,
 PluginStatus}`, none of which exists until Step 4 creates the file.
 
-- [ ] **Step 2: Write the failing tests**
+- [x] **Step 2: Write the failing tests**
 
 Extend `crates/adapters/plugins/src/lib.rs` with this task's two modules — the finished file
 (Task 12 adds `process_scanner`):
@@ -605,7 +605,7 @@ fn the_real_compressor_goes_from_available_to_locatable() {
 }
 ```
 
-- [ ] **Step 3: Run to verify failure**
+- [x] **Step 3: Run to verify failure**
 
 Run: `cargo test -p infamous-domain`, then `cargo test -p infamous-adapter-plugins --lib --test
 catalog`.
@@ -617,7 +617,7 @@ names items that do not exist, the `state.rs` tests call `CatalogState::load`, `
 import (Step 4 creates them). This command does not compile `tests/real_helper.rs` — that needs
 `ProcessScanner` (Task 12).
 
-- [ ] **Step 4: Implement**
+- [x] **Step 4: Implement**
 
 `crates/domain/src/plugin.rs`, above the tests:
 
@@ -1304,7 +1304,7 @@ impl PluginCatalog for FolderCatalog {
 }
 ```
 
-- [ ] **Step 5: Run to verify they pass**
+- [x] **Step 5: Run to verify they pass**
 
 Run: `cargo test -p infamous-domain -p infamous-application`, then `cargo test -p
 infamous-adapter-plugins --lib --test catalog`.
@@ -1312,7 +1312,7 @@ Expected: PASS — the three `plugin.rs` tests and every existing test of `domai
 `application`; then 12 unit tests (3 layout, 4 manifest, 2 scanner, 3 state) and the 13 tests of
 `tests/catalog.rs`; `tests/real_helper.rs` runs from Task 12.
 
-- [ ] **Step 6: Lint and commit**
+- [x] **Step 6: Lint and commit**
 
 Run: `cargo clippy -p infamous-domain -p infamous-application --all-targets --all-features` with
 `-D warnings`, then `cargo clippy -p infamous-adapter-plugins --lib --test catalog

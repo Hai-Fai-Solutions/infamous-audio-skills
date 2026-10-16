@@ -23,7 +23,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 8 | done | 4c0ab5b | `plugins/test-fixture` added (cdylib+rlib `infamous_fixture` on `plugin-sdk`/`units`/`nice-plug` only); three knobs (`gain` dB, `latency` frames = both delay and reported latency, `fail` error switch); red step failed as predicted; clippy/fmt/arch-check/`rs-check` green; the given `lib.rs` already had the crate docs Task 7 lacked. |
 | 9 | done | 545f3a4 | `clap/{mod,entry}.rs`, `bin/infamous-plugin-scan.rs`, `tests/clap_scan.rs` + `tests/support/mod.rs`; `scan_bundle`/`ScanReport`(+`SCHEMA`)/`ScannedPlugin`/`ClapError`, the `#[allow(dead_code)]` queue constants and `ParamChange`; `clack-host`/`clack-extensions`/`serde` workspace deps; red step failed as predicted (lib `E0432` on the re-exports, test bodies `E0422`/`E0425`/`E0433`); 6 new tests pass; clippy/fmt/arch-check/`deny check`/`rs-check` green; `unsafe` confined to `entry.rs`. |
 | 10 | done | b320da3 | `crates/adapters/plugins` added (`layout.rs` scan folders, `manifest.rs` SHA-256 manifest, `scanner.rs` `BundleScanner`/`parse_report`); red step failed as predicted (`E0432` on the three `pub use` lines); 9 unit tests green; clippy/fmt/arch-check/`deny check`/`rs-check` green; `sha2` workspace dep pre-existing so no root `Cargo.toml` change for it. |
-| 11 | blocked | | Stop condition fired at the ordering precondition: `git grep -q 'trait PluginCatalog' crates/application` fails — the Task-16 ports (`PluginCatalog`, `PluginLocator`, `PluginInfo`, `PluginLocation`, `PluginOrigin`, `PluginStatus`, `LocateError`) and `infamous_domain::PluginId` exist nowhere in the repo, and the task file forbids creating them here. No Rust file written, no task commit. |
+| 11 | done | 1220f60 | Plugin vocabulary (`domain/plugin.rs`: `PluginId`, `EffectState`, `EffectKind::clap`/`plugin_id`), catalog ports (`application/plugin_ports.rs`) and `FolderCatalog` + `CatalogState` (install/enable/crash-suspect semantics); red failed as predicted; 3 domain + 46 application + 12 lib + 13 catalog tests green; scoped gates clean, workspace gate red only on `real_helper.rs`'s `ProcessScanner` until Task 12. |
 | 12 | pending | | |
 | 13 | pending | | |
 | 14 | pending | | |
@@ -182,3 +182,23 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   Baseline re-verified while stopping: `mise run rs-check` exit 0 (35 green test-result blocks,
   `advisories/bans/licenses/sources ok`) on the untouched tree. The two deferred questions
   (`Manifest::read` not validating `schema == 1`, linear-scan lookups) were not reached.
+- 2026-10-16 — Task 11 done at `1220f60` on retry: the plan defect was fixed first — the plugin
+  vocabulary (`crates/domain/src/plugin.rs`, `crates/application/src/plugin_ports.rs`) moved from
+  Task 16 into this task, so the ports it consumes are no longer scheduled after it. Tests written
+  first; red step failed for exactly the predicted reason (domain `E0432` on
+  `plugin::{EffectState, PluginId}` + `EffectKind::clap` not found; the adapter command failed at
+  the domain dependency before its own errors surfaced — the task file predicted the adapter's own
+  errors, which never appeared because domain aborts the build first, same pattern as Tasks 6/9/10).
+  All green after implementation: 3 `plugin.rs` tests, 46 application tests, 12 adapter unit tests
+  (3 layout, 4 manifest, 2 scanner, 3 state) and 13 `tests/catalog.rs` tests; clippy `-D warnings`
+  (scoped targets), `fmt --all --check`, `cargo xtask arch-check` (`arch-check: ok`) and
+  `cargo deny check` (advisories/bans/licenses/sources ok) all clean. Workspace-wide
+  `cargo clippy --workspace --all-targets --all-features` fails **only** on
+  `tests/real_helper.rs`'s `unresolved import ProcessScanner`, which is Task 12's deliverable, so
+  the workspace gate is expectedly red until then (`real_helper` written here, compiled from Task 12
+  as the task file's ordering note specifies). One slip, self-corrected before the green step: a
+  hand-typo extra `]` in `tests/catalog.rs` (the plan's text was correct); fixed to match the plan
+  verbatim. Deferred questions from Task 10, both left as-is because this task file does not ask
+  otherwise: `Manifest::read` still does not validate `schema == 1` (the catalog relies on hash
+  verification, not schema, so no behavioural gap in this task), and the manifest lookups remain
+  first-match linear scans (fine for the handful of entries a plugin folder holds).
