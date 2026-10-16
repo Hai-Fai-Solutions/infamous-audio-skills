@@ -519,3 +519,24 @@ fn leaked_retired_objects_are_published_when_the_retire_queue_is_full() {
     }
     assert!(r.shared.leaked.load(Ordering::Relaxed) > 0);
 }
+
+#[test]
+fn a_finished_source_swap_updates_the_project_length() {
+    let mut r = rig(vec![("a", Channels::Mono, vec![0.1; 30_000])]);
+    r.start();
+    let replacement = opener(vec![("b", Channels::Mono, vec![0.3; 60_000])]);
+    let reader = replacement
+        .open(&infamous_domain::CacheKey("b".into()))
+        .unwrap();
+    let input = crate::prefetch::open_stream(&r.prefetcher, reader, 16_384);
+    r.send(Message::ReplaceSource {
+        stem: StemId(1),
+        input: Box::new(input),
+        length: 60_000,
+    });
+    // No further message: the length must follow the swap by itself, or playback would stop
+    // at the end of the old, shorter source.
+    r.run(150);
+    assert!(r.shared.playing.load(Ordering::Relaxed));
+    assert!(r.shared.position.load(Ordering::Relaxed) > 30_000);
+}

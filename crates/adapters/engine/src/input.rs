@@ -116,3 +116,33 @@ impl StemInput for DirectInput {
         true
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::*;
+    use infamous_application::SourceOpener;
+    use infamous_domain::{CacheKey, Channels};
+
+    #[test]
+    fn a_failed_read_is_counted_and_reported_once_with_its_cause() {
+        let opener = FailingOpener {
+            inner: opener(vec![("a", Channels::Mono, vec![0.5; 100])]),
+            fail_from: 10,
+        };
+        let mut input = DirectInput::new(opener.open(&CacheKey("a".into())).unwrap());
+        let mut out = vec![0.0_f32; 64];
+        assert_eq!(input.pull(&mut out, 8), 8);
+        assert_eq!(input.take_read_errors(), 0);
+        assert!(input.take_read_failure().is_none());
+
+        assert_eq!(input.pull(&mut out, 8), 8); // a read that starts before 10 succeeds
+        assert_eq!(input.take_read_errors(), 0);
+        assert_eq!(input.pull(&mut out, 8), 0); // the next one starts past it and fails
+        assert_eq!(input.take_read_errors(), 1);
+        let failure = input.take_read_failure().unwrap();
+        assert!(failure.0.contains("injected read failure"), "{}", failure.0);
+        assert_eq!(input.take_read_errors(), 0);
+        assert!(input.take_read_failure().is_none());
+    }
+}

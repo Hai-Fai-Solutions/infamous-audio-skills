@@ -1092,6 +1092,11 @@ mod tests {
             let registry = EffectRegistry::with_builtin();
             r.send(Message::RemoveStem(StemId(1)));
             r.send(added_stem(&registry, 1, "b", vec![0.3; 200_000]));
+            if !start_playing {
+                // Nothing is audible, so the old voice must be gone at once, not coexist.
+                r.run(1);
+                assert_eq!(r.core.core.voices.len(), 1);
+            }
             r.send(Message::Play);
             assert!(wait_until(|| {
                 r.run(4);

@@ -377,6 +377,46 @@ mod tests {
         assert_eq!(l.iter().position(|v| *v == 1.0), Some(25));
     }
 
+    fn compensated(reg: &EffectRegistry, frames: u32) -> Box<ChainRuntime> {
+        let mut chain = ChainRuntime::build(&[], 1, reg, RATE).unwrap();
+        chain.set_pdc(frames);
+        Box::new(chain)
+    }
+
+    #[test]
+    fn a_compensation_change_reaches_the_chain_that_is_about_to_replace_the_current_one() {
+        let reg = registry(Arc::default());
+        let mut retirer = Retirer::none();
+        let mut current = compensated(&reg, 0);
+        let mut transition = ChainTransition::new(64);
+        // One fade is running and a second chain waits behind it.
+        transition.replace(&mut current, compensated(&reg, 0), 64, &mut retirer);
+        transition.replace(&mut current, compensated(&reg, 0), 64, &mut retirer);
+
+        transition.retime(&mut current, Compensation::new(7), &mut retirer);
+        assert_eq!(
+            current.total_latency(),
+            0,
+            "the running chain is on its way out"
+        );
+
+        let mut buf = Planar::new(64);
+        for _ in 0..4 {
+            transition.process(&mut current, &mut buf, 64, &mut retirer);
+        }
+        assert_eq!(current.total_latency(), 7);
+    }
+
+    #[test]
+    fn a_compensation_change_without_a_waiting_chain_applies_to_the_current_one() {
+        let reg = registry(Arc::default());
+        let mut retirer = Retirer::none();
+        let mut current = compensated(&reg, 3);
+        let mut transition = ChainTransition::new(64);
+        transition.retime(&mut current, Compensation::new(9), &mut retirer);
+        assert_eq!(current.total_latency(), 9);
+    }
+
     #[test]
     fn stereo_only_effects_widen_a_mono_chain() {
         let reg = registry(Arc::default());
