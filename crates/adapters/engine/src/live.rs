@@ -342,26 +342,29 @@ impl LiveCore {
                 let region = self.loop_region;
                 let switch_pos = advance(position, SWAP_HORIZON, region, self.length);
                 match self.core.voices.iter_mut().find(|v| v.id == stem) {
-                    // A layout mismatch cannot happen here: `NativeEngine` replaces the whole stem
-                    // when the layout changes. The voice retires the input and keeps its source.
-                    Some(voice) if playing => {
-                        let _ = voice.begin_source_swap(
-                            input,
-                            length,
-                            switch_pos,
-                            region,
-                            SWAP_HORIZON,
-                            &mut self.retirer,
-                        );
-                    }
                     Some(voice) => {
-                        let _ = voice.replace_source_now(
-                            input,
-                            length,
-                            position,
-                            region,
-                            &mut self.retirer,
-                        );
+                        // The voice retires a mismatching input and keeps its source.
+                        let swapped = if playing {
+                            voice.begin_source_swap(
+                                input,
+                                length,
+                                switch_pos,
+                                region,
+                                SWAP_HORIZON,
+                                &mut self.retirer,
+                            )
+                        } else {
+                            voice.replace_source_now(
+                                input,
+                                length,
+                                position,
+                                region,
+                                &mut self.retirer,
+                            )
+                        };
+                        // `NativeEngine` replaces the whole stem when the layout changes, so a
+                        // mismatch here is a bug in the caller; the audio thread cannot report it.
+                        debug_assert!(swapped.is_ok(), "source replaced: {swapped:?}");
                     }
                     None => self.retirer.retire(Retired::Input(input)),
                 }
@@ -1374,5 +1377,21 @@ mod tests {
             r.core.phase == Phase::Paused
         }));
         assert_eq!(r.shared.position.load(Ordering::Relaxed), 10_000);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "source replaced")]
+    fn replacing_a_source_with_another_layout_is_a_caller_bug() {
+        let mut r = rig(vec![("a", Channels::Mono, vec![0.1; 1_000])], |_| {});
+        let stereo = opener(vec![("b", Channels::Stereo, vec![0.1; 2_000])])
+            .open(&infamous_domain::CacheKey("b".into()))
+            .unwrap();
+        r.send(Message::ReplaceSource {
+            stem: StemId(1),
+            input: Box::new(crate::input::DirectInput::new(stereo)),
+            length: 1_000,
+        });
+        r.run(1);
     }
 }
