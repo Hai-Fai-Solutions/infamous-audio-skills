@@ -10,6 +10,8 @@ use crate::{EffectRegistry, MemorySourceOpener, OfflineEngine};
 
 /// One allocator for the whole unit-test binary: `assert_no_alloc` blocks (the real-time
 /// tests) abort when they allocate; everywhere else it behaves like the system allocator.
+/// Compiled out in release (`cargo bench`), where `assert_no_alloc` is a no-op anyway.
+#[cfg(debug_assertions)]
 #[global_allocator]
 pub static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
 

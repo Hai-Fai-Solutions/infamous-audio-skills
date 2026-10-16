@@ -10,11 +10,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::diagnostics::{LogQuery, LogQueryResult, LogRecord, LogSettings};
-use crate::engine_ports::{AudioEngine, EngineHealth};
+use crate::engine_ports::{AudioEngine, EngineHealth, OfflineRenderer, RenderRequest, RenderSink};
 use crate::ports::{Clock, LogControl, LogStore, Metrics, Outcome, PortError};
+use crate::render_mix::{OutputFile, OutputFileFactory, OutputFormat};
 use crate::source_ports::{
-    AudioDecoder, CacheWriter, ContentHash, DecodeStream, DecodedInfo, Resampler, ResamplerFactory,
-    SourceCache, SourceInfo,
+    AudioDecoder, CacheWriter, CancelToken, ContentHash, DecodeStream, DecodedInfo, Resampler,
+    ResamplerFactory, SourceCache, SourceInfo,
 };
 use infamous_domain::{CacheKey, Channels, GraphSpec, LoopRegion, StemId, StemMix};
 use infamous_units::{FrameCount, SampleRate};
@@ -482,6 +483,116 @@ impl SourceCache for FakeSourceCache {
                 sample_rate: rate,
             },
             data: Vec::new(),
+        }))
+    }
+}
+
+/// A renderer that "renders" a fixed interleaved stereo buffer; clones share the counter.
+#[derive(Debug, Clone)]
+pub struct FakeRenderer {
+    samples: Arc<Vec<f32>>,
+    renders: Arc<AtomicUsize>,
+}
+
+impl FakeRenderer {
+    /// A renderer producing `interleaved_stereo`.
+    pub fn new(interleaved_stereo: Vec<f32>) -> Self {
+        Self {
+            samples: Arc::new(interleaved_stereo),
+            renders: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// How many renders were started.
+    pub fn renders(&self) -> usize {
+        self.renders.load(Ordering::Relaxed)
+    }
+}
+
+impl OfflineRenderer for FakeRenderer {
+    fn render(
+        &self,
+        request: &RenderRequest<'_>,
+        sink: &mut dyn RenderSink,
+        cancel: &CancelToken,
+        progress: &mut dyn FnMut(FrameCount),
+    ) -> Result<FrameCount, PortError> {
+        self.renders.fetch_add(1, Ordering::Relaxed);
+        let block = request.block_frames.max(1) as usize * 2;
+        let mut written = 0_u64;
+        for chunk in self.samples.chunks(block) {
+            if cancel.is_cancelled() {
+                return Err(PortError("render cancelled".into()));
+            }
+            sink.write(chunk)?;
+            written += (chunk.len() / 2) as u64;
+            progress(FrameCount(written));
+        }
+        Ok(FrameCount(written))
+    }
+}
+
+#[derive(Debug, Default)]
+struct Captured {
+    samples: Vec<f32>,
+    finished: bool,
+    format: Option<OutputFormat>,
+}
+
+/// An output factory that captures what is written; clones share state.
+#[derive(Debug, Clone, Default)]
+pub struct FakeOutputFactory {
+    captured: Arc<Mutex<Captured>>,
+}
+
+impl FakeOutputFactory {
+    /// Everything written so far.
+    pub fn samples(&self) -> Vec<f32> {
+        locked(&self.captured).samples.clone()
+    }
+
+    /// Whether `finish` was called.
+    pub fn finished(&self) -> bool {
+        locked(&self.captured).finished
+    }
+
+    /// The requested format.
+    pub fn format(&self) -> Option<OutputFormat> {
+        locked(&self.captured).format
+    }
+}
+
+struct FakeOutputFile {
+    captured: Arc<Mutex<Captured>>,
+}
+
+impl OutputFile for FakeOutputFile {
+    fn write(&mut self, interleaved_stereo: &[f32]) -> Result<(), PortError> {
+        locked(&self.captured)
+            .samples
+            .extend_from_slice(interleaved_stereo);
+        Ok(())
+    }
+
+    fn finish(self: Box<Self>) -> Result<(), PortError> {
+        locked(&self.captured).finished = true;
+        Ok(())
+    }
+}
+
+impl OutputFileFactory for FakeOutputFactory {
+    fn create(
+        &self,
+        _path: &Path,
+        _rate: SampleRate,
+        format: OutputFormat,
+    ) -> Result<Box<dyn OutputFile>, PortError> {
+        let mut captured = locked(&self.captured);
+        captured.samples.clear();
+        captured.finished = false;
+        captured.format = Some(format);
+        Ok(Box::new(FakeOutputFile {
+            captured: Arc::clone(&self.captured),
         }))
     }
 }

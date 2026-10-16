@@ -31,3 +31,27 @@ Default log directory: `~/.local/state/infamous-audio/logs` (Linux),
 `mise run observability-up` starts a local Grafana stack for it.
 
 Checks: `mise run rs-check`.
+
+## Audio engine
+
+```
+source → warp → trim → input slots (≤3) → insert slots (≤8) → fader → pan → master bus
+master bus → master chain (≤8) → safety limiter (switchable) → output resampler (if needed) → device
+```
+
+| Crate | Content |
+|---|---|
+| `units` | `Db`, `Hz`, `Seconds`, `FrameCount`, `SampleRate` |
+| `dsp` | ramps, pan law, crossfade, delay, `AudioEffect`, true-peak limiter, loudness |
+| `domain` | `GraphSpec`, `StemSpec`, `StemMix`, `EffectSlot`, `LoopRegion`, `TimeMap` |
+| `application` | `AudioEngine` and source ports, engine commands, `PrepareSource`, `RenderMix` |
+| `adapters/audio-files` | symphonia decode, rubato resample, f32 cache, WAV output |
+| `adapters/engine` | real-time core, prefetch readers, transport, device backend, `NativeEngine` |
+
+Real-time rules: nothing in the audio callback allocates, locks, logs or does I/O; control data
+moves through lock-free queues, retired objects are freed on the main thread. Playback and export
+share one graph; output is identical for every block size (tested for 64 to 4096 frames). Export finalises with
+one static gain (`mix_render_mode`), as v0.11.0 did, and runs without the safety limiter.
+
+Checks: `mise run rs-check`; stress run: `mise run rs-bench`; real device:
+`cargo test -p infamous-adapter-engine --test device_smoke -- --ignored`.

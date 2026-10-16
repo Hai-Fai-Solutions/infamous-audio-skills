@@ -16,6 +16,7 @@ mod middleware;
 mod pipeline;
 mod ports;
 mod prepare_source;
+mod render_mix;
 mod router;
 mod source_ports;
 
@@ -37,6 +38,10 @@ pub use middleware::{MetricsMiddleware, TracingMiddleware};
 pub use pipeline::{CommandHandler, Middleware, Next, Pipeline};
 pub use ports::{Clock, LogControl, LogStore, Metrics, Outcome, PortError};
 pub use prepare_source::{PrepareError, PrepareSource, PreparedSource, cache_key};
+pub use render_mix::{
+    OutputFile, OutputFileFactory, OutputFormat, RenderError, RenderMix, RenderMixRequest,
+    RenderOutcome, RenderPhase,
+};
 pub use router::RouterHandler;
 pub use source_ports::{
     AudioDecoder, CacheWriter, CancelToken, ContentHash, DecodeStream, DecodedInfo, Resampler,

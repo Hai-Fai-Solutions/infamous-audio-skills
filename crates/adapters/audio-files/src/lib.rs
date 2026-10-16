@@ -4,7 +4,9 @@
 mod cache;
 mod decode;
 mod resample;
+mod wav;
 
 pub use cache::FileSourceCache;
 pub use decode::SymphoniaDecoder;
 pub use resample::RubatoFactory;
+pub use wav::WavFileFactory;

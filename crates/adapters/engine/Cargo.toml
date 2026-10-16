@@ -24,5 +24,9 @@ hound.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 
+[[bench]]
+name = "stress"
+harness = false
+
 [lints]
 workspace = true
