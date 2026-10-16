@@ -3,7 +3,7 @@
 use infamous_domain::{StemId, StemMix, StemSpec};
 use infamous_dsp::{Crossfade, FadeShape, Ramp, balance_gains, mono_gains};
 
-use crate::chain::{ChainRuntime, ChainTransition};
+use crate::chain::{ChainRuntime, ChainTransition, Compensation};
 use crate::input::StemInput;
 use crate::planar::Planar;
 use crate::retire::{Retired, Retirer};
@@ -163,6 +163,12 @@ impl Voice {
     pub fn replace_chain(&mut self, chain: Box<ChainRuntime>, frames: u32, retire: &mut Retirer) {
         self.transition
             .replace(&mut self.chain, chain, frames, retire);
+    }
+
+    /// Changes the latency-compensation delay while keeping the chain's effect state.
+    pub fn set_pdc(&mut self, compensation: Compensation, retire: &mut Retirer) {
+        self.transition
+            .retime(&mut self.chain, compensation, retire);
     }
 
     /// Hands back `input` if it has the stem's channel layout; otherwise retires it.

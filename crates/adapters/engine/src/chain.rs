@@ -14,12 +14,42 @@ struct Stage {
     channels: usize,
 }
 
+/// The delay that lines a chain up with the stem of the longest latency, built off the audio
+/// thread so that it can be swapped in while playing.
+pub(crate) struct Compensation(Vec<DelayLine>);
+
+impl Compensation {
+    /// A delay of `frames` for each channel of a stereo chain (a mono chain uses the first).
+    pub fn new(frames: u32) -> Self {
+        if frames == 0 {
+            return Self(Vec::new());
+        }
+        Self((0..2).map(|_| DelayLine::new(frames as usize)).collect())
+    }
+
+    fn frames(&self) -> u32 {
+        self.0.first().map_or(0, |line| line.delay() as u32)
+    }
+
+    fn continue_from(&mut self, previous: &Self) {
+        for (line, earlier) in self.0.iter_mut().zip(&previous.0) {
+            line.continue_from(earlier);
+        }
+    }
+
+    fn reset(&mut self) {
+        for line in &mut self.0 {
+            line.reset();
+        }
+    }
+}
+
 /// The effects of one chain, ready to run on the audio thread.
 pub(crate) struct ChainRuntime {
     stages: Vec<Stage>,
     out_channels: usize,
     latency: u32,
-    delay: Vec<DelayLine>,
+    delay: Compensation,
 }
 
 impl ChainRuntime {
@@ -57,19 +87,20 @@ impl ChainRuntime {
             stages,
             out_channels: channels,
             latency,
-            delay: Vec::new(),
+            delay: Compensation::new(0),
         })
     }
 
     /// Adds a fixed delay after the chain so that stems with less latency stay aligned.
     pub fn set_pdc(&mut self, frames: u32) {
-        self.delay = if frames == 0 {
-            Vec::new()
-        } else {
-            (0..self.out_channels)
-                .map(|_| DelayLine::new(frames as usize))
-                .collect()
-        };
+        self.delay = Compensation::new(frames);
+    }
+
+    /// Swaps in a new compensation delay that carries on the delayed signal, keeping the
+    /// effects' state; returns the previous one to be dropped off the audio thread.
+    pub fn swap_compensation(&mut self, mut next: Compensation) -> Compensation {
+        next.continue_from(&self.delay);
+        std::mem::replace(&mut self.delay, next)
     }
 
     /// Latency of the effects.
@@ -79,7 +110,7 @@ impl ChainRuntime {
 
     /// Effects latency plus compensation delay.
     pub fn total_latency(&self) -> u32 {
-        self.latency + self.delay.first().map_or(0, |d| d.delay() as u32)
+        self.latency + self.delay.frames()
     }
 
     /// Channel count after the chain.
@@ -94,9 +125,7 @@ impl ChainRuntime {
                 effect.reset();
             }
         }
-        for line in &mut self.delay {
-            line.reset();
-        }
+        self.delay.reset();
     }
 
     /// Runs the chain in place on the first `frames` frames of `buf`.
@@ -116,11 +145,11 @@ impl ChainRuntime {
                 _ => {}
             }
         }
-        if !self.delay.is_empty() {
+        if let [left, right] = self.delay.0.as_mut_slice() {
             let (a, b) = buf.pair(frames);
-            self.delay[0].process(a);
+            left.process(a);
             if self.out_channels == 2 {
-                self.delay[1].process(b);
+                right.process(b);
             }
         }
     }
@@ -205,6 +234,24 @@ impl ChainTransition {
             let old = std::mem::replace(current, chain);
             self.fading = Some(ChainFade::new(old, frames));
         }
+    }
+
+    /// Gives the chain that is, or is about to be, current a new compensation delay and retires
+    /// the old one. A chain waiting for the running fade to end gets it, since it replaces
+    /// `current` shortly.
+    pub fn retime(
+        &mut self,
+        current: &mut Box<ChainRuntime>,
+        compensation: Compensation,
+        retire: &mut Retirer,
+    ) {
+        let target = match self.queued.as_mut() {
+            Some((queued, _)) => queued,
+            None => current,
+        };
+        retire.retire(Retired::Compensation(
+            target.swap_compensation(compensation),
+        ));
     }
 
     /// Runs `current` (and the outgoing chain while fading) in place on `frames` frames of `buf`.

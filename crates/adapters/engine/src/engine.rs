@@ -11,7 +11,7 @@ use infamous_units::{FrameCount, SampleRate};
 use rtrb::Consumer;
 
 use crate::backend::{AudioBackend, AudioCallback, DeviceRequest, OpenedDevice, negotiate};
-use crate::chain::ChainRuntime;
+use crate::chain::{ChainRuntime, Compensation};
 use crate::compile::{CompileContext, stem_chain};
 use crate::input::StemInput;
 use crate::live::{
@@ -393,12 +393,18 @@ impl<B: AudioBackend> NativeEngine<B> {
                             length: stem.frames.0,
                         });
                     }
-                    if !same_effects(previous, stem) || old_pdc.get(&stem.id) != Some(&pdc) {
+                    if !same_effects(previous, stem) {
                         let mut chain = chain_of(stem)?;
                         chain.set_pdc(pdc);
                         messages.push(Message::ReplaceChain {
                             stem: stem.id,
                             chain: Box::new(chain),
+                        });
+                    } else if old_pdc.get(&stem.id) != Some(&pdc) {
+                        // Only the compensation changed: the effects keep their state.
+                        messages.push(Message::SetPdc {
+                            stem: stem.id,
+                            compensation: Compensation::new(pdc),
                         });
                     }
                     if previous.mix != stem.mix || old.any_solo() != any_solo {
@@ -1151,6 +1157,109 @@ mod tests {
         let running = e.running.as_ref().unwrap();
         assert_eq!(running.shared.position.load(Ordering::Relaxed), 480_000);
         assert_eq!(running.loop_region, Some((480_000, 960_000)));
+    }
+
+    /// Adds the number of frames processed so far (times 1e-6) to the signal: its state is
+    /// audible, so a reset shows up as the output dropping back towards zero.
+    struct FrameCounter(usize);
+
+    impl infamous_dsp::AudioEffect for FrameCounter {
+        fn channel_support(&self) -> infamous_dsp::ChannelSupport {
+            infamous_dsp::ChannelSupport::Either
+        }
+        fn reset(&mut self) {
+            self.0 = 0;
+        }
+        fn process(&mut self, channels: &mut [&mut [f32]]) {
+            let frames = channels.first().map_or(0, |c| c.len());
+            for channel in channels.iter_mut() {
+                for (i, sample) in channel.iter_mut().enumerate() {
+                    *sample += (self.0 + i) as f32 * 1e-6;
+                }
+            }
+            self.0 += frames;
+        }
+    }
+
+    /// A fixed 64-frame latency that passes the signal through.
+    struct Latent64(infamous_dsp::DelayLine);
+
+    impl infamous_dsp::AudioEffect for Latent64 {
+        fn channel_support(&self) -> infamous_dsp::ChannelSupport {
+            infamous_dsp::ChannelSupport::StereoOnly
+        }
+        fn latency(&self) -> u32 {
+            64
+        }
+        fn reset(&mut self) {
+            self.0.reset();
+        }
+        fn process(&mut self, channels: &mut [&mut [f32]]) {
+            if let Some(left) = channels.first_mut() {
+                self.0.process(left);
+            }
+        }
+    }
+
+    fn effect_slot(id: u32, kind: &str) -> EffectSlot {
+        EffectSlot {
+            id: SlotId(id),
+            kind: EffectKind(kind.into()),
+            bypassed: false,
+            params: std::collections::BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn a_compensation_only_change_keeps_the_effect_state() {
+        let mut registry = EffectRegistry::with_builtin();
+        registry.register(
+            "counter",
+            Box::new(|_, _| Ok(Box::new(FrameCounter(0)) as Box<dyn infamous_dsp::AudioEffect>)),
+        );
+        registry.register(
+            "latent64",
+            Box::new(|_, _| {
+                Ok(Box::new(Latent64(infamous_dsp::DelayLine::new(64)))
+                    as Box<dyn infamous_dsp::AudioEffect>)
+            }),
+        );
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let opener: Arc<dyn SourceOpener> = Arc::new(opener(vec![
+            ("a", Channels::Mono, vec![0.0; 400_000]),
+            ("b", Channels::Mono, vec![0.0; 400_000]),
+        ]));
+        let mut e = NativeEngine::new(
+            EngineConfig::default(),
+            Arc::new(registry),
+            opener,
+            backend.clone(),
+        );
+        let mut counted = stem(1, "a", Channels::Mono, 400_000);
+        counted.insert_slots = vec![effect_slot(1, "counter")];
+        let mut spec = graph(vec![counted, stem(2, "b", Channels::Mono, 400_000)]);
+        e.load(&spec).unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+        let mut before = Vec::new();
+        for _ in 0..100 {
+            before = backend.drive(256);
+        }
+        let level_before = before[2 * 255];
+
+        // Stem 2 gains latency, so stem 1's compensation changes; its effects do not.
+        spec.stems[1].insert_slots = vec![effect_slot(2, "latent64")];
+        e.load(&spec).unwrap();
+        let mut after = Vec::new();
+        for _ in 0..20 {
+            after.extend(backend.drive(256).iter().step_by(2).copied());
+        }
+        // The delay shift itself leaves a short gap; the counter, if kept, keeps climbing.
+        let level_after = after[after.len() - 1];
+        assert!(
+            level_after > level_before,
+            "effect state was reset: {level_after} after {level_before}"
+        );
     }
 
     #[test]

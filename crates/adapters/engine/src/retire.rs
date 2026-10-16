@@ -2,7 +2,7 @@
 
 use rtrb::{Producer, PushError};
 
-use crate::chain::ChainRuntime;
+use crate::chain::{ChainRuntime, Compensation};
 use crate::input::StemInput;
 use crate::voice::Voice;
 
@@ -11,6 +11,7 @@ use crate::voice::Voice;
 #[allow(dead_code)]
 pub(crate) enum Retired {
     Chain(Box<ChainRuntime>),
+    Compensation(Compensation),
     Input(Box<dyn StemInput>),
     Voice(Box<Voice>),
 }

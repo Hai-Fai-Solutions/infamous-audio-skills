@@ -9,7 +9,7 @@ use infamous_domain::{Channels, EffectKind, EffectSlot, GraphSpec, SlotId, StemI
 use infamous_units::Db;
 use rtrb::Consumer;
 
-use crate::chain::ChainRuntime;
+use crate::chain::{ChainRuntime, Compensation};
 use crate::input::DirectInput;
 use crate::live::{LiveCore, Message, Shared, build_live, message_ring};
 use crate::prefetch::Prefetcher;
@@ -452,4 +452,23 @@ fn a_shorter_project_clamps_the_position() {
     r.send(Message::RemoveStem(StemId(2)));
     r.run(1);
     assert_eq!(r.shared.position.load(Ordering::Relaxed), 10_000);
+}
+
+#[test]
+fn changing_the_compensation_retires_the_old_delay_without_allocating() {
+    let mut r = rig(vec![("a", Channels::Mono, vec![0.1; 200_000])]);
+    r.start();
+    let before = r.shared.latency.load(Ordering::Relaxed);
+    r.send(Message::SetPdc {
+        stem: StemId(1),
+        compensation: Compensation::new(100),
+    });
+    let mut out = vec![0.0_f32; 512];
+    assert_no_alloc(|| {
+        for _ in 0..4 {
+            r.core.process(&mut out, 256);
+        }
+    });
+    assert_eq!(r.shared.latency.load(Ordering::Relaxed), before + 100);
+    assert!(matches!(r.retired.pop(), Ok(Retired::Compensation(_))));
 }

@@ -10,7 +10,7 @@ use infamous_domain::{MAX_STEMS, StemId, StemMix};
 use infamous_dsp::Ramp;
 use rtrb::{Consumer, Producer};
 
-use crate::chain::ChainRuntime;
+use crate::chain::{ChainRuntime, Compensation};
 use crate::compile::{CompileContext, build_master, build_voices};
 use crate::core::RealtimeCore;
 use crate::input::StemInput;
@@ -43,6 +43,10 @@ pub(crate) enum Message {
     ReplaceChain {
         stem: StemId,
         chain: Box<ChainRuntime>,
+    },
+    SetPdc {
+        stem: StemId,
+        compensation: Compensation,
     },
     ReplaceMaster(Box<ChainRuntime>),
     ReplaceSource {
@@ -315,6 +319,12 @@ impl LiveCore {
                 match self.core.voices.iter_mut().find(|v| v.id == stem) {
                     Some(voice) => voice.replace_chain(chain, self.fade_frames, &mut self.retirer),
                     None => self.retirer.retire(Retired::Chain(chain)),
+                }
+            }
+            Message::SetPdc { stem, compensation } => {
+                match self.core.voices.iter_mut().find(|v| v.id == stem) {
+                    Some(voice) => voice.set_pdc(compensation, &mut self.retirer),
+                    None => self.retirer.retire(Retired::Compensation(compensation)),
                 }
             }
             Message::ReplaceMaster(chain) => {
