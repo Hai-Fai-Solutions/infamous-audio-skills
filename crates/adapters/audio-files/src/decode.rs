@@ -83,6 +83,19 @@ impl AudioDecoder for SymphoniaDecoder {
     }
 }
 
+/// Maps a failed packet read: a clean end of file is `Ok(false)`, anything else is an error.
+fn end_of_stream(e: SymphoniaError) -> Result<bool, PortError> {
+    match e {
+        SymphoniaError::IoError(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        // A chained stream needs a new decoder; ending here would silently drop the rest.
+        SymphoniaError::ResetRequired => Err(PortError(
+            "the stream changes its codec parameters mid-file (decoder reset), which is not supported"
+                .into(),
+        )),
+        e => Err(error("cannot read the audio stream", e)),
+    }
+}
+
 impl DecodeStream for SymphoniaStream {
     fn info(&self) -> DecodedInfo {
         self.info
@@ -92,13 +105,7 @@ impl DecodeStream for SymphoniaStream {
         loop {
             let packet = match self.format.next_packet() {
                 Ok(packet) => packet,
-                Err(SymphoniaError::IoError(e))
-                    if e.kind() == std::io::ErrorKind::UnexpectedEof =>
-                {
-                    return Ok(false);
-                }
-                Err(SymphoniaError::ResetRequired) => return Ok(false),
-                Err(e) => return Err(error("cannot read the audio stream", e)),
+                Err(e) => return end_of_stream(e),
             };
             if packet.track_id() != self.track_id {
                 continue;
@@ -182,6 +189,18 @@ mod tests {
         write_wav(&p, 6, 48_000, 100);
         let err = SymphoniaDecoder.open(&p).err().unwrap();
         assert!(err.0.contains("unsupported channel layout"), "{}", err.0);
+    }
+
+    #[test]
+    fn a_decoder_reset_is_an_error_not_the_end_of_the_stream() {
+        let err = end_of_stream(SymphoniaError::ResetRequired).unwrap_err();
+        assert!(err.0.contains("reset"), "{}", err.0);
+    }
+
+    #[test]
+    fn an_unexpected_eof_is_the_end_of_the_stream() {
+        let eof = std::io::Error::from(std::io::ErrorKind::UnexpectedEof);
+        assert!(!end_of_stream(SymphoniaError::IoError(eof)).unwrap());
     }
 
     #[test]
