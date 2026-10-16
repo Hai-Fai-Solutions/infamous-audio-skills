@@ -40,7 +40,7 @@ the umbrella is
   functions of integration tests (`tests/*.rs`): such files start with an inner `#![allow(...)]` for
   exactly the lints they need.
 - Licences: only MIT/Apache/BSD/ISC/Zlib/CC0/Unicode/BSL-1.0 and MPL-2.0 (unmodified);
-  `cargo deny check` must pass after every dependency change. New dependencies and their pins:
+  `cargo deny check` must pass after every dependency change (licences, bans, sources and advisories; Task 2 records the two accepted `unmaintained` advisories `RUSTSEC-2025-0057` and `RUSTSEC-2026-0192`, nothing else may be ignored without the human). New dependencies and their pins:
   `vizia_core =0.4.0` (no default features), `vizia =0.4.0` (only in `apps/gallery`, features
   `winit x11 wayland accesskit`), `thiserror` (already in the workspace). Never enable the
   `clipboard` or `markdown` features of Vizia (they bring `BSL-1.0` crates beyond the allowed one and
@@ -103,7 +103,7 @@ The decisions U1-U17 live in the spec. The ones a worker meets most:
 6. **The CSS contract** and that no widget needs a colour that is not a token.
 7. **Accessibility.** Each widget sets role, name, numeric/text value; keyboard reaches every action
    a mouse can.
-8. **Licences and pins.** `deny.toml` changes are only `BSL-1.0`; Vizia stays `=0.4.0`; no new
+8. **Licences and pins.** `deny.toml` changes are only `BSL-1.0` and the two documented advisory ignores; Vizia stays `=0.4.0`; no new
    dependency beyond the three named above.
 
 ## File Structure

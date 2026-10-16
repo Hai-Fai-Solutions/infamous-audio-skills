@@ -13,7 +13,7 @@ These are the ones only you can settle (licence policy, third-party code, projec
 
 | # | Question | Recommendation |
 |---|---|---|
-| U1 | **Licence policy:** allow `BSL-1.0` (Boost) in `deny.toml`. `xxhash-rust` (via `vizia_core` -> `qfilter`) is Boost-licensed and unavoidable. Boost is permissive, OSI approved, no copyleft, attribution only in source form | Allow it. It is as permissive as MIT |
+| U1 | **Dependency policy:** (a) allow `BSL-1.0` (Boost) in `deny.toml`: `xxhash-rust` (via `vizia_core` -> `qfilter`) is Boost-licensed and unavoidable; Boost is permissive, OSI approved, no copyleft. (b) Acknowledge two `unmaintained` RustSec notices with `ignore` entries and a reason each: `RUSTSEC-2025-0057` (`fxhash`, a hard dependency of `vizia_core` and `vizia_style`) and `RUSTSEC-2026-0192` (`ttf-parser`, through winit's Wayland window decorations: apps and the gallery only, never the headless core). Neither is a vulnerability; `cargo deny check` fails on both today | Accept both. (a) is as permissive as MIT; (b) is a maintenance warning in the toolkit stack, no safe alternative exists within Vizia, and the entries carry reasons so they are reviewed when Vizia or winit move on |
 | U2 | **Plugin editor backend:** the published `vizia 0.4.0` has only the winit backend. `vizia_baseview` (needed for DAW-embedded editors) is **not on crates.io**; in Vizia's repo it depends on a git fork of baseview. Using it means a `git` dependency pinned to a commit (and `allow-git` entries in `deny.toml`), and every crate in the workspace must use the *same* `vizia_core` source or widgets built by `ui-kit` would not be the type the editor expects | Decide after the Task 26 spike. Default: pin the whole workspace to one Vizia git revision only if the spike shows the crates.io `vizia_core` cannot be used by the editor backend. Until then plugins keep the generic window path (D13) and ship without an embedded editor |
 | U3 | **Bundled fonts** (Inter, SIL OFL-1.1) so the UI looks the same on Linux and macOS. OFL is a font licence, not a crate licence, so `cargo deny` does not see it | Bundle Inter Regular and SemiBold, record them in `crates/ui-kit/assets/fonts/LICENSE-OFL.txt` and a `THIRD_PARTY.md` line |
 | U4 | **Pixel golden tests in CI:** none (see section 9). Visual review is by the gallery plus a non-gating screenshot artifact | Accept; revisit if a regression slips through |
@@ -303,7 +303,11 @@ Verified on 2026-10-16 with `cargo deny check licenses` against the repository `
 `vizia 0.4.0` with default features fails on `BSL-1.0` (`clipboard-win`, `error-code`,
 `xxhash-rust`) and `Unicode-DFS-2016` (`finl_unicode` via `comrak`); with `default-features = false`
 plus `winit`, `x11`, `wayland`, `accesskit` only `BSL-1.0` (`xxhash-rust`) remains. `vizia_core =0.4.0` alone
-(105 crates in the normal tree, the choice of U6) fails only on `BSL-1.0` (`xxhash-rust`). U1 asks to allow `BSL-1.0`. skia-safe,
+(105 crates in the normal tree, the choice of U6) fails only on `BSL-1.0` (`xxhash-rust`).
+Advisories (`cargo deny check advisories`, same day): `vizia_core` brings `RUSTSEC-2025-0057` (`fxhash`
+unmaintained); the winit backend of the gallery and the app adds `RUSTSEC-2026-0192` (`ttf-parser`
+unmaintained, via `sctk-adwaita`). No vulnerability; with both ignored (U1) `advisories`, `bans`,
+`licenses` and `sources` all pass. U1 asks to allow `BSL-1.0`. skia-safe,
 vizia and winit are MIT or Apache-2.0; `tiny-skia` is BSD-3-Clause. No GPL crate appears. If a git
 dependency becomes necessary (U2), `deny.toml` `[sources]` gains an `allow-git` entry for exactly
 that repository.

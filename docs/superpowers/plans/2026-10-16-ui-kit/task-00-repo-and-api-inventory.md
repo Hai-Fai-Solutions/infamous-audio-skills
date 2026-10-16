@@ -70,6 +70,20 @@ Expected on 2026-10-16: the only rejected licence is `BSL-1.0` on `xxhash-rust v
 "unlicensed"; ignore that line.) If anything other than `BSL-1.0` is rejected, or a GPL licence
 appears, stop and report: decision U1 in the spec only covers `BSL-1.0`.
 
+Then the advisory check, on a probe that also has the winit backend (`cargo add vizia@=0.4.0
+--no-default-features --features winit,x11,wayland,accesskit` in the same probe):
+
+```bash
+cargo deny check advisories 2>&1 | grep -E "^error|ID:|^advisories"
+```
+
+Expected on 2026-10-16: exactly two `unmaintained` advisories and no vulnerability:
+`RUSTSEC-2025-0057` (`fxhash`, pulled in by `vizia_core` and `vizia_style`, unavoidable) and
+`RUSTSEC-2026-0192` (`ttf-parser`, pulled in through `winit` -> `sctk-adwaita` -> `ab_glyph`: the
+window decorations of the Wayland backend, so only apps and the gallery, never the headless core).
+Any other advisory, and especially any vulnerability or `unsound` entry, is a stop-and-ask: decision
+U1 covers only these two.
+
 - [ ] **Step 5: Verify every Vizia API the plan uses**
 
 Save this script outside the repository as `verify-vizia-api.sh` and run it with `bash`:
