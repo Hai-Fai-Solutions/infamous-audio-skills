@@ -10,11 +10,16 @@ implementation (hard rewrite; the last Python version is tag `v0.11.0`). Design:
 | `crates/mir` | analysis | `dsp` |
 | `crates/application` | use cases, commands, middleware, ports | `domain`, `dsp`, `mir` |
 | `crates/adapters/*` | port implementations | `application`, `domain`, `dsp`, `mir` |
+| `crates/plugin-sdk` | plugin SDK | `units`, `dsp` |
 | `apps/*` | composition roots | everything |
 
 `cargo xtask arch-check` enforces the table in CI; `cargo deny check` enforces the licence
 policy (no GPL). `rust/audiofx` is outside the workspace until it is split into `dsp` and a
 plugin.
+
+`crates/plugin-sdk` is one-way: only `plugins/*` and `apps/*` may depend on it. The host never
+does — it reaches plugins through CLAP alone, which is what keeps a first-party plugin and a
+third-party plugin indistinguishable to the engine.
 
 Every action is a `Command` executed by `Application::execute` through a middleware chain
 (`TracingMiddleware`, `MetricsMiddleware`). Logs are JSON Lines files with OpenTelemetry field

@@ -24,6 +24,8 @@ pub enum Layer {
     Adapter,
     /// `crates/ui-kit`
     UiKit,
+    /// `crates/plugin-sdk`
+    PluginSdk,
     /// `apps/*` (composition roots)
     App,
     /// `plugins/*`
@@ -44,6 +46,7 @@ impl Layer {
             ["crates", "application"] => Some(Self::Application),
             ["crates", "adapters", _] => Some(Self::Adapter),
             ["crates", "ui-kit"] => Some(Self::UiKit),
+            ["crates", "plugin-sdk"] => Some(Self::PluginSdk),
             ["apps", _] => Some(Self::App),
             ["plugins", _] => Some(Self::Plugin),
             ["xtask"] => Some(Self::Tool),
@@ -65,7 +68,11 @@ impl Layer {
                 Self::Units | Self::Application | Self::Domain | Self::Dsp | Self::Mir
             ),
             Self::App => target != Self::Tool,
-            Self::Plugin => matches!(target, Self::Units | Self::Dsp | Self::UiKit),
+            Self::PluginSdk => matches!(target, Self::Units | Self::Dsp),
+            Self::Plugin => matches!(
+                target,
+                Self::Units | Self::Dsp | Self::UiKit | Self::PluginSdk
+            ),
         }
     }
 }
@@ -354,6 +361,68 @@ mod tests {
             crates: vec![
                 krate("infamous-plugin-x", "plugins/x", &["infamous-application"]),
                 krate("infamous-application", "crates/application", &[]),
+            ],
+        };
+        assert_eq!(check(&ws).len(), 1);
+    }
+
+    #[test]
+    fn plugin_sdk_sits_between_dsp_and_the_plugins() {
+        assert_eq!(
+            Layer::of(Path::new("crates/plugin-sdk")),
+            Some(Layer::PluginSdk)
+        );
+        assert!(Layer::PluginSdk.may_depend_on(Layer::Units));
+        assert!(Layer::PluginSdk.may_depend_on(Layer::Dsp));
+        assert!(!Layer::PluginSdk.may_depend_on(Layer::Domain));
+        assert!(!Layer::PluginSdk.may_depend_on(Layer::Application));
+        assert!(!Layer::PluginSdk.may_depend_on(Layer::Adapter));
+        assert!(Layer::Plugin.may_depend_on(Layer::PluginSdk));
+        assert!(Layer::App.may_depend_on(Layer::PluginSdk));
+        // Nothing else may reach into the SDK: the host talks to plugins only through CLAP.
+        assert!(!Layer::Adapter.may_depend_on(Layer::PluginSdk));
+        assert!(!Layer::Application.may_depend_on(Layer::PluginSdk));
+        assert!(!Layer::Dsp.may_depend_on(Layer::PluginSdk));
+    }
+
+    #[test]
+    fn a_plugin_may_use_the_sdk_but_not_the_domain() {
+        let ws = Workspace {
+            crates: vec![
+                krate("infamous-dsp", "crates/dsp", &[]),
+                krate(
+                    "infamous-plugin-sdk",
+                    "crates/plugin-sdk",
+                    &["infamous-dsp"],
+                ),
+                krate(
+                    "infamous-plugin-compressor",
+                    "plugins/compressor",
+                    &["infamous-dsp", "infamous-plugin-sdk"],
+                ),
+                krate("infamous-domain", "crates/domain", &[]),
+                krate("infamous-plugin-bad", "plugins/bad", &["infamous-domain"]),
+            ],
+        };
+        let violations = check(&ws);
+        assert_eq!(violations.len(), 1);
+        assert!(matches!(
+            &violations[0],
+            Violation::ForbiddenEdge { from, to, .. }
+                if from == "infamous-plugin-bad" && to == "infamous-domain"
+        ));
+    }
+
+    #[test]
+    fn an_adapter_depending_on_the_sdk_is_a_violation() {
+        let ws = Workspace {
+            crates: vec![
+                krate("infamous-plugin-sdk", "crates/plugin-sdk", &[]),
+                krate(
+                    "infamous-adapter-engine",
+                    "crates/adapters/engine",
+                    &["infamous-plugin-sdk"],
+                ),
             ],
         };
         assert_eq!(check(&ws).len(), 1);
