@@ -25,7 +25,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 10 | done | b320da3 | `crates/adapters/plugins` added (`layout.rs` scan folders, `manifest.rs` SHA-256 manifest, `scanner.rs` `BundleScanner`/`parse_report`); red step failed as predicted (`E0432` on the three `pub use` lines); 9 unit tests green; clippy/fmt/arch-check/`deny check`/`rs-check` green; `sha2` workspace dep pre-existing so no root `Cargo.toml` change for it. |
 | 11 | done | 1220f60 | Plugin vocabulary (`domain/plugin.rs`: `PluginId`, `EffectState`, `EffectKind::clap`/`plugin_id`), catalog ports (`application/plugin_ports.rs`) and `FolderCatalog` + `CatalogState` (install/enable/crash-suspect semantics); red failed as predicted; 3 domain + 46 application + 12 lib + 13 catalog tests green; scoped gates clean, workspace gate red only on `real_helper.rs`'s `ProcessScanner` until Task 12. |
 | 12 | done | 89dd8ce | `ProcessScanner` (`process_scanner.rs`) runs the scan helper as a child process: stdin null, stdout/stderr piped and drained on their own threads, 5 ms `try_wait` poll, kill+reap at the timeout (10 s default), non-zero exit reported as `ScanError` with the last non-empty stderr line; red step failed as predicted; 7 unit + live `real_helper` tests green; workspace gate green again for the first time since Task 11. |
-| 13 | pending | | |
+| 13 | done | 7c7b0fc | `effect_control.rs` (`ControlError`, `ControlEvent`, `EffectControl`, `SlotControls` multi-copy, `pub(crate) ControlSink`) with its unit test; red step failed as predicted; **workspace deliberately red on `EffectParam` until Task 16** (the task file's Step-4 design, rs-check green again at Task 17); fmt/arch-check clean. |
 | 14 | pending | | |
 | 15 | pending | | |
 | 16 | pending | | |
@@ -223,3 +223,25 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   panics. Clippy `-D warnings`, `fmt --all --check`, `cargo xtask arch-check` (`arch-check: ok`)
   and `mise run rs-check` (exit 0, 37 green test-result blocks) all clean — **the workspace gate is
   green again**. No deviations; the task file's code was used verbatim.
+- 2026-10-16 — Task 13 done at `7c7b0fc`: `crates/adapters/engine/src/effect_control.rs` created
+  (`ControlError(pub String)`, `ControlEvent::{RestartRequested,StateChanged,ProcessFailed{count}}`,
+  the `EffectControl` trait with the defaulted `in_use`, multi-copy `SlotControls`
+  (`new`/`push`/`primary`/`set_param`/`poll`/`in_use`) and the `pub(crate)` `ControlSink`
+  (`push`/`take`, grouped by `SlotId`)), plus `mod effect_control;` and the four-name re-export
+  line in `lib.rs`; tests written first, implementation copied verbatim from the plan. Red step
+  (Step 2) failed for the predicted reason: `ControlError`/`ControlEvent`/`EffectControl`/
+  `SlotControls`/`ControlSink`/`SlotId` unresolved in the tests-only module, `EffectParam`
+  unresolved via `super::*`, and `lib.rs`'s `pub use effect_control::{…}` failing with `E0432`.
+  Step 4's red is exactly as the task file predicts and **by design**: the only unresolved item
+  left is `infamous_application::EffectParam` (`E0432`, no `EffectParam` in the root — Task 16
+  adds it), so the crate's test binary cannot build and **`mise run rs-check` is deliberately red
+  at this commit**; the task file states the full gate goes green again in Task 17 (Tasks 16+17
+  complete the workspace). Consequently the task file's Step-5 expectation of clippy being
+  "clean apart from one declared item — `ControlSink` `dead_code`" is unobservable for now: the
+  unresolved-import error aborts before lints run, so the dead_code declaration can only be
+  verified after Task 16. `cargo fmt --all --check` and `cargo xtask arch-check` clean; scoped
+  clippy shows nothing beyond the `EffectParam` error. One note for Tasks 15–17: `in_use` keeps
+  its default `false` (the audio-half handshake `ClapControl` will implement arrives in Task 15),
+  and the drop-order contract (audio half `Arc<()>`, control `Weak<()>`, graveyard drops only
+  when `in_use` is false) is implemented at the trait level exactly as `shared-constraints.md`
+  requires — no simplification. No deviations; the task file's code was used verbatim.
