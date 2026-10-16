@@ -506,11 +506,14 @@ impl LiveCore {
                     match after {
                         After::Pause => self.phase = Phase::Paused,
                         After::Seek(target) => {
+                            // The project may have shrunk since the seek was requested.
+                            let target = target.min(self.length);
                             self.position = target;
                             self.restart_voices(target);
                             self.begin_playing();
                         }
                         After::SeekPaused(target) => {
+                            let target = target.min(self.length);
                             self.position = target;
                             self.restart_voices(target);
                             self.phase = Phase::Paused;
@@ -1345,5 +1348,31 @@ mod tests {
                 && !r.shared.playing.load(Ordering::Relaxed)
         }));
         assert_eq!(r.shared.underruns.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn a_pending_seek_is_clamped_to_the_project_length_when_it_runs() {
+        let mut r = rig(
+            vec![
+                ("short", Channels::Mono, vec![0.2; 10_000]),
+                ("long", Channels::Mono, vec![0.1; 300_000]),
+            ],
+            |_| {},
+        );
+        r.send(Message::Play);
+        assert!(wait_until(|| {
+            Rig::left(&r.run(4)).iter().any(|v| *v != 0.0)
+        }));
+        // A loop switches the end-of-project check off, so only the seek itself can clamp.
+        r.send(Message::SetLoop(Some((1_000, 3_000))));
+        r.send(Message::Pause);
+        r.send(Message::Seek(250_000));
+        // The project shrinks below the pending seek target before its fade ends.
+        r.send(Message::RemoveStem(StemId(2)));
+        assert!(wait_until(|| {
+            r.run(1);
+            r.core.phase == Phase::Paused
+        }));
+        assert_eq!(r.shared.position.load(Ordering::Relaxed), 10_000);
     }
 }
