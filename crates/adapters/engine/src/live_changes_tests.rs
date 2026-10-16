@@ -1,0 +1,313 @@
+//! Structural and parameter changes while the engine is playing.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use assert_no_alloc::assert_no_alloc;
+use infamous_application::SourceOpener;
+use infamous_domain::{Channels, EffectKind, EffectSlot, GraphSpec, SlotId, StemId, StemMix};
+use infamous_units::Db;
+use rtrb::Consumer;
+
+use crate::chain::ChainRuntime;
+use crate::input::DirectInput;
+use crate::live::{LiveCore, Message, Shared, build_live, message_ring};
+use crate::prefetch::Prefetcher;
+use crate::registry::EffectRegistry;
+use crate::retire::{Retired, Retirer};
+use crate::ring::queue;
+use crate::testing::*;
+
+struct Rig {
+    core: LiveCore,
+    tx: rtrb::Producer<Message>,
+    retired: Consumer<Retired>,
+    shared: Arc<Shared>,
+    registry: Arc<EffectRegistry>,
+    spec: GraphSpec,
+    prefetcher: Prefetcher,
+}
+
+fn gain_slot(id: u32, db: f32) -> EffectSlot {
+    EffectSlot {
+        id: SlotId(id),
+        kind: EffectKind("gain".into()),
+        bypassed: false,
+        params: std::collections::BTreeMap::from([("db".to_owned(), db)]),
+    }
+}
+
+fn rig(stems: Vec<(&str, Channels, Vec<f32>)>) -> Rig {
+    let specs: Vec<_> = stems
+        .iter()
+        .enumerate()
+        .map(|(i, (k, c, d))| stem(i as u32 + 1, k, *c, (d.len() / c.count()) as u64))
+        .collect();
+    let spec = graph(specs);
+    let opener: Arc<dyn SourceOpener> = Arc::new(opener(stems));
+    let prefetcher = Prefetcher::new(2);
+    let registry = Arc::new(EffectRegistry::with_builtin());
+    let (tx, rx) = message_ring(64);
+    let (retire_tx, retired) = queue::<Retired>(64);
+    let shared = Arc::new(Shared::default());
+    let core = build_live(
+        &spec,
+        &registry,
+        &opener,
+        &prefetcher,
+        16_384,
+        rx,
+        Arc::clone(&shared),
+    )
+    .unwrap()
+    .with_retirer(Retirer::new(retire_tx));
+    Rig {
+        core,
+        tx,
+        retired,
+        shared,
+        registry,
+        spec,
+        prefetcher,
+    }
+}
+
+impl Rig {
+    fn send(&mut self, m: Message) {
+        assert!(self.tx.push(m).is_ok());
+    }
+
+    fn run(&mut self, blocks: usize) -> Vec<f32> {
+        let mut all = Vec::new();
+        let mut out = vec![0.0_f32; 512];
+        for _ in 0..blocks {
+            self.core.process(&mut out, 256);
+            all.extend(out.iter().step_by(2));
+        }
+        all
+    }
+
+    fn start(&mut self) {
+        self.send(Message::Play);
+        assert!(wait_until(|| self.run(4).iter().any(|v| *v != 0.0)));
+        self.run(8); // finish the fade-in
+    }
+
+    fn mix(&self, id: u32) -> StemMix {
+        self.spec.stem(StemId(id)).unwrap().mix
+    }
+}
+
+fn max_step(samples: &[f32]) -> f32 {
+    samples
+        .windows(2)
+        .fold(0.0_f32, |m, w| m.max((w[1] - w[0]).abs()))
+}
+
+#[test]
+fn a_fader_change_ramps_without_a_click() {
+    let mut r = rig(vec![("a", Channels::Mono, vec![0.4; 200_000])]);
+    r.start();
+    let mut mix = r.mix(1);
+    mix.fader = Db(-6.0206);
+    r.send(Message::SetMix {
+        stem: StemId(1),
+        mix,
+    });
+    let out = r.run(8);
+    assert!(max_step(&out) < 0.002, "step {}", max_step(&out));
+    assert!((out[out.len() - 1] - 0.2).abs() < 1e-3);
+}
+
+#[test]
+fn soloing_one_stem_silences_the_others() {
+    let mut r = rig(vec![
+        ("a", Channels::Mono, vec![0.1; 200_000]),
+        ("b", Channels::Mono, vec![0.2; 200_000]),
+    ]);
+    r.start();
+    let mut mix = r.mix(2);
+    mix.solo = true;
+    r.send(Message::SetMix {
+        stem: StemId(2),
+        mix,
+    });
+    let out = r.run(8);
+    assert!((out[out.len() - 1] - 0.2).abs() < 1e-4);
+    let mut back = r.mix(2);
+    back.solo = false;
+    r.send(Message::SetMix {
+        stem: StemId(2),
+        mix: back,
+    });
+    let out = r.run(8);
+    assert!((out[out.len() - 1] - 0.3).abs() < 1e-4);
+}
+
+#[test]
+fn replacing_a_chain_crossfades_and_retires_the_old_one() {
+    let mut r = rig(vec![("a", Channels::Mono, vec![0.4; 200_000])]);
+    r.start();
+    let slots = [gain_slot(1, -6.0206)];
+    let refs: Vec<&EffectSlot> = slots.iter().collect();
+    let chain = ChainRuntime::build(&refs, 1, &r.registry, RATE).unwrap();
+    r.send(Message::ReplaceChain {
+        stem: StemId(1),
+        chain: Box::new(chain),
+    });
+    let out = r.run(8);
+    assert!(max_step(&out) < 0.002, "step {}", max_step(&out));
+    assert!((out[out.len() - 1] - 0.2).abs() < 1e-3);
+    assert!(matches!(r.retired.pop(), Ok(Retired::Chain(_))));
+}
+
+#[test]
+fn replacing_a_source_switches_without_a_discontinuity() {
+    let mut r = rig(vec![("a", Channels::Mono, vec![0.1; 400_000])]);
+    r.start();
+    let replacement = opener(vec![("b", Channels::Mono, vec![0.3; 400_000])]);
+    let reader = replacement
+        .open(&infamous_domain::CacheKey("b".into()))
+        .unwrap();
+    let input = crate::prefetch::open_stream(&r.prefetcher, reader, 16_384);
+    r.send(Message::ReplaceSource {
+        stem: StemId(1),
+        input: Box::new(input),
+        length: 400_000,
+    });
+    let out = r.run(60);
+    assert!(max_step(&out) < 0.01, "step {}", max_step(&out));
+    assert!((out[out.len() - 1] - 0.3).abs() < 1e-4);
+    assert!(matches!(r.retired.pop(), Ok(Retired::Input(_))));
+}
+
+#[test]
+fn a_removed_stem_fades_out_and_is_retired() {
+    let mut r = rig(vec![
+        ("a", Channels::Mono, vec![0.1; 200_000]),
+        ("b", Channels::Mono, vec![0.2; 200_000]),
+    ]);
+    r.start();
+    r.send(Message::RemoveStem(StemId(2)));
+    let out = r.run(8);
+    assert!((out[out.len() - 1] - 0.1).abs() < 1e-4);
+    assert!(max_step(&out) < 0.002);
+    assert!(matches!(r.retired.pop(), Ok(Retired::Voice(_))));
+}
+
+#[test]
+fn a_stem_added_while_playing_joins_the_mix() {
+    let mut r = rig(vec![("a", Channels::Mono, vec![0.1; 200_000])]);
+    r.start();
+    let mut spec = stem(2, "b", Channels::Mono, 200_000);
+    spec.mix = StemMix::default();
+    let o = opener(vec![("b", Channels::Mono, vec![0.2; 200_000])]);
+    let reader = o.open(&spec.source).unwrap();
+    let chain = ChainRuntime::build(&[], 1, &r.registry, RATE).unwrap();
+    let voice = crate::voice::Voice::new(
+        &spec,
+        true,
+        Box::new(DirectInput::new(reader)),
+        chain,
+        true,
+        512,
+        240,
+    )
+    .with_fade_in();
+    r.send(Message::AddStem {
+        voice: Box::new(voice),
+        mix: spec.mix,
+    });
+    let out = r.run(30);
+    assert!(
+        (out[out.len() - 1] - 0.3).abs() < 1e-4,
+        "{}",
+        out[out.len() - 1]
+    );
+}
+
+#[test]
+fn an_added_stem_fades_in_without_a_click() {
+    // A non-constant signal exposes the click of a stem that starts at full level:
+    // the first frame of the added stem jumps from 0 to its full value in one sample.
+    let mut r = rig(vec![("a", Channels::Mono, vec![0.1; 200_000])]);
+    r.start();
+    let mut spec = stem(2, "b", Channels::Mono, 200_000);
+    spec.mix = StemMix::default();
+    // A ramp signal: every frame differs, so a full-level start would show a large step.
+    let signal: Vec<f32> = (0..200_000)
+        .map(|n| 0.2 * (n as f32 * 1e-4).sin())
+        .collect();
+    let o = opener(vec![("b", Channels::Mono, signal)]);
+    let reader = o.open(&spec.source).unwrap();
+    let chain = ChainRuntime::build(&[], 1, &r.registry, RATE).unwrap();
+    // with_fade_in: the added stem's level ramps from 0 to full over 5 ms.
+    let voice = crate::voice::Voice::new(
+        &spec,
+        true,
+        Box::new(DirectInput::new(reader)),
+        chain,
+        true,
+        512,
+        240,
+    )
+    .with_fade_in();
+    r.send(Message::AddStem {
+        voice: Box::new(voice),
+        mix: spec.mix,
+    });
+    let out = r.run(30);
+    // No click: the largest single-frame step stays small (the 0.1 stem is constant, so any
+    // large step comes from the added stem's level jumping).
+    assert!(max_step(&out) < 0.02, "step {}", max_step(&out));
+    // The added stem is audible on top of the constant 0.1 (its own value depends on the position).
+    assert!(
+        (out[out.len() - 1] - 0.1).abs() > 0.01,
+        "{}",
+        out[out.len() - 1]
+    );
+}
+
+#[test]
+fn the_safety_limiter_switch_ramps() {
+    let mut r = rig(vec![("a", Channels::Mono, vec![1.5; 200_000])]);
+    r.start();
+    r.run(8);
+    let limited = r.run(2);
+    assert!(limited.iter().all(|v| *v <= 0.91), "{}", limited[0]);
+    r.send(Message::SetSafetyLimiter(false));
+    let out = r.run(8);
+    assert!(max_step(&out) < 0.01, "step {}", max_step(&out));
+    assert!((out[out.len() - 1] - 1.5).abs() < 1e-3);
+}
+
+#[test]
+fn structural_changes_do_not_allocate_on_the_audio_thread() {
+    let mut r = rig(vec![
+        ("a", Channels::Mono, vec![0.1; 200_000]),
+        ("b", Channels::Mono, vec![0.2; 200_000]),
+    ]);
+    r.start();
+    let slots = [gain_slot(1, -3.0)];
+    let refs: Vec<&EffectSlot> = slots.iter().collect();
+    let chain = ChainRuntime::build(&refs, 1, &r.registry, RATE).unwrap();
+    let mut mix = r.mix(1);
+    mix.pan = 0.5;
+    r.send(Message::SetMix {
+        stem: StemId(1),
+        mix,
+    });
+    r.send(Message::ReplaceChain {
+        stem: StemId(1),
+        chain: Box::new(chain),
+    });
+    r.send(Message::RemoveStem(StemId(2)));
+    r.send(Message::SetSafetyLimiter(false));
+    let mut out = vec![0.0_f32; 512];
+    assert_no_alloc(|| {
+        for _ in 0..20 {
+            r.core.process(&mut out, 256);
+        }
+    });
+    assert_eq!(r.shared.xruns.load(Ordering::Relaxed), 0);
+}

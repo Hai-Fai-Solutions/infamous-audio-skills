@@ -39,7 +39,7 @@
 > `clippy::too_many_arguments`). Task 9's tests use `with_fade_in`; Task 10's `apply_diff` calls it
 > for every voice it adds; the initial load does not need it (the transport fade-in covers it).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add `mod retire;` and `#[cfg(test)] mod live_changes_tests;` to `src/lib.rs`.
 `src/live_changes_tests.rs`:
@@ -277,13 +277,13 @@ fn structural_changes_do_not_allocate_on_the_audio_thread() {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-adapter-engine live_changes`
 Expected: FAIL to compile (`Retirer`, new `Message` variants, `LiveCore::with_retirer` and
 `Voice::with_fade_in`).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `src/retire.rs`:
 
@@ -830,14 +830,14 @@ pub(crate) enum Message {
         .with_mixes(spec.stems.iter().map(|s| (s.id, s.mix)).collect()))
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: PASS (the Task 7 and 8 tests included, with the updated `process_block` calls).
 `an_added_stem_fades_in_without_a_click` fails without `with_fade_in` (the added stem's first
 frame jumps to its full value) and passes with it.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all --check && cargo xtask arch-check`
 Expected: clean.

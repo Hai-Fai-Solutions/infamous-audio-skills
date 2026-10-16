@@ -1,7 +1,7 @@
 //! A compiled effect chain with channel handling and latency compensation.
 
 use infamous_domain::EffectSlot;
-use infamous_dsp::{AudioEffect, ChannelSupport, DelayLine};
+use infamous_dsp::{AudioEffect, ChannelSupport, Crossfade, DelayLine, FadeShape};
 use infamous_units::SampleRate;
 
 use crate::planar::Planar;
@@ -122,6 +122,49 @@ impl ChainRuntime {
                 self.delay[1].process(b);
             }
         }
+    }
+}
+
+/// An outgoing chain that is faded out while its replacement fades in.
+pub(crate) struct ChainFade {
+    pub old: Box<ChainRuntime>,
+    fade: Crossfade,
+}
+
+impl ChainFade {
+    pub fn new(old: Box<ChainRuntime>, frames: u32) -> Self {
+        Self {
+            old,
+            fade: Crossfade::new(FadeShape::Linear, frames),
+        }
+    }
+
+    /// Blends `old_out` (output of the outgoing chain) and `new_out` into `new_out`.
+    pub fn blend(
+        &mut self,
+        old_out: &mut Planar,
+        new_out: &mut Planar,
+        new_channels: usize,
+        frames: usize,
+    ) {
+        let old_channels = self.old.out_channels();
+        let (ol, or) = old_out.pair(frames);
+        let (nl, nr) = new_out.pair(frames);
+        if old_channels == 1 {
+            or.copy_from_slice(ol);
+        }
+        if new_channels == 1 {
+            nr.copy_from_slice(nl);
+        }
+        for i in 0..frames {
+            let (go, gn) = self.fade.next();
+            nl[i] = ol[i] * go + nl[i] * gn;
+            nr[i] = or[i] * go + nr[i] * gn;
+        }
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.fade.is_done()
     }
 }
 

@@ -19,6 +19,11 @@ impl Planar {
         (&mut left[..frames], &mut right[..frames])
     }
 
+    pub fn copy_from(&mut self, other: &Self, frames: usize) {
+        self.data[0][..frames].copy_from_slice(&other.data[0][..frames]);
+        self.data[1][..frames].copy_from_slice(&other.data[1][..frames]);
+    }
+
     pub fn clear(&mut self, frames: usize) {
         let (l, r) = self.pair(frames);
         l.fill(0.0);

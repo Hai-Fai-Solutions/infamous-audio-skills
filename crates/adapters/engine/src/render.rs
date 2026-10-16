@@ -11,6 +11,7 @@ use crate::compile::{CompileContext, build_master, build_voices};
 use crate::core::RealtimeCore;
 use crate::input::DirectInput;
 use crate::registry::{CompileError, EffectRegistry};
+use crate::retire::Retirer;
 
 const MAX_BLOCK: usize = 4_096;
 const RAMP_FRAMES: u32 = 240;
@@ -82,6 +83,7 @@ impl OfflineRenderer for OfflineEngine {
         let total = request.end.0.saturating_sub(request.start.0);
         let block = (request.block_frames as usize).clamp(1, MAX_BLOCK);
         let mut out = vec![0.0_f32; block * 2];
+        let mut retirer = Retirer::none();
         let mut to_drop = latency;
         let mut remaining = total + latency;
         let mut written = 0_u64;
@@ -90,7 +92,7 @@ impl OfflineRenderer for OfflineEngine {
                 return Err(PortError("render cancelled".into()));
             }
             let frames = (remaining as usize).min(block);
-            core.process_block(&mut out, frames);
+            core.process_block(&mut out, frames, &mut retirer);
             remaining -= frames as u64;
             let skip = (to_drop as usize).min(frames);
             to_drop -= skip as u64;

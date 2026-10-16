@@ -6,6 +6,7 @@ use infamous_dsp::TruePeakLimiter;
 use crate::chain::ChainRuntime;
 use crate::core::MasterRuntime;
 use crate::input::StemInput;
+use crate::planar::Planar;
 use crate::registry::{CompileError, EffectRegistry};
 use crate::voice::Voice;
 
@@ -90,5 +91,7 @@ pub(crate) fn build_master(
     Ok(MasterRuntime {
         chain: Box::new(chain),
         limiter,
+        fading: None,
+        fade_buf: Planar::new(ctx.max_block),
     })
 }

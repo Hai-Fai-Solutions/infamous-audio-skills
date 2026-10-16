@@ -1,11 +1,21 @@
 //! One stem at run time: input, trim, chain, fader and pan, summed into the bus.
 
 use infamous_domain::{StemId, StemMix, StemSpec};
-use infamous_dsp::{Ramp, balance_gains, mono_gains};
+use infamous_dsp::{Crossfade, FadeShape, Ramp, balance_gains, mono_gains};
 
-use crate::chain::ChainRuntime;
+use crate::chain::{ChainFade, ChainRuntime};
 use crate::input::StemInput;
 use crate::planar::Planar;
+use crate::retire::{Retired, Retirer};
+
+/// A source that is waiting to crossfade with the current one.
+struct SourceSwap {
+    input: Box<dyn StemInput>,
+    length: u64,
+    countdown: u64,
+    fade: Option<Crossfade>,
+    region: Option<(u64, u64)>,
+}
 
 pub(crate) struct Voice {
     pub id: StemId,
@@ -20,8 +30,13 @@ pub(crate) struct Voice {
     pan: Ramp,
     compensate: bool,
     chain: Box<ChainRuntime>,
+    fading: Option<ChainFade>,
     scratch: Planar,
+    fade_buf: Planar,
     interleaved: Vec<f32>,
+    interleaved_b: Vec<f32>,
+    swap: Option<SourceSwap>,
+    removing: bool,
     ramp_frames: u32,
 }
 
@@ -55,14 +70,29 @@ impl Voice {
             pan: Ramp::new(spec.mix.pan),
             compensate,
             chain: Box::new(chain),
+            fading: None,
             scratch: Planar::new(max_block),
+            fade_buf: Planar::new(max_block),
             interleaved: vec![0.0; max_block * 2],
+            interleaved_b: vec![0.0; max_block * 2],
+            swap: None,
+            removing: false,
             ramp_frames,
         }
     }
 
     pub fn latency(&self) -> u32 {
         self.chain.total_latency()
+    }
+
+    /// Starts the level at silence and ramps it to the mix level over `ramp_frames`, so a stem
+    /// added while playing fades in instead of clicking.
+    #[must_use]
+    pub fn with_fade_in(mut self) -> Self {
+        let target = self.level.value();
+        self.level = Ramp::new(0.0);
+        self.level.set_target(target, self.ramp_frames);
+        self
     }
 
     pub fn set_mix(&mut self, mix: &StemMix, audible: bool) {
@@ -81,10 +111,149 @@ impl Voice {
         self.input.ready(min_frames)
     }
 
+    pub fn set_compensation(&mut self, on: bool) {
+        self.compensate = on;
+    }
+
+    /// Replaces the chain; the outgoing one is faded out over `frames` and then retired.
+    pub fn replace_chain(&mut self, chain: Box<ChainRuntime>, frames: u32, retire: &mut Retirer) {
+        let old = std::mem::replace(&mut self.chain, chain);
+        if let Some(previous) = self.fading.take() {
+            retire.retire(Retired::Chain(previous.old));
+        }
+        self.fading = Some(ChainFade::new(old, frames));
+    }
+
+    /// Replaces the input immediately (nothing is playing, so there is no click to avoid).
+    pub fn replace_source_now(
+        &mut self,
+        mut input: Box<dyn StemInput>,
+        length: u64,
+        position: u64,
+        region: Option<(u64, u64)>,
+        retire: &mut Retirer,
+    ) {
+        input.restart(position, region.filter(|(_, end)| position < *end));
+        let old = std::mem::replace(&mut self.input, input);
+        self.length = length;
+        retire.retire(Retired::Input(old));
+        if let Some(swap) = self.swap.take() {
+            retire.retire(Retired::Input(swap.input));
+        }
+    }
+
+    /// Prepares a swap that happens `horizon` frames from now, at project position `switch_pos`.
+    pub fn begin_source_swap(
+        &mut self,
+        mut input: Box<dyn StemInput>,
+        length: u64,
+        switch_pos: u64,
+        region: Option<(u64, u64)>,
+        horizon: u64,
+        retire: &mut Retirer,
+    ) {
+        input.restart(switch_pos, region.filter(|(_, end)| switch_pos < *end));
+        if let Some(previous) = self.swap.take() {
+            retire.retire(Retired::Input(previous.input));
+        }
+        self.swap = Some(SourceSwap {
+            input,
+            length,
+            countdown: horizon,
+            fade: None,
+            region,
+        });
+    }
+
+    /// Frames until the pending swap is due (only while it has not started fading).
+    pub fn swap_countdown(&self) -> Option<u64> {
+        self.swap
+            .as_ref()
+            .filter(|s| s.fade.is_none() && s.countdown > 0)
+            .map(|s| s.countdown)
+    }
+
+    /// True when the pending swap's moment has come and it has not started fading yet.
+    pub fn swap_due(&self) -> bool {
+        self.swap
+            .as_ref()
+            .is_some_and(|s| s.fade.is_none() && s.countdown == 0)
+    }
+
+    pub fn swap_ready(&mut self, min_frames: usize) -> bool {
+        self.swap
+            .as_mut()
+            .is_some_and(|s| s.input.ready(min_frames))
+    }
+
+    pub fn start_swap_fade(&mut self, frames: u32) {
+        if let Some(swap) = self.swap.as_mut() {
+            swap.fade = Some(Crossfade::new(FadeShape::EqualPower, frames));
+        }
+    }
+
+    /// The new input was not ready in time: try again `horizon` frames later at `switch_pos`.
+    pub fn postpone_swap(&mut self, switch_pos: u64, horizon: u64) {
+        if let Some(swap) = self.swap.as_mut() {
+            let region = swap.region.filter(|(_, end)| switch_pos < *end);
+            swap.input.restart(switch_pos, region);
+            swap.countdown = horizon;
+        }
+    }
+
+    /// Counts played frames down towards the swap.
+    pub fn consume_swap_time(&mut self, frames: u64) {
+        if let Some(swap) = self.swap.as_mut()
+            && swap.fade.is_none()
+        {
+            swap.countdown = swap.countdown.saturating_sub(frames);
+        }
+    }
+
+    /// Starts fading the stem out; it is removed once silent.
+    pub fn mark_removed(&mut self) {
+        self.removing = true;
+        self.level.set_target(0.0, self.ramp_frames);
+    }
+
+    pub fn is_removed(&self) -> bool {
+        self.removing && self.level.is_idle() && self.level.value() == 0.0
+    }
+
+    pub fn is_removing(&self) -> bool {
+        self.removing
+    }
+
     /// Mixes `frames` frames into `bus` (which accumulates).
-    pub fn process_block(&mut self, frames: usize, bus: &mut Planar) {
+    pub fn process_block(&mut self, frames: usize, bus: &mut Planar, retire: &mut Retirer) {
         let ch = self.in_channels;
-        let got = self.input.pull(&mut self.interleaved, frames);
+        let mut swap_finished = false;
+        let got = match self.swap.as_mut() {
+            Some(swap) if swap.fade.is_some() => {
+                let a = self.input.pull(&mut self.interleaved, frames);
+                self.interleaved[a * ch..frames * ch].fill(0.0);
+                let b = swap.input.pull(&mut self.interleaved_b, frames);
+                self.interleaved_b[b * ch..frames * ch].fill(0.0);
+                if let Some(fade) = swap.fade.as_mut() {
+                    for i in 0..frames {
+                        let (old, new) = fade.next();
+                        for c in 0..ch {
+                            let k = i * ch + c;
+                            self.interleaved[k] =
+                                self.interleaved[k] * old + self.interleaved_b[k] * new;
+                        }
+                    }
+                    swap_finished = fade.is_done();
+                }
+                a.max(b)
+            }
+            _ => self.input.pull(&mut self.interleaved, frames),
+        };
+        if swap_finished && let Some(swap) = self.swap.take() {
+            let old = std::mem::replace(&mut self.input, swap.input);
+            self.length = swap.length;
+            retire.retire(Retired::Input(old));
+        }
         self.last_delivered = got;
         self.interleaved[got * ch..frames * ch].fill(0.0);
         {
@@ -97,7 +266,24 @@ impl Voice {
                 }
             }
         }
-        self.chain.process(&mut self.scratch, frames);
+        if let Some(fade) = self.fading.as_mut() {
+            self.fade_buf.copy_from(&self.scratch, frames);
+            fade.old.process(&mut self.fade_buf, frames);
+            self.chain.process(&mut self.scratch, frames);
+            fade.blend(
+                &mut self.fade_buf,
+                &mut self.scratch,
+                self.chain.out_channels(),
+                frames,
+            );
+            if fade.is_done()
+                && let Some(done) = self.fading.take()
+            {
+                retire.retire(Retired::Chain(done.old));
+            }
+        } else {
+            self.chain.process(&mut self.scratch, frames);
+        }
         let out_ch = self.chain.out_channels();
         let ramping = !self.pan.is_idle();
         let (sl, sr) = self.scratch.pair(frames);

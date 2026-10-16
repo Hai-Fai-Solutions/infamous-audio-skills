@@ -5,28 +5,55 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use infamous_application::SourceOpener;
+use infamous_domain::{MAX_STEMS, StemId, StemMix};
 use infamous_dsp::Ramp;
 use rtrb::{Consumer, Producer};
 
+use crate::chain::ChainRuntime;
 use crate::compile::{CompileContext, build_master, build_voices};
 use crate::core::RealtimeCore;
+use crate::input::StemInput;
 use crate::prefetch::{Prefetcher, open_stream};
 use crate::registry::EffectRegistry;
+use crate::retire::{Retired, Retirer};
 use crate::ring::queue;
 use crate::transport::{After, Phase, advance};
+use crate::voice::Voice;
 
 /// Frames a stream must have buffered before playback (re)starts.
 const MIN_FILL_FRAMES: usize = 2_048;
 /// Largest block the mixing core accepts.
 const MAX_BLOCK: usize = 4_096;
+/// Frames between a source swap request and the crossfade (the new stream fills meanwhile).
+const SWAP_HORIZON: u64 = 4_800;
 
 /// Control messages from the main thread to the audio thread.
-#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Message {
     Play,
     Pause,
     Seek(u64),
     SetLoop(Option<(u64, u64)>),
+    SetMix {
+        stem: StemId,
+        mix: StemMix,
+    },
+    SetCompensation(bool),
+    SetSafetyLimiter(bool),
+    ReplaceChain {
+        stem: StemId,
+        chain: Box<ChainRuntime>,
+    },
+    ReplaceMaster(Box<ChainRuntime>),
+    ReplaceSource {
+        stem: StemId,
+        input: Box<dyn StemInput>,
+        length: u64,
+    },
+    AddStem {
+        voice: Box<Voice>,
+        mix: StemMix,
+    },
+    RemoveStem(StemId),
 }
 
 pub(crate) type MessageProducer = Producer<Message>;
@@ -58,16 +85,19 @@ pub(crate) struct LiveCore {
     phase: Phase,
     gain: Ramp,
     fade_frames: u32,
+    mixes: Vec<(StemId, StemMix)>,
+    retirer: Retirer,
 }
 
 impl LiveCore {
     pub fn new(
-        core: RealtimeCore,
+        mut core: RealtimeCore,
         messages: MessageConsumer,
         shared: Arc<Shared>,
         length: u64,
         fade_frames: u32,
     ) -> Self {
+        core.voices.reserve(MAX_STEMS);
         Self {
             core,
             messages,
@@ -78,7 +108,23 @@ impl LiveCore {
             phase: Phase::Paused,
             gain: Ramp::new(0.0),
             fade_frames,
+            mixes: Vec::with_capacity(MAX_STEMS),
+            retirer: Retirer::none(),
         }
+    }
+
+    /// Initial mixer state of every stem (needed to resolve solo/mute for all stems).
+    #[must_use]
+    pub fn with_mixes(mut self, mixes: Vec<(StemId, StemMix)>) -> Self {
+        self.mixes.extend(mixes);
+        self
+    }
+
+    /// Hands replaced objects to the main thread through `retirer` (default: dropped in place).
+    #[must_use]
+    pub fn with_retirer(mut self, retirer: Retirer) -> Self {
+        self.retirer = retirer;
+        self
     }
 
     fn publish(&self) {
@@ -109,6 +155,40 @@ impl LiveCore {
         } else {
             self.phase = Phase::Syncing;
         }
+    }
+
+    fn apply_mixes(&mut self) {
+        let any_solo = self.mixes.iter().any(|(_, m)| m.solo);
+        for voice in &mut self.core.voices {
+            if voice.is_removing() {
+                continue;
+            }
+            if let Some((_, mix)) = self.mixes.iter().find(|(id, _)| *id == voice.id) {
+                voice.set_mix(mix, mix.audible(any_solo));
+            }
+        }
+    }
+
+    fn set_stem_mix(&mut self, stem: StemId, mix: StemMix) {
+        match self.mixes.iter_mut().find(|(id, _)| *id == stem) {
+            Some(entry) => entry.1 = mix,
+            None => {
+                if self.mixes.len() < self.mixes.capacity() {
+                    self.mixes.push((stem, mix));
+                }
+            }
+        }
+        self.apply_mixes();
+    }
+
+    /// Frames until the nearest pending source swap becomes due (at least 1).
+    fn next_swap_distance(&self) -> usize {
+        self.core
+            .voices
+            .iter()
+            .filter_map(|v| v.swap_countdown())
+            .min()
+            .map_or(usize::MAX, |d| d.max(1) as usize)
     }
 
     fn apply(&mut self, message: Message) {
@@ -159,6 +239,66 @@ impl LiveCore {
                 // Streams must wrap in the right place: restart at the current position.
                 self.apply(Message::Seek(self.position));
             }
+            Message::SetMix { stem, mix } => self.set_stem_mix(stem, mix),
+            Message::SetCompensation(on) => {
+                for voice in &mut self.core.voices {
+                    voice.set_compensation(on);
+                }
+            }
+            Message::SetSafetyLimiter(enabled) => self.core.master.set_safety_limiter(enabled),
+            Message::ReplaceChain { stem, chain } => {
+                match self.core.voices.iter_mut().find(|v| v.id == stem) {
+                    Some(voice) => voice.replace_chain(chain, self.fade_frames, &mut self.retirer),
+                    None => self.retirer.retire(Retired::Chain(chain)),
+                }
+            }
+            Message::ReplaceMaster(chain) => {
+                self.core
+                    .master
+                    .replace_chain(chain, self.fade_frames, &mut self.retirer);
+            }
+            Message::ReplaceSource {
+                stem,
+                input,
+                length,
+            } => {
+                let playing = matches!(self.phase, Phase::Running | Phase::FadeOut(_));
+                let position = self.position;
+                let region = self.loop_region;
+                let switch_pos = advance(position, SWAP_HORIZON, region, self.length);
+                match self.core.voices.iter_mut().find(|v| v.id == stem) {
+                    Some(voice) if playing => {
+                        voice.begin_source_swap(
+                            input,
+                            length,
+                            switch_pos,
+                            region,
+                            SWAP_HORIZON,
+                            &mut self.retirer,
+                        );
+                    }
+                    Some(voice) => {
+                        voice.replace_source_now(input, length, position, region, &mut self.retirer)
+                    }
+                    None => self.retirer.retire(Retired::Input(input)),
+                }
+            }
+            Message::AddStem { mut voice, mix } => {
+                if self.core.voices.len() < self.core.voices.capacity() {
+                    let region = self.loop_region.filter(|(_, e)| self.position < *e);
+                    voice.restart(self.position, region);
+                    let id = voice.id;
+                    self.core.voices.push(voice);
+                    self.set_stem_mix(id, mix);
+                } else {
+                    self.retirer.retire(Retired::Voice(voice));
+                }
+            }
+            Message::RemoveStem(stem) => {
+                if let Some(voice) = self.core.voices.iter_mut().find(|v| v.id == stem) {
+                    voice.mark_removed();
+                }
+            }
         }
     }
 
@@ -169,7 +309,9 @@ impl LiveCore {
         }
         let mut done = 0;
         while done < frames {
-            let chunk = (frames - done).min(MAX_BLOCK);
+            let chunk = (frames - done)
+                .min(MAX_BLOCK)
+                .min(self.next_swap_distance());
             self.process_chunk(&mut out[done * 2..(done + chunk) * 2], chunk);
             done += chunk;
         }
@@ -187,7 +329,36 @@ impl LiveCore {
                 }
             }
             Phase::Running | Phase::FadeOut(_) => {
-                self.core.process_block(out, frames);
+                for voice in &mut self.core.voices {
+                    if voice.swap_due() {
+                        if voice.swap_ready(MIN_FILL_FRAMES) {
+                            voice.start_swap_fade(self.fade_frames);
+                        } else {
+                            let again =
+                                advance(self.position, SWAP_HORIZON, self.loop_region, self.length);
+                            voice.postpone_swap(again, SWAP_HORIZON);
+                        }
+                    }
+                }
+                self.core.process_block(out, frames, &mut self.retirer);
+                for voice in &mut self.core.voices {
+                    voice.consume_swap_time(frames as u64);
+                }
+                let mut i = 0;
+                while i < self.core.voices.len() {
+                    if self.core.voices[i].is_removed() {
+                        let voice = self.core.voices.swap_remove(i);
+                        let id = voice.id;
+                        self.retirer.retire(Retired::Voice(voice));
+                        // A replacement voice with the same id may already be in the list.
+                        if !self.core.voices.iter().any(|v| v.id == id) {
+                            self.mixes.retain(|(m, _)| *m != id);
+                        }
+                        self.apply_mixes();
+                    } else {
+                        i += 1;
+                    }
+                }
                 let mut underrun = false;
                 for voice in &self.core.voices {
                     if voice.last_delivered < frames && self.position < voice.length {
@@ -267,7 +438,8 @@ pub(crate) fn build_live(
     })?;
     let master = build_master(spec, &ctx, true)?;
     let core = RealtimeCore::new(voices, master, ctx.max_block);
-    Ok(LiveCore::new(core, messages, shared, spec.length().0, 240))
+    Ok(LiveCore::new(core, messages, shared, spec.length().0, 240)
+        .with_mixes(spec.stems.iter().map(|s| (s.id, s.mix)).collect()))
 }
 
 /// Telemetry snapshot of the DSP load for a measured callback.

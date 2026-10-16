@@ -17,9 +17,13 @@ mod planar;
 mod prefetch;
 mod registry;
 mod render;
+mod retire;
 mod ring;
 mod transport;
 mod voice;
+
+#[cfg(test)]
+mod live_changes_tests;
 
 #[cfg(test)]
 mod testing;
