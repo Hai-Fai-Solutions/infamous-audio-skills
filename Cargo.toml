@@ -36,6 +36,7 @@ anyhow = "1"
 assert_no_alloc = "1.1"
 blake3 = "1"
 clap = { version = "4", features = ["derive"] }
+cpal = "0.16"
 ebur128 = "0.1"
 hound = "3.5"
 rubato = "0.16"

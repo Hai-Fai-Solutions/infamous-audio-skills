@@ -23,7 +23,7 @@ pub struct EngineHealth {
     pub resampling: bool,
     /// Whether the transport is playing.
     pub playing: bool,
-    /// Position being heard.
+    /// Position being heard (transport position minus latency and device buffer).
     pub position: FrameCount,
 }
 

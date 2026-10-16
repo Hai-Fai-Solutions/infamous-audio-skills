@@ -113,6 +113,7 @@ pub type CommandMetric = (&'static str, Outcome, Duration);
 #[derive(Debug, Clone, Default)]
 pub struct RecordingMetrics {
     calls: Rc<RefCell<Vec<CommandMetric>>>,
+    engine: Rc<RefCell<Vec<EngineHealth>>>,
 }
 
 impl RecordingMetrics {
@@ -120,11 +121,20 @@ impl RecordingMetrics {
     pub fn calls(&self) -> Vec<CommandMetric> {
         self.calls.borrow().clone()
     }
+
+    /// Health snapshots recorded so far.
+    pub fn engine_records(&self) -> Vec<EngineHealth> {
+        self.engine.borrow().clone()
+    }
 }
 
 impl Metrics for RecordingMetrics {
     fn record_command(&self, kind: &'static str, outcome: Outcome, duration: Duration) {
         self.calls.borrow_mut().push((kind, outcome, duration));
+    }
+
+    fn record_engine(&self, health: &EngineHealth) {
+        self.engine.borrow_mut().push(*health);
     }
 }
 

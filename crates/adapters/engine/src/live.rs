@@ -72,6 +72,8 @@ pub(crate) struct Shared {
     pub underruns: AtomicU64,
     pub xruns: AtomicU64,
     pub dsp_load_bits: AtomicU32,
+    pub leaked: AtomicU64,
+    pub latency: AtomicU64,
 }
 
 /// Mixing core plus transport; `process` is the device callback body.
@@ -132,6 +134,9 @@ impl LiveCore {
         self.shared
             .playing
             .store(self.phase != Phase::Paused, Ordering::Relaxed);
+        self.shared
+            .leaked
+            .store(self.retirer.leaked, Ordering::Relaxed);
     }
 
     fn restart_voices(&mut self, start: u64) {
@@ -440,6 +445,9 @@ pub(crate) fn build_live(
     })?;
     let master = build_master(spec, &ctx, true)?;
     let core = RealtimeCore::new(voices, master, ctx.max_block);
+    shared
+        .latency
+        .store(u64::from(core.latency()), Ordering::Relaxed);
     Ok(LiveCore::new(core, messages, shared, spec.length().0, 240)
         .with_mixes(spec.stems.iter().map(|s| (s.id, s.mix)).collect()))
 }
