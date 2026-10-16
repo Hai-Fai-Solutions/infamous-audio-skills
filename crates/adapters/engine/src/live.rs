@@ -96,15 +96,14 @@ impl LiveCore {
         mut core: RealtimeCore,
         messages: MessageConsumer,
         shared: Arc<Shared>,
-        length: u64,
         fade_frames: u32,
     ) -> Self {
         core.voices.reserve(MAX_STEMS);
-        Self {
+        let mut live = Self {
             core,
             messages,
             shared,
-            length,
+            length: 0,
             position: 0,
             loop_region: None,
             phase: Phase::Paused,
@@ -112,7 +111,9 @@ impl LiveCore {
             fade_frames,
             mixes: Vec::with_capacity(MAX_STEMS),
             retirer: Retirer::none(),
-        }
+        };
+        live.sync_length();
+        live
     }
 
     /// Initial mixer state of every stem (needed to resolve solo/mute for all stems).
@@ -142,6 +143,22 @@ impl LiveCore {
         self.shared
             .latency
             .store(u64::from(self.core.latency()), Ordering::Relaxed);
+    }
+
+    /// Re-derives the project length from the stems, so it cannot drift from them; a stem
+    /// that is being removed no longer counts.
+    fn sync_length(&mut self) {
+        self.length = self
+            .core
+            .voices
+            .iter()
+            .filter(|v| !v.is_removing())
+            .map(|v| v.length)
+            .max()
+            .unwrap_or(0);
+        if self.loop_region.is_none() {
+            self.position = self.position.min(self.length);
+        }
     }
 
     fn restart_voices(&mut self, start: u64) {
@@ -204,6 +221,11 @@ impl LiveCore {
     }
 
     fn apply(&mut self, message: Message) {
+        self.apply_message(message);
+        self.sync_length();
+    }
+
+    fn apply_message(&mut self, message: Message) {
         match message {
             Message::Play => {
                 // At (or past) the project end without a loop there is nothing to play:
@@ -249,7 +271,7 @@ impl LiveCore {
             Message::SetLoop(region) => {
                 self.loop_region = region;
                 // Streams must wrap in the right place: restart at the current position.
-                self.apply(Message::Seek(self.position));
+                self.apply_message(Message::Seek(self.position));
             }
             Message::SetMix { stem, mix } => self.set_stem_mix(stem, mix),
             Message::SetCompensation(on) => {
@@ -359,6 +381,8 @@ impl LiveCore {
                 for voice in &mut self.core.voices {
                     voice.consume_swap_time(frames as u64);
                 }
+                // A source swap that just finished may have changed a stem's length.
+                self.sync_length();
                 let mut i = 0;
                 while i < self.core.voices.len() {
                     if self.core.voices[i].is_removed() {
@@ -456,7 +480,7 @@ pub(crate) fn build_live(
     shared
         .latency
         .store(u64::from(core.latency()), Ordering::Relaxed);
-    Ok(LiveCore::new(core, messages, shared, spec.length().0, 240)
+    Ok(LiveCore::new(core, messages, shared, 240)
         .with_mixes(spec.stems.iter().map(|s| (s.id, s.mix)).collect()))
 }
 
@@ -542,8 +566,7 @@ mod tests {
         let core = RealtimeCore::new(voices, master, 512);
         let (producer, consumer) = message_ring(64);
         let shared = Arc::new(Shared::default());
-        let length = spec.length().0;
-        let core = LiveCore::new(core, consumer, Arc::clone(&shared), length, 240);
+        let core = LiveCore::new(core, consumer, Arc::clone(&shared), 240);
         Rig {
             core,
             messages: producer,
