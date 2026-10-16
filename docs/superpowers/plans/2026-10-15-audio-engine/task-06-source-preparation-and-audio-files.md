@@ -385,7 +385,7 @@ impl ResamplerFactory for FakeResamplerFactory {
         to: SampleRate,
         channels: Channels,
     ) -> Result<Box<dyn Resampler>, PortError> {
-        if to.0 % from.0 != 0 {
+        if !to.0.is_multiple_of(from.0) {
             return Err(PortError("fake resampler needs an integer factor".into()));
         }
         Ok(Box::new(FakeResampler { channels: channels.count(), factor: (to.0 / from.0) as usize }))
@@ -482,8 +482,8 @@ Expected: PASS (the 7 new tests plus the earlier ones).
 Root `Cargo.toml`: add `"crates/adapters/audio-files"` to `members` and
 `infamous-adapter-audio-files = { path = "crates/adapters/audio-files" }`,
 `symphonia = { version = "0.5", default-features = false, features = ["all"] }`,
-`rubato = "0.16"`, `blake3 = "1"`, `hound = "3"` to `[workspace.dependencies]` (resolve each to
-its newest `major.minor` per the Global Constraints).
+`rubato = "0.16"`, `blake3 = "1"`, `hound = "3.5"` to `[workspace.dependencies]` (pinned per the
+Global Constraints; newer `rubato` and `symphonia` lines have different APIs).
 
 `crates/adapters/audio-files/Cargo.toml`:
 
@@ -997,7 +997,7 @@ impl CacheWriter for FileCacheWriter {
 
     fn commit(mut self: Box<Self>) -> Result<SourceInfo, PortError> {
         let channels = u64::from(self.header.channels);
-        if self.samples % channels != 0 {
+        if !self.samples.is_multiple_of(channels) {
             return Err(PortError("sample count is not a multiple of the channel count".into()));
         }
         let frames = self.samples / channels;
@@ -1059,8 +1059,8 @@ impl SourceReader for FileSourceReader {
             }
         }
         let frames = read / (channels * 4);
-        for (slot, bytes) in out.iter_mut().zip(self.scratch[..frames * channels * 4].chunks_exact(4)) {
-            *slot = f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+        for (slot, bytes) in out.iter_mut().zip(self.scratch[..frames * channels * 4].as_chunks::<4>().0) {
+            *slot = f32::from_le_bytes(*bytes);
         }
         Ok(frames)
     }
@@ -1189,9 +1189,22 @@ impl DecodeStream for SymphoniaStream {
 use infamous_application::{PortError, Resampler, ResamplerFactory};
 use infamous_domain::Channels;
 use infamous_units::SampleRate;
-use rubato::{SincFixedIn, Resampler as _};
+use rubato::{
+    Resampler as _, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+};
 
 const CHUNK_FRAMES: usize = 1_024;
+
+/// High-quality offline settings (long sinc, Blackman-Harris window).
+fn sinc_parameters() -> SincInterpolationParameters {
+    SincInterpolationParameters {
+        sinc_len: 256,
+        f_cutoff: 0.95,
+        interpolation: SincInterpolationType::Linear,
+        oversampling_factor: 256,
+        window: WindowFunction::BlackmanHarris2,
+    }
+}
 
 /// Creates rubato-based converters.
 #[derive(Debug, Clone, Copy, Default)]
@@ -1204,7 +1217,6 @@ struct RubatoResampler {
     ratio: f64,
     frames_in: u64,
     frames_out: u64,
-    skip: usize,
 }
 
 fn error(e: impl std::fmt::Display) -> PortError {
@@ -1218,17 +1230,19 @@ impl ResamplerFactory for RubatoFactory {
         to: SampleRate,
         channels: Channels,
     ) -> Result<Box<dyn Resampler>, PortError> {
-        let inner = SincFixedIn::<f32>::new(from.0 as usize, to.0 as usize, CHUNK_FRAMES, 2, channels.count())
+        let ratio = f64::from(to.0) / f64::from(from.0);
+        let inner = SincFixedIn::<f32>::new(ratio, 1.0, sinc_parameters(), CHUNK_FRAMES, channels.count())
             .map_err(error)?;
-        let skip = inner.output_delay();
+        // No leading frames are skipped: `SincFixedIn`'s first output frame already lines up with
+        // the first input frame (an impulse at input frame n comes out at n · ratio). Its
+        // `output_delay()` (half the sinc length) must not be skipped, or the start is cut off.
         Ok(Box::new(RubatoResampler {
             inner,
             channels: channels.count(),
             pending: vec![Vec::new(); channels.count()],
-            ratio: f64::from(to.0) / f64::from(from.0),
+            ratio,
             frames_in: 0,
             frames_out: 0,
-            skip,
         }))
     }
 
@@ -1253,10 +1267,6 @@ impl RubatoResampler {
     fn emit(&mut self, planar: &[Vec<f32>], out: &mut Vec<f32>) {
         let frames = planar.first().map_or(0, Vec::len);
         for i in 0..frames {
-            if self.skip > 0 {
-                self.skip -= 1;
-                continue;
-            }
             for channel in planar {
                 out.push(channel[i]);
             }

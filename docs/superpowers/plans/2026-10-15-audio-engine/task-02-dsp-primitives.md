@@ -301,6 +301,7 @@ impl Ramp {
     }
 
     /// Value for the next frame.
+    #[allow(clippy::should_implement_trait)] // a ramp never ends, so it is not an `Iterator`
     pub fn next(&mut self) -> f32 {
         if self.remaining == 0 {
             return self.current;
@@ -413,6 +414,7 @@ impl Crossfade {
     }
 
     /// `(old, new)` gains for the next frame; ends at `(0, 1)`.
+    #[allow(clippy::should_implement_trait)] // yields `(0, 1)` forever, so it is not an `Iterator`
     pub fn next(&mut self) -> (f32, f32) {
         if self.position >= self.length {
             return (0.0, 1.0);

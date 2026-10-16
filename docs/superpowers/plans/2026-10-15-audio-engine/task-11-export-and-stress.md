@@ -259,7 +259,7 @@ impl RenderSink for MeterSink {
     fn write(&mut self, block: &[f32]) -> Result<(), PortError> {
         self.left.clear();
         self.right.clear();
-        for frame in block.chunks_exact(2) {
+        for frame in block.as_chunks::<2>().0 {
             self.left.push(frame[0]);
             self.right.push(frame[1]);
         }
@@ -627,6 +627,9 @@ are allowed.
 ```rust
 //! Export finalising against the v0.11.0 references (`{case}_final.wav`).
 
+// The helpers below are not `#[test]` functions, so `clippy.toml` does not exempt their `unwrap`.
+#![allow(clippy::unwrap_used)]
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -703,7 +706,7 @@ fn export_case(case: &str) {
     let max_diff = rendered.iter().zip(&expected).fold(0.0_f32, |m, (a, b)| m.max((a - b).abs()));
     assert!(max_diff < 3e-3, "{case}: max difference {max_diff} (gain {} dB)", outcome.gain_db);
 
-    let (l, r): (Vec<f32>, Vec<f32>) = rendered.chunks_exact(2).map(|f| (f[0], f[1])).unzip();
+    let (l, r): (Vec<f32>, Vec<f32>) = rendered.as_chunks::<2>().0.iter().map(|f| (f[0], f[1])).unzip();
     let peak_db = 20.0 * f64::from(true_peak(&[&l, &r])).log10();
     assert!(peak_db <= ceiling + 0.05, "{case}: true peak {peak_db} dBFS above {ceiling}");
 }
@@ -745,6 +748,9 @@ harness = false
 //!
 //! Target (engine spec section 6): p99 callback time at most 50 % of the 2.67 ms budget and no
 //! xruns in 60 s. Set `STRESS_SECONDS` to shorten the run.
+
+// A bench is not test code for `clippy.toml`: it reports on stdout and stops on setup failures.
+#![allow(clippy::expect_used, clippy::print_stdout)]
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -866,7 +872,7 @@ master bus → master chain (≤8) → safety limiter (switchable) → output re
 
 Real-time rules: nothing in the audio callback allocates, locks, logs or does I/O; control data
 moves through lock-free queues, retired objects are freed on the main thread. Playback and export
-share one graph; output is identical for every block size (property-tested). Export finalises with
+share one graph; output is identical for every block size (tested for 64 to 4096 frames). Export finalises with
 one static gain (`mix_render_mode`), as v0.11.0 did, and runs without the safety limiter.
 
 Checks: `mise run rs-check`; stress run: `mise run rs-bench`; real device:

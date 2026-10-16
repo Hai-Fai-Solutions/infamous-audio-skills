@@ -15,12 +15,13 @@
   - `Retired::{Chain(Box<ChainRuntime>), Input(Box<dyn StemInput>), Voice(Box<Voice>)}`;
     `Retirer::new(Producer<Retired>)`, `Retirer::none()`, `retire(&mut self, Retired)`, field
     `leaked: u64`.
-  - `ChainFade` (`new(old, frames)`, `(...)`, `is_done()`); `Planar::copy_from`.
+  - `ChainFade` (`new(old, frames)`, `blend(old_out, new_out, new_channels, frames)`,
+    `is_done()`); `Planar::copy_from`.
   - `Voice`: `replace_chain(Box<ChainRuntime>, frames, &mut Retirer)`,
     `begin_source_swap(...)`, `replace_source_now(...)`, `swap_due()`, `swap_ready(min)`,
     `start_swap_fade(frames)`, `postpone_swap(...)`, `consume_swap_time(frames)`,
-    `swap_countdown()`, `mark_removed()`, `is_removed()`, `is_removing()`, `set_compensation(bool)`;
-    `Voice::process_block(frames, bus, &mut Retirer)`.
+    `swap_countdown()`, `mark_removed()`, `is_removed()`, `is_removing()`, `set_compensation(bool)`,
+    `with_fade_in(self) -> Self`; `Voice::process_block(frames, bus, &mut Retirer)`.
   - `RealtimeCore::process_block(out, frames, &mut Retirer)`; `MasterRuntime::replace_chain`,
     `set_safety_limiter(bool)`.
   - `Message` extended: `SetMix { stem, mix }`, `SetCompensation(bool)`, `SetSafetyLimiter(bool)`,
@@ -28,17 +29,20 @@
     `ReplaceSource { stem, input, length }`, `AddStem { voice, mix }`, `RemoveStem(StemId)`
     (no longer `Copy`).
   - `LiveCore::with_mixes(Vec<(StemId, StemMix)>)`, `with_retirer(Retirer)`;
-    `build_live(..., retirer)` now also passes the initial mixes.
+    `build_live` keeps its seven parameters and now also passes the initial mixes; callers attach
+    the retire queue with `.with_retirer(Retirer::new(producer))` (an eighth parameter would trip
+    `clippy::too_many_arguments`).
 
-> **Signature change that spans Tasks 9–10:** `Voice::new` gains a `fade_in: bool` parameter.
-> When `true`, the level ramp starts at 0 and ramps to the target over `ramp_frames` (a 5 ms
-> fade-in), so a stem added while playing does not click. Task 9's tests use it; Task 10's
-> `apply_diff` passes `true` for newly added stems and `false` for the initial load (where the
-> transport fade-in already covers it).
+> **Fade-in for stems added while playing (spans Tasks 9–10):** `Voice::with_fade_in(self)` starts
+> the level ramp at 0 and ramps it to the mix level over `ramp_frames` (5 ms), so a stem added
+> while playing does not click. `Voice::new` keeps its seven parameters (an eighth would trip
+> `clippy::too_many_arguments`). Task 9's tests use `with_fade_in`; Task 10's `apply_diff` calls it
+> for every voice it adds; the initial load does not need it (the transport fade-in covers it).
 
 - [ ] **Step 1: Write the failing tests**
 
-Add `#[cfg(test)] mod live_changes_tests;` to `src/lib.rs`. `src/live_changes_tests.rs`:
+Add `mod retire;` and `#[cfg(test)] mod live_changes_tests;` to `src/lib.rs`.
+`src/live_changes_tests.rs`:
 
 ```rust
 //! Structural and parameter changes while the engine is playing.
@@ -93,8 +97,9 @@ fn rig(stems: Vec<(&str, Channels, Vec<f32>)>) -> Rig {
     let (tx, rx) = message_ring(64);
     let (retire_tx, retired) = queue::<Retired>(64);
     let shared = Arc::new(Shared::default());
-    let core = build_live(&spec, &registry, &opener, &prefetcher, 16_384, rx, Arc::clone(&shared), Retirer::new(retire_tx))
-        .unwrap();
+    let core = build_live(&spec, &registry, &opener, &prefetcher, 16_384, rx, Arc::clone(&shared))
+        .unwrap()
+        .with_retirer(Retirer::new(retire_tx));
     Rig { core, tx, retired, shared, registry, spec, prefetcher }
 }
 
@@ -204,7 +209,8 @@ fn a_stem_added_while_playing_joins_the_mix() {
     let o = opener(vec![("b", Channels::Mono, vec![0.2; 200_000])]);
     let reader = o.open(&spec.source).unwrap();
     let chain = ChainRuntime::build(&[], 1, &r.registry, RATE).unwrap();
-    let voice = crate::voice::Voice::new(&spec, true, Box::new(DirectInput::new(reader)), chain, true, 512, 240, true);
+    let voice = crate::voice::Voice::new(&spec, true, Box::new(DirectInput::new(reader)), chain, true, 512, 240)
+        .with_fade_in();
     r.send(Message::AddStem { voice: Box::new(voice), mix: spec.mix });
     let out = r.run(30);
     assert!((out[out.len() - 1] - 0.3).abs() < 1e-4, "{}", out[out.len() - 1]);
@@ -223,14 +229,16 @@ fn an_added_stem_fades_in_without_a_click() {
     let o = opener(vec![("b", Channels::Mono, signal)]);
     let reader = o.open(&spec.source).unwrap();
     let chain = ChainRuntime::build(&[], 1, &r.registry, RATE).unwrap();
-    // fade_in = true: the added stem's level ramps from 0 to full over 5 ms.
-    let voice = crate::voice::Voice::new(&spec, true, Box::new(DirectInput::new(reader)), chain, true, 512, 240, true);
+    // with_fade_in: the added stem's level ramps from 0 to full over 5 ms.
+    let voice = crate::voice::Voice::new(&spec, true, Box::new(DirectInput::new(reader)), chain, true, 512, 240)
+        .with_fade_in();
     r.send(Message::AddStem { voice: Box::new(voice), mix: spec.mix });
     let out = r.run(30);
     // No click: the largest single-frame step stays small (the 0.1 stem is constant, so any
     // large step comes from the added stem's level jumping).
     assert!(max_step(&out) < 0.02, "step {}", max_step(&out));
-    assert!((out[out.len() - 1] - 0.3).abs() < 1e-4, "{}", out[out.len() - 1]);
+    // The added stem is audible on top of the constant 0.1 (its own value depends on the position).
+    assert!((out[out.len() - 1] - 0.1).abs() > 0.01, "{}", out[out.len() - 1]);
 }
 
 #[test]
@@ -272,8 +280,8 @@ fn structural_changes_do_not_allocate_on_the_audio_thread() {
 - [ ] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-adapter-engine live_changes`
-Expected: FAIL to compile (`Retirer`, new `Message` variants, `build_live` signature, and the new
-`Voice::new` `fade_in` argument).
+Expected: FAIL to compile (`Retirer`, new `Message` variants, `LiveCore::with_retirer` and
+`Voice::with_fade_in`).
 
 - [ ] **Step 3: Implement**
 
@@ -289,6 +297,8 @@ use crate::input::StemInput;
 use crate::voice::Voice;
 
 /// Something the audio thread no longer needs.
+// The payloads are never read: they only travel to the main thread to be dropped there.
+#[allow(dead_code)]
 pub(crate) enum Retired {
     Chain(Box<ChainRuntime>),
     Input(Box<dyn StemInput>),
@@ -332,7 +342,7 @@ impl Retirer {
 ```rust
     pub fn copy_from(&mut self, other: &Self, frames: usize) {
         self.data[0][..frames].copy_from_slice(&other.data[0][..frames]);
-        self.data[1][..frames].copy_from_slice(&other.data[1..frames]);
+        self.data[1][..frames].copy_from_slice(&other.data[1][..frames]);
     }
 ```
 
@@ -393,56 +403,20 @@ struct SourceSwap {
    Fields of `Voice`: `fading: Option<ChainFade>`, `fade_buf: Planar`, `swap: Option<SourceSwap>`,
    `interleaved_b: Vec<f32>`, `removing: bool`; initialise in `Voice::new` to `None`,
    `Planar::new(max_block)`, `None`, `vec![0.0; max_block * 2]`, `false`.
-3. **Change `Voice::new`'s signature** to add a trailing `fade_in: bool` parameter. When
-   `fade_in` is `true`, the level ramp starts at 0 and ramps to the target over `ramp_frames`
-   (so a stem added while playing fades in instead of clicking); when `false`, the level ramp
-   starts at the target (the initial load, where the transport fade-in covers it):
+3. Add the fade-in builder (used for stems added while playing; `Voice::new` keeps its
+   signature):
 
 ```rust
-    pub fn new(
-        spec: &StemSpec,
-        audible: bool,
-        input: Box<dyn StemInput>,
-        chain: ChainRuntime,
-        compensate: bool,
-        max_block: usize,
-        ramp_frames: u32,
-        fade_in: bool,
-    ) -> Self {
-        let in_channels = input.channels();
-        let target = level_gain(&spec.mix, audible);
-        let level = if fade_in {
-            let mut ramp = Ramp::new(0.0);
-            ramp.set_target(target, ramp_frames);
-            ramp
-        } else {
-            Ramp::new(target)
-        };
-        Self {
-            id: spec.id,
-            length: spec.frames.0,
-            last_delivered: 0,
-            input,
-            in_channels,
-            trim: Ramp::new(trim_gain(&spec.mix)),
-            level,
-            pan: Ramp::new(spec.mix.pan),
-            compensate,
-            chain: Box::new(chain),
-            scratch: Planar::new(max_block),
-            interleaved: vec![0.0; max_block * 2],
-            ramp_frames,
-            fading: None,
-            fade_buf: Planar::new(max_block),
-            swap: None,
-            interleaved_b: vec![0.0; max_block * 2],
-            removing: false,
-        }
+    /// Starts the level at silence and ramps it to the mix level over `ramp_frames`, so a stem
+    /// added while playing fades in instead of clicking.
+    #[must_use]
+    pub fn with_fade_in(mut self) -> Self {
+        let target = self.level.value();
+        self.level = Ramp::new(0.0);
+        self.level.set_target(target, self.ramp_frames);
+        self
     }
 ```
-
-   (Every existing call site in Task 7 and Task 8 passes `false`; Task 10's `apply_diff` passes
-   `true` for newly added stems.)
 
 4. New methods:
 
@@ -526,10 +500,10 @@ struct SourceSwap {
 
     /// Counts played frames down towards the swap.
     pub fn consume_swap_time(&mut self, frames: u64) {
-        if let Some(swap) = self.swap.as_mut() {
-            if swap.fade.is_none() {
-                swap.countdown = swap.countdown.saturating_sub(frames);
-            }
+        if let Some(swap) = self.swap.as_mut()
+            && swap.fade.is_none()
+        {
+            swap.countdown = swap.countdown.saturating_sub(frames);
         }
     }
 
@@ -575,12 +549,12 @@ struct SourceSwap {
             }
             _ => self.input.pull(&mut self.interleaved, frames),
         };
-        if swap_finished {
-            if let Some(swap) = self.swap.take() {
-                let old = std::mem::replace(&mut self.input, swap.input);
-                self.length = swap.length;
-                retire.retire(Retired::Input(old));
-            }
+        if swap_finished
+            && let Some(swap) = self.swap.take()
+        {
+            let old = std::mem::replace(&mut self.input, swap.input);
+            self.length = swap.length;
+            retire.retire(Retired::Input(old));
         }
 ```
 
@@ -593,20 +567,24 @@ struct SourceSwap {
             fade.old.process(&mut self.fade_buf, frames);
             self.chain.process(&mut self.scratch, frames);
             fade.blend(&mut self.fade_buf, &mut self.scratch, self.chain.out_channels(), frames);
-            if fade.is_done() {
-                if let Some(done) = self.fading.take() {
-                    retire.retire(Retired::Chain(done.old));
-                }
+            if fade.is_done()
+                && let Some(done) = self.fading.take()
+            {
+                retire.retire(Retired::Chain(done.old));
             }
         } else {
             self.chain.process(&mut self.scratch, frames);
         }
 ```
 
-`src/core.rs`:
+`src/core.rs` (imports: `crate::chain::ChainFade`, `crate::planar::Planar` is already there,
+`crate::retire::{Retired, Retirer}`):
+
+1. `MasterRuntime` gains the fields `pub fading: Option<ChainFade>` and `pub fade_buf: Planar`;
+   `build_master` in `compile.rs` initialises them with `None` and `Planar::new(ctx.max_block)`.
+2. Add to `impl MasterRuntime`:
 
 ```rust
-impl MasterRuntime {
     /// Replaces the master chain; the outgoing one fades out and is then retired.
     pub fn replace_chain(&mut self, chain: Box<ChainRuntime>, frames: u32, retire: &mut Retirer) {
         let old = std::mem::replace(&mut self.chain, chain);
@@ -615,24 +593,249 @@ impl MasterRuntime {
         }
         self.fading = Some(ChainFade::new(old, frames));
     }
+
+    /// Ramps the safety limiter's gain reduction in or out; its delay stays constant.
+    pub fn set_safety_limiter(&mut self, enabled: bool) {
+        if let Some(limiter) = self.limiter.as_mut() {
+            limiter.set_enabled(enabled);
+        }
+    }
 ```
 
-`RealtimeCore::process_block` gains a `retirer: &mut Retirer` parameter and forwards it to every
-`voice.process_block(frames, &mut self.bus, retirer)`. `MasterRuntime` gains a
-`fading: Option<ChainFade>` field and processes it in `process_block` (same blend pattern as the
-voice chain). `set_safety_limiter(bool)` toggles `self.master.limiter` (keeping the audio delay
-constant).
+3. `RealtimeCore::process_block` becomes:
 
-`src/live.rs` — `LiveCore` holds a `Retirer`; `process_chunk` passes it to
-`self.core.process_block(out, frames, retirer)` and to voice removal. New `Message` variants are
-applied: `SetMix`, `SetCompensation`, `SetSafetyLimiter`, `ReplaceChain`, `ReplaceMaster`,
-`ReplaceSource`, `AddStem`, `RemoveStem`. `build_live` takes the initial mixes and a `Retirer`.
+```rust
+    /// Renders `frames` (≤ the maximum block) of interleaved stereo into `out`.
+    pub fn process_block(&mut self, out: &mut [f32], frames: usize, retire: &mut Retirer) {
+        debug_assert!(frames <= self.max_block);
+        self.bus.clear(frames);
+        for voice in &mut self.voices {
+            voice.process_block(frames, &mut self.bus, retire);
+        }
+        if let Some(fade) = self.master.fading.as_mut() {
+            self.master.fade_buf.copy_from(&self.bus, frames);
+            fade.old.process(&mut self.master.fade_buf, frames);
+            self.master.chain.process(&mut self.bus, frames);
+            fade.blend(&mut self.master.fade_buf, &mut self.bus, 2, frames);
+            if fade.is_done()
+                && let Some(done) = self.master.fading.take()
+            {
+                retire.retire(Retired::Chain(done.old));
+            }
+        } else {
+            self.master.chain.process(&mut self.bus, frames);
+        }
+        let (l, r) = self.bus.pair(frames);
+        if let Some(limiter) = self.master.limiter.as_mut() {
+            limiter.process(&mut [&mut *l, &mut *r]);
+        }
+        for i in 0..frames {
+            out[2 * i] = l[i];
+            out[2 * i + 1] = r[i];
+        }
+    }
+```
+
+4. Every caller of `process_block` passes a `&mut Retirer`: in `render.rs` create
+   `let mut retirer = Retirer::none();` before the loop and call
+   `core.process_block(&mut out, frames, &mut retirer)`; in the Task 7 core test add
+   `use crate::retire::Retirer;` and call `core.process_block(&mut out, 256, &mut Retirer::none())`.
+
+`src/live.rs` — the live core applies the new messages and owns the retirer.
+
+1. Imports and the extended `Message` (replace the Task 8 enum and drop its
+   `#[derive(Debug, Clone, Copy, PartialEq)]`: boxed voices and chains are neither `Copy` nor
+   comparable; the Task 8 tests only construct and push messages):
+
+```rust
+use infamous_domain::{MAX_STEMS, StemId, StemMix};
+
+use crate::chain::ChainRuntime;
+use crate::input::StemInput;
+use crate::retire::{Retired, Retirer};
+use crate::voice::Voice;
+
+/// Frames between a source swap request and the crossfade (the new stream fills meanwhile).
+const SWAP_HORIZON: u64 = 4_800;
+
+/// Control messages from the main thread to the audio thread.
+pub(crate) enum Message {
+    Play,
+    Pause,
+    Seek(u64),
+    SetLoop(Option<(u64, u64)>),
+    SetMix { stem: StemId, mix: StemMix },
+    SetCompensation(bool),
+    SetSafetyLimiter(bool),
+    ReplaceChain { stem: StemId, chain: Box<ChainRuntime> },
+    ReplaceMaster(Box<ChainRuntime>),
+    ReplaceSource { stem: StemId, input: Box<dyn StemInput>, length: u64 },
+    AddStem { voice: Box<Voice>, mix: StemMix },
+    RemoveStem(StemId),
+}
+```
+
+2. `LiveCore` gains the fields `mixes: Vec<(StemId, StemMix)>` and `retirer: Retirer`. `new` takes
+   `mut core: RealtimeCore`, calls `core.voices.reserve(MAX_STEMS)` (so `AddStem` never
+   reallocates on the audio thread) and initialises `mixes: Vec::with_capacity(MAX_STEMS)` and
+   `retirer: Retirer::none()`. New methods:
+
+```rust
+    /// Initial mixer state of every stem (needed to resolve solo/mute for all stems).
+    #[must_use]
+    pub fn with_mixes(mut self, mixes: Vec<(StemId, StemMix)>) -> Self {
+        self.mixes.extend(mixes);
+        self
+    }
+
+    /// Hands replaced objects to the main thread through `retirer` (default: dropped in place).
+    #[must_use]
+    pub fn with_retirer(mut self, retirer: Retirer) -> Self {
+        self.retirer = retirer;
+        self
+    }
+
+    fn apply_mixes(&mut self) {
+        let any_solo = self.mixes.iter().any(|(_, m)| m.solo);
+        for voice in &mut self.core.voices {
+            if voice.is_removing() {
+                continue;
+            }
+            if let Some((_, mix)) = self.mixes.iter().find(|(id, _)| *id == voice.id) {
+                voice.set_mix(mix, mix.audible(any_solo));
+            }
+        }
+    }
+
+    fn set_stem_mix(&mut self, stem: StemId, mix: StemMix) {
+        match self.mixes.iter_mut().find(|(id, _)| *id == stem) {
+            Some(entry) => entry.1 = mix,
+            None => {
+                if self.mixes.len() < self.mixes.capacity() {
+                    self.mixes.push((stem, mix));
+                }
+            }
+        }
+        self.apply_mixes();
+    }
+
+    /// Frames until the nearest pending source swap becomes due (at least 1).
+    fn next_swap_distance(&self) -> usize {
+        self.core
+            .voices
+            .iter()
+            .filter_map(|v| v.swap_countdown())
+            .min()
+            .map_or(usize::MAX, |d| d.max(1) as usize)
+    }
+```
+
+3. New arms in `apply`:
+
+```rust
+            Message::SetMix { stem, mix } => self.set_stem_mix(stem, mix),
+            Message::SetCompensation(on) => {
+                for voice in &mut self.core.voices {
+                    voice.set_compensation(on);
+                }
+            }
+            Message::SetSafetyLimiter(enabled) => self.core.master.set_safety_limiter(enabled),
+            Message::ReplaceChain { stem, chain } => {
+                match self.core.voices.iter_mut().find(|v| v.id == stem) {
+                    Some(voice) => voice.replace_chain(chain, self.fade_frames, &mut self.retirer),
+                    None => self.retirer.retire(Retired::Chain(chain)),
+                }
+            }
+            Message::ReplaceMaster(chain) => {
+                self.core.master.replace_chain(chain, self.fade_frames, &mut self.retirer);
+            }
+            Message::ReplaceSource { stem, input, length } => {
+                let playing = matches!(self.phase, Phase::Running | Phase::FadeOut(_));
+                let position = self.position;
+                let region = self.loop_region;
+                let switch_pos = advance(position, SWAP_HORIZON, region, self.length);
+                match self.core.voices.iter_mut().find(|v| v.id == stem) {
+                    Some(voice) if playing => {
+                        voice.begin_source_swap(input, length, switch_pos, region, SWAP_HORIZON, &mut self.retirer);
+                    }
+                    Some(voice) => voice.replace_source_now(input, length, position, region, &mut self.retirer),
+                    None => self.retirer.retire(Retired::Input(input)),
+                }
+            }
+            Message::AddStem { mut voice, mix } => {
+                if self.core.voices.len() < self.core.voices.capacity() {
+                    let region = self.loop_region.filter(|(_, e)| self.position < *e);
+                    voice.restart(self.position, region);
+                    let id = voice.id;
+                    self.core.voices.push(voice);
+                    self.set_stem_mix(id, mix);
+                } else {
+                    self.retirer.retire(Retired::Voice(voice));
+                }
+            }
+            Message::RemoveStem(stem) => {
+                if let Some(voice) = self.core.voices.iter_mut().find(|v| v.id == stem) {
+                    voice.mark_removed();
+                }
+            }
+```
+
+4. In `process`, limit each chunk so a swap starts exactly on its frame:
+   `let chunk = (frames - done).min(MAX_BLOCK).min(self.next_swap_distance());`.
+5. In `process_chunk`, the `Phase::Running | Phase::FadeOut(_)` arm starts the due swaps, passes
+   the retirer and removes faded-out voices; the rest of the arm (underrun count, transport gain,
+   `advance`, end of project, fade-out completion) stays as in Task 8:
+
+```rust
+            Phase::Running | Phase::FadeOut(_) => {
+                for voice in &mut self.core.voices {
+                    if voice.swap_due() {
+                        if voice.swap_ready(MIN_FILL_FRAMES) {
+                            voice.start_swap_fade(self.fade_frames);
+                        } else {
+                            let again = advance(self.position, SWAP_HORIZON, self.loop_region, self.length);
+                            voice.postpone_swap(again, SWAP_HORIZON);
+                        }
+                    }
+                }
+                self.core.process_block(out, frames, &mut self.retirer);
+                for voice in &mut self.core.voices {
+                    voice.consume_swap_time(frames as u64);
+                }
+                let mut i = 0;
+                while i < self.core.voices.len() {
+                    if self.core.voices[i].is_removed() {
+                        let voice = self.core.voices.swap_remove(i);
+                        let id = voice.id;
+                        self.retirer.retire(Retired::Voice(voice));
+                        // A replacement voice with the same id may already be in the list.
+                        if !self.core.voices.iter().any(|v| v.id == id) {
+                            self.mixes.retain(|(m, _)| *m != id);
+                        }
+                        self.apply_mixes();
+                    } else {
+                        i += 1;
+                    }
+                }
+                // … Task 8 code from `let mut underrun = false;` to the end of the arm, unchanged.
+            }
+```
+
+   (Voices are boxed since Task 7, so retiring one moves a pointer and allocates nothing.)
+
+6. `build_live` keeps its parameters and ends with:
+
+```rust
+    Ok(LiveCore::new(core, messages, shared, spec.length().0, 240)
+        .with_mixes(spec.stems.iter().map(|s| (s.id, s.mix)).collect()))
+```
 
 - [ ] **Step 4: Run to verify they pass**
 
-Run: `cargo test -p infamous-adapter-engine live_changes`
-Expected: PASS. `an_added_stem_fades_in_without_a_click` fails before the `fade_in` change (the
-first frame jumps by ~0.2) and passes after.
+Run: `cargo test -p infamous-adapter-engine`
+Expected: PASS (the Task 7 and 8 tests included, with the updated `process_block` calls).
+`an_added_stem_fades_in_without_a_click` fails without `with_fade_in` (the added stem's first
+frame jumps to its full value) and passes with it.
 
 - [ ] **Step 5: Lint and commit**
 

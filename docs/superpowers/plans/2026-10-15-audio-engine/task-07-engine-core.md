@@ -26,7 +26,7 @@
 
 Root `Cargo.toml`: add `"crates/adapters/engine"` to `members`;
 `infamous-adapter-engine = { path = "crates/adapters/engine" }`, `rtrb = "0.3"`,
-`assert_no_alloc = "1"` to `[workspace.dependencies]` (resolve per the Global Constraints).
+`assert_no_alloc = "1.1"` to `[workspace.dependencies]` (pinned per the Global Constraints).
 
 `crates/adapters/engine/Cargo.toml`:
 
@@ -543,6 +543,9 @@ mod tests {
 
 ```rust
 //! The engine's pan law against the reference renders captured from v0.11.0.
+
+// The helpers below are not `#[test]` functions, so `clippy.toml` does not exempt their `unwrap`.
+#![allow(clippy::unwrap_used)]
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1194,6 +1197,9 @@ impl MasterRuntime {
 }
 
 /// Voices, master and the bus. `process_block` is the only real-time entry point.
+// `Vec<Box<Voice>>` on purpose: a voice added or retired on the audio thread moves as a pointer;
+// an unboxed `Vec<Voice>` would have to box a removed voice there, which allocates.
+#[allow(clippy::vec_box)]
 pub(crate) struct RealtimeCore {
     /// Boxed so that voices can be handed over and retired without moving large structs.
     pub voices: Vec<Box<Voice>>,
@@ -1203,6 +1209,7 @@ pub(crate) struct RealtimeCore {
 }
 
 impl RealtimeCore {
+    #[allow(clippy::vec_box)] // see the struct
     pub fn new(voices: Vec<Box<Voice>>, master: MasterRuntime, max_block: usize) -> Self {
         Self { voices, master, bus: Planar::new(max_block), max_block }
     }
@@ -1262,11 +1269,15 @@ pub(crate) fn stem_chain(stem: &StemSpec, ctx: &CompileContext<'_>, rate: infamo
     ChainRuntime::build(&slots, stem.channels.count(), ctx.registry, rate)
 }
 
+/// Opens the input of one stem (a stream for live playback, a direct reader for offline render).
+pub(crate) type MakeInput<'a> = dyn FnMut(&StemSpec) -> Result<Box<dyn StemInput>, CompileError> + 'a;
+
 /// Builds every voice; latency compensation is applied so all stems stay aligned.
+#[allow(clippy::vec_box)] // boxed on purpose, see `RealtimeCore::voices`
 pub(crate) fn build_voices(
     spec: &GraphSpec,
     ctx: &CompileContext<'_>,
-    make_input: &mut dyn FnMut(&StemSpec) -> Result<Box<dyn StemInput>, CompileError>,
+    make_input: &mut MakeInput<'_>,
 ) -> Result<Vec<Box<Voice>>, CompileError> {
     spec.validate()?;
     let any_solo = spec.any_solo();

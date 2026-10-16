@@ -30,7 +30,7 @@ Add to `crates/dsp/src/lib.rs`: `mod true_peak; mod limiter; mod loudness;` and
 `pub use true_peak::{true_peak, TruePeakDetector, TruePeakMeter, TRUE_PEAK_LATENCY};`
 `pub use limiter::TruePeakLimiter;`
 `pub use loudness::{finalize_gain, FinalizeMode, LoudnessMeter};`. Add
-`ebur128 = "0.1"` (resolved per the Global Constraints) to the root `[workspace.dependencies]`
+`ebur128 = "0.1"` (pinned per the Global Constraints) to the root `[workspace.dependencies]`
 and `ebur128.workspace = true` to `crates/dsp/Cargo.toml`.
 
 `true_peak.rs`:
@@ -51,9 +51,11 @@ mod tests {
         // fs/4 with a pi/4 phase: every sample is +-0.7071 but the waveform peaks at 1.0.
         let x = sine(0.25, std::f64::consts::FRAC_PI_4, 1.0, 4_800);
         let sample_peak = x.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
-        assert!((sample_peak - 0.7071).abs() < 1e-3);
+        assert!((sample_peak - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-3);
         let tp = true_peak(&[&x]);
-        assert!(tp > 0.98 && tp < 1.02, "true peak {tp}");
+        // The waveform peaks at 1.0; the edge padding adds a start transient. scipy's
+        // `resample_poly(x, 4, 1, padtype="edge")` (the v0.11.0 reference) gives 1.0433 as well.
+        assert!((tp - 1.0433).abs() < 1e-3, "true peak {tp}");
     }
 
     #[test]
@@ -302,9 +304,7 @@ impl TruePeakDetector {
 
     /// Clears the history to silence.
     pub fn reset(&mut self) {
-        for hist in &mut self.history {
-            *hist = [0.0; PHASE_TAPS];
-        }
+        self.history.fill([0.0; PHASE_TAPS]);
     }
 
     /// Pushes one frame; returns the largest absolute oversampled value in the interval that
@@ -457,6 +457,7 @@ impl TruePeakLimiter {
     }
 
     /// Limits a block in place (channel slices have equal length).
+    #[allow(clippy::needless_range_loop)] // frame-major loop over planar channels
     pub fn process(&mut self, channels: &mut [&mut [f32]]) {
         let frames = channels.first().map_or(0, |c| c.len());
         let n = self.channels.min(channels.len());
@@ -535,10 +536,10 @@ pub enum FinalizeMode {
 /// `true_peak` is the linear true peak of the un-gained mix; `ceiling_db` the true-peak ceiling.
 pub fn finalize_gain(mode: FinalizeMode, lufs: Option<f64>, true_peak: f64, target_lufs: f64, ceiling_db: f64) -> f64 {
     let mut gain = 1.0;
-    if mode == FinalizeMode::Loudness {
-        if let Some(measured) = lufs {
-            gain = 10.0_f64.powf((target_lufs - measured) / 20.0);
-        }
+    if mode == FinalizeMode::Loudness
+        && let Some(measured) = lufs
+    {
+        gain = 10.0_f64.powf((target_lufs - measured) / 20.0);
     }
     let peak = true_peak * gain;
     if peak > 0.0 {
