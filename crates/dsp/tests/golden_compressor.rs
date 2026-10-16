@@ -160,6 +160,13 @@ fn every_golden_fixture_matches_its_recorded_sha256() {
     }
 }
 
+/// Appended to the provenance failures that a shallow checkout trips. The tag and the commit it
+/// names live in history a `--depth 1` clone does not have, so CI must fetch them.
+const SHALLOW_HINT: &str = "if this is a shallow checkout (git clone --depth 1 / actions/checkout \
+                            with fetch-depth: 1, which has neither tags nor history), that is \
+                            why: this test needs the v0.11.0 tag and the commit behind the \
+                            fixtures, so the CI job must fetch with fetch-depth: 0";
+
 #[test]
 fn the_recorded_v0_11_0_commit_still_resolves() {
     // The pin is only worth something if the commit it names still exists and the tag still
@@ -173,7 +180,7 @@ fn the_recorded_v0_11_0_commit_still_resolves() {
         .unwrap_or_else(|e| panic!("running git failed: {e}"));
     assert!(
         exists.status.success(),
-        "recorded commit {commit} no longer exists in this repository"
+        "recorded commit {commit} no longer exists in this repository; {SHALLOW_HINT}"
     );
     let tag = std::process::Command::new("git")
         .current_dir(dir)
@@ -182,7 +189,8 @@ fn the_recorded_v0_11_0_commit_still_resolves() {
         .unwrap_or_else(|e| panic!("running git failed: {e}"));
     assert!(
         tag.status.success(),
-        "tag v0.11.0 no longer resolves; the fixtures' provenance cannot be verified"
+        "tag v0.11.0 no longer resolves; the fixtures' provenance cannot be verified; \
+         {SHALLOW_HINT}"
     );
     let tag_sha = String::from_utf8_lossy(&tag.stdout).trim().to_owned();
     assert_eq!(
