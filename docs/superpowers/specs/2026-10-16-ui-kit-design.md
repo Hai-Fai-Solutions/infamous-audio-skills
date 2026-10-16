@@ -14,7 +14,7 @@ These are the ones only you can settle (licence policy, third-party code, projec
 | # | Question | Recommendation |
 |---|---|---|
 | U1 | **Licence policy:** allow `BSL-1.0` (Boost) in `deny.toml`. `xxhash-rust` (via `vizia_core` -> `qfilter`) is Boost-licensed and unavoidable. Boost is permissive, OSI approved, no copyleft, attribution only in source form | Allow it. It is as permissive as MIT |
-| U2 | **Plugin editor backend:** the published `vizia 0.4.0` has only the winit backend. `vizia_baseview` (needed for DAW-embedded editors) is **not on crates.io**; in Vizia's repo it depends on a git fork of baseview. Using it means a `git` dependency pinned to a commit (and `allow-git` entries in `deny.toml`), and every crate in the workspace must use the *same* `vizia_core` source or widgets built by `ui-kit` would not be the type the editor expects | Decide after the Task 0/22 spike. Default: pin the whole workspace to one Vizia git revision only if the spike shows the crates.io `vizia_core` cannot be used by the editor backend. Until then plugins keep the generic window path (D13) and ship without an embedded editor |
+| U2 | **Plugin editor backend:** the published `vizia 0.4.0` has only the winit backend. `vizia_baseview` (needed for DAW-embedded editors) is **not on crates.io**; in Vizia's repo it depends on a git fork of baseview. Using it means a `git` dependency pinned to a commit (and `allow-git` entries in `deny.toml`), and every crate in the workspace must use the *same* `vizia_core` source or widgets built by `ui-kit` would not be the type the editor expects | Decide after the Task 26 spike. Default: pin the whole workspace to one Vizia git revision only if the spike shows the crates.io `vizia_core` cannot be used by the editor backend. Until then plugins keep the generic window path (D13) and ship without an embedded editor |
 | U3 | **Bundled fonts** (Inter, SIL OFL-1.1) so the UI looks the same on Linux and macOS. OFL is a font licence, not a crate licence, so `cargo deny` does not see it | Bundle Inter Regular and SemiBold, record them in `crates/ui-kit/assets/fonts/LICENSE-OFL.txt` and a `THIRD_PARTY.md` line |
 | U4 | **Pixel golden tests in CI:** none (see section 9). Visual review is by the gallery plus a non-gating screenshot artifact | Accept; revisit if a regression slips through |
 
@@ -53,9 +53,9 @@ Success criteria:
 | U12 | **Stepped dial positions are index-based and even** (index / (n-1) of the sweep) regardless of the plain values (1, 3, 7, 10 dB sit at equal angles) | Readable control; the plain value is looked up from the step list and converted to the binding's normalised value through its `ValueRange` |
 | U13 | **CSS contract**: all colours, sizes and fonts come from CSS custom properties (tokens) defined in a theme file; widget CSS only references `var(--ui-...)`. A test fails if a widget stylesheet contains a literal colour | Theming by replacing one small file; no hard-coded look in Rust |
 | U14 | **ui-kit never logs and never touches the audio thread** (overview section 3). Errors are returned; composition roots log them with the fields in section 10. Meters read a wait-free `MeterSource` snapshot (atomics owned by the engine/plugin) | Keeps the layer rules and the realtime rule enforceable |
-| U17 | **The gallery is `apps/gallery`**, not a `ui-kit` example | A dev-dependency on `vizia` would be compiled even for `--no-default-features` and break the headless guarantee |
 | U15 | **Selector without popups in v1**: segmented buttons (up to 5 options) or previous/next arrows with the current label; no dropdown | Avoids depending on Vizia popup internals; covers the compressor presets. A dropdown is a follow-up |
 | U16 | **No text entry in v1** (typing a value into a dial or slider) | Not in the old UI either; a follow-up widget |
+| U17 | **The gallery is `apps/gallery`**, not a `ui-kit` example | A dev-dependency on `vizia` would be compiled even for `--no-default-features` and break the headless guarantee |
 
 ## Non-goals
 
@@ -73,14 +73,15 @@ crates/ui-kit/
     fonts/{Inter-Regular.ttf,Inter-SemiBold.ttf,LICENSE-OFL.txt}
   src/
     lib.rs
-    value/   normalized.rs  range.rs  steps.rs  format.rs        # pure
-    binding/ meta.rs  traits.rs  memory.rs  error.rs             # pure
-    input/   effect.rs  gesture.rs  controller.rs  dial.rs  slider.rs   # pure
-    model/   meter.rs  toggle.rs  selector.rs                    # pure
-    theme/   mod.rs                                              # pure: ThemeId, ThemeSet (CSS text)
+    value/   normalized.rs  range.rs  steps.rs  format.rs                 # pure
+    binding/ error.rs  meta.rs  traits.rs  memory.rs                      # pure
+    input/   effect.rs  gesture.rs  controller.rs  continuous.rs          # pure
+             dial/{mod,mode,continuous,stepped}.rs  slider.rs
+    model/   meter.rs  toggle.rs  selector.rs                             # pure
+    theme/   mod.rs                                                       # pure: ThemeId, token scanning
     gui/     (feature "gui")
-      sync.rs  theme.rs  fonts.rs  dial.rs  slider.rs  meter.rs  toggle.rs
-      selector.rs  layout.rs  panel.rs
+      sync.rs  testing.rs  theme.rs  fonts.rs  dial.rs  slider.rs  meter.rs
+      toggle.rs  selector.rs  layout.rs  panel.rs
   tests/                     headless integration tests (theme contract)
 apps/gallery/                binary crate `infamous-gallery`: every widget, both themes (depends on `vizia`)
 ```
@@ -110,7 +111,7 @@ that with tests.
 - **Plugin editor:** a baseview-based Vizia backend creates a child window inside the DAW's parent
   window handle and calls the same view-building closure. The widgets are identical because they only
   use `vizia_core` (U6). The backend crate is the open point U2: Vizia ships `vizia_baseview`
-  unpublished with a git baseview fork; `vizia-plug` (Codeberg) wraps it for nice-plug. Plan Task 22
+  unpublished with a git baseview fork; `vizia-plug` (Codeberg) wraps it for nice-plug. Plan Task 26
   is a verification spike with a written outcome, not an implementation.
 - **Generic panel (overview section 6 fallback):** `ParamPanel` builds controls from `ParamMeta` for a
   list of bindings. The app uses it when a plugin editor cannot open; the same function is reused as
@@ -118,7 +119,7 @@ that with tests.
 - **Wayland and X11:** the app window is winit: native Wayland by default, X11 when
   `WAYLAND_DISPLAY` is unset. Baseview is believed X11-only on Linux, so plugin editors run through
   XWayland, may be blurry at fractional scaling, and are placed by the compositor (overview section
-  11, D13). Task 22 records the actual status on GNOME and KDE. macOS: Cocoa for both paths.
+  11, D13). Task 26 records the actual status on GNOME and KDE. macOS: Cocoa for both paths.
   Skia rendering is GL on both winit and baseview (`glutin`); a software fallback is not provided.
 
 ## 3. Parameter binding
@@ -287,7 +288,7 @@ user action can be followed from click to engine:
 
 | Job | Linux (`ubuntu-latest`) | macOS (`macos-latest`) |
 |---|---|---|
-| `rs-check` steps (fmt, clippy, test, arch-check, deny) | yes (Skia prebuilt binaries are downloaded by `skia-bindings` at build time; system packages for X11/GL/fontconfig, exact list recorded by Task 20) | yes |
+| `rs-check` steps (fmt, clippy, test, arch-check, deny) | yes (Skia prebuilt binaries are downloaded by `skia-bindings` at build time; system packages for X11/GL/fontconfig, exact list recorded by Task 24) | yes |
 | Headless guard | yes | - |
 | Gallery smoke under Xvfb | yes (non-gating until it has passed on CI once) | non-gating (a window may not be available on the runner) |
 | Screenshot artifact | yes (ImageMagick `import`) | - |
@@ -312,10 +313,10 @@ that repository.
 | Risk | Mitigation |
 |---|---|
 | Vizia 0.4 is young and its API moves | Exact pin; all Vizia use confined to `gui/`; Task 0 records the verified signatures; widget views are thin |
-| Embedded editors need an unpublished backend (U2) | Task 22 spike with a written result; app and gallery are unaffected |
+| Embedded editors need an unpublished backend (U2) | Task 26 spike with a written result; app and gallery are unaffected |
 | Skia/GL on macOS and under Xvfb | Gallery smoke on Linux; macOS build + headless tests gating, smoke non-gating |
 | First CI build downloads Skia | Cache; documented |
-| Two `vizia_core` copies (crates.io vs git) | Single workspace dependency entry; `cargo tree -d` check in Task 22 |
+| Two `vizia_core` copies (crates.io vs git) | Single workspace dependency entry; `cargo tree -d` check in Task 26 |
 
 ## Order of work (tasks of the implementation plan)
 
