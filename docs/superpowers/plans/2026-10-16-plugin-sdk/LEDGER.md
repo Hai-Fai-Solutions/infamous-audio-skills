@@ -26,7 +26,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 11 | done | 1220f60 | Plugin vocabulary (`domain/plugin.rs`: `PluginId`, `EffectState`, `EffectKind::clap`/`plugin_id`), catalog ports (`application/plugin_ports.rs`) and `FolderCatalog` + `CatalogState` (install/enable/crash-suspect semantics); red failed as predicted; 3 domain + 46 application + 12 lib + 13 catalog tests green; scoped gates clean, workspace gate red only on `real_helper.rs`'s `ProcessScanner` until Task 12. |
 | 12 | done | 89dd8ce | `ProcessScanner` (`process_scanner.rs`) runs the scan helper as a child process: stdin null, stdout/stderr piped and drained on their own threads, 5 ms `try_wait` poll, kill+reap at the timeout (10 s default), non-zero exit reported as `ScanError` with the last non-empty stderr line; red step failed as predicted; 7 unit + live `real_helper` tests green; workspace gate green again for the first time since Task 11. |
 | 13 | done | 7c7b0fc | `effect_control.rs` (`ControlError`, `ControlEvent`, `EffectControl`, `SlotControls` multi-copy, `pub(crate) ControlSink`) with its unit test; red step failed as predicted; **workspace deliberately red on `EffectParam` until Task 16** (the task file's Step-4 design, rs-check green again at Task 17); fmt/arch-check clean. |
-| 14 | blocked | | Stopped before Step 1 on a missing consumable: the Step-1 test files import `support::{PathLocator, COMPRESSOR_ID, FIXTURE_ID}` (the task file's declared Task-9 deliverable) which exist in **no** `.rs` file and are defined by **no** task file in the plan (`tests/support/mod.rs` holds only `plugin_library`/`compressor`/`fixture`), so writing them would invent an interface Tasks 15/17 consume; baseline red re-verified as exactly the one `EffectParam` `E0432`, nothing in Rust written, no task commit. |
+| 14 | done | 4d1ca5f | `clap/{host,layout,effect}.rs` (`Flags`/`HostShared`/`HostMain`/`Host`, port-layout selection, `ClapEffect` preallocating everything in `new`), the two integration test files and the Step-3 support extension (`PathLocator`, `COMPRESSOR_ID`, `FIXTURE_ID`); red steps failed for the (corrected) predicted reasons; `fmt --all --check` + `arch-check` clean, engine clippy red only on the declared `EffectParam`; `unsafe` still confined to `entry.rs`; no `unsafe` added. |
 | 15 | pending | | |
 | 16 | pending | | |
 | 17 | pending | | |
@@ -274,3 +274,33 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   Positive checks while stopping: `assert_no_alloc` is already an engine dev-dependency
   (`Cargo.toml:26`), and the plan-dir grep for a `PathLocator` definition finds only usages
   (tasks 14/15/17), never one.
+- 2026-10-16 — Task 14 done at `4d1ca5f` on retry: the plan was fixed first — this task now OWNS
+  the test support surface its Step-1 tests import (`tests/support/mod.rs` extension moved into a
+  new Step 3: `PathLocator` (unknown id → `LocateError::NotInstalled`, path from the existing
+  `compressor()`/`fixture()` helpers, `version = env!("CARGO_PKG_VERSION")`), `COMPRESSOR_ID`,
+  `FIXTURE_ID` with `FIXTURE_ID` last for Task 17), the red-step predictions were corrected, and
+  `tests/fixtures/` is named as directory-only (Task 15's fixture arrives with it; the empty dir is
+  not tracked). Baseline re-verified: the inherited red is exactly the one declared item
+  (`E0432` unresolved `infamous_application::EffectParam`), workspace-wide nothing else. Red step
+  failed for the predicted reasons: layout.rs (test-module-only in Step 1) reports `Layout`,
+  `ChannelSupport` and `usable` not found (13 errors) plus the `EffectParam` red, and — same
+  "lib aborts the build first" pattern as Tasks 6/9/10/11/12 — the two integration test files are
+  never compiled by cargo while the lib is red, so their predicted errors (`support::{…}`,
+  `EffectSlot.state`, the four Task-17 resolver names) are real but unobservable (proved in a
+  disposable copy, below). After Step 4 the real repo's red is exactly the declared `EffectParam`
+  alone. Because resolution errors abort before type-checking, the new files' clack API usage was
+  additionally verified in a throwaway copy of the workspace under `/tmp/opencode` (scratch
+  `EffectParam` + `EffectSlot.state` stubs in the COPY only, none of it touching the repo): the
+  engine lib compiles fully there, layout's 2 unit tests pass (lib suite 106 green), and
+  `clap_realtime.rs`/`clap_effect.rs` show exactly the declared Task-17 reds (`ClapEffectResolver`,
+  `CreateRequest`, `CreatedEffect`, `EffectResolver`) and nothing else; copy-clippy shows only
+  dead-code warnings (nothing until Task 17 wires them; `CHANGE_QUEUE` until Task 15's control).
+  Step-6 gate per the task file: `cargo fmt --all --check` and `cargo xtask arch-check` clean,
+  engine clippy `-D warnings` fails only on the `EffectParam` red (the task file states the full
+  `mise run rs-check` goes green again at Task 17, so it was NOT run as a gate this task).
+  Deviations: none in the given code (host.rs/layout.rs/effect.rs and both test files verbatim);
+  the constants block in `clap/mod.rs` was replaced by the task file's own version, which drops
+  Task 9's `#[allow(dead_code)]` attributes and its now-stale comment (predicted dead-code
+  warnings only surface from Task 16, when the crate compiles again, and clear by Task 17).
+  Follow-ups for later tasks: `ClapEffect::new` is `dead_code` until Task 17's resolver
+  constructs it, as the task file predicts.

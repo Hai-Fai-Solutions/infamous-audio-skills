@@ -90,7 +90,7 @@ is created and committed by Task 15, whose **Files:** list names it and whose ig
 `regenerate_the_reference_state` test writes it. This task names the directory only; it
 arrives with Task 15's fixture.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/adapters/engine/tests/clap_realtime.rs` and
 `crates/adapters/engine/tests/clap_effect.rs` in full (below), and
@@ -351,7 +351,7 @@ fn the_control_reports_the_plugin_name_and_latency() {
 `tests/clap_realtime.rs`'s first test calls `control.set_param`, which Task 15 implements, and all
 of them call the resolver, which Task 17 builds — that is expected, see Step 5.
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile, with exactly these errors and no others. `clap_effect.rs` and
@@ -365,7 +365,7 @@ name; Step 4 fills the file). Carried over from Task 13, the `EffectParam` impor
 `src/effect_control.rs` is still unresolved — the type arrives with Task 16. `EffectKind::clap`,
 `PluginId` and `EffectState` do **not** error: Task 11 delivered all three.
 
-- [ ] **Step 3: Extend the shared test support**
+- [x] **Step 3: Extend the shared test support**
 
 Append this to `crates/adapters/engine/tests/support/mod.rs`, after the `fixture()` helper. The
 locator sits above the two id constants so that `FIXTURE_ID` stays the file's last item — Task
@@ -420,7 +420,7 @@ Run: `cargo test -p infamous-adapter-engine`
 Expected: still FAIL to compile, but the three `support` errors from Step 2 are gone; every
 other error is unchanged.
 
-- [ ] **Step 4: Implement**
+- [x] **Step 4: Implement**
 
 `clap/mod.rs`: keep Task 9's re-exports and insert the three new module declarations so the
 whole `mod` list stays alphabetical (`cargo fmt` reorders module declarations and then checks
@@ -816,7 +816,7 @@ impl AudioEffect for ClapEffect {
 }
 ```
 
-- [ ] **Step 5: Run to verify they pass**
+- [x] **Step 5: Run to verify they pass**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile with exactly the declared cross-task reds and nothing else —
@@ -828,7 +828,7 @@ Task 16 the engine effect API and the `state` field, Task 17 the resolver that c
 six `clap_effect` tests and both `assert_no_alloc` tests of `clap_realtime` (the first of which
 also needs Task 15's `set_param`).
 
-- [ ] **Step 6: Lint and commit**
+- [x] **Step 6: Lint and commit**
 
 Run: `cargo fmt --all --check && cargo xtask arch-check`, then
 `cargo clippy -p infamous-adapter-engine --all-targets --all-features -- -D warnings`.
