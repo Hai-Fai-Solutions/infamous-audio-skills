@@ -24,7 +24,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 9 | done | 545f3a4 | `clap/{mod,entry}.rs`, `bin/infamous-plugin-scan.rs`, `tests/clap_scan.rs` + `tests/support/mod.rs`; `scan_bundle`/`ScanReport`(+`SCHEMA`)/`ScannedPlugin`/`ClapError`, the `#[allow(dead_code)]` queue constants and `ParamChange`; `clack-host`/`clack-extensions`/`serde` workspace deps; red step failed as predicted (lib `E0432` on the re-exports, test bodies `E0422`/`E0425`/`E0433`); 6 new tests pass; clippy/fmt/arch-check/`deny check`/`rs-check` green; `unsafe` confined to `entry.rs`. |
 | 10 | done | b320da3 | `crates/adapters/plugins` added (`layout.rs` scan folders, `manifest.rs` SHA-256 manifest, `scanner.rs` `BundleScanner`/`parse_report`); red step failed as predicted (`E0432` on the three `pub use` lines); 9 unit tests green; clippy/fmt/arch-check/`deny check`/`rs-check` green; `sha2` workspace dep pre-existing so no root `Cargo.toml` change for it. |
 | 11 | done | 1220f60 | Plugin vocabulary (`domain/plugin.rs`: `PluginId`, `EffectState`, `EffectKind::clap`/`plugin_id`), catalog ports (`application/plugin_ports.rs`) and `FolderCatalog` + `CatalogState` (install/enable/crash-suspect semantics); red failed as predicted; 3 domain + 46 application + 12 lib + 13 catalog tests green; scoped gates clean, workspace gate red only on `real_helper.rs`'s `ProcessScanner` until Task 12. |
-| 12 | pending | | |
+| 12 | done | 89dd8ce | `ProcessScanner` (`process_scanner.rs`) runs the scan helper as a child process: stdin null, stdout/stderr piped and drained on their own threads, 5 ms `try_wait` poll, kill+reap at the timeout (10 s default), non-zero exit reported as `ScanError` with the last non-empty stderr line; red step failed as predicted; 7 unit + live `real_helper` tests green; workspace gate green again for the first time since Task 11. |
 | 13 | pending | | |
 | 14 | pending | | |
 | 15 | pending | | |
@@ -202,3 +202,24 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   otherwise: `Manifest::read` still does not validate `schema == 1` (the catalog relies on hash
   verification, not schema, so no behavioural gap in this task), and the manifest lookups remain
   first-match linear scans (fine for the handful of entries a plugin folder holds).
+- 2026-10-16 — Task 12 done at `89dd8ce`: `crates/adapters/plugins/src/process_scanner.rs` created
+  (`DEFAULT_SCAN_TIMEOUT` = 10 s, `ProcessScanner::{new, with_leading_args, with_timeout}`, the
+  `BundleScanner` impl) plus `mod process_scanner;` + re-export in `lib.rs`; tests written first,
+  and the inherited workspace red was confirmed beforehand to be exactly the one predicted error
+  (`unresolved import …::ProcessScanner` in `tests/real_helper.rs:11`, nothing else). Red step
+  failed for exactly the predicted reason (lib `E0432` on the two not-yet-defined re-exports; the
+  test-body and `real_helper` errors never surfaced because the lib aborts the build first, same
+  pattern as Tasks 6/9/10/11). After implementation all crate tests pass: 19 lib (7 new
+  `sh`-driven: good report, bundle path last argument, last stderr line, crash → error, hang killed
+  at the timeout, missing program, 300 kB stderr drain), 13 `catalog.rs` and the live
+  `the_real_compressor_goes_from_available_to_locatable` (~4 s, drives `FolderCatalog` + real
+  `ProcessScanner` + real `infamous-plugin-scan` + real compressor through
+  `Available`→`install`→`set_enabled`→`locate`). Gate mechanics: the child is spawned with stdin
+  null and stdout/stderr piped; both pipes are moved to dedicated `drain` threads doing
+  `read_to_end` from the moment of the spawn; the parent polls `try_wait` every 5 ms and on
+  timeout calls `kill` **and** `wait` (kill+reap, no zombie), which closes the pipes and lets the
+  drain threads finish — a hung helper costs the timeout, a chatty one cannot fill a pipe and
+  block; every failure mode (spawn, wait, non-zero exit, kill) is a typed `ScanError`, nothing
+  panics. Clippy `-D warnings`, `fmt --all --check`, `cargo xtask arch-check` (`arch-check: ok`)
+  and `mise run rs-check` (exit 0, 37 green test-result blocks) all clean — **the workspace gate is
+  green again**. No deviations; the task file's code was used verbatim.

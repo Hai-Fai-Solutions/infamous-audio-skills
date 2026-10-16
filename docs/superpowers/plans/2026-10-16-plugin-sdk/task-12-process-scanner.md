@@ -62,7 +62,7 @@ the whole path — `FolderCatalog` (Task 11) with a real `ProcessScanner` — fr
 Its unit tests need none of that: they are `#[cfg(all(test, unix))]` and drive `sh` scripts, so
 they run on any machine with a POSIX shell.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/adapters/plugins/src/process_scanner.rs` with **only** its test module (the
 implementation is Step 3). The two raw strings below are split across lines on purpose: as one
@@ -267,14 +267,14 @@ pub use process_scanner::{DEFAULT_SCAN_TIMEOUT, ProcessScanner};
 pub use scanner::{BundleScanner, ScanError, ScanReport, ScannedPlugin, parse_report};
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-adapter-plugins`
 Expected: FAIL to compile. `lib.rs` re-exports `DEFAULT_SCAN_TIMEOUT` and `ProcessScanner`, which
 `process_scanner.rs` does not define yet, and `real_helper.rs` names both plus `ProcessScanner` as
 a `BundleScanner`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `crates/adapters/plugins/src/process_scanner.rs`, above the tests:
 
@@ -387,14 +387,14 @@ Nothing here allocates on an audio thread, locks anything the engine holds, or c
 timeout: the child is killed *and* reaped, and the drain threads end when the pipes close, which
 the kill guarantees.
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-adapter-plugins`
 Expected: PASS. The seven `sh`-driven unit tests run first; `the_real_compressor_goes_from_
 available_to_locatable` builds `infamous-plugin-scan` and the compressor library, so it is the
 slowest test of the crate and the only one that needs those two tasks' output.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings`, then
 `cargo fmt --all --check`, `cargo xtask arch-check` and `mise run rs-check`.
