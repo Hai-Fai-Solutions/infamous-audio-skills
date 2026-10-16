@@ -285,8 +285,8 @@ supported.
 Verified on 2026-10-16 with `cargo deny check licenses` against the repository `deny.toml`:
 `vizia 0.4.0` with default features fails on `BSL-1.0` (`clipboard-win`, `error-code`,
 `xxhash-rust`) and `Unicode-DFS-2016` (`finl_unicode` via `comrak`); with `default-features = false`
-plus `winit`, `x11`, `wayland`, `accesskit` only `BSL-1.0` (`xxhash-rust`) remains. `ui-kit` on
-`vizia_core` without optional features is the smallest set. U1 asks to allow `BSL-1.0`. skia-safe,
+plus `winit`, `x11`, `wayland`, `accesskit` only `BSL-1.0` (`xxhash-rust`) remains. `vizia_core =0.4.0` alone
+(105 crates in the normal tree, the choice of U6) fails only on `BSL-1.0` (`xxhash-rust`). U1 asks to allow `BSL-1.0`. skia-safe,
 vizia and winit are MIT or Apache-2.0; `tiny-skia` is BSD-3-Clause. No GPL crate appears. If a git
 dependency becomes necessary (U2), `deny.toml` `[sources]` gains an `allow-git` entry for exactly
 that repository.
