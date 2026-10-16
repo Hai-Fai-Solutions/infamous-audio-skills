@@ -18,7 +18,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 3 | done | 6406690 | Four `.f32` fixtures captured from the `v0.11.0` tag by `capture_compressor_v0_11_0.sh` and committed; the four golden tests pass with a worst-case difference of exactly 0 (< 1e-5), clippy/fmt/arch-check/`rs-check` green. |
 | 4 | done | 4701273 | Five v0.11.0 factory presets in `crates/dsp/src/compressor/preset.rs` and the `analysis.rs` port (`SignalFeatures`, `analyse`, `choose_preset`, `suggest_compressor_preset`) in `crates/mir/src/preset_suggestion.rs`; red step failed as predicted; clippy/fmt/arch-check/`rs-check` green. |
 | 5 | done | a2ad1bb | Branch A taken: `rust/audiofx` deleted (tracked files + untracked `target/`), the five wiring files edited as a unit, `nice-plug` workspace dep added; branch check OK and `rs-check` green. |
-| 6 | pending | | |
+| 6 | done | 29c6c56 | `crates/plugin-sdk` added (ids + typed param helpers over `units` + `nice-plug`); red step failed as predicted (`E0432` on the lib re-exports), 6 tests green (5 unit + `clap_id!` doctest); clippy/fmt/arch-check (real workspace)/`deny check`/`rs-check` green; `Cargo.lock` gained `nice-plug` as the plan expected. |
 | 7 | pending | | |
 | 8 | pending | | |
 | 9 | pending | | |
@@ -77,3 +77,13 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   Step-3 grep allow-list omits `crates/dsp/tests/golden/capture_compressor_v0_11_0.sh` (tag-based
   `git archive v0.11.0 rust/audiofx` references), which Branch-A prose already declares non-blocking
   — proceeded on the prose, no working-tree dependency exists.
+- 2026-10-16 — Task 6 done at `29c6c56`: `crates/plugin-sdk` created (member + workspace dep
+  after `infamous-mir`), `lib.rs` final at Step 1, `ids.rs`/`params.rs` tests written first and
+  the implementation copied verbatim from the plan; red step failed for exactly the predicted
+  reason (`E0432` unresolved `ids::{CLAP_ID_PREFIX, EMAIL, URL, VENDOR}` and
+  `params::{db_param, milliseconds_param, percent_param, ratio_param}` — the test-body errors never
+  surfaced because the lib fails to compile first); all 6 tests pass (5 unit + the `clap_id!`
+  doctest); clippy `-D warnings`, `fmt --all --check`, `cargo xtask arch-check` (first run on the
+  real workspace — `arch-check: ok`), `cargo deny check` (advisories/bans/licenses/sources ok) and
+  `mise run rs-check` (exit 0) all green; `Cargo.lock` gained `nice-plug` (+390 lines) as the plan
+  expected. No deviations, no plan changes.
