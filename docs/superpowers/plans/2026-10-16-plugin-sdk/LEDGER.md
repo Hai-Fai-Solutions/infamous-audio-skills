@@ -21,7 +21,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 6 | done | 29c6c56 | `crates/plugin-sdk` added (ids + typed param helpers over `units` + `nice-plug`); red step failed as predicted (`E0432` on the lib re-exports), 6 tests green (5 unit + `clap_id!` doctest); clippy/fmt/arch-check (real workspace)/`deny check`/`rs-check` green; `Cargo.lock` gained `nice-plug` as the plan expected. |
 | 7 | done | a83bd16 | `plugins/compressor` added (cdylib+rlib on `infamous-dsp`/`plugin-sdk`/`infamous-units`/`nice-plug` only); six params with explicit `#[id]`, five defaults from `CompressorSettings::default()` and `wet` at 100 %; red step failed as predicted; clippy/fmt/arch-check/`rs-check` green; one plan defect fixed (the given `lib.rs` lacked the crate docs `missing_docs` demands under `-D warnings`). |
 | 8 | done | 4c0ab5b | `plugins/test-fixture` added (cdylib+rlib `infamous_fixture` on `plugin-sdk`/`units`/`nice-plug` only); three knobs (`gain` dB, `latency` frames = both delay and reported latency, `fail` error switch); red step failed as predicted; clippy/fmt/arch-check/`rs-check` green; the given `lib.rs` already had the crate docs Task 7 lacked. |
-| 9 | pending | | |
+| 9 | done | 545f3a4 | `clap/{mod,entry}.rs`, `bin/infamous-plugin-scan.rs`, `tests/clap_scan.rs` + `tests/support/mod.rs`; `scan_bundle`/`ScanReport`(+`SCHEMA`)/`ScannedPlugin`/`ClapError`, the `#[allow(dead_code)]` queue constants and `ParamChange`; `clack-host`/`clack-extensions`/`serde` workspace deps; red step failed as predicted (lib `E0432` on the re-exports, test bodies `E0422`/`E0425`/`E0433`); 6 new tests pass; clippy/fmt/arch-check/`deny check`/`rs-check` green; `unsafe` confined to `entry.rs`. |
 | 10 | pending | | |
 | 11 | pending | | |
 | 12 | pending | | |
@@ -120,3 +120,28 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   `ProcessStatus::Error("fixture failure requested")` before any DSP); stereo and mono layouts;
   `activate` allocates one `MAX_LATENCY + 1`-sample ring per channel; `reset` zeroes the rings.
   No deviations, no plan changes.
+- 2026-10-16 — Task 9 done at `545f3a4`: `crates/adapters/engine/src/clap/` created
+  (`mod.rs` with the `#[allow(dead_code)]` `MAX_FRAMES`/`MAX_CHANNELS`/`CHANGE_QUEUE`/
+  `EVENT_CAPACITY` and `ParamChange`; `entry.rs` with `#![allow(unsafe_code)]`, the documented
+  `ClapError::{Load,NoFactory}`, `ScannedPlugin`, `ScanReport` (+ `SCHEMA = 1`) and `scan_bundle`
+  over `clack_host::prelude::PluginEntry`), plus `src/bin/infamous-plugin-scan.rs` (JSON on
+  stdout/0, reason on stderr/1, usage/2), `tests/clap_scan.rs` and the shared
+  `tests/support/mod.rs` (`plugin_library` builds each cdylib once per test binary via cargo's
+  JSON output). Contrary to the orchestrator's warning, `clack-host`/`clack-extensions` were
+  **not** yet workspace dependencies — added here together with `serde` (the root `Cargo.toml`
+  gained `clack-extensions`, `clack-host` and `serde`; `serde_json` moved from the engine's
+  `[dev-dependencies]` to `[dependencies]`, and the engine now repeats the workspace lints with
+  `unsafe_code = "deny"` so `entry.rs` can allow it). Red step failed for exactly the predicted
+  reason: the lib fails with `E0432` on the not-yet-existing re-exports, and the entry test bodies
+  with `E0422`/`E0425`/`E0433` (`ScannedPlugin`/`ScanReport`/`scan_bundle`/`ClapError`/`Path`) —
+  `clap_scan.rs`'s `CARGO_BIN_EXE_infamous-plugin-scan` error never surfaced because the lib
+  aborts the build first (same pattern as Task 6). All 6 new tests pass (3 unit + 3 integration;
+  lib total 100 → 103), and clippy `-D warnings`, `fmt --all --check`, `cargo xtask arch-check`,
+  `cargo deny check` and `mise run rs-check` (exit 0, 33 test-result blocks) are green — the task
+  file's Step 5 demanded a clean gate before the commit and it was, so the workspace was **not**
+  left red. One plan quirk, followed literally: the `clack-*` lines were inserted between `anyhow`
+  and `assert_no_alloc` as the snippet shows, which contradicts the same step's parenthetical that
+  the dependency list "keeps its dependencies alphabetical" (true alphabetical position would be
+  between `blake3` and `clap`). `grep -rn unsafe --include='*.rs'` over `crates plugins apps
+  xtask` returns only the three expected lines of `clap/entry.rs` (doc comment, allow attribute,
+  the single `unsafe { PluginEntry::load }`).

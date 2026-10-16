@@ -56,7 +56,7 @@ lists it under Task 13. This task creates only the three functions `clap_scan.rs
 tasks append the locator and the engine helpers, which is why the file starts with
 `#![allow(dead_code, …)]`. Do not write those helpers now: their types do not exist yet.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/adapters/engine/src/clap/mod.rs`:
 
@@ -340,7 +340,7 @@ In `crates/adapters/engine/src/lib.rs`, add `mod clap;` after `mod chain;`, and 
 `pub use clap::{ClapError, ScanReport, ScannedPlugin, scan_bundle};` after the `pub use
 backend::{…};` block, keeping the alphabetical order of both lists.
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile. The three entry tests and `clap_scan.rs` name `scan_bundle`,
@@ -348,7 +348,7 @@ Expected: FAIL to compile. The three entry tests and `clap_scan.rs` name `scan_b
 `clap_scan.rs` also references `CARGO_BIN_EXE_infamous-plugin-scan`, which cargo only defines once
 the binary target of Step 3 exists.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `crates/adapters/engine/src/clap/entry.rs`, above the tests written in Step 1:
 
@@ -495,7 +495,7 @@ fn main() -> ExitCode {
 
 Cargo picks the binary target up from `src/bin/`; no `[[bin]]` section is needed.
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: PASS. The library gains `a_missing_file_is_a_load_error`,
@@ -504,7 +504,7 @@ Expected: PASS. The library gains `a_missing_file_is_a_load_error`,
 `the_helper_binary_prints_the_report_as_json`, `the_helper_binary_fails_cleanly_on_a_bad_file`.
 Both plugin builds in `support` happen once per test binary.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings`, then
 `cargo fmt --all --check`, `cargo xtask arch-check`, `cargo deny check` and `mise run rs-check`.
