@@ -22,7 +22,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 7 | done | a83bd16 | `plugins/compressor` added (cdylib+rlib on `infamous-dsp`/`plugin-sdk`/`infamous-units`/`nice-plug` only); six params with explicit `#[id]`, five defaults from `CompressorSettings::default()` and `wet` at 100 %; red step failed as predicted; clippy/fmt/arch-check/`rs-check` green; one plan defect fixed (the given `lib.rs` lacked the crate docs `missing_docs` demands under `-D warnings`). |
 | 8 | done | 4c0ab5b | `plugins/test-fixture` added (cdylib+rlib `infamous_fixture` on `plugin-sdk`/`units`/`nice-plug` only); three knobs (`gain` dB, `latency` frames = both delay and reported latency, `fail` error switch); red step failed as predicted; clippy/fmt/arch-check/`rs-check` green; the given `lib.rs` already had the crate docs Task 7 lacked. |
 | 9 | done | 545f3a4 | `clap/{mod,entry}.rs`, `bin/infamous-plugin-scan.rs`, `tests/clap_scan.rs` + `tests/support/mod.rs`; `scan_bundle`/`ScanReport`(+`SCHEMA`)/`ScannedPlugin`/`ClapError`, the `#[allow(dead_code)]` queue constants and `ParamChange`; `clack-host`/`clack-extensions`/`serde` workspace deps; red step failed as predicted (lib `E0432` on the re-exports, test bodies `E0422`/`E0425`/`E0433`); 6 new tests pass; clippy/fmt/arch-check/`deny check`/`rs-check` green; `unsafe` confined to `entry.rs`. |
-| 10 | pending | | |
+| 10 | done | b320da3 | `crates/adapters/plugins` added (`layout.rs` scan folders, `manifest.rs` SHA-256 manifest, `scanner.rs` `BundleScanner`/`parse_report`); red step failed as predicted (`E0432` on the three `pub use` lines); 9 unit tests green; clippy/fmt/arch-check/`deny check`/`rs-check` green; `sha2` workspace dep pre-existing so no root `Cargo.toml` change for it. |
 | 11 | pending | | |
 | 12 | pending | | |
 | 13 | pending | | |
@@ -145,3 +145,27 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   between `blake3` and `clap`). `grep -rn unsafe --include='*.rs'` over `crates plugins apps
   xtask` returns only the three expected lines of `clap/entry.rs` (doc comment, allow attribute,
   the single `unsafe { PluginEntry::load }`).
+- 2026-10-16 — Task 10 done at `b320da3`: `crates/adapters/plugins` created (member after
+  `crates/adapters/engine`, workspace dep right after `infamous-adapter-engine`) with `layout.rs`
+  (`PluginDirs::for_os`: Linux XDG data → managed, XDG config → state file (absolute values only,
+  else `~/.local/share` / `~/.config`), third party `~/.clap`, `/usr/lib/clap`,
+  `/usr/local/lib/clap`; macOS both files under `~/Library/Application Support/infamous-audio`,
+  third party `~/Library/Audio/Plug-Ins/CLAP`, `/Library/Audio/Plug-Ins/CLAP`), `manifest.rs`
+  (`MANIFEST_FILE = "manifest.json"`, `Manifest{schema, plugins}` with `SCHEMA = 1`,
+  `ManifestEntry{file, sha256, id, version}`, `Manifest::read` → `Ok(None)` when absent /
+  `InvalidData` when corrupt, `entry_for_file`/`entry_for_id`, `hash_bundle` = lower-case hex
+  SHA-256 of file bytes, or of a directory walked in sorted order with each file's relative path
+  prefixed), and `scanner.rs` (`BundleScanner: Send + Sync`, `ScanError(String)`,
+  `ScannedPlugin{id,name,vendor,version,description,features}`, `ScanReport{schema, plugins}` with
+  `SCHEMA = 1`, `parse_report` rejecting garbage and foreign schemas with "schema N"); tests
+  written first; red step failed for exactly the predicted reason (lib `E0432` on the three
+  `pub use` lines — the test-body errors never surfaced because the lib aborts the build first,
+  same pattern as Tasks 6 and 9); all 9 unit tests pass (3 layout, 4 manifest, 2 scanner);
+  clippy `-D warnings`, `fmt --all --check`, `cargo xtask arch-check` (`arch-check: ok` with the
+  new adapter depending only on `infamous-application`/`infamous-domain`, which the `Adapter`
+  layer allows), `cargo deny check` (only pre-existing duplicate warnings; advisories/bans/
+  licenses/sources ok) and `mise run rs-check` (exit 0) all green. One deviation: the task's
+  Step-1 instruction to add `sha2 = "0.10"` between `rtrb` and `serde` was a no-op — the workspace
+  dependency already existed (added earlier, sitting after `serde_json`), so no root-`Cargo.toml`
+  change was made for it and no `Cargo.lock` dependency change occurred beyond the new member
+  entry. No `catalog.rs`/`state.rs` declared (Task 11).
