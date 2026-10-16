@@ -62,8 +62,8 @@ impl EffectRegistry {
 
 `create` is `pub(crate)` and returns a bare effect. **This plan changes it**: it gains a
 `channels: usize` argument and returns a `CreatedEffect` carrying an optional main-thread control
-(see `create` in Task 16). That is a breaking change to every caller and is the single widest edit
-in the plan.
+(see `create` in Task 17 — Task 0 correction: the rewrite lives in task 17, not task 16). That is
+a breaking change to every caller and is the single widest edit in the plan.
 
 **The slot** — `crates/domain/src/stem.rs`:
 
@@ -81,7 +81,8 @@ carry, so Task 15 adds `pub state: Option<EffectState>` and every `EffectSlot { 
 the workspace must be updated. Expect the compiler to enumerate them; do not grep for them by
 hand.
 
-**The graph compile path** — the callers of `create`, all of which gain a control sink in Task 16:
+**The graph compile path** — the callers of `create`, all of which gain a control sink in Task 17
+(Task 0 correction: it is task 17 that rewrites `create`, not task 16):
 
 - `crates/adapters/engine/src/chain.rs` — `ChainRuntime::build(&slots, channels, &registry, rate)`
 - `crates/adapters/engine/src/compile.rs` — `CompileContext { registry, max_block, ramp_frames }`,
@@ -92,6 +93,8 @@ hand.
   `build_live(spec, registry, opener, prefetcher, ring_frames, messages, shared) -> Result<LiveCore, CompileError>`
 - `crates/adapters/engine/src/engine.rs` — `NativeEngine`, `EngineEvent`, `EngineHealth`,
   `pub fn poll(&mut self) -> Vec<EngineEvent>`
+- `crates/adapters/engine/src/render.rs` — `OfflineEngine::render` builds a `CompileContext`
+  (found by Task 0; missing from the original list, see `api-inventory.md` deviation 1)
 
 **`EngineEvent`** as it stands:
 
@@ -127,7 +130,7 @@ Task 5 decides whether the original is deleted or kept, and must leave CI consis
 
 ### Steps
 
-- [ ] **Step 1: Confirm the seam.**
+- [x] **Step 1: Confirm the seam.**
 
   Read `crates/dsp/src/effect.rs` and `crates/adapters/engine/src/registry.rs` in full. Run:
 
@@ -138,7 +141,7 @@ Task 5 decides whether the original is deleted or kept, and must leave CI consis
 
   Expected: the `AudioEffect` trait and `EffectBuilder` exactly as recorded above.
 
-- [ ] **Step 2: Confirm the compile path.**
+- [x] **Step 2: Confirm the compile path.**
 
   ```bash
   grep -rn 'registry.create\|\.create(&slot\|ChainRuntime::build\|build_live\|CompileContext' \
@@ -146,9 +149,10 @@ Task 5 decides whether the original is deleted or kept, and must leave CI consis
   ```
 
   Expected: the five callers listed above, and no others. If a sixth appears, the ripple list in
-  Task 16 is incomplete — add it there.
+  Task 17 is incomplete — add it there. (Task 0 found one: `render.rs`. Task 0 correction: the
+  ripple list lives in `task-17-engine-integration.md`, not task 16.)
 
-- [ ] **Step 3: Confirm the slot has no `state` field.**
+- [x] **Step 3: Confirm the slot has no `state` field.**
 
   ```bash
   grep -n 'pub struct EffectSlot' -A10 crates/domain/src/stem.rs
@@ -159,7 +163,7 @@ Task 5 decides whether the original is deleted or kept, and must leave CI consis
   Task 15 will have to update. Record that number — after Task 15 it must be zero missing the
   field.
 
-- [ ] **Step 4: Confirm `rust/audiofx` is still live.**
+- [x] **Step 4: Confirm `rust/audiofx` is still live.**
 
   ```bash
   ls rust/audiofx/src
@@ -170,21 +174,21 @@ Task 5 decides whether the original is deleted or kept, and must leave CI consis
   `audiofx` line in each of the three files. If any is already gone, Task 5's decision has partly
   been taken: read Task 5 before proceeding and record what you found.
 
-- [ ] **Step 5: Write the inventory.**
+- [x] **Step 5: Write the inventory.**
 
   Create `docs/superpowers/plans/2026-10-16-plugin-sdk/api-inventory.md` containing, for each
   item above: the path, the signature or shape as found, and `matches plan` or the difference.
   Keep it under 150 lines. It exists so a later worker can answer "what did the seam look like
   before this plan touched it?" without reading git history.
 
-- [ ] **Step 6: Reconcile.**
+- [x] **Step 6: Reconcile.**
 
   If anything differed, amend the task file that depends on it and note the change at the top of
   `api-inventory.md` under `## Deviations from the plan`. Do not silently "fix" a task file by
   inventing an API that the code does not provide; if the gap is real, report it as blocked
   instead.
 
-- [ ] **Step 7: Commit.**
+- [x] **Step 7: Commit.**
 
   Expected: no Rust files changed, `mise run rs-check` still green (it is unchanged by this task,
   but run it anyway — a green baseline is what makes the next task's red step meaningful).

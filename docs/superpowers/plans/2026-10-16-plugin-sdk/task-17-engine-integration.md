@@ -15,7 +15,10 @@
 - Modify: `crates/domain/src/graph.rs`, `crates/adapters/engine/src/registry.rs`,
   `crates/adapters/engine/src/compile.rs`, `crates/adapters/engine/src/chain.rs`,
   `crates/adapters/engine/src/live.rs`, `crates/adapters/engine/src/engine.rs`,
-  `crates/adapters/engine/src/lib.rs`, `crates/adapters/engine/tests/support/mod.rs`
+  `crates/adapters/engine/src/render.rs`, `crates/adapters/engine/src/lib.rs`,
+  `crates/adapters/engine/tests/support/mod.rs`
+  (`render.rs` added by Task 0: `OfflineEngine::render` is a `CompileContext` caller too,
+  see `api-inventory.md` deviation 1)
 
 **Interfaces:**
 - Consumes: `EffectControl`, `ControlError`, `ControlEvent`, `SlotControls`, `ControlSink`
@@ -700,8 +703,9 @@ pub(crate) struct CompileContext<'a> {
         ChainRuntime::build_collecting(&slots, 2, ctx.registry, spec.sample_rate, &ctx.controls)?;
 ```
 
-`CompileContext` has a new field, so every literal of it — `engine.rs`, `live.rs` and the `core.rs`
-tests included — gains `controls: ControlSink::default(),`; the compiler lists them.
+`CompileContext` has a new field, so every literal of it — `engine.rs`, `live.rs`, `render.rs`
+(`OfflineEngine::render`) and the `core.rs` tests included — gains
+`controls: ControlSink::default(),`; the compiler lists them.
 
 `crates/adapters/engine/src/chain.rs`: add `use crate::effect_control::ControlSink;` to the
 imports, then replace `ChainRuntime::build` with the pair below (the old `build` stays as a
