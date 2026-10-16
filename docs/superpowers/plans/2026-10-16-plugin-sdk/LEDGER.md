@@ -27,7 +27,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 12 | done | 89dd8ce | `ProcessScanner` (`process_scanner.rs`) runs the scan helper as a child process: stdin null, stdout/stderr piped and drained on their own threads, 5 ms `try_wait` poll, kill+reap at the timeout (10 s default), non-zero exit reported as `ScanError` with the last non-empty stderr line; red step failed as predicted; 7 unit + live `real_helper` tests green; workspace gate green again for the first time since Task 11. |
 | 13 | done | 7c7b0fc | `effect_control.rs` (`ControlError`, `ControlEvent`, `EffectControl`, `SlotControls` multi-copy, `pub(crate) ControlSink`) with its unit test; red step failed as predicted; **workspace deliberately red on `EffectParam` until Task 16** (the task file's Step-4 design, rs-check green again at Task 17); fmt/arch-check clean. |
 | 14 | done | 4d1ca5f | `clap/{host,layout,effect}.rs` (`Flags`/`HostShared`/`HostMain`/`Host`, port-layout selection, `ClapEffect` preallocating everything in `new`), the two integration test files and the Step-3 support extension (`PathLocator`, `COMPRESSOR_ID`, `FIXTURE_ID`); red steps failed for the (corrected) predicted reasons; `fmt --all --check` + `arch-check` clean, engine clippy red only on the declared `EffectParam`; `unsafe` still confined to `entry.rs`; no `unsafe` added. |
-| 15 | pending | | |
+| 15 | done | f745441 | `clap/control.rs` (`ClapControl`: `describe`/`find` over `ParamInfoBuffer`, `set_param` → `rtrb` queue + `pending` map, `save_state`, `poll` translating `Flags`, `in_use` = `alive.strong_count() > 0`), `tests/clap_params.rs` + `tests/clap_state.rs` and the 183-byte committed `compressor-state-0.11.0.bin` fixture; red step failed on the declared `EffectParam` alone (lib aborts before the test targets compile, so their Task-16/17 reds stay unobservable until then); `fmt --all --check` + `arch-check` clean, engine clippy red only on the declared `EffectParam` per the task file (full gate green again at Task 17); `unsafe` still confined to `entry.rs`; the P2 `pending`-never-cleared defect kept verbatim, fixed in Task 19. |
 | 16 | pending | | |
 | 17 | pending | | |
 | 18 | pending | | |
@@ -304,3 +304,37 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   warnings only surface from Task 16, when the crate compiles again, and clear by Task 17).
   Follow-ups for later tasks: `ClapEffect::new` is `dead_code` until Task 17's resolver
   constructs it, as the task file predicts.
+- 2026-10-17 — Task 15 done at `f745441`: baseline re-verified first — the inherited workspace
+  red is exactly the one declared item (`E0432` unresolved `infamous_application::EffectParam`,
+  workspace-wide nothing else). Tests written first (`tests/clap_params.rs`, `tests/clap_state.rs`
+  verbatim from the task file, including the `#[ignore]`d `regenerate_the_reference_state`);
+  red step (Step 2) failed on the declared `EffectParam` alone — the task file's prediction is
+  stale in one direction (it lists `EffectState`/`EffectKind::clap`/`PluginId` as future reds, but
+  Task 11 already delivered them), and its test-body reds (`ClapEffectResolver`/`CreateRequest`/
+  `CreatedEffect`/`EffectResolver`, `EffectSlot.state`) stay unobservable while the lib is red
+  (same "lib aborts the build first" pattern as Tasks 6–14). After Step 3 (`mod control;` +
+  `clap/control.rs` verbatim, including the deliberately-never-cleared `pending` map — review
+  finding **P2**, fixed in Task 19 as the task file specifies) the repo's red is exactly the
+  declared `EffectParam`, now in `control.rs` as well. Because resolution errors abort before
+  type-checking, the clack API usage and the fixture were additionally verified in a throwaway
+  copy under `/tmp/opencode` (scratch `EffectParam` stub in the COPY's application root, none of
+  it touching the repo): the engine lib compiles fully there, its 106 lib tests stay green, and
+  the only integration-test errors are the declared Task-16/17 items (`EffectSlot.state`, the four
+  resolver names); copy clippy shows only dead-code warnings, as the task file predicts. **The
+  fixture** `tests/fixtures/compressor-state-0.11.0.bin` (183 bytes, as the task file says) was
+  produced by a scratch in-crate harness in that copy that drives the real compressor through the
+  real `ClapControl`/`ClapEffect` exactly as `make_reference_state` will (threshold −40 dB =
+  normalised ⅓, wet 80 %, makeup 6 dB = 0.25, one 64-frame settle block, `save_state`); it
+  contains nice-plug's length-prefixed JSON state (`version "0.11.0"`, six params, defaults
+  attack 10.0 ms / ratio 2.0 / release 100.0 ms) and a scratch round-trip test confirmed it loads
+  back with exactly the texts `the_state_saved_by_an_earlier_release_still_loads` asserts
+  (`-40.0 dB`, `80 %`, `6.0 dB`). The generator test itself cannot run before Tasks 16+17 (it
+  needs `EffectParam`, `EffectSlot.state` and the resolver), so the fixture is generated-by-
+  equivalent now and the ignored test will confirm/reproduce it from Task 17 on. Step-5 gate per
+  the task file: `cargo fmt --all --check` and `cargo xtask arch-check` clean; engine clippy
+  `-D warnings` red only on the declared `EffectParam`; the task file states the full
+  `mise run rs-check` goes green again in Task 17, so it was NOT run as a gate this task (same
+  handling as Tasks 13/14). `unsafe` still confined to `clap/entry.rs` (grep over
+  `crates plugins apps xtask` finds real `unsafe` only there; `process_scanner.rs` mentions the
+  word in a comment). No deviations in the task file's code; the P2 "Known follow-up" paragraph
+  was already present in the task file, so nothing was added.

@@ -67,7 +67,7 @@ round-trip of the current build. It is produced by the `#[ignore]`d
 state means, and keep the old fixtures. Review focus 7 (state round-trips through a real plugin)
 lands in `clap_state.rs`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/adapters/engine/tests/clap_params.rs` and
 `crates/adapters/engine/tests/clap_state.rs` in full (below). `clap_state.rs` also carries the
@@ -356,7 +356,7 @@ fn regenerate_the_reference_state() {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile, in the order of discovery: carried over from Task 14,
@@ -364,7 +364,7 @@ Expected: FAIL to compile, in the order of discovery: carried over from Task 14,
 `EffectState`, `EffectKind::clap` and `PluginId` (Task 11); `EffectSlot.state` (Task 16). Nothing
 here names `ClapControl` yet — Step 3 adds the module.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Add `mod control;` to `crates/adapters/engine/src/clap/mod.rs` — alphabetically, so it comes
 before `mod effect;` — then create `crates/adapters/engine/src/clap/control.rs` in full:
@@ -544,7 +544,7 @@ impl EffectControl for ClapControl {
 }
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile with exactly the declared cross-task reds and nothing else —
@@ -556,7 +556,7 @@ full queue as an error, sound parity with the DSP) and the three active `clap_st
 the ignored fixture writer — including the placeholder case that only Task 17's resolver can
 produce.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo fmt --all --check && cargo xtask arch-check`, then
 `cargo clippy -p infamous-adapter-engine --all-targets --all-features -- -D warnings`.
