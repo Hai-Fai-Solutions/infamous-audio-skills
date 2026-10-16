@@ -1312,4 +1312,38 @@ mod tests {
         assert_eq!(r.shared.read_errors.load(Ordering::Relaxed), 1);
         assert_eq!(r.shared.underruns.load(Ordering::Relaxed), 0);
     }
+
+    #[test]
+    fn frames_due_follows_the_stem_end_and_the_loop() {
+        let mut r = rig(vec![("a", Channels::Mono, vec![0.1; 20_000])], |_| {});
+        let core = &mut r.core;
+        core.position = 1_000;
+        // No loop: the stem simply ends.
+        assert_eq!(core.frames_due(5_000, 256), 256);
+        assert_eq!(core.frames_due(1_100, 256), 100);
+        assert_eq!(core.frames_due(900, 256), 0);
+        // Inside a loop the stream always delivers, silence past the source end included.
+        core.loop_region = Some((500, 2_000));
+        assert_eq!(core.frames_due(1_100, 256), 256);
+        assert_eq!(core.frames_due(0, 256), 256);
+        // A loop that is already behind the position does not count.
+        core.loop_region = Some((100, 800));
+        assert_eq!(core.frames_due(1_100, 256), 100);
+    }
+
+    #[test]
+    fn a_starved_reader_is_exactly_one_underrun() {
+        let mut r = rig(vec![("a", Channels::Mono, vec![0.1; 1_024])], |_| {});
+        // The stem claims 76 frames more than its source delivers: the block after the
+        // source's end is short exactly once, then the project ends.
+        r.core.core.voices[0].length = 1_100;
+        r.core.sync_length();
+        r.send(Message::Play);
+        assert!(wait_until(|| {
+            r.run(1);
+            r.shared.position.load(Ordering::Relaxed) > 0
+                && !r.shared.playing.load(Ordering::Relaxed)
+        }));
+        assert_eq!(r.shared.underruns.load(Ordering::Relaxed), 1);
+    }
 }
