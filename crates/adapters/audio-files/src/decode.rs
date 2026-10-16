@@ -31,8 +31,8 @@ fn error(context: &str, e: impl std::fmt::Display) -> PortError {
     PortError(format!("{context}: {e}"))
 }
 
-impl AudioDecoder for SymphoniaDecoder {
-    fn open(&self, path: &Path) -> Result<Box<dyn DecodeStream>, PortError> {
+impl SymphoniaStream {
+    fn open(path: &Path) -> Result<Self, PortError> {
         let file =
             File::open(path).map_err(|e| error(&format!("cannot open {}", path.display()), e))?;
         let source = MediaSourceStream::new(Box::new(file), Default::default());
@@ -69,7 +69,7 @@ impl AudioDecoder for SymphoniaDecoder {
             .make(&track.codec_params, &DecoderOptions::default())
             .map_err(|e| error("unsupported codec", e))?;
         let track_id = track.id;
-        Ok(Box::new(SymphoniaStream {
+        Ok(Self {
             format,
             decoder,
             track_id,
@@ -78,7 +78,13 @@ impl AudioDecoder for SymphoniaDecoder {
                 channels,
             },
             sample_buffer: None,
-        }))
+        })
+    }
+}
+
+impl AudioDecoder for SymphoniaDecoder {
+    fn open(&self, path: &Path) -> Result<Box<dyn DecodeStream>, PortError> {
+        Ok(Box::new(SymphoniaStream::open(path)?))
     }
 
     fn version(&self) -> u32 {
@@ -138,6 +144,53 @@ impl DecodeStream for SymphoniaStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use symphonia::core::errors::Result as SymphoniaResult;
+    use symphonia::core::formats::{Cue, Packet, SeekMode, SeekTo, SeekedTo, Track};
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::Metadata;
+
+    /// A format reader that hands out `packets` packets of `inner`, then asks for a decoder
+    /// reset, like a chained stream does at the next link.
+    struct ChainedFormat {
+        inner: Box<dyn FormatReader>,
+        packets: usize,
+    }
+
+    impl FormatReader for ChainedFormat {
+        fn try_new(_: MediaSourceStream, _: &FormatOptions) -> SymphoniaResult<Self> {
+            Err(SymphoniaError::Unsupported("built from a reader"))
+        }
+
+        fn cues(&self) -> &[Cue] {
+            self.inner.cues()
+        }
+
+        fn metadata(&mut self) -> Metadata<'_> {
+            self.inner.metadata()
+        }
+
+        fn seek(&mut self, mode: SeekMode, to: SeekTo) -> SymphoniaResult<SeekedTo> {
+            self.inner.seek(mode, to)
+        }
+
+        fn tracks(&self) -> &[Track] {
+            self.inner.tracks()
+        }
+
+        fn next_packet(&mut self) -> SymphoniaResult<Packet> {
+            match self.packets.checked_sub(1) {
+                Some(left) => {
+                    self.packets = left;
+                    self.inner.next_packet()
+                }
+                None => Err(SymphoniaError::ResetRequired),
+            }
+        }
+
+        fn into_inner(self: Box<Self>) -> MediaSourceStream {
+            self.inner.into_inner()
+        }
+    }
 
     fn write_wav(path: &Path, channels: u16, rate: u32, frames: usize) {
         let spec = hound::WavSpec {
@@ -204,6 +257,24 @@ mod tests {
     fn a_decoder_reset_is_an_error_not_the_end_of_the_stream() {
         let err = end_of_stream(SymphoniaError::ResetRequired).unwrap_err();
         assert!(err.0.contains("reset"), "{}", err.0);
+    }
+
+    #[test]
+    fn a_decoder_reset_mid_file_fails_the_decode_instead_of_truncating_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("chained.wav");
+        write_wav(&p, 1, 8_000, 500);
+        let mut stream = SymphoniaStream::open(&p).unwrap();
+        stream.format = Box::new(ChainedFormat {
+            inner: stream.format,
+            packets: 1,
+        });
+        let mut out = Vec::new();
+        assert!(stream.next_chunk(&mut out).unwrap());
+        let decoded = out.len();
+        let err = stream.next_chunk(&mut out).unwrap_err();
+        assert!(err.0.contains("reset"), "{}", err.0);
+        assert_eq!(out.len(), decoded, "nothing is appended after the failure");
     }
 
     #[test]
