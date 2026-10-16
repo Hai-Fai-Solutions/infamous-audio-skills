@@ -79,3 +79,50 @@ pub fn render_all(spec: &GraphSpec, opener: MemorySourceOpener, block: u32) -> V
         .unwrap();
     sink.0
 }
+
+use std::time::{Duration, Instant};
+
+use infamous_application::{SourceInfo, SourceOpener, SourceReader};
+
+/// Wraps an opener so that every read sleeps, to provoke underruns.
+pub struct SlowOpener {
+    pub inner: MemorySourceOpener,
+    pub delay: Duration,
+}
+
+struct SlowReader {
+    inner: Box<dyn SourceReader>,
+    delay: Duration,
+}
+
+impl SourceReader for SlowReader {
+    fn info(&self) -> SourceInfo {
+        self.inner.info()
+    }
+
+    fn read(&mut self, start: FrameCount, out: &mut [f32]) -> Result<usize, PortError> {
+        std::thread::sleep(self.delay);
+        self.inner.read(start, out)
+    }
+}
+
+impl SourceOpener for SlowOpener {
+    fn open(&self, key: &CacheKey) -> Result<Box<dyn SourceReader>, PortError> {
+        Ok(Box::new(SlowReader {
+            inner: self.inner.open(key)?,
+            delay: self.delay,
+        }))
+    }
+}
+
+/// Polls `condition` for up to two seconds.
+pub fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    false
+}

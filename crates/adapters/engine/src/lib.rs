@@ -11,10 +11,14 @@ mod chain;
 mod compile;
 mod core;
 mod input;
+mod live;
 mod memory;
 mod planar;
+mod prefetch;
 mod registry;
 mod render;
+mod ring;
+mod transport;
 mod voice;
 
 #[cfg(test)]

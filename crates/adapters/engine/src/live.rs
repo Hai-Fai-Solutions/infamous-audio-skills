@@ -1,0 +1,584 @@
+//! The live core: messages, transport and telemetry around the mixing core.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::Duration;
+
+use infamous_application::SourceOpener;
+use infamous_dsp::Ramp;
+use rtrb::{Consumer, Producer};
+
+use crate::compile::{CompileContext, build_master, build_voices};
+use crate::core::RealtimeCore;
+use crate::prefetch::{Prefetcher, open_stream};
+use crate::registry::EffectRegistry;
+use crate::ring::queue;
+use crate::transport::{After, Phase, advance};
+
+/// Frames a stream must have buffered before playback (re)starts.
+const MIN_FILL_FRAMES: usize = 2_048;
+/// Largest block the mixing core accepts.
+const MAX_BLOCK: usize = 4_096;
+
+/// Control messages from the main thread to the audio thread.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Message {
+    Play,
+    Pause,
+    Seek(u64),
+    SetLoop(Option<(u64, u64)>),
+}
+
+pub(crate) type MessageProducer = Producer<Message>;
+pub(crate) type MessageConsumer = Consumer<Message>;
+
+/// A queue for control messages.
+pub(crate) fn message_ring(capacity: usize) -> (MessageProducer, MessageConsumer) {
+    queue(capacity)
+}
+
+/// Values the audio thread publishes for the rest of the program.
+#[derive(Debug, Default)]
+pub(crate) struct Shared {
+    pub position: AtomicU64,
+    pub playing: AtomicBool,
+    pub underruns: AtomicU64,
+    pub xruns: AtomicU64,
+    pub dsp_load_bits: AtomicU32,
+}
+
+/// Mixing core plus transport; `process` is the device callback body.
+pub(crate) struct LiveCore {
+    core: RealtimeCore,
+    messages: MessageConsumer,
+    shared: Arc<Shared>,
+    length: u64,
+    position: u64,
+    loop_region: Option<(u64, u64)>,
+    phase: Phase,
+    gain: Ramp,
+    fade_frames: u32,
+}
+
+impl LiveCore {
+    pub fn new(
+        core: RealtimeCore,
+        messages: MessageConsumer,
+        shared: Arc<Shared>,
+        length: u64,
+        fade_frames: u32,
+    ) -> Self {
+        Self {
+            core,
+            messages,
+            shared,
+            length,
+            position: 0,
+            loop_region: None,
+            phase: Phase::Paused,
+            gain: Ramp::new(0.0),
+            fade_frames,
+        }
+    }
+
+    fn publish(&self) {
+        self.shared.position.store(self.position, Ordering::Relaxed);
+        self.shared
+            .playing
+            .store(self.phase != Phase::Paused, Ordering::Relaxed);
+    }
+
+    fn restart_voices(&mut self, start: u64) {
+        let region = self.loop_region.filter(|(_, end)| start < *end);
+        for voice in &mut self.core.voices {
+            voice.restart(start, region);
+        }
+    }
+
+    fn all_ready(&mut self) -> bool {
+        self.core
+            .voices
+            .iter_mut()
+            .all(|v| v.ready(MIN_FILL_FRAMES))
+    }
+
+    fn begin_playing(&mut self) {
+        if self.all_ready() {
+            self.phase = Phase::Running;
+            self.gain.set_target(1.0, self.fade_frames);
+        } else {
+            self.phase = Phase::Syncing;
+        }
+    }
+
+    fn apply(&mut self, message: Message) {
+        match message {
+            Message::Play => {
+                if self.phase == Phase::Paused {
+                    self.begin_playing();
+                }
+            }
+            Message::Pause => match self.phase {
+                Phase::Running => {
+                    self.phase = Phase::FadeOut(After::Pause);
+                    self.gain.set_target(0.0, self.fade_frames);
+                }
+                Phase::FadeOut(After::Seek(target)) => {
+                    self.phase = Phase::FadeOut(After::SeekPaused(target));
+                }
+                Phase::Syncing => self.phase = Phase::Paused,
+                _ => {}
+            },
+            Message::Seek(target) => {
+                let target = target.min(self.length);
+                match self.phase {
+                    Phase::Running | Phase::FadeOut(_) => {
+                        let after = if matches!(
+                            self.phase,
+                            Phase::FadeOut(After::Pause | After::SeekPaused(_))
+                        ) {
+                            After::SeekPaused(target)
+                        } else {
+                            After::Seek(target)
+                        };
+                        self.phase = Phase::FadeOut(after);
+                        self.gain.set_target(0.0, self.fade_frames);
+                    }
+                    Phase::Paused | Phase::Syncing => {
+                        self.position = target;
+                        self.restart_voices(target);
+                    }
+                }
+            }
+            Message::SetLoop(region) => {
+                self.loop_region = region;
+                // Streams must wrap in the right place: restart at the current position.
+                self.apply(Message::Seek(self.position));
+            }
+        }
+    }
+
+    /// Fills `out` (interleaved stereo, at least `frames * 2` samples).
+    pub fn process(&mut self, out: &mut [f32], frames: usize) {
+        while let Ok(message) = self.messages.pop() {
+            self.apply(message);
+        }
+        let mut done = 0;
+        while done < frames {
+            let chunk = (frames - done).min(MAX_BLOCK);
+            self.process_chunk(&mut out[done * 2..(done + chunk) * 2], chunk);
+            done += chunk;
+        }
+        self.publish();
+    }
+
+    fn process_chunk(&mut self, out: &mut [f32], frames: usize) {
+        match self.phase {
+            Phase::Paused => out[..frames * 2].fill(0.0),
+            Phase::Syncing => {
+                out[..frames * 2].fill(0.0);
+                if self.all_ready() {
+                    self.phase = Phase::Running;
+                    self.gain.set_target(1.0, self.fade_frames);
+                }
+            }
+            Phase::Running | Phase::FadeOut(_) => {
+                self.core.process_block(out, frames);
+                let mut underrun = false;
+                for voice in &self.core.voices {
+                    if voice.last_delivered < frames && self.position < voice.length {
+                        underrun = true;
+                    }
+                }
+                if underrun {
+                    self.shared.underruns.fetch_add(1, Ordering::Relaxed);
+                }
+                for i in 0..frames {
+                    let g = self.gain.next();
+                    out[2 * i] *= g;
+                    out[2 * i + 1] *= g;
+                }
+                self.position =
+                    advance(self.position, frames as u64, self.loop_region, self.length);
+                if self.loop_region.is_none() && self.position >= self.length {
+                    self.phase = Phase::Paused;
+                    self.position = self.length;
+                    return;
+                }
+                if let Phase::FadeOut(after) = self.phase
+                    && self.gain.is_idle()
+                {
+                    match after {
+                        After::Pause => self.phase = Phase::Paused,
+                        After::Seek(target) => {
+                            self.position = target;
+                            self.restart_voices(target);
+                            self.begin_playing();
+                        }
+                        After::SeekPaused(target) => {
+                            self.position = target;
+                            self.restart_voices(target);
+                            self.phase = Phase::Paused;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Everything the live tests need to build a core from a graph and an opener.
+pub(crate) fn build_live(
+    spec: &infamous_domain::GraphSpec,
+    registry: &EffectRegistry,
+    opener: &Arc<dyn SourceOpener>,
+    prefetcher: &Prefetcher,
+    ring_frames: usize,
+    messages: MessageConsumer,
+    shared: Arc<Shared>,
+) -> Result<LiveCore, crate::CompileError> {
+    let ctx = CompileContext {
+        registry,
+        max_block: MAX_BLOCK,
+        ramp_frames: 240,
+    };
+    let voices = build_voices(spec, &ctx, &mut |stem| {
+        let reader = opener
+            .open(&stem.source)
+            .map_err(|e| crate::CompileError::Source {
+                stem: stem.id,
+                message: e.0,
+            })?;
+        if reader.info().channels != stem.channels {
+            return Err(crate::CompileError::Source {
+                stem: stem.id,
+                message: "the source does not have the stem's channel layout".to_owned(),
+            });
+        }
+        Ok(Box::new(open_stream(prefetcher, reader, ring_frames)))
+    })?;
+    let master = build_master(spec, &ctx, true)?;
+    let core = RealtimeCore::new(voices, master, ctx.max_block);
+    Ok(LiveCore::new(core, messages, shared, spec.length().0, 240))
+}
+
+/// Telemetry snapshot of the DSP load for a measured callback.
+pub(crate) fn record_load(shared: &Shared, elapsed: Duration, budget: Duration) {
+    let load = if budget.is_zero() {
+        0.0
+    } else {
+        elapsed.as_secs_f32() / budget.as_secs_f32()
+    };
+    shared
+        .dsp_load_bits
+        .store(load.to_bits(), Ordering::Relaxed);
+    if load > 1.0 {
+        shared.xruns.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::*;
+    use infamous_domain::Channels;
+
+    /// A live core over memory sources; blocks are 256 frames.
+    struct Rig {
+        core: LiveCore,
+        messages: MessageProducer,
+        shared: Arc<Shared>,
+        _prefetcher: Prefetcher,
+    }
+
+    fn rig(
+        stems: Vec<(&str, Channels, Vec<f32>)>,
+        configure: impl FnOnce(&mut infamous_domain::GraphSpec),
+    ) -> Rig {
+        rig_with(stems, configure, None, 16_384)
+    }
+
+    fn rig_with(
+        stems: Vec<(&str, Channels, Vec<f32>)>,
+        configure: impl FnOnce(&mut infamous_domain::GraphSpec),
+        delay: Option<Duration>,
+        ring_frames: usize,
+    ) -> Rig {
+        let mut specs = Vec::new();
+        for (i, (key, channels, data)) in stems.iter().enumerate() {
+            specs.push(stem(
+                i as u32 + 1,
+                key,
+                *channels,
+                (data.len() / channels.count()) as u64,
+            ));
+        }
+        let mut spec = graph(specs);
+        configure(&mut spec);
+        let memory = opener(stems);
+        let opener: Arc<dyn SourceOpener> = match delay {
+            Some(delay) => Arc::new(SlowOpener {
+                inner: memory,
+                delay,
+            }),
+            None => Arc::new(memory),
+        };
+        let prefetcher = Prefetcher::new(2);
+        let registry = EffectRegistry::with_builtin();
+        let ctx = CompileContext {
+            registry: &registry,
+            max_block: 512,
+            ramp_frames: 240,
+        };
+        let voices = build_voices(&spec, &ctx, &mut |s| {
+            let reader = opener
+                .open(&s.source)
+                .map_err(|e| crate::CompileError::Source {
+                    stem: s.id,
+                    message: e.0,
+                })?;
+            Ok(Box::new(open_stream(&prefetcher, reader, ring_frames)))
+        })
+        .unwrap();
+        let master = build_master(&spec, &ctx, true).unwrap();
+        let core = RealtimeCore::new(voices, master, 512);
+        let (producer, consumer) = message_ring(64);
+        let shared = Arc::new(Shared::default());
+        let length = spec.length().0;
+        let core = LiveCore::new(core, consumer, Arc::clone(&shared), length, 240);
+        Rig {
+            core,
+            messages: producer,
+            shared,
+            _prefetcher: prefetcher,
+        }
+    }
+
+    impl Rig {
+        fn send(&mut self, m: Message) {
+            assert!(self.messages.push(m).is_ok());
+        }
+
+        /// Renders `blocks` blocks of 256 frames and returns the interleaved output.
+        fn run(&mut self, blocks: usize) -> Vec<f32> {
+            let mut all = Vec::new();
+            let mut out = vec![0.0_f32; 512];
+            for _ in 0..blocks {
+                self.core.process(&mut out, 256);
+                all.extend_from_slice(&out);
+            }
+            all
+        }
+
+        fn left(out: &[f32]) -> Vec<f32> {
+            out.iter().step_by(2).copied().collect()
+        }
+    }
+
+    fn quiet_ramp(frames: usize) -> Vec<f32> {
+        // Values below the limiter ceiling so the safety limiter stays out of the way.
+        ramp_signal(frames).into_iter().map(|v| v * 0.5).collect()
+    }
+
+    #[test]
+    fn playing_reproduces_the_source_after_the_latency() {
+        let src = quiet_ramp(300_000);
+        let mut r = rig(vec![("a", Channels::Mono, src)], |_| {});
+        r.send(Message::Play);
+        // Wait for the streams to fill and the fade-in to finish.
+        let out = {
+            let mut collected = Vec::new();
+            assert!(wait_until(|| {
+                collected = r.run(40);
+                Rig::left(&collected).iter().any(|v| *v != 0.0)
+            }));
+            let mut more = r.run(40);
+            collected.append(&mut more);
+            collected
+        };
+        let left = Rig::left(&out);
+        // After the 5 ms fade-in, consecutive samples are consecutive source frames.
+        let tail = &left[left.len() - 2_000..];
+        for pair in tail.windows(2) {
+            assert!(
+                (pair[1] - pair[0] - 0.5e-6).abs() < 1e-8,
+                "{} -> {}",
+                pair[0],
+                pair[1]
+            );
+        }
+    }
+
+    #[test]
+    fn seek_lands_on_the_requested_frame() {
+        let mut r = rig(vec![("a", Channels::Mono, quiet_ramp(300_000))], |_| {});
+        r.send(Message::Seek(50_000));
+        r.send(Message::Play);
+        let mut out = Vec::new();
+        assert!(wait_until(|| {
+            out = r.run(20);
+            Rig::left(&out).iter().any(|v| *v != 0.0)
+        }));
+        let more = r.run(20);
+        let left = Rig::left(&more);
+        // Sample-exact: the frame heard 1 000 frames before the transport position is that
+        // position minus 1 000 minus the safety limiter's latency (1 ms look-ahead + true-peak).
+        let position = r.shared.position.load(Ordering::Relaxed);
+        let latency = 48 + infamous_dsp::TRUE_PEAK_LATENCY as u64 - 1;
+        let frame = (left[left.len() - 1_000] / 0.5e-6).round() as u64;
+        assert!(position > 50_000, "position {position}");
+        assert_eq!(
+            frame,
+            position - 1_000 - latency,
+            "played frame {frame}, position {position}"
+        );
+    }
+
+    #[test]
+    fn the_loop_wraps_without_a_gap() {
+        let mut r = rig(vec![("a", Channels::Mono, quiet_ramp(10_000))], |_| {});
+        r.send(Message::SetLoop(Some((1_000, 3_000))));
+        r.send(Message::Seek(1_000));
+        r.send(Message::Play);
+        let mut out = Vec::new();
+        assert!(wait_until(|| {
+            out = r.run(30);
+            Rig::left(&out).iter().any(|v| *v != 0.0)
+        }));
+        let out = r.run(80);
+        let left = Rig::left(&out);
+        let mut wraps = 0;
+        for pair in left[500..].windows(2) {
+            let step = pair[1] - pair[0];
+            if (step - 0.5e-6).abs() < 1e-8 {
+                continue;
+            }
+            // The only other allowed step is the jump from frame 2999 back to 1000.
+            assert!(
+                (pair[0] - 2_999.0 * 0.5e-6).abs() < 1e-7,
+                "unexpected jump {} -> {}",
+                pair[0],
+                pair[1]
+            );
+            assert!(
+                (pair[1] - 1_000.0 * 0.5e-6).abs() < 1e-7,
+                "unexpected jump {} -> {}",
+                pair[0],
+                pair[1]
+            );
+            wraps += 1;
+        }
+        assert!(wraps >= 3, "wraps {wraps}");
+    }
+
+    #[test]
+    fn seek_beyond_the_end_clamps_and_stops() {
+        let mut r = rig(vec![("a", Channels::Mono, quiet_ramp(10_000))], |_| {});
+        r.send(Message::Play);
+        r.run(10);
+        r.send(Message::Seek(1_000_000));
+        // The stream must acknowledge the restart (a reader thread) before the transport stops.
+        assert!(wait_until(|| {
+            r.run(1);
+            !r.shared.playing.load(Ordering::Relaxed)
+        }));
+        let out = r.run(60);
+        assert_eq!(r.shared.position.load(Ordering::Relaxed), 10_000);
+        assert!(!r.shared.playing.load(Ordering::Relaxed));
+        assert!(
+            Rig::left(&out)[out.len() / 2 - 512..]
+                .iter()
+                .all(|v| *v == 0.0)
+        );
+    }
+
+    #[test]
+    fn short_stem_plays_silence_after_its_end() {
+        let mut r = rig(
+            vec![
+                ("s", Channels::Mono, vec![0.2; 1_000]),
+                ("l", Channels::Mono, vec![0.1; 20_000]),
+            ],
+            |_| {},
+        );
+        r.send(Message::Play);
+        let mut out = Vec::new();
+        assert!(wait_until(|| {
+            out = r.run(10);
+            Rig::left(&out).iter().any(|v| *v != 0.0)
+        }));
+        let more = Rig::left(&r.run(30));
+        // Once the short stem has ended only the long one (0.1) remains.
+        let tail = &more[more.len() - 512..];
+        assert!(
+            tail.iter().all(|v| (*v - 0.1).abs() < 1e-6),
+            "{:?}",
+            &tail[..4]
+        );
+    }
+
+    #[test]
+    fn pausing_stops_consuming_and_resuming_continues_in_place() {
+        let mut r = rig(vec![("a", Channels::Mono, quiet_ramp(300_000))], |_| {});
+        r.send(Message::Play);
+        let mut out = Vec::new();
+        assert!(wait_until(|| {
+            out = r.run(10);
+            Rig::left(&out).iter().any(|v| *v != 0.0)
+        }));
+        r.run(20);
+        r.send(Message::Pause);
+        r.run(10); // fade-out
+        let paused_at = r.shared.position.load(Ordering::Relaxed);
+        let silent = r.run(10);
+        assert!(silent.iter().all(|v| *v == 0.0));
+        assert_eq!(r.shared.position.load(Ordering::Relaxed), paused_at);
+        r.send(Message::Play);
+        let resumed = Rig::left(&r.run(30));
+        let tail = &resumed[resumed.len() - 256..];
+        let frame = (tail[0] / 0.5e-6).round() as u64;
+        assert!(
+            frame >= paused_at,
+            "resumed at {frame}, paused at {paused_at}"
+        );
+    }
+
+    #[test]
+    fn a_slow_source_is_counted_as_underruns_and_playback_continues() {
+        let mut r = rig_with(
+            vec![("a", Channels::Mono, quiet_ramp(200_000))],
+            |_| {},
+            Some(Duration::from_millis(20)),
+            1_024,
+        );
+        r.send(Message::Play);
+        let out = {
+            let mut all = Vec::new();
+            for _ in 0..80 {
+                all.extend(r.run(1));
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            all
+        };
+        assert!(out.iter().all(|v| v.is_finite()));
+        assert!(r.shared.underruns.load(Ordering::Relaxed) > 0);
+    }
+
+    #[test]
+    fn live_processing_never_allocates() {
+        use assert_no_alloc::assert_no_alloc;
+        let mut r = rig(vec![("a", Channels::Stereo, vec![0.1; 40_000])], |_| {});
+        r.send(Message::Play);
+        let mut out = vec![0.0_f32; 512];
+        assert!(wait_until(|| {
+            r.core.process(&mut out, 256);
+            out.iter().any(|v| *v != 0.0)
+        }));
+        r.send(Message::Seek(2_000));
+        assert_no_alloc(|| {
+            for _ in 0..30 {
+                r.core.process(&mut out, 256);
+            }
+        });
+    }
+}
