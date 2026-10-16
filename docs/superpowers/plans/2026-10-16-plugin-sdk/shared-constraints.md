@@ -109,9 +109,9 @@ crates/dsp/tests/
 crates/mir/src/preset_suggestion.rs               preset from an excerpt             (Task 4)
 crates/plugin-sdk/{Cargo.toml,src/}
   lib.rs  ids.rs  params.rs                       SDK surface                        (Task 6)
-crates/domain/src/plugin.rs                       PluginId, EffectState              (Task 16)
+crates/domain/src/plugin.rs                       PluginId, EffectState              (Task 11)
 crates/application/src/
-  plugin_ports.rs                                 PluginCatalog, PluginLocator       (Task 16)
+  plugin_ports.rs                                 PluginCatalog, PluginLocator       (Task 11)
   engine_ports.rs                                 effect param and state API         (Task 16)
   fakes.rs                                        catalog fakes                      (Task 16)
   command.rs  router.rs  plugin_handler.rs        plugin commands                    (Task 18)

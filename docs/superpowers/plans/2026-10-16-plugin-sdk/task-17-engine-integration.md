@@ -24,8 +24,9 @@
 - Consumes: `EffectControl`, `ControlError`, `ControlEvent`, `SlotControls`, `ControlSink`
   (`effect_control.rs`); the `clap` host half from the host tasks — `entry::load_entry`,
   `host::{Flags, Host, HostMain, HostShared}`, `effect::ClapEffect`, `control::ClapControl`,
-  `layout::choose`, `CHANGE_QUEUE`, `MAX_FRAMES`; `PluginLocator`, `EffectParam`, `EffectState`,
-  `EffectKind::clap` / `plugin_id` and the `EffectSlot.state` field (Task 16).
+  `layout::choose`, `CHANGE_QUEUE`, `MAX_FRAMES`; `PluginLocator`, `EffectState` and the
+  `EffectKind::clap` / `plugin_id` helpers (Task 11); `EffectParam` and the `EffectSlot.state`
+  field (Task 16).
 - Produces (`infamous-adapter-engine`): `CreateRequest<'a> { slot: &'a EffectSlot, rate:
   SampleRate, channels: usize }`; `CreatedEffect { effect: Box<dyn AudioEffect>, control:
   Option<Box<dyn EffectControl>> }`; `trait EffectResolver: Send + Sync`;

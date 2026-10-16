@@ -15,8 +15,9 @@ before this plan touched it?" without reading git history.
 2. **The `create` rewrite lives in Task 17, not Task 16.** Task 0 said "see `create` in Task 16"
    and "all of which gain a control sink in Task 16"; `CreatedEffect`, `EffectResolver` and
    `ChainRuntime::build_collecting` are all defined in `task-17-engine-integration.md`. Task 0's
-   two references were corrected to Task 17. Task 16 owns the application ports and the
-   `EffectSlot.state` field, as recorded.
+   two references were corrected to Task 17. Task 16 owns the engine effect API and the
+   `EffectSlot.state` field; the application ports it was recorded as owning moved to Task 11,
+   their first consumer.
 3. **`.gitignore` has no `audiofx` line** (Task 0 Step 4 expected one in each of the three files).
    `rust/audiofx/target` is covered by the `rust/*/target/` glob instead. Nothing about audiofx
    was removed, so Task 5's keep/delete decision has not been partly taken; Task 5 was not read.

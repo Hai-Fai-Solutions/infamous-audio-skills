@@ -52,9 +52,9 @@ Consequences for a worker:
 |---|---|---|
 | A — SDK foundation | 0–6 | Repo inventory, the `PluginSdk` arch layer, the compressor DSP port with golden fixtures, workspace wiring, the SDK crate |
 | B — First-party plugins | 7–8 | `plugins/compressor` and `plugins/test-fixture` as CLAP `cdylib`s |
-| C — Scanning and loading | 9–12 | Bundle entry loading and descriptors, the plugin folders and manifest, the catalog, crash-isolated scanning |
+| C — Scanning and loading | 9–12 | Bundle entry loading and descriptors, the plugin folders and manifest, the plugin ports and the catalog, crash-isolated scanning |
 | D — Host processing | 13–15 | The main/audio thread split, control events, host handlers, parameters, state |
-| E — Engine integration | 16–19 | Application ports, the effect API, resolver and placeholder, commands and CLI, the review fixes |
+| E — Engine integration | 16–19 | The engine effect API and fakes, resolver and placeholder, commands and CLI, the review fixes |
 | F — Validation and packaging | 20–21 | `.clap` packaging with manifest verification, `clap-validator` in CI |
 
 ## Task index
@@ -72,12 +72,12 @@ Consequences for a worker:
 | 8 | `plugins/test-fixture` for the host tests | [task-08-test-fixture-plugin.md](task-08-test-fixture-plugin.md) |
 | 9 | CLAP entry loading, descriptors, `infamous-plugin-scan` | [task-09-clap-entry-and-scan.md](task-09-clap-entry-and-scan.md) |
 | 10 | Plugin folders, the first-party manifest and the scan trait | [task-10-plugin-folders-and-manifest.md](task-10-plugin-folders-and-manifest.md) |
-| 11 | The plugin catalog, the enabled state and the lifecycle tests | [task-11-plugin-catalog.md](task-11-plugin-catalog.md) |
+| 11 | The plugin ports, the catalog, the enabled state and the lifecycle tests | [task-11-plugin-catalog.md](task-11-plugin-catalog.md) |
 | 12 | Crash-isolated `ProcessScanner` | [task-12-process-scanner.md](task-12-process-scanner.md) |
 | 13 | `EffectControl`, the control sink and the graveyard | [task-13-effect-control.md](task-13-effect-control.md) |
 | 14 | CLAP host handlers, port layout, the audio-thread effect | [task-14-clap-host-and-effect.md](task-14-clap-host-and-effect.md) |
 | 15 | The main-thread control: parameters, state, notifications | [task-15-clap-control.md](task-15-clap-control.md) |
-| 16 | Application plugin ports, the engine effect API, fakes | [task-16-application-ports.md](task-16-application-ports.md) |
+| 16 | The engine effect API and the fakes | [task-16-application-ports.md](task-16-application-ports.md) |
 | 17 | Resolver, placeholder and engine integration | [task-17-engine-integration.md](task-17-engine-integration.md) |
 | 18 | Plugin commands and the CLI subcommands | [task-18-commands-and-cli.md](task-18-commands-and-cli.md) |
 | 19 | Drain control events, expire pending values, assert contracts | [task-19-review-fixes.md](task-19-review-fixes.md) |

@@ -16,9 +16,9 @@
 **Interfaces:**
 - Consumes: `clack-host` / `clack-extensions` (pinned in Task 9); `entry::load_entry` and the
   `clap/mod.rs` skeleton from Task 9; `infamous_dsp::{AudioEffect, ChannelSupport}`;
-  `EffectSlot.state`, `EffectKind::clap`, `PluginId` (Task 16); `EffectParam` (Task 16, carried
-  over from Task 13); `support::{PathLocator, COMPRESSOR_ID, FIXTURE_ID}` (Task 9); the compressor
-  and fixture plugin libraries (Tasks 7 and 8); `ClapEffectResolver`, `CreateRequest`,
+  `EffectSlot.state` (Task 16); `EffectKind::clap`, `PluginId` (Task 11); `EffectParam` (Task 16,
+  carried over from Task 13); `support::{PathLocator, COMPRESSOR_ID, FIXTURE_ID}` (Task 9); the
+  compressor and fixture plugin libraries (Tasks 7 and 8); `ClapEffectResolver`, `CreateRequest`,
   `CreatedEffect`, `EffectResolver` (Task 17) — the integration tests create effects through the
   resolver, so they stay red until then.
 - Produces (`clap` module of `infamous-adapter-engine`):
@@ -328,9 +328,9 @@ of them call the resolver, which Task 17 builds — that is expected, see Step 4
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile. `clap_effect.rs` and `clap_realtime.rs` report `ClapEffectResolver`,
-`CreateRequest` and `EffectResolver` not found (Task 17), `EffectKind::clap`, `PluginId`,
-`EffectState` and `EffectSlot.state` not found (Task 16); `layout.rs` reports `Layout` not found
-(Step 3); carried over from Task 13, `EffectParam` is still unresolved.
+`CreateRequest` and `EffectResolver` not found (Task 17), `EffectKind::clap`, `PluginId` and
+`EffectState` not found (Task 11), `EffectSlot.state` not found (Task 16); `layout.rs` reports
+`Layout` not found (Step 3); carried over from Task 13, `EffectParam` is still unresolved.
 
 - [ ] **Step 3: Implement**
 
@@ -734,7 +734,7 @@ Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile with exactly the declared cross-task reds and nothing else —
 `EffectParam` (Task 16) and `ClapEffectResolver`, `CreateRequest`, `EffectResolver` (Task 17).
 Everything this task owns is compiled by then: Task 15 adds `ClapControl` and `mod control;`,
-Task 16 the application and domain types, Task 17 the resolver that constructs `ClapEffect`. From
+Task 16 the engine effect API, Task 17 the resolver that constructs `ClapEffect`. From
 Task 17 on, this file's suite is green in full: layout's two unit tests, the six `clap_effect`
 tests and both `assert_no_alloc` tests of `clap_realtime` (the first of which also needs Task 15's
 `set_param`).
