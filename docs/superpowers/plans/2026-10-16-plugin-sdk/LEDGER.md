@@ -13,7 +13,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | Task | Status | Commit | Note |
 |---|---|---|---|
 | 0 | done | 95fd5ae | Inventory written to `api-inventory.md`; all signatures matched, four deviations (see the inventory). |
-| 1 | pending | | |
+| 1 | done | 167ac69 | `PluginSdk` layer plus its edges (`Plugin`/`App` → `PluginSdk`, `PluginSdk` → `units`,`dsp`) and the one-way rule in `ARCHITECTURE.md`; 12 `xtask` tests, `arch-check` and `rs-check` green. |
 | 2 | pending | | |
 | 3 | pending | | |
 | 4 | pending | | |
@@ -41,3 +41,8 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 - 2026-10-16 — Task 0 done at `95fd5ae`: every recorded signature matched the code; the compile
   path gained a sixth production caller (`render.rs`) and the `create` rewrite was corrected from
   Task 16 to Task 17; `mise run rs-check` green, no Rust files touched.
+- 2026-10-16 — Task 1 done at `167ac69`: `Layer::PluginSdk` added with its `of`/`may_depend_on`
+  rules and the `ARCHITECTURE.md` row + one-way paragraph; red step failed to compile exactly as
+  predicted, and test 3 (`an_adapter_depending_on_the_sdk_is_a_violation`) was already green
+  beforehand as the plan noted; `cargo test -p xtask` (12), `arch-check`, clippy, fmt and
+  `mise run rs-check` all green.
