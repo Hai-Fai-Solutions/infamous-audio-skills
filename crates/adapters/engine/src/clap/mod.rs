@@ -7,6 +7,7 @@
 //! and handles parameters, state and requests from the plugin. A plugin that cannot be loaded is
 //! replaced by a pass-through that keeps its saved state ([`placeholder`]).
 
+mod control;
 mod effect;
 mod entry;
 mod host;
