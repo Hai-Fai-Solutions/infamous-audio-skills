@@ -11,6 +11,7 @@ members = [
     "crates/adapters/audio-files",
     "crates/adapters/engine",
     "apps/cli",
+    "plugins/compressor",
     "xtask",
 ]
 
@@ -28,6 +29,7 @@ infamous-domain = { path = "crates/domain" }
 infamous-dsp = { path = "crates/dsp" }
 infamous-mir = { path = "crates/mir" }
 infamous-plugin-sdk = { path = "crates/plugin-sdk" }
+infamous-plugin-compressor = { path = "plugins/compressor" }
 infamous-units = { path = "crates/units" }
 infamous-adapter-logging = { path = "crates/adapters/logging" }
 infamous-adapter-audio-files = { path = "crates/adapters/audio-files" }

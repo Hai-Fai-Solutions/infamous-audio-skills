@@ -1039,6 +1039,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "infamous-plugin-compressor"
+version = "0.11.0"
+dependencies = [
+ "infamous-dsp",
+ "infamous-plugin-sdk",
+ "infamous-units",
+ "nice-plug",
+]
+
+[[package]]
 name = "infamous-plugin-sdk"
 version = "0.11.0"
 dependencies = [

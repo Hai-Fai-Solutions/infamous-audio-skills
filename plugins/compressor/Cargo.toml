@@ -1,0 +1,21 @@
+[package]
+name = "infamous-plugin-compressor"
+description = "The infamous-audio compressor as a CLAP plugin."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "infamous_compressor"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+infamous-dsp.workspace = true
+infamous-plugin-sdk.workspace = true
+infamous-units.workspace = true
+nice-plug.workspace = true
+
+[lints]
+workspace = true
