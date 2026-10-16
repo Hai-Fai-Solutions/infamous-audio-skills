@@ -137,6 +137,11 @@ impl LiveCore {
         self.shared
             .leaked
             .store(self.retirer.leaked, Ordering::Relaxed);
+        // Live chain swaps can change the core's latency; publish it every block so the
+        // heard position stays honest (spec §5, review decision 2). Arithmetic only.
+        self.shared
+            .latency
+            .store(u64::from(self.core.latency()), Ordering::Relaxed);
     }
 
     fn restart_voices(&mut self, start: u64) {

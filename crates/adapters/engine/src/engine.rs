@@ -211,10 +211,16 @@ impl<B: AudioBackend> NativeEngine<B> {
             sample_rate: device_rate,
             buffer_frames: self.config.buffer_frames,
         };
-        let device = self
-            .backend
-            .open(&request, callback, on_error)
-            .map_err(port)?;
+        let device = match self.backend.open(&request, callback, on_error) {
+            Ok(device) => device,
+            Err(e) => {
+                // The old stream is already closed, so the old `Running` is dead: keeping it
+                // would report a frozen `playing: true`, never recover and swallow later
+                // sends. `None` is the honest state; a retried `load` takes the full restart.
+                self.running = None;
+                return Err(port(e));
+            }
+        };
 
         let mut running = Running {
             spec: spec.clone(),
@@ -507,20 +513,37 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
     }
 
     fn set_mix(&mut self, stem: StemId, mix: &StemMix) -> Result<(), PortError> {
-        let running = self.running_mut()?;
-        let entry = running
+        // Validate before sending, so an unknown stem never reaches the audio thread.
+        let known = self
+            .running
+            .as_ref()
+            .ok_or_else(|| PortError("no graph is loaded".into()))?
             .spec
             .stems
-            .iter_mut()
-            .find(|s| s.id == stem)
-            .ok_or_else(|| PortError(format!("unknown stem {stem:?}")))?;
-        entry.mix = *mix;
-        self.send(Message::SetMix { stem, mix: *mix })
+            .iter()
+            .any(|s| s.id == stem);
+        if !known {
+            return Err(PortError(format!("unknown stem {stem:?}")));
+        }
+        self.send(Message::SetMix { stem, mix: *mix })?;
+        // Only a message that reached the queue may be reflected in the stored spec.
+        if let Some(running) = self.running.as_mut()
+            && let Some(entry) = running.spec.stems.iter_mut().find(|s| s.id == stem)
+        {
+            entry.mix = *mix;
+        }
+        Ok(())
     }
 
     fn set_safety_limiter(&mut self, enabled: bool) -> Result<(), PortError> {
-        self.running_mut()?.spec.master.safety_limiter = enabled;
-        self.send(Message::SetSafetyLimiter(enabled))
+        if self.running.is_none() {
+            return Err(PortError("no graph is loaded".into()));
+        }
+        self.send(Message::SetSafetyLimiter(enabled))?;
+        if let Some(running) = self.running.as_mut() {
+            running.spec.master.safety_limiter = enabled;
+        }
+        Ok(())
     }
 
     fn play(&mut self) -> Result<(), PortError> {
@@ -536,9 +559,15 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
     }
 
     fn set_loop(&mut self, region: Option<LoopRegion>) -> Result<(), PortError> {
+        if self.running.is_none() {
+            return Err(PortError("no graph is loaded".into()));
+        }
         let pair = region.map(|r| (r.start().0, r.end().0));
-        self.running_mut()?.loop_region = pair;
-        self.send(Message::SetLoop(pair))
+        self.send(Message::SetLoop(pair))?;
+        if let Some(running) = self.running.as_mut() {
+            running.loop_region = pair;
+        }
+        Ok(())
     }
 
     fn health(&self) -> EngineHealth {
@@ -781,5 +810,81 @@ mod tests {
         assert!(e.play().is_err());
         assert!(e.seek(FrameCount(10)).is_err());
         assert_eq!(e.health().position, FrameCount(0));
+    }
+
+    #[test]
+    fn a_failed_reopen_on_load_leaves_no_stale_state() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.2; 400_000])],
+            backend.clone(),
+        );
+        e.load(&one_stem(400_000)).unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+        // The reopen will fail — but only after the old stream has already been closed.
+        backend.refuse_next_open();
+        // A different rate forces the full-restart path that goes through `start`.
+        let mut other = one_stem(400_000);
+        other.sample_rate = SampleRate(44_100);
+        assert!(e.load(&other).is_err());
+        // No stale `Running` is left behind: the honest state is "nothing loaded".
+        let h = e.health();
+        assert!(!h.playing, "playing {}", h.playing);
+        assert_eq!(h.position, FrameCount(0));
+        // A retried load takes the full-restart branch; the transport starts fresh (paused).
+        e.load(&one_stem(400_000)).unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+    }
+
+    #[test]
+    fn the_resampled_callback_never_allocates() {
+        use assert_no_alloc::assert_no_alloc;
+        // End to end over the fake: the device only offers 44.1 kHz, so the project rate is
+        // converted by the output resampler.
+        let backend = FakeBackend::new(vec![44_100], 44_100);
+        let sources = vec![("a", Channels::Mono, vec![0.2; 200_000])];
+        let mut e = engine(sources.clone(), backend.clone());
+        e.load(&one_stem(200_000)).unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 480);
+        assert!(e.health().resampling);
+        // `FakeBackend::drive` allocates its own output Vec on the calling thread, which the
+        // guard would flag as the fake's, not the callback's — and `drive`'s signature is
+        // fixed. So run the engine's own resampled callback (built exactly as `start` builds
+        // it) over a pre-allocated buffer instead.
+        let registry = EffectRegistry::with_builtin();
+        let opener: Arc<dyn SourceOpener> = Arc::new(opener(sources));
+        let prefetcher = Prefetcher::new(2);
+        let (mut messages, message_rx) = message_ring(64);
+        let (retire_tx, _retired) = queue::<Retired>(64);
+        let shared = Arc::new(Shared::default());
+        let spec = one_stem(200_000);
+        let live = build_live(
+            &spec,
+            &registry,
+            &opener,
+            &prefetcher,
+            96_000,
+            message_rx,
+            Arc::clone(&shared),
+        )
+        .unwrap()
+        .with_retirer(Retirer::new(retire_tx));
+        let mut callback =
+            NativeEngine::<FakeBackend>::callback(live, shared, 48_000, 44_100).unwrap();
+        assert!(messages.push(Message::Play).is_ok());
+        let mut out = vec![0.0_f32; 960];
+        // Warm-up outside the guard until the stream has filled and the fade-in is audible.
+        assert!(wait_until(|| {
+            callback(&mut out);
+            out.iter().any(|v| *v != 0.0)
+        }));
+        assert_no_alloc(|| {
+            for _ in 0..10 {
+                callback(&mut out);
+            }
+        });
     }
 }
