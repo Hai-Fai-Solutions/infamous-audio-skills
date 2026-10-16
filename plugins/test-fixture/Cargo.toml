@@ -1,0 +1,21 @@
+[package]
+name = "infamous-plugin-fixture"
+description = """Test fixture CLAP plugin: gain, adjustable latency and a failure \
+    switch. Never shipped."""
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "infamous_fixture"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+infamous-plugin-sdk.workspace = true
+infamous-units.workspace = true
+nice-plug.workspace = true
+
+[lints]
+workspace = true

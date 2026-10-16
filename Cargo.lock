@@ -1049,6 +1049,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "infamous-plugin-fixture"
+version = "0.11.0"
+dependencies = [
+ "infamous-plugin-sdk",
+ "infamous-units",
+ "nice-plug",
+]
+
+[[package]]
 name = "infamous-plugin-sdk"
 version = "0.11.0"
 dependencies = [
