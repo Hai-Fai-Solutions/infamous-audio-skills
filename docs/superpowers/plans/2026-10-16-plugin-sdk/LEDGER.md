@@ -23,7 +23,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 8 | done | 4c0ab5b | `plugins/test-fixture` added (cdylib+rlib `infamous_fixture` on `plugin-sdk`/`units`/`nice-plug` only); three knobs (`gain` dB, `latency` frames = both delay and reported latency, `fail` error switch); red step failed as predicted; clippy/fmt/arch-check/`rs-check` green; the given `lib.rs` already had the crate docs Task 7 lacked. |
 | 9 | done | 545f3a4 | `clap/{mod,entry}.rs`, `bin/infamous-plugin-scan.rs`, `tests/clap_scan.rs` + `tests/support/mod.rs`; `scan_bundle`/`ScanReport`(+`SCHEMA`)/`ScannedPlugin`/`ClapError`, the `#[allow(dead_code)]` queue constants and `ParamChange`; `clack-host`/`clack-extensions`/`serde` workspace deps; red step failed as predicted (lib `E0432` on the re-exports, test bodies `E0422`/`E0425`/`E0433`); 6 new tests pass; clippy/fmt/arch-check/`deny check`/`rs-check` green; `unsafe` confined to `entry.rs`. |
 | 10 | done | b320da3 | `crates/adapters/plugins` added (`layout.rs` scan folders, `manifest.rs` SHA-256 manifest, `scanner.rs` `BundleScanner`/`parse_report`); red step failed as predicted (`E0432` on the three `pub use` lines); 9 unit tests green; clippy/fmt/arch-check/`deny check`/`rs-check` green; `sha2` workspace dep pre-existing so no root `Cargo.toml` change for it. |
-| 11 | pending | | |
+| 11 | blocked | | Stop condition fired at the ordering precondition: `git grep -q 'trait PluginCatalog' crates/application` fails — the Task-16 ports (`PluginCatalog`, `PluginLocator`, `PluginInfo`, `PluginLocation`, `PluginOrigin`, `PluginStatus`, `LocateError`) and `infamous_domain::PluginId` exist nowhere in the repo, and the task file forbids creating them here. No Rust file written, no task commit. |
 | 12 | pending | | |
 | 13 | pending | | |
 | 14 | pending | | |
@@ -169,3 +169,16 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   dependency already existed (added earlier, sitting after `serde_json`), so no root-`Cargo.toml`
   change was made for it and no `Cargo.lock` dependency change occurred beyond the new member
   entry. No `catalog.rs`/`state.rs` declared (Task 11).
+- 2026-10-16 — Task 11 **blocked** before Step 1, on the task file's own ordering precondition:
+  `git grep -q 'trait PluginCatalog' crates/application` fails. Repo-wide, `PluginCatalog`,
+  `PluginLocator`, `PluginInfo`, `PluginLocation`, `PluginOrigin`, `PluginStatus`, `LocateError`,
+  `PluginId` and `EffectState` appear **nowhere**; only `PortError` exists (in
+  `crates/application/src/ports.rs`, as the task file notes). The task file assigns all of them to
+  Task 16, which the plan runs *after* Task 11, so this task's entire consumable surface
+  (`catalog.rs`, both test files, every `PluginCatalog`/`PluginLocator` impl) cannot be written
+  without inventing the ports — which the task file explicitly forbids ("do not create the ports
+  here, and do not weaken the traits to fit"). Per its instruction, stopped and reported to the
+  orchestrator rather than improvising; nothing in Rust was written or committed for this task.
+  Baseline re-verified while stopping: `mise run rs-check` exit 0 (35 green test-result blocks,
+  `advisories/bans/licenses/sources ok`) on the untouched tree. The two deferred questions
+  (`Manifest::read` not validating `schema == 1`, linear-scan lookups) were not reached.
