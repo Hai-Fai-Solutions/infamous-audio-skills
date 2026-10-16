@@ -1,5 +1,6 @@
 //! The mixing core shared by live playback and offline render.
 
+use infamous_domain::StemId;
 use infamous_dsp::TruePeakLimiter;
 
 use crate::chain::{ChainRuntime, ChainTransition};
@@ -60,6 +61,11 @@ impl RealtimeCore {
     /// Total latency from source frame to output frame.
     pub fn latency(&self) -> u32 {
         self.voices.iter().map(|v| v.latency()).max().unwrap_or(0) + self.master.latency()
+    }
+
+    /// The effect latency of every stem, without latency compensation.
+    pub fn effect_latencies(&self) -> impl Iterator<Item = (StemId, u32)> + '_ {
+        self.voices.iter().map(|v| (v.id, v.effect_latency()))
     }
 
     /// Failed source reads of all voices since the last call.

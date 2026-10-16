@@ -102,7 +102,8 @@ struct Running {
     device: OpenedDevice,
     resampling: bool,
     lost: Arc<AtomicBool>,
-    pdc: HashMap<StemId, u32>,
+    /// Effect latency of each stem's chain, the basis of the latency compensation.
+    latencies: HashMap<StemId, u32>,
     loop_region: Option<(u64, u64)>,
     seen_underruns: u64,
     seen_read_errors: u64,
@@ -218,8 +219,8 @@ impl<B: AudioBackend> NativeEngine<B> {
         )
         .map_err(port)?
         .with_retirer(Retirer::new(retire_tx));
+        let latencies = live.effect_latencies();
         let callback = Self::callback(live, Arc::clone(&shared), spec.sample_rate.0, device_rate)?;
-        let pdc = pdc_of(spec, &self.registry)?;
         // Only now, with the new graph built, stop the old stream: an invalid graph or an unknown
         // effect leaves playback untouched.
         self.backend.close();
@@ -252,7 +253,7 @@ impl<B: AudioBackend> NativeEngine<B> {
             device: device.clone(),
             resampling: device_rate != spec.sample_rate.0,
             lost,
-            pdc,
+            latencies,
             loop_region: None,
             seen_underruns: 0,
             seen_read_errors: 0,
@@ -305,22 +306,42 @@ impl<B: AudioBackend> NativeEngine<B> {
             .as_ref()
             .ok_or_else(|| PortError("no graph is loaded".into()))?;
         let old = running.spec.clone();
-        let old_pdc = running.pdc.clone();
+        let old_latencies = running.latencies.clone();
+        let old_pdc = compensation(&old_latencies);
 
-        let mut chains = Vec::with_capacity(spec.stems.len());
+        // A chain is built only for new stems and for stems whose effects changed; the others
+        // keep the latency they were built with.
+        let mut chains: HashMap<StemId, ChainRuntime> = HashMap::new();
+        let mut latencies = HashMap::with_capacity(spec.stems.len());
         for stem in &spec.stems {
-            chains.push(stem_chain(stem, &ctx, rate).map_err(port)?);
+            let cached = old
+                .stem(stem.id)
+                .filter(|previous| same_effects(previous, stem))
+                .and_then(|_| old_latencies.get(&stem.id));
+            let latency = match cached {
+                Some(latency) => *latency,
+                None => {
+                    let chain = stem_chain(stem, &ctx, rate).map_err(port)?;
+                    let latency = chain.latency();
+                    chains.insert(stem.id, chain);
+                    latency
+                }
+            };
+            latencies.insert(stem.id, latency);
         }
-        let longest = chains.iter().map(ChainRuntime::latency).max().unwrap_or(0);
+        let new_pdc = compensation(&latencies);
         let any_solo = spec.any_solo();
+        let mut chain_of = |stem: &StemSpec| match chains.remove(&stem.id) {
+            Some(chain) => Ok(chain),
+            None => stem_chain(stem, &ctx, rate).map_err(port),
+        };
 
         let mut messages: Vec<Message> = Vec::new();
-        let mut new_pdc = HashMap::new();
-        for (stem, mut chain) in spec.stems.iter().zip(chains) {
-            let pdc = longest - chain.latency();
-            new_pdc.insert(stem.id, pdc);
+        for stem in &spec.stems {
+            let pdc = new_pdc[&stem.id];
             match old.stem(stem.id) {
                 None => {
+                    let mut chain = chain_of(stem)?;
                     chain.set_pdc(pdc);
                     let input = self.open_input(stem, rate)?;
                     let voice = Voice::new(
@@ -344,6 +365,7 @@ impl<B: AudioBackend> NativeEngine<B> {
                         || previous.channels != stem.channels;
                     if source_changed && previous.channels != stem.channels {
                         // A different layout cannot be crossfaded: replace the whole stem.
+                        let mut chain = chain_of(stem)?;
                         chain.set_pdc(pdc);
                         let input = self.open_input(stem, rate)?;
                         messages.push(Message::RemoveStem(stem.id));
@@ -371,9 +393,8 @@ impl<B: AudioBackend> NativeEngine<B> {
                             length: stem.frames.0,
                         });
                     }
-                    let slots_changed = previous.input_slots != stem.input_slots
-                        || previous.insert_slots != stem.insert_slots;
-                    if slots_changed || old_pdc.get(&stem.id) != Some(&pdc) {
+                    if !same_effects(previous, stem) || old_pdc.get(&stem.id) != Some(&pdc) {
+                        let mut chain = chain_of(stem)?;
                         chain.set_pdc(pdc);
                         messages.push(Message::ReplaceChain {
                             stem: stem.id,
@@ -414,7 +435,7 @@ impl<B: AudioBackend> NativeEngine<B> {
             let _ = running.messages.push(message);
         }
         running.spec = spec.clone();
-        running.pdc = new_pdc;
+        running.latencies = latencies;
         Ok(())
     }
 
@@ -511,22 +532,18 @@ impl<B: AudioBackend> NativeEngine<B> {
     }
 }
 
-fn pdc_of(spec: &GraphSpec, registry: &EffectRegistry) -> Result<HashMap<StemId, u32>, PortError> {
-    let ctx = CompileContext {
-        registry,
-        max_block: MAX_BLOCK,
-        ramp_frames: RAMP_FRAMES,
-    };
-    let mut latencies = Vec::new();
-    for stem in &spec.stems {
-        let chain = stem_chain(stem, &ctx, spec.sample_rate).map_err(port)?;
-        latencies.push((stem.id, chain.latency()));
-    }
-    let longest = latencies.iter().map(|(_, l)| *l).max().unwrap_or(0);
-    Ok(latencies
-        .into_iter()
-        .map(|(id, l)| (id, longest - l))
-        .collect())
+/// The delay that lines each stem up with the stem of the longest effect latency.
+fn compensation(latencies: &HashMap<StemId, u32>) -> HashMap<StemId, u32> {
+    let longest = latencies.values().copied().max().unwrap_or(0);
+    latencies
+        .iter()
+        .map(|(id, latency)| (*id, longest - latency))
+        .collect()
+}
+
+/// True when both specs describe the same effect chain, so the compiled latency is the same.
+fn same_effects(a: &StemSpec, b: &StemSpec) -> bool {
+    a.channels == b.channels && a.input_slots == b.input_slots && a.insert_slots == b.insert_slots
 }
 
 impl<B: AudioBackend> AudioEngine for NativeEngine<B> {

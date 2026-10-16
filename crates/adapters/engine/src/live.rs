@@ -1,5 +1,6 @@
 //! The live core: messages, transport and telemetry around the mixing core.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
@@ -94,6 +95,11 @@ pub(crate) struct LiveCore {
 }
 
 impl LiveCore {
+    /// The effect latency of every stem, without latency compensation.
+    pub fn effect_latencies(&self) -> HashMap<StemId, u32> {
+        self.core.effect_latencies().collect()
+    }
+
     pub fn new(
         mut core: RealtimeCore,
         messages: MessageConsumer,

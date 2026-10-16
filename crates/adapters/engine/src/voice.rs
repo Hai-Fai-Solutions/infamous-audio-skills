@@ -101,6 +101,11 @@ impl Voice {
         self.chain.total_latency()
     }
 
+    /// Latency of the chain's effects alone, without the compensation delay.
+    pub fn effect_latency(&self) -> u32 {
+        self.chain.latency()
+    }
+
     /// Arms the fade-in from silence to the mix level over `ramp_frames`, so a stem added
     /// while playing fades in instead of clicking. The ramp starts once the input has
     /// buffered [`Self::begin_fade_in_when_ready`]'s `min_frames`: a stream-backed stem
