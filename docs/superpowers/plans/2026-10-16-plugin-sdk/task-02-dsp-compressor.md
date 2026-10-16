@@ -41,7 +41,7 @@ do **not** add `mod preset;`, `pub use preset::CompressorPreset;` or `Compressor
 `lib.rs` export yet. `crates/dsp/Cargo.toml` already has `infamous-units.workspace = true`;
 run `grep infamous-units crates/dsp/Cargo.toml` to confirm and change nothing.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Five edits, all test code and module wiring.
 
@@ -315,7 +315,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-units`
 Expected: FAIL to compile — `cannot find type 'Milliseconds' in this scope`.
@@ -325,7 +325,7 @@ Expected: FAIL to compile — `unresolved import settings::{…}` in `compressor
 `unresolved import compressor::{…}` in `lib.rs`; in the compressor test module `use super::*`
 brings in nothing yet, so `cannot find type 'CompressorSettings'` and `'Compressor'`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Three edits. Insert each block exactly where stated; nothing else changes.
 
@@ -600,13 +600,13 @@ impl AudioEffect for Compressor {
 `pub use compressor::{…}` block from Step 1 are the whole wiring, and they deliberately do not
 mention `CompressorPreset` — Task 4 adds `crates/dsp/src/compressor/preset.rs` and that name.
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-units && cargo test -p infamous-dsp`
 Expected: PASS — `milliseconds_convert_to_seconds`, the settings tests and the nine compressor
 tests above all green.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings`, then
 `cargo fmt --all --check`, then `cargo xtask arch-check`.

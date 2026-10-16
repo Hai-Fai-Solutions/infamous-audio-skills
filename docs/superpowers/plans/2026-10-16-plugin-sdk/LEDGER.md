@@ -14,7 +14,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 |---|---|---|---|
 | 0 | done | 95fd5ae | Inventory written to `api-inventory.md`; all signatures matched, four deviations (see the inventory). |
 | 1 | done | 167ac69 | `PluginSdk` layer plus its edges (`Plugin`/`App` → `PluginSdk`, `PluginSdk` → `units`,`dsp`) and the one-way rule in `ARCHITECTURE.md`; 12 `xtask` tests, `arch-check` and `rs-check` green. |
-| 2 | pending | | |
+| 2 | done | dbe802e | v0.11.0 compressor ported into `crates/dsp/src/compressor` (settings + DSP, curve V1 with the linear-envelope knee) and `Milliseconds` added to `crates/units`; red step failed as predicted, bit-identity test against the verbatim v0.11.0 copy green, clippy/fmt/arch-check/`rs-check` clean. |
 | 3 | pending | | |
 | 4 | pending | | |
 | 5 | pending | | |
@@ -46,3 +46,9 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   predicted, and test 3 (`an_adapter_depending_on_the_sdk_is_a_violation`) was already green
   beforehand as the plan noted; `cargo test -p xtask` (12), `arch-check`, clippy, fmt and
   `mise run rs-check` all green.
+- 2026-10-16 — Task 2 done at `dbe802e`: `Milliseconds` added to `crates/units`; `crates/dsp` now
+  exports the compressor (mod.rs + settings.rs, no preset yet — Task 4). Both red steps failed to
+  compile exactly as predicted (`cannot find type 'Milliseconds'`, unresolved
+  `settings::{…}`/`compressor::{…}` imports); all 13 new tests (1 units, 3 settings, 9 compressor)
+  pass, `mono_output_is_bit_identical_to_v0_11_0` included; clippy, `fmt --all --check`,
+  `arch-check` and `mise run rs-check` green; `rust/audiofx` untouched.
