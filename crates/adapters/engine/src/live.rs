@@ -373,6 +373,18 @@ impl LiveCore {
         }
     }
 
+    /// Frames a stem of `length` should supply in a block of `frames` starting at the current
+    /// position: inside a loop its stream always delivers (silence past the source end),
+    /// otherwise the stem simply ends.
+    fn frames_due(&self, length: u64, frames: usize) -> usize {
+        let looping = self.loop_region.is_some_and(|(_, end)| self.position < end);
+        if looping {
+            frames
+        } else {
+            length.saturating_sub(self.position).min(frames as u64) as usize
+        }
+    }
+
     /// Fills `out` (interleaved stereo, at least `frames * 2` samples).
     pub fn process(&mut self, out: &mut [f32], frames: usize) {
         while let Ok(message) = self.messages.pop() {
@@ -429,12 +441,11 @@ impl LiveCore {
                         i += 1;
                     }
                 }
-                let mut underrun = false;
-                for voice in &self.core.voices {
-                    if voice.last_delivered < frames && self.position < voice.length {
-                        underrun = true;
-                    }
-                }
+                let underrun = self
+                    .core
+                    .voices
+                    .iter()
+                    .any(|voice| voice.last_delivered < self.frames_due(voice.length, frames));
                 if underrun {
                     self.shared.underruns.fetch_add(1, Ordering::Relaxed);
                 }
@@ -1120,5 +1131,23 @@ mod tests {
         let after = Rig::left(&r.run(4));
         let last = after[after.len() - 1];
         assert!(last > before * 0.9, "tail reset: {before} -> {last}");
+    }
+
+    #[test]
+    fn a_stem_ending_mid_block_is_not_an_underrun() {
+        let mut r = rig(
+            vec![
+                ("a", Channels::Mono, quiet_ramp(1_000)),
+                ("b", Channels::Mono, quiet_ramp(20_000)),
+            ],
+            |_| {},
+        );
+        r.send(Message::Play);
+        assert!(wait_until(|| {
+            Rig::left(&r.run(1)).iter().any(|v| *v != 0.0)
+        }));
+        r.run(10);
+        assert!(r.shared.position.load(Ordering::Relaxed) > 2_000);
+        assert_eq!(r.shared.underruns.load(Ordering::Relaxed), 0);
     }
 }
