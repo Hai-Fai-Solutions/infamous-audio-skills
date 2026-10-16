@@ -15,6 +15,8 @@ pub struct EngineHealth {
     pub xruns: u64,
     /// Stream refills that were not ready in time.
     pub underruns: u64,
+    /// Source reads that failed; the affected stems stay silent.
+    pub read_errors: u64,
     /// Engine (project) sample rate.
     pub sample_rate: SampleRate,
     /// Device buffer size in frames.

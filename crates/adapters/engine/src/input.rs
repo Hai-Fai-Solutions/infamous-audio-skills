@@ -13,6 +13,10 @@ pub(crate) trait StemInput: Send {
     /// the caller silences the rest. Must not block, allocate or lock when used live.
     fn pull(&mut self, out: &mut [f32], frames: usize) -> usize;
 
+    /// Source reads that failed since the last call. Must not block, allocate or lock when
+    /// used live. A failed read delivers nothing; it is never reported as the end of the source.
+    fn take_read_errors(&mut self) -> u64;
+
     /// Repositions the input at `start`, optionally looping over `[start, end)`.
     fn restart(&mut self, start: u64, loop_region: Option<(u64, u64)>);
 
@@ -42,6 +46,7 @@ pub(crate) struct DirectInput {
     channels: usize,
     position: u64,
     loop_region: Option<(u64, u64)>,
+    read_errors: u64,
 }
 
 impl DirectInput {
@@ -52,6 +57,7 @@ impl DirectInput {
             channels,
             position: 0,
             loop_region: None,
+            read_errors: 0,
         }
     }
 }
@@ -67,10 +73,10 @@ impl StemInput for DirectInput {
         while done < frames {
             let limit = run_length(self.position, self.loop_region, frames - done);
             let slice = &mut out[done * ch..(done + limit) * ch];
-            let read = self
-                .reader
-                .read(FrameCount(self.position), slice)
-                .unwrap_or(0);
+            let Ok(read) = self.reader.read(FrameCount(self.position), slice) else {
+                self.read_errors += 1;
+                break;
+            };
             done += read;
             self.position += read as u64;
             if read < limit {
@@ -79,6 +85,10 @@ impl StemInput for DirectInput {
             self.position = wrap(self.position, self.loop_region);
         }
         done
+    }
+
+    fn take_read_errors(&mut self) -> u64 {
+        std::mem::take(&mut self.read_errors)
     }
 
     fn restart(&mut self, start: u64, loop_region: Option<(u64, u64)>) {

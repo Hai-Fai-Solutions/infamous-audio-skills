@@ -62,6 +62,14 @@ impl RealtimeCore {
         self.voices.iter().map(|v| v.latency()).max().unwrap_or(0) + self.master.latency()
     }
 
+    /// Failed source reads of all voices since the last call.
+    pub fn take_read_errors(&mut self) -> u64 {
+        self.voices
+            .iter_mut()
+            .map(|voice| voice.take_read_errors())
+            .sum()
+    }
+
     /// Renders `frames` (≤ the maximum block) of interleaved stereo into `out`.
     pub fn process_block(&mut self, out: &mut [f32], frames: usize, retire: &mut Retirer) {
         debug_assert!(frames <= self.max_block);

@@ -68,6 +68,8 @@ pub enum EngineEvent {
     RecoveryFailed(String),
     /// Reader underruns since the last poll.
     UnderrunsIncreased(u64),
+    /// Source reads that failed since the last poll; the affected stems are silent.
+    SourceReadErrors(u64),
     /// Callbacks over budget since the last poll.
     XrunsIncreased(u64),
 }
@@ -98,6 +100,7 @@ struct Running {
     pdc: HashMap<StemId, u32>,
     loop_region: Option<(u64, u64)>,
     seen_underruns: u64,
+    seen_read_errors: u64,
     seen_xruns: u64,
     last_warn: Instant,
 }
@@ -245,6 +248,7 @@ impl<B: AudioBackend> NativeEngine<B> {
             pdc,
             loop_region: None,
             seen_underruns: 0,
+            seen_read_errors: 0,
             seen_xruns: 0,
             last_warn: Instant::now(),
         };
@@ -419,6 +423,13 @@ impl<B: AudioBackend> NativeEngine<B> {
                 ));
                 running.seen_underruns = underruns;
             }
+            let read_errors = running.shared.read_errors.load(Ordering::Relaxed);
+            if read_errors > running.seen_read_errors {
+                events.push(EngineEvent::SourceReadErrors(
+                    read_errors - running.seen_read_errors,
+                ));
+                running.seen_read_errors = read_errors;
+            }
             let xruns = running.shared.xruns.load(Ordering::Relaxed);
             if xruns > running.seen_xruns {
                 events.push(EngineEvent::XrunsIncreased(xruns - running.seen_xruns));
@@ -451,6 +462,9 @@ impl<B: AudioBackend> NativeEngine<B> {
             match event {
                 EngineEvent::UnderrunsIncreased(n) if warn_now => {
                     tracing::warn!(count = *n, "audio underruns")
+                }
+                EngineEvent::SourceReadErrors(n) if warn_now => {
+                    tracing::warn!(count = *n, "source reads failed; the stems are silent")
                 }
                 EngineEvent::XrunsIncreased(n) if warn_now => {
                     tracing::warn!(count = *n, "audio callbacks over budget")
@@ -594,6 +608,7 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
                     dsp_load: f32::from_bits(r.shared.dsp_load_bits.load(Ordering::Relaxed)),
                     xruns: r.shared.xruns.load(Ordering::Relaxed),
                     underruns: r.shared.underruns.load(Ordering::Relaxed),
+                    read_errors: r.shared.read_errors.load(Ordering::Relaxed),
                     sample_rate: r.spec.sample_rate,
                     buffer_frames: r.device.buffer_frames,
                     resampling: r.resampling,
@@ -605,6 +620,7 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
                 dsp_load: 0.0,
                 xruns: 0,
                 underruns: 0,
+                read_errors: 0,
                 sample_rate: SampleRate(0),
                 buffer_frames: self.config.buffer_frames,
                 resampling: false,

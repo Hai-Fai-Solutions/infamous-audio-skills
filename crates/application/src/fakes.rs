@@ -210,6 +210,7 @@ impl FakeEngine {
                 dsp_load: 0.0,
                 xruns: 0,
                 underruns: 0,
+                read_errors: 0,
                 sample_rate: SampleRate(48_000),
                 buffer_frames: 256,
                 resampling: false,

@@ -32,6 +32,7 @@ struct StreamShared {
     ack_generation: AtomicU32,
     boundary: AtomicU64,
     end_generation: AtomicU32,
+    read_errors: AtomicU64,
     closed: AtomicBool,
 }
 
@@ -70,6 +71,16 @@ impl ReaderJob {
         }
     }
 
+    /// A failed read: counts it and stops reading until the next restart, so the stem stays
+    /// silent. The stream is marked settled so that waiting for it to fill does not hang.
+    fn fail(&mut self) {
+        self.shared.read_errors.fetch_add(1, Ordering::Relaxed);
+        self.at_end = true;
+        self.shared
+            .end_generation
+            .store(self.generation, Ordering::Release);
+    }
+
     /// Fills the ring as far as possible; returns whether anything was pushed. With a loop
     /// that reaches past the source, the frames past the source end are pushed as silence.
     fn service(&mut self) -> bool {
@@ -87,10 +98,10 @@ impl ReaderJob {
         while frames < want {
             let limit = run_length(self.position, self.loop_region, want - frames);
             let slice = &mut self.scratch[frames * ch..(frames + limit) * ch];
-            let read = self
-                .reader
-                .read(FrameCount(self.position), slice)
-                .unwrap_or(0);
+            let Ok(read) = self.reader.read(FrameCount(self.position), slice) else {
+                self.fail();
+                break;
+            };
             if read < limit && self.loop_region.is_none() {
                 // Without a loop a short read is the end of the stream.
                 frames += read;
@@ -304,6 +315,10 @@ impl StemInput for StreamInput {
             self.skip_debt += ((frames - delivered) * ch) as u64;
         }
         delivered
+    }
+
+    fn take_read_errors(&mut self) -> u64 {
+        self.shared.read_errors.swap(0, Ordering::Relaxed)
     }
 
     fn restart(&mut self, start: u64, loop_region: Option<(u64, u64)>) {

@@ -307,6 +307,15 @@ impl Voice {
         self.removing
     }
 
+    /// Failed source reads (of the current and a pending source) since the last call.
+    pub fn take_read_errors(&mut self) -> u64 {
+        self.input.take_read_errors()
+            + self
+                .swap
+                .as_mut()
+                .map_or(0, |swap| swap.input.take_read_errors())
+    }
+
     /// Mixes `frames` frames into `bus` (which accumulates).
     pub fn process_block(&mut self, frames: usize, bus: &mut Planar, retire: &mut Retirer) {
         let ch = self.in_channels;

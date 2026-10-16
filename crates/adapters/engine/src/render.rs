@@ -93,6 +93,11 @@ impl OfflineRenderer for OfflineEngine {
             }
             let frames = (remaining as usize).min(block);
             core.process_block(&mut out, frames, &mut retirer);
+            if core.take_read_errors() > 0 {
+                return Err(PortError(
+                    "a source could not be read, so the render would have a gap".into(),
+                ));
+            }
             remaining -= frames as u64;
             let skip = (to_drop as usize).min(frames);
             to_drop -= skip as u64;
@@ -500,5 +505,41 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.0.contains("project is at"), "{}", err.0);
+    }
+
+    #[test]
+    fn a_failing_source_read_fails_the_render_instead_of_leaving_a_hole() {
+        let spec = graph(vec![stem(1, "a", Channels::Mono, 20_000)]);
+        let inner = opener(vec![("a", Channels::Mono, ramp_signal(20_000))]);
+        let engine = OfflineEngine::new(
+            EffectRegistry::with_builtin(),
+            Arc::new(FailingOpener {
+                inner,
+                fail_from: 5_000,
+            }),
+        );
+        let request = RenderRequest {
+            spec: &spec,
+            start: FrameCount(0),
+            end: spec.length(),
+            block_frames: 512,
+        };
+        let mut sink = Vec::new();
+        struct Collect<'a>(&'a mut Vec<f32>);
+        impl RenderSink for Collect<'_> {
+            fn write(&mut self, block: &[f32]) -> Result<(), PortError> {
+                self.0.extend_from_slice(block);
+                Ok(())
+            }
+        }
+        let err = engine
+            .render(
+                &request,
+                &mut Collect(&mut sink),
+                &CancelToken::new(),
+                &mut |_| {},
+            )
+            .unwrap_err();
+        assert!(err.0.contains("read"), "{}", err.0);
     }
 }

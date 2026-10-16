@@ -70,6 +70,8 @@ pub(crate) struct Shared {
     pub position: AtomicU64,
     pub playing: AtomicBool,
     pub underruns: AtomicU64,
+    /// Source reads that failed (the stem is silent from then on).
+    pub read_errors: AtomicU64,
     pub xruns: AtomicU64,
     pub dsp_load_bits: AtomicU32,
     pub leaked: AtomicU64,
@@ -435,6 +437,12 @@ impl LiveCore {
                     voice.begin_fade_in_when_ready(MIN_FILL_FRAMES);
                 }
                 self.core.process_block(out, frames, &mut self.retirer);
+                let read_errors = self.core.take_read_errors();
+                if read_errors > 0 {
+                    self.shared
+                        .read_errors
+                        .fetch_add(read_errors, Ordering::Relaxed);
+                }
                 for voice in &mut self.core.voices {
                     voice.consume_swap_time(frames as u64);
                 }
@@ -552,6 +560,7 @@ pub(crate) fn record_load(shared: &Shared, elapsed: Duration, budget: Duration) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::MemorySourceOpener;
     use crate::testing::*;
     use infamous_domain::Channels;
 
@@ -567,13 +576,13 @@ mod tests {
         stems: Vec<(&str, Channels, Vec<f32>)>,
         configure: impl FnOnce(&mut infamous_domain::GraphSpec),
     ) -> Rig {
-        rig_with(stems, configure, None, 16_384)
+        rig_with(stems, configure, |memory| Arc::new(memory), 16_384)
     }
 
     fn rig_with(
         stems: Vec<(&str, Channels, Vec<f32>)>,
         configure: impl FnOnce(&mut infamous_domain::GraphSpec),
-        delay: Option<Duration>,
+        wrap: impl FnOnce(MemorySourceOpener) -> Arc<dyn SourceOpener>,
         ring_frames: usize,
     ) -> Rig {
         let mut specs = Vec::new();
@@ -588,13 +597,7 @@ mod tests {
         let mut spec = graph(specs);
         configure(&mut spec);
         let memory = opener(stems);
-        let opener: Arc<dyn SourceOpener> = match delay {
-            Some(delay) => Arc::new(SlowOpener {
-                inner: memory,
-                delay,
-            }),
-            None => Arc::new(memory),
-        };
+        let opener = wrap(memory);
         let prefetcher = Prefetcher::new(2);
         let registry = EffectRegistry::with_builtin();
         let ctx = CompileContext {
@@ -819,7 +822,12 @@ mod tests {
         let mut r = rig_with(
             vec![("a", Channels::Mono, quiet_ramp(200_000))],
             |_| {},
-            Some(Duration::from_millis(20)),
+            |inner| {
+                Arc::new(SlowOpener {
+                    inner,
+                    delay: Duration::from_millis(20),
+                })
+            },
             1_024,
         );
         r.send(Message::Play);
@@ -1157,5 +1165,29 @@ mod tests {
         r.run(10);
         assert!(r.shared.position.load(Ordering::Relaxed) > 2_000);
         assert_eq!(r.shared.underruns.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn a_failing_source_read_is_counted_and_the_stem_stays_silent() {
+        let mut r = rig_with(
+            vec![("a", Channels::Mono, quiet_ramp(20_000))],
+            |_| {},
+            |inner| {
+                Arc::new(FailingOpener {
+                    inner,
+                    fail_from: 2_000,
+                })
+            },
+            16_384,
+        );
+        r.send(Message::Play);
+        assert!(wait_until(|| {
+            r.run(1);
+            r.shared.read_errors.load(Ordering::Relaxed) > 0
+        }));
+        r.run(40); // the frames read before the failure drain out
+        let out = r.run(10);
+        assert!(out.iter().all(|v| v.is_finite()));
+        assert!(Rig::left(&out).iter().all(|v| *v == 0.0));
     }
 }

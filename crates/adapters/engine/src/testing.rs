@@ -117,6 +117,39 @@ impl SourceOpener for SlowOpener {
     }
 }
 
+/// Wraps an opener so that every read starting at or after `fail_from` fails.
+pub struct FailingOpener {
+    pub inner: MemorySourceOpener,
+    pub fail_from: u64,
+}
+
+struct FailingReader {
+    inner: Box<dyn SourceReader>,
+    fail_from: u64,
+}
+
+impl SourceReader for FailingReader {
+    fn info(&self) -> SourceInfo {
+        self.inner.info()
+    }
+
+    fn read(&mut self, start: FrameCount, out: &mut [f32]) -> Result<usize, PortError> {
+        if start.0 >= self.fail_from {
+            return Err(PortError("injected read failure".into()));
+        }
+        self.inner.read(start, out)
+    }
+}
+
+impl SourceOpener for FailingOpener {
+    fn open(&self, key: &CacheKey) -> Result<Box<dyn SourceReader>, PortError> {
+        Ok(Box::new(FailingReader {
+            inner: self.inner.open(key)?,
+            fail_from: self.fail_from,
+        }))
+    }
+}
+
 /// Polls `condition` for up to two seconds.
 pub fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
     let deadline = Instant::now() + Duration::from_secs(2);
