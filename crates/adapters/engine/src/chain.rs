@@ -1,0 +1,310 @@
+//! A compiled effect chain with channel handling and latency compensation.
+
+use infamous_domain::EffectSlot;
+use infamous_dsp::{AudioEffect, ChannelSupport, Crossfade, DelayLine, FadeShape};
+use infamous_units::SampleRate;
+
+use crate::planar::Planar;
+use crate::registry::{CompileError, EffectRegistry};
+
+struct Stage {
+    copies: Vec<Box<dyn AudioEffect>>,
+    widen_before: bool,
+    channels: usize,
+}
+
+/// The effects of one chain, ready to run on the audio thread.
+pub(crate) struct ChainRuntime {
+    stages: Vec<Stage>,
+    out_channels: usize,
+    latency: u32,
+    delay: Vec<DelayLine>,
+}
+
+impl ChainRuntime {
+    /// Instantiates the non-bypassed slots for a signal with `in_channels` channels.
+    pub fn build(
+        slots: &[&EffectSlot],
+        in_channels: usize,
+        registry: &EffectRegistry,
+        rate: SampleRate,
+    ) -> Result<Self, CompileError> {
+        let mut channels = in_channels;
+        let mut latency = 0;
+        let mut stages = Vec::new();
+        for slot in slots.iter().filter(|s| !s.bypassed) {
+            let first = registry.create(slot, rate)?;
+            let support = first.channel_support();
+            latency += first.latency();
+            let (copies, widen_before) = match support {
+                ChannelSupport::Either => (vec![first], false),
+                ChannelSupport::StereoOnly => {
+                    let widen = channels == 1;
+                    channels = 2;
+                    (vec![first], widen)
+                }
+                ChannelSupport::MonoOnly if channels == 1 => (vec![first], false),
+                ChannelSupport::MonoOnly => (vec![first, registry.create(slot, rate)?], false),
+            };
+            stages.push(Stage {
+                copies,
+                widen_before,
+                channels,
+            });
+        }
+        Ok(Self {
+            stages,
+            out_channels: channels,
+            latency,
+            delay: Vec::new(),
+        })
+    }
+
+    /// Adds a fixed delay after the chain so that stems with less latency stay aligned.
+    pub fn set_pdc(&mut self, frames: u32) {
+        self.delay = if frames == 0 {
+            Vec::new()
+        } else {
+            (0..self.out_channels)
+                .map(|_| DelayLine::new(frames as usize))
+                .collect()
+        };
+    }
+
+    /// Latency of the effects.
+    pub fn latency(&self) -> u32 {
+        self.latency
+    }
+
+    /// Effects latency plus compensation delay.
+    pub fn total_latency(&self) -> u32 {
+        self.latency + self.delay.first().map_or(0, |d| d.delay() as u32)
+    }
+
+    /// Channel count after the chain.
+    pub fn out_channels(&self) -> usize {
+        self.out_channels
+    }
+
+    /// Clears the state of every effect and delay.
+    pub fn reset(&mut self) {
+        for stage in &mut self.stages {
+            for effect in &mut stage.copies {
+                effect.reset();
+            }
+        }
+        for line in &mut self.delay {
+            line.reset();
+        }
+    }
+
+    /// Runs the chain in place on the first `frames` frames of `buf`.
+    pub fn process(&mut self, buf: &mut Planar, frames: usize) {
+        for stage in &mut self.stages {
+            let (a, b) = buf.pair(frames);
+            if stage.widen_before {
+                b.copy_from_slice(a);
+            }
+            match stage.copies.as_mut_slice() {
+                [one] if stage.channels == 2 => one.process(&mut [&mut *a, &mut *b]),
+                [one] => one.process(&mut [&mut *a]),
+                [first, second] => {
+                    first.process(&mut [&mut *a]);
+                    second.process(&mut [&mut *b]);
+                }
+                _ => {}
+            }
+        }
+        if !self.delay.is_empty() {
+            let (a, b) = buf.pair(frames);
+            self.delay[0].process(a);
+            if self.out_channels == 2 {
+                self.delay[1].process(b);
+            }
+        }
+    }
+}
+
+/// An outgoing chain that is faded out while its replacement fades in.
+pub(crate) struct ChainFade {
+    pub old: Box<ChainRuntime>,
+    fade: Crossfade,
+}
+
+impl ChainFade {
+    pub fn new(old: Box<ChainRuntime>, frames: u32) -> Self {
+        Self {
+            old,
+            fade: Crossfade::new(FadeShape::Linear, frames),
+        }
+    }
+
+    /// Blends `old_out` (output of the outgoing chain) and `new_out` into `new_out`.
+    pub fn blend(
+        &mut self,
+        old_out: &mut Planar,
+        new_out: &mut Planar,
+        new_channels: usize,
+        frames: usize,
+    ) {
+        let old_channels = self.old.out_channels();
+        let (ol, or) = old_out.pair(frames);
+        let (nl, nr) = new_out.pair(frames);
+        if old_channels == 1 {
+            or.copy_from_slice(ol);
+        }
+        if new_channels == 1 {
+            nr.copy_from_slice(nl);
+        }
+        for i in 0..frames {
+            let (go, gn) = self.fade.next();
+            nl[i] = ol[i] * go + nl[i] * gn;
+            nr[i] = or[i] * go + nr[i] * gn;
+        }
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.fade.is_done()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use infamous_domain::{EffectKind, SlotId};
+    use infamous_dsp::{AudioEffect, ChannelSupport};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Latent(u32, infamous_dsp::DelayLine);
+    impl AudioEffect for Latent {
+        fn channel_support(&self) -> ChannelSupport {
+            ChannelSupport::Either
+        }
+        fn latency(&self) -> u32 {
+            self.0
+        }
+        fn reset(&mut self) {
+            self.1.reset();
+        }
+        fn process(&mut self, channels: &mut [&mut [f32]]) {
+            for c in channels.iter_mut() {
+                self.1.process(c);
+            }
+        }
+    }
+
+    struct Negate;
+    impl AudioEffect for Negate {
+        fn channel_support(&self) -> ChannelSupport {
+            ChannelSupport::StereoOnly
+        }
+        fn reset(&mut self) {}
+        fn process(&mut self, channels: &mut [&mut [f32]]) {
+            // Right becomes the inverted left: obviously stereo.
+            let (l, r) = channels.split_at_mut(1);
+            for (a, b) in l[0].iter().zip(r[0].iter_mut()) {
+                *b = -*a;
+            }
+        }
+    }
+
+    struct MonoCounter(Arc<AtomicUsize>);
+    impl AudioEffect for MonoCounter {
+        fn channel_support(&self) -> ChannelSupport {
+            ChannelSupport::MonoOnly
+        }
+        fn reset(&mut self) {}
+        fn process(&mut self, channels: &mut [&mut [f32]]) {
+            assert_eq!(channels.len(), 1);
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn slot(id: u32, kind: &str) -> EffectSlot {
+        EffectSlot {
+            id: SlotId(id),
+            kind: EffectKind(kind.into()),
+            bypassed: false,
+            params: BTreeMap::new(),
+        }
+    }
+
+    fn registry(counter: Arc<AtomicUsize>) -> EffectRegistry {
+        let mut r = EffectRegistry::with_builtin();
+        r.register(
+            "latent10",
+            Box::new(|_, _| Ok(Box::new(Latent(10, infamous_dsp::DelayLine::new(10))))),
+        );
+        r.register("negate", Box::new(|_, _| Ok(Box::new(Negate))));
+        r.register(
+            "monocount",
+            Box::new(move |_, _| Ok(Box::new(MonoCounter(Arc::clone(&counter))))),
+        );
+        r
+    }
+
+    const RATE: SampleRate = SampleRate(48_000);
+
+    #[test]
+    fn latency_adds_up_and_pdc_delays_the_signal() {
+        let reg = registry(Arc::default());
+        let slots = [slot(1, "latent10"), slot(2, "latent10")];
+        let refs: Vec<&EffectSlot> = slots.iter().collect();
+        let mut chain = ChainRuntime::build(&refs, 1, &reg, RATE).unwrap();
+        assert_eq!(chain.latency(), 20);
+        chain.set_pdc(5);
+        assert_eq!(chain.total_latency(), 25);
+        let mut buf = Planar::new(64);
+        buf.pair(64).0[0] = 1.0;
+        chain.process(&mut buf, 64);
+        let (l, _) = buf.pair(64);
+        assert_eq!(l.iter().position(|v| *v == 1.0), Some(25));
+    }
+
+    #[test]
+    fn stereo_only_effects_widen_a_mono_chain() {
+        let reg = registry(Arc::default());
+        let slots = [slot(1, "negate")];
+        let refs: Vec<&EffectSlot> = slots.iter().collect();
+        let mut chain = ChainRuntime::build(&refs, 1, &reg, RATE).unwrap();
+        assert_eq!(chain.out_channels(), 2);
+        let mut buf = Planar::new(8);
+        buf.pair(8).0.fill(0.5);
+        chain.process(&mut buf, 8);
+        let (l, r) = buf.pair(8);
+        assert_eq!((l[3], r[3]), (0.5, -0.5));
+    }
+
+    #[test]
+    fn mono_only_effects_run_once_per_channel_on_stereo() {
+        let counter = Arc::new(AtomicUsize::new(0));
+        let reg = registry(Arc::clone(&counter));
+        let slots = [slot(1, "monocount")];
+        let refs: Vec<&EffectSlot> = slots.iter().collect();
+        let mut chain = ChainRuntime::build(&refs, 2, &reg, RATE).unwrap();
+        let mut buf = Planar::new(16);
+        chain.process(&mut buf, 16);
+        assert_eq!(counter.load(Ordering::Relaxed), 2);
+        assert_eq!(chain.out_channels(), 2);
+    }
+
+    #[test]
+    fn bypassed_slots_are_skipped_and_unknown_kinds_fail() {
+        let reg = registry(Arc::default());
+        let mut bypassed = slot(1, "latent10");
+        bypassed.bypassed = true;
+        let slots = [bypassed];
+        let refs: Vec<&EffectSlot> = slots.iter().collect();
+        let chain = ChainRuntime::build(&refs, 1, &reg, RATE).unwrap();
+        assert_eq!(chain.latency(), 0);
+
+        let slots = [slot(2, "missing")];
+        let refs: Vec<&EffectSlot> = slots.iter().collect();
+        assert!(matches!(
+            ChainRuntime::build(&refs, 1, &reg, RATE),
+            Err(CompileError::UnknownEffect(kind)) if kind == "missing"
+        ));
+    }
+}

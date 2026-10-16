@@ -23,7 +23,7 @@
     `process(&mut self, out: &mut [f32], frames: usize)` (any `frames`, chunked internally),
     `Message::{Play, Pause, Seek(u64), SetLoop(Option<(u64, u64)>)}`.
 
-- [ ] **Step 1: Test helpers and the failing tests**
+- [x] **Step 1: Test helpers and the failing tests**
 
 Append to `src/testing.rs`:
 
@@ -355,12 +355,12 @@ mod tests {
 
 (The test binary's single global allocator is declared in `src/testing.rs` since Task 7.)
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile (`LiveCore`, `Prefetcher`, … not found).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `src/lib.rs`: add `mod live; mod prefetch; mod ring; mod transport;`.
 Root `Cargo.toml` needs no change.
@@ -1030,7 +1030,7 @@ pub(crate) fn record_load(shared: &Shared, elapsed: Duration, budget: Duration) 
 
 The `record_load` helper is wired by the device backend in Task 10.
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: PASS. These tests use real threads and a two-second wait budget; on a heavily loaded
@@ -1038,7 +1038,7 @@ machine re-run once before investigating. A failure of `the_loop_wraps_without_a
 an unexpected jump means the reader and the transport disagree on the wrap position (check
 `run_length`/`wrap` use in `ReaderJob::service`).
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all --check && cargo xtask arch-check`
 Expected: clean.

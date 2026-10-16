@@ -15,6 +15,7 @@ fakes = []
 infamous-domain.workspace = true
 infamous-dsp.workspace = true
 infamous-mir.workspace = true
+infamous-units.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 

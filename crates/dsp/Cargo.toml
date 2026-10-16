@@ -7,5 +7,9 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+ebur128.workspace = true
+infamous-units.workspace = true
+
 [lints]
 workspace = true

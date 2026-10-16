@@ -36,7 +36,7 @@
 > forever. Instead, recover into a temporary local flag (`recover_device: Option<String>`) and
 > restore `config.device` afterwards.
 
-- [ ] **Step 1: Dependencies and CI**
+- [x] **Step 1: Dependencies and CI**
 
 Root `Cargo.toml`: `cpal = "0.16"` (pinned per the Global Constraints: 0.15's `Stream` is not
 `Send`, 0.17 changed `SampleRate`; `cpal` on Linux needs the ALSA development headers). In
@@ -51,7 +51,7 @@ In `.github/workflows/ci.yml`, in the `rust` job, directly after the `actions/ch
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
 ```
 
-- [ ] **Step 2: Write the failing tests**
+- [x] **Step 2: Write the failing tests**
 
 `src/backend/mod.rs` (tests only for now):
 
@@ -402,12 +402,12 @@ In `crates/adapters/logging/src/metrics.rs` add this test to the existing tests 
 
 (add `infamous-units.workspace = true` to `crates/adapters/logging/Cargo.toml`.)
 
-- [ ] **Step 3: Run to verify failure**
+- [x] **Step 3: Run to verify failure**
 
 Run: `cargo test --workspace --all-features`
 Expected: FAIL to compile.
 
-- [ ] **Step 4: Implement the application part**
+- [x] **Step 4: Implement the application part**
 
 `crates/application/src/health.rs` (above its test):
 
@@ -465,7 +465,7 @@ In `OtelMetrics::new` build the extra instruments with `meter.f64_gauge("audio.d
 
 in the `Metrics` impl.
 
-- [ ] **Step 5: Implement the backends**
+- [x] **Step 5: Implement the backends**
 
 `src/backend/mod.rs` (above its test):
 
@@ -1336,18 +1336,18 @@ change `/// Position being heard.` to `/// Position being heard (transport posit
 `#![allow(dead_code)]` line and its comment; fix every `dead_code` warning that appears by
 deleting the unused item (do not re-add the allowance).
 
-- [ ] **Step 6: Run to verify they pass**
+- [x] **Step 6: Run to verify they pass**
 
 Run: `cargo test --workspace --all-features`
 Expected: PASS (the `device_smoke` test is `#[ignore]`d).
 
-- [ ] **Step 7: Run the smoke test on this machine**
+- [x] **Step 7: Run the smoke test on this machine**
 
 Run: `cargo test -p infamous-adapter-engine --test device_smoke -- --ignored --nocapture`
 Expected: PASS, and a printed `EngineHealth` with `xruns: 0`. Report the output. Skip with a note
 in the report when no sound device is present (the test reports `NoDevice`).
 
-- [ ] **Step 8: Lint, licence check and commit**
+- [x] **Step 8: Lint, licence check and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all --check && cargo xtask arch-check && cargo deny check`
 Expected: clean (stop and report a licence that is not allowed).

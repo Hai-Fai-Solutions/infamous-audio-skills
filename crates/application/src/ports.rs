@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::diagnostics::{LogQuery, LogQueryResult, LogSettings};
+use crate::engine_ports::EngineHealth;
 
 /// Error reported by an adapter.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -48,6 +49,9 @@ impl Outcome {
 pub trait Metrics {
     /// One finished command.
     fn record_command(&self, kind: &'static str, outcome: Outcome, duration: Duration);
+
+    /// A health snapshot of the audio engine (sampled periodically by the composition root).
+    fn record_engine(&self, _health: &EngineHealth) {}
 }
 
 /// Monotonic time source; injected so durations are testable.

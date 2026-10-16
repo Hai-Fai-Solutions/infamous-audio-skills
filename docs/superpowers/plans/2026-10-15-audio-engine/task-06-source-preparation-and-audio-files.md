@@ -28,7 +28,7 @@
   - Cache file: 32-byte header `IAF1`, version `1u32`, rate `u32`, channels `u32`, frames `u64`,
     hash `u64` (all little-endian), then raw interleaved f32 LE; name `{key}.f32`.
 
-- [ ] **Step 1: Write the failing use-case tests**
+- [x] **Step 1: Write the failing use-case tests**
 
 `crates/application/src/prepare_source.rs` (tests only for now):
 
@@ -130,12 +130,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-application prepare_source`
 Expected: FAIL to compile.
 
-- [ ] **Step 3: Implement the use case and the fakes**
+- [x] **Step 3: Implement the use case and the fakes**
 
 `prepare_source.rs` (above the tests):
 
@@ -472,12 +472,12 @@ impl SourceCache for FakeSourceCache {
 In `lib.rs` add `mod prepare_source;` and
 `pub use prepare_source::{cache_key, PrepareError, PrepareSource, PreparedSource};`.
 
-- [ ] **Step 4: Run to verify the use-case tests pass**
+- [x] **Step 4: Run to verify the use-case tests pass**
 
 Run: `cargo test -p infamous-application`
 Expected: PASS (the 7 new tests plus the earlier ones).
 
-- [ ] **Step 5: Create the adapter crate and write its failing tests**
+- [x] **Step 5: Create the adapter crate and write its failing tests**
 
 Root `Cargo.toml`: add `"crates/adapters/audio-files"` to `members` and
 `infamous-adapter-audio-files = { path = "crates/adapters/audio-files" }`,
@@ -806,12 +806,12 @@ fn a_wav_file_is_prepared_and_readable_at_the_project_rate() {
 }
 ```
 
-- [ ] **Step 6: Run to verify failure**
+- [x] **Step 6: Run to verify failure**
 
 Run: `cargo test -p infamous-adapter-audio-files`
 Expected: FAIL to compile.
 
-- [ ] **Step 7: Implement the adapter**
+- [x] **Step 7: Implement the adapter**
 
 `cache.rs` (above the tests):
 
@@ -1304,14 +1304,14 @@ impl Resampler for RubatoResampler {
 }
 ```
 
-- [ ] **Step 8: Run to verify everything passes**
+- [x] **Step 8: Run to verify everything passes**
 
 Run: `cargo test -p infamous-adapter-audio-files && cargo test --workspace --all-features`
 Expected: PASS. If `block_size_of_the_input_does_not_change_the_result` fails because rubato's
 chunking makes tiny differences larger than `1e-4`, report the measured maximum difference; do
 not silently widen the tolerance.
 
-- [ ] **Step 9: Lint, licence check and commit**
+- [x] **Step 9: Lint, licence check and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all --check && cargo xtask arch-check && cargo deny check`
 Expected: clean. `symphonia` is MPL-2.0: allowed since the user's decision (unmodified

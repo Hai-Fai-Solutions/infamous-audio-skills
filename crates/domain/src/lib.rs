@@ -1,4 +1,15 @@
-//! Pure domain model of infamous-audio: projects, stems, regions and tempo maps.
+//! Pure domain model of infamous-audio: stems, mixer state, effect slots, loop and graph.
 //!
 //! Rules (architecture spec, section 1): no I/O, no threads, no serialization, no logging.
-//! Errors are returned as values. Types arrive with the sub-projects that need them.
+//! Errors are returned as values.
+
+mod graph;
+mod stem;
+mod transport;
+
+pub use graph::{
+    GraphError, GraphSpec, MAX_INPUT_SLOTS, MAX_INSERT_SLOTS, MAX_MASTER_SLOTS, MAX_STEMS,
+    MasterSpec, StemSpec,
+};
+pub use stem::{BusId, CacheKey, Channels, EffectKind, EffectSlot, SlotId, StemId, StemMix};
+pub use transport::{LoopError, LoopRegion, TimeMap};

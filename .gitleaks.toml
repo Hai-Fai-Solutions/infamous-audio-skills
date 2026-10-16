@@ -6,13 +6,6 @@ useDefault = true
 [[allowlists]]
 description = "Placeholder values and lockfiles that are not real secrets"
 paths = [
-  '''^uv\.lock$''',
   '''^\.env\.example$''',
 ]
 
-[[allowlists]]
-description = "E2E region tokens are identifiers, not credentials"
-condition = "AND"
-regexTarget = "line"
-paths = ['''^tests/e2e/''']
-regexes = ['''token="warped-[A-Za-z0-9]+"''']

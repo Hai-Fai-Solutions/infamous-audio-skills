@@ -1,0 +1,1058 @@
+//! The engine facade: owns the device, the prefetcher and the running graph.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use infamous_application::{AudioEngine, EngineHealth, PortError, SourceOpener};
+use infamous_domain::{GraphSpec, LoopRegion, StemId, StemMix, StemSpec};
+use infamous_units::{FrameCount, SampleRate};
+use rtrb::Consumer;
+
+use crate::backend::{AudioBackend, AudioCallback, DeviceRequest, OpenedDevice, negotiate};
+use crate::chain::ChainRuntime;
+use crate::compile::{CompileContext, stem_chain};
+use crate::input::StemInput;
+use crate::live::{
+    LiveCore, Message, MessageProducer, Shared, build_live, message_ring, record_load,
+};
+use crate::output_resampler::OutputResampler;
+use crate::prefetch::{Prefetcher, open_stream};
+use crate::registry::EffectRegistry;
+use crate::retire::{Retired, Retirer};
+use crate::ring::queue;
+use crate::voice::Voice;
+
+const MAX_BLOCK: usize = 4_096;
+const RAMP_FRAMES: u32 = 240;
+const MAX_DEVICE_BLOCK: usize = 8_192;
+
+/// Engine settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EngineConfig {
+    /// Device buffer size in frames.
+    pub buffer_frames: u32,
+    /// Seconds of audio each stem's ring holds.
+    pub ring_seconds: f32,
+    /// Reader threads.
+    pub reader_threads: usize,
+    /// Device name; `None` is the system default.
+    pub device: Option<String>,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            buffer_frames: 256,
+            ring_seconds: 2.0,
+            reader_threads: 2,
+            device: None,
+        }
+    }
+}
+
+/// Things the composition root may want to log or show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineEvent {
+    /// The device failed or disappeared.
+    DeviceLost,
+    /// Playback continues on a (possibly different) device.
+    DeviceRecovered {
+        /// Rate of the new device stream.
+        sample_rate: u32,
+        /// Whether the output resampler is in use.
+        resampling: bool,
+    },
+    /// No device could be opened again.
+    RecoveryFailed(String),
+    /// Reader underruns since the last poll.
+    UnderrunsIncreased(u64),
+    /// Callbacks over budget since the last poll.
+    XrunsIncreased(u64),
+}
+
+/// Transport state carried over when the output stream is rebuilt: position, playing, loop.
+type Resume = (u64, bool, Option<(u64, u64)>);
+
+struct Running {
+    spec: GraphSpec,
+    messages: MessageProducer,
+    retired: Consumer<Retired>,
+    shared: Arc<Shared>,
+    device: OpenedDevice,
+    resampling: bool,
+    lost: Arc<AtomicBool>,
+    pdc: HashMap<StemId, u32>,
+    loop_region: Option<(u64, u64)>,
+    seen_underruns: u64,
+    seen_xruns: u64,
+    last_warn: Instant,
+}
+
+/// The real-time engine behind the `AudioEngine` port.
+pub struct NativeEngine<B: AudioBackend> {
+    config: EngineConfig,
+    registry: Arc<EffectRegistry>,
+    opener: Arc<dyn SourceOpener>,
+    backend: B,
+    prefetcher: Prefetcher,
+    running: Option<Running>,
+}
+
+fn port(e: impl std::fmt::Display) -> PortError {
+    PortError(e.to_string())
+}
+
+impl<B: AudioBackend> NativeEngine<B> {
+    /// An engine with nothing loaded.
+    pub fn new(
+        config: EngineConfig,
+        registry: Arc<EffectRegistry>,
+        opener: Arc<dyn SourceOpener>,
+        backend: B,
+    ) -> Self {
+        let prefetcher = Prefetcher::new(config.reader_threads);
+        Self {
+            config,
+            registry,
+            opener,
+            backend,
+            prefetcher,
+            running: None,
+        }
+    }
+
+    fn ring_frames(&self, rate: SampleRate) -> usize {
+        (f64::from(self.config.ring_seconds) * f64::from(rate.0))
+            .round()
+            .max(4_096.0) as usize
+    }
+
+    fn running_mut(&mut self) -> Result<&mut Running, PortError> {
+        self.running
+            .as_mut()
+            .ok_or_else(|| PortError("no graph is loaded".into()))
+    }
+
+    fn send(&mut self, message: Message) -> Result<(), PortError> {
+        self.running_mut()?
+            .messages
+            .push(message)
+            .map_err(|_| PortError("the engine is busy; try again".into()))
+    }
+
+    fn callback(
+        mut live: LiveCore,
+        shared: Arc<Shared>,
+        project_rate: u32,
+        device_rate: u32,
+    ) -> Result<AudioCallback, PortError> {
+        let per_frame = Duration::from_secs_f64(1.0 / f64::from(device_rate));
+        if project_rate == device_rate {
+            return Ok(Box::new(move |out: &mut [f32]| {
+                let frames = out.len() / 2;
+                let started = Instant::now();
+                live.process(out, frames);
+                record_load(&shared, started.elapsed(), per_frame * frames as u32);
+            }));
+        }
+        let mut resampler =
+            OutputResampler::new(project_rate, device_rate, MAX_DEVICE_BLOCK).map_err(port)?;
+        Ok(Box::new(move |out: &mut [f32]| {
+            let frames = out.len() / 2;
+            let started = Instant::now();
+            resampler.fill(out, &mut |buf, n| live.process(buf, n));
+            record_load(&shared, started.elapsed(), per_frame * frames as u32);
+        }))
+    }
+
+    /// Builds the graph, opens the device and starts the callback.
+    fn start(&mut self, spec: &GraphSpec, resume: Option<Resume>) -> Result<(), PortError> {
+        spec.validate().map_err(port)?;
+        let device_name = self.config.device.clone();
+        let rates = self
+            .backend
+            .supported_rates(device_name.as_deref())
+            .map_err(port)?;
+        let default = self
+            .backend
+            .default_rate(device_name.as_deref())
+            .map_err(port)?;
+        let device_rate = negotiate(spec.sample_rate.0, &rates, default);
+
+        let (messages, message_rx) = message_ring(256);
+        let (retire_tx, retired) = queue::<Retired>(256);
+        let shared = Arc::new(Shared::default());
+        let ring = self.ring_frames(spec.sample_rate);
+        let live = build_live(
+            spec,
+            &self.registry,
+            &self.opener,
+            &self.prefetcher,
+            ring,
+            message_rx,
+            Arc::clone(&shared),
+        )
+        .map_err(port)?
+        .with_retirer(Retirer::new(retire_tx));
+        let callback = Self::callback(live, Arc::clone(&shared), spec.sample_rate.0, device_rate)?;
+        let pdc = pdc_of(spec, &self.registry)?;
+        // Only now, with the new graph built, stop the old stream: an invalid graph or an unknown
+        // effect leaves playback untouched.
+        self.backend.close();
+
+        let lost = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&lost);
+        let on_error: crate::backend::ErrorCallback =
+            Arc::new(move |_| flag.store(true, Ordering::Relaxed));
+        let request = DeviceRequest {
+            device: device_name,
+            sample_rate: device_rate,
+            buffer_frames: self.config.buffer_frames,
+        };
+        let device = match self.backend.open(&request, callback, on_error) {
+            Ok(device) => device,
+            Err(e) => {
+                // The old stream is already closed, so the old `Running` is dead: keeping it
+                // would report a frozen `playing: true`, never recover and swallow later
+                // sends. `None` is the honest state; a retried `load` takes the full restart.
+                self.running = None;
+                return Err(port(e));
+            }
+        };
+
+        let mut running = Running {
+            spec: spec.clone(),
+            messages,
+            retired,
+            shared,
+            device: device.clone(),
+            resampling: device_rate != spec.sample_rate.0,
+            lost,
+            pdc,
+            loop_region: None,
+            seen_underruns: 0,
+            seen_xruns: 0,
+            last_warn: Instant::now(),
+        };
+        if let Some((position, playing, region)) = resume {
+            running.loop_region = region;
+            let _ = running.messages.push(Message::SetLoop(region));
+            let _ = running.messages.push(Message::Seek(position));
+            if playing {
+                let _ = running.messages.push(Message::Play);
+            }
+        }
+        self.running = Some(running);
+        Ok(())
+    }
+
+    fn open_input(
+        &self,
+        stem: &StemSpec,
+        rate: SampleRate,
+    ) -> Result<Box<dyn StemInput>, PortError> {
+        let reader = self.opener.open(&stem.source).map_err(port)?;
+        if reader.info().channels != stem.channels {
+            return Err(PortError(format!(
+                "stem {:?}: the source does not have the stem's channel layout",
+                stem.id
+            )));
+        }
+        Ok(Box::new(open_stream(
+            &self.prefetcher,
+            reader,
+            self.ring_frames(rate),
+        )))
+    }
+
+    /// Applies the difference between the running graph and `spec` live.
+    fn apply_diff(&mut self, spec: &GraphSpec) -> Result<(), PortError> {
+        let registry = Arc::clone(&self.registry);
+        let ctx = CompileContext {
+            registry: &registry,
+            max_block: MAX_BLOCK,
+            ramp_frames: RAMP_FRAMES,
+        };
+        let rate = spec.sample_rate;
+        let running = self
+            .running
+            .as_ref()
+            .ok_or_else(|| PortError("no graph is loaded".into()))?;
+        let old = running.spec.clone();
+        let old_pdc = running.pdc.clone();
+
+        let mut chains = Vec::with_capacity(spec.stems.len());
+        for stem in &spec.stems {
+            chains.push(stem_chain(stem, &ctx, rate).map_err(port)?);
+        }
+        let longest = chains.iter().map(ChainRuntime::latency).max().unwrap_or(0);
+        let any_solo = spec.any_solo();
+
+        let mut messages: Vec<Message> = Vec::new();
+        let mut new_pdc = HashMap::new();
+        for (stem, mut chain) in spec.stems.iter().zip(chains) {
+            let pdc = longest - chain.latency();
+            new_pdc.insert(stem.id, pdc);
+            match old.stem(stem.id) {
+                None => {
+                    chain.set_pdc(pdc);
+                    let input = self.open_input(stem, rate)?;
+                    let voice = Voice::new(
+                        stem,
+                        stem.mix.audible(any_solo),
+                        input,
+                        chain,
+                        spec.mono_pan_compensation,
+                        MAX_BLOCK,
+                        RAMP_FRAMES,
+                    )
+                    .with_fade_in();
+                    messages.push(Message::AddStem {
+                        voice: Box::new(voice),
+                        mix: stem.mix,
+                    });
+                }
+                Some(previous) => {
+                    let source_changed = previous.source != stem.source
+                        || previous.frames != stem.frames
+                        || previous.channels != stem.channels;
+                    if source_changed && previous.channels != stem.channels {
+                        // A different layout cannot be crossfaded: replace the whole stem.
+                        chain.set_pdc(pdc);
+                        let input = self.open_input(stem, rate)?;
+                        messages.push(Message::RemoveStem(stem.id));
+                        let voice = Voice::new(
+                            stem,
+                            stem.mix.audible(any_solo),
+                            input,
+                            chain,
+                            spec.mono_pan_compensation,
+                            MAX_BLOCK,
+                            RAMP_FRAMES,
+                        )
+                        .with_fade_in();
+                        messages.push(Message::AddStem {
+                            voice: Box::new(voice),
+                            mix: stem.mix,
+                        });
+                        continue;
+                    }
+                    if source_changed {
+                        let input = self.open_input(stem, rate)?;
+                        messages.push(Message::ReplaceSource {
+                            stem: stem.id,
+                            input,
+                            length: stem.frames.0,
+                        });
+                    }
+                    let slots_changed = previous.input_slots != stem.input_slots
+                        || previous.insert_slots != stem.insert_slots;
+                    if slots_changed || old_pdc.get(&stem.id) != Some(&pdc) {
+                        chain.set_pdc(pdc);
+                        messages.push(Message::ReplaceChain {
+                            stem: stem.id,
+                            chain: Box::new(chain),
+                        });
+                    }
+                    if previous.mix != stem.mix || old.any_solo() != any_solo {
+                        messages.push(Message::SetMix {
+                            stem: stem.id,
+                            mix: stem.mix,
+                        });
+                    }
+                }
+            }
+        }
+        for previous in &old.stems {
+            if spec.stem(previous.id).is_none() {
+                messages.push(Message::RemoveStem(previous.id));
+            }
+        }
+        if old.master.slots != spec.master.slots {
+            let slots: Vec<&infamous_domain::EffectSlot> = spec.master.slots.iter().collect();
+            let chain = ChainRuntime::build(&slots, 2, &registry, rate).map_err(port)?;
+            messages.push(Message::ReplaceMaster(Box::new(chain)));
+        }
+        if old.master.safety_limiter != spec.master.safety_limiter {
+            messages.push(Message::SetSafetyLimiter(spec.master.safety_limiter));
+        }
+        if old.mono_pan_compensation != spec.mono_pan_compensation {
+            messages.push(Message::SetCompensation(spec.mono_pan_compensation));
+        }
+
+        let running = self.running_mut()?;
+        if running.messages.slots() < messages.len() {
+            return Err(PortError("the engine is busy; try again".into()));
+        }
+        for message in messages {
+            let _ = running.messages.push(message);
+        }
+        running.spec = spec.clone();
+        running.pdc = new_pdc;
+        Ok(())
+    }
+
+    /// Housekeeping: drops retired objects, reports counters and recovers from a lost device.
+    pub fn poll(&mut self) -> Vec<EngineEvent> {
+        let mut events = Vec::new();
+        let mut recover = None;
+        if let Some(running) = self.running.as_mut() {
+            while running.retired.pop().is_ok() {}
+            let underruns = running.shared.underruns.load(Ordering::Relaxed);
+            if underruns > running.seen_underruns {
+                events.push(EngineEvent::UnderrunsIncreased(
+                    underruns - running.seen_underruns,
+                ));
+                running.seen_underruns = underruns;
+            }
+            let xruns = running.shared.xruns.load(Ordering::Relaxed);
+            if xruns > running.seen_xruns {
+                events.push(EngineEvent::XrunsIncreased(xruns - running.seen_xruns));
+                running.seen_xruns = xruns;
+            }
+            let leaked = running.shared.leaked.load(Ordering::Relaxed);
+            if leaked > 0 {
+                // This is what reads `Retirer::leaked`: objects the audio thread could not queue.
+                tracing::error!(count = leaked, "retired objects leaked on the audio thread");
+            }
+            if running.lost.load(Ordering::Relaxed) {
+                events.push(EngineEvent::DeviceLost);
+                recover = Some((
+                    running.shared.position.load(Ordering::Relaxed),
+                    running.shared.playing.load(Ordering::Relaxed),
+                    running.loop_region,
+                    running.spec.clone(),
+                ));
+            }
+        }
+        // Spec §5: at most one underrun/xrun warning per second; the events are returned every poll.
+        let warn_now = self.running.as_mut().is_some_and(|r| {
+            let due = r.last_warn.elapsed() >= Duration::from_secs(1);
+            if due {
+                r.last_warn = Instant::now();
+            }
+            due
+        });
+        for event in &events {
+            match event {
+                EngineEvent::UnderrunsIncreased(n) if warn_now => {
+                    tracing::warn!(count = *n, "audio underruns")
+                }
+                EngineEvent::XrunsIncreased(n) if warn_now => {
+                    tracing::warn!(count = *n, "audio callbacks over budget")
+                }
+                EngineEvent::DeviceLost => tracing::warn!("audio device lost"),
+                _ => {}
+            }
+        }
+        if let Some((position, playing, region, spec)) = recover {
+            // Recover into a temporary flag so the user's configured device name is not lost.
+            let recover_device = self.config.device.clone();
+            self.config.device = None;
+            self.running = None;
+            match self.start(&spec, Some((position, playing, region))) {
+                Ok(()) => {
+                    self.config.device = recover_device;
+                    let (sample_rate, resampling) = self
+                        .running
+                        .as_ref()
+                        .map_or((0, false), |r| (r.device.sample_rate, r.resampling));
+                    tracing::info!(sample_rate, resampling, "audio device recovered");
+                    events.push(EngineEvent::DeviceRecovered {
+                        sample_rate,
+                        resampling,
+                    });
+                }
+                Err(e) => {
+                    self.config.device = recover_device;
+                    tracing::error!(error = %e, "audio device recovery failed");
+                    events.push(EngineEvent::RecoveryFailed(e.0));
+                }
+            }
+        }
+        events
+    }
+}
+
+fn pdc_of(spec: &GraphSpec, registry: &EffectRegistry) -> Result<HashMap<StemId, u32>, PortError> {
+    let ctx = CompileContext {
+        registry,
+        max_block: MAX_BLOCK,
+        ramp_frames: RAMP_FRAMES,
+    };
+    let mut latencies = Vec::new();
+    for stem in &spec.stems {
+        let chain = stem_chain(stem, &ctx, spec.sample_rate).map_err(port)?;
+        latencies.push((stem.id, chain.latency()));
+    }
+    let longest = latencies.iter().map(|(_, l)| *l).max().unwrap_or(0);
+    Ok(latencies
+        .into_iter()
+        .map(|(id, l)| (id, longest - l))
+        .collect())
+}
+
+impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
+    fn load(&mut self, spec: &GraphSpec) -> Result<(), PortError> {
+        spec.validate().map_err(port)?;
+        match &self.running {
+            Some(running) if running.spec.sample_rate == spec.sample_rate => self.apply_diff(spec),
+            _ => {
+                let resume = self.running.as_ref().map(|r| {
+                    (
+                        r.shared.position.load(Ordering::Relaxed),
+                        r.shared.playing.load(Ordering::Relaxed),
+                        r.loop_region,
+                    )
+                });
+                self.start(spec, resume)
+            }
+        }
+    }
+
+    fn set_mix(&mut self, stem: StemId, mix: &StemMix) -> Result<(), PortError> {
+        // Validate before sending, so an unknown stem never reaches the audio thread.
+        let known = self
+            .running
+            .as_ref()
+            .ok_or_else(|| PortError("no graph is loaded".into()))?
+            .spec
+            .stems
+            .iter()
+            .any(|s| s.id == stem);
+        if !known {
+            return Err(PortError(format!("unknown stem {stem:?}")));
+        }
+        self.send(Message::SetMix { stem, mix: *mix })?;
+        // Only a message that reached the queue may be reflected in the stored spec.
+        if let Some(running) = self.running.as_mut()
+            && let Some(entry) = running.spec.stems.iter_mut().find(|s| s.id == stem)
+        {
+            entry.mix = *mix;
+        }
+        Ok(())
+    }
+
+    fn set_safety_limiter(&mut self, enabled: bool) -> Result<(), PortError> {
+        if self.running.is_none() {
+            return Err(PortError("no graph is loaded".into()));
+        }
+        self.send(Message::SetSafetyLimiter(enabled))?;
+        if let Some(running) = self.running.as_mut() {
+            running.spec.master.safety_limiter = enabled;
+        }
+        Ok(())
+    }
+
+    fn play(&mut self) -> Result<(), PortError> {
+        self.send(Message::Play)
+    }
+
+    fn pause(&mut self) -> Result<(), PortError> {
+        self.send(Message::Pause)
+    }
+
+    fn seek(&mut self, position: FrameCount) -> Result<(), PortError> {
+        self.send(Message::Seek(position.0))
+    }
+
+    fn set_loop(&mut self, region: Option<LoopRegion>) -> Result<(), PortError> {
+        if self.running.is_none() {
+            return Err(PortError("no graph is loaded".into()));
+        }
+        let pair = region.map(|r| (r.start().0, r.end().0));
+        self.send(Message::SetLoop(pair))?;
+        if let Some(running) = self.running.as_mut() {
+            running.loop_region = pair;
+        }
+        Ok(())
+    }
+
+    fn health(&self) -> EngineHealth {
+        match &self.running {
+            Some(r) => {
+                let transport = r.shared.position.load(Ordering::Relaxed);
+                let latency = r.shared.latency.load(Ordering::Relaxed);
+                // Spec §5: what is being heard, i.e. the transport minus total latency.
+                let heard = transport.saturating_sub(latency + u64::from(r.device.buffer_frames));
+                EngineHealth {
+                    dsp_load: f32::from_bits(r.shared.dsp_load_bits.load(Ordering::Relaxed)),
+                    xruns: r.shared.xruns.load(Ordering::Relaxed),
+                    underruns: r.shared.underruns.load(Ordering::Relaxed),
+                    sample_rate: r.spec.sample_rate,
+                    buffer_frames: r.device.buffer_frames,
+                    resampling: r.resampling,
+                    playing: r.shared.playing.load(Ordering::Relaxed),
+                    position: FrameCount(heard),
+                }
+            }
+            None => EngineHealth {
+                dsp_load: 0.0,
+                xruns: 0,
+                underruns: 0,
+                sample_rate: SampleRate(0),
+                buffer_frames: self.config.buffer_frames,
+                resampling: false,
+                playing: false,
+                position: FrameCount(0),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MemorySourceOpener;
+    use crate::backend::FakeBackend;
+    use crate::testing::*;
+    use infamous_application::{AudioEngine, SourceOpener};
+    use infamous_domain::{Channels, EffectKind, EffectSlot, SlotId};
+    use infamous_units::FrameCount;
+
+    fn engine(
+        sources: Vec<(&str, Channels, Vec<f32>)>,
+        backend: FakeBackend,
+    ) -> NativeEngine<FakeBackend> {
+        let opener: Arc<dyn SourceOpener> = Arc::new(opener(sources));
+        NativeEngine::new(
+            EngineConfig::default(),
+            Arc::new(EffectRegistry::with_builtin()),
+            opener,
+            backend,
+        )
+    }
+
+    fn drive_until_sound(backend: &FakeBackend, frames: usize) -> Vec<f32> {
+        let mut out = Vec::new();
+        assert!(wait_until(|| {
+            out = backend.drive(frames);
+            out.iter().any(|v| *v != 0.0)
+        }));
+        out
+    }
+
+    fn one_stem(frames: u64) -> infamous_domain::GraphSpec {
+        graph(vec![stem(1, "a", Channels::Mono, frames)])
+    }
+
+    #[test]
+    fn plays_through_the_device_callback_at_the_project_rate() {
+        let backend = FakeBackend::new(vec![44_100, 48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.2; 200_000])],
+            backend.clone(),
+        );
+        e.load(&one_stem(200_000)).unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+        let more = backend.drive(256);
+        assert!((more[2 * 255] - 0.2).abs() < 1e-6);
+        let h = e.health();
+        assert!(h.playing && !h.resampling);
+        assert_eq!(h.sample_rate, RATE);
+        assert_eq!(h.buffer_frames, 256);
+        assert!(h.position.0 > 0);
+    }
+
+    #[test]
+    fn rate_fallback_uses_the_resampler() {
+        let mut spec = graph(vec![stem(1, "a", Channels::Mono, 200_000)]);
+        spec.sample_rate = SampleRate(44_100);
+        let tone: Vec<f32> = (0..200_000)
+            .map(|n| 0.5 * (2.0 * std::f32::consts::PI * 1_000.0 * n as f32 / 44_100.0).sin())
+            .collect();
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let o: Arc<dyn SourceOpener> = {
+            let mut m = MemorySourceOpener::new();
+            m.insert(
+                infamous_domain::CacheKey("a".into()),
+                Channels::Mono,
+                SampleRate(44_100),
+                tone,
+            );
+            Arc::new(m)
+        };
+        let mut e = NativeEngine::new(
+            EngineConfig::default(),
+            Arc::new(EffectRegistry::with_builtin()),
+            o,
+            backend.clone(),
+        );
+        e.load(&spec).unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 480);
+        backend.drive(4_800);
+        let mut left: Vec<f32> = Vec::new();
+        for _ in 0..100 {
+            left.extend(backend.drive(480).iter().step_by(2));
+        }
+        let crossings = left
+            .windows(2)
+            .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+            .count();
+        assert!((997..=1_003).contains(&crossings), "crossings {crossings}");
+        assert!(e.health().resampling);
+        assert_eq!(backend.opened_requests()[0].sample_rate, 48_000);
+    }
+
+    #[test]
+    fn device_loss_emits_an_event_and_recovers_on_the_default_device() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.2; 400_000])],
+            backend.clone(),
+        );
+        e.load(&one_stem(400_000)).unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+        backend.drive(2_560);
+        let before = e.health().position.0;
+        backend.lose_device();
+        let events = e.poll();
+        assert!(events.contains(&EngineEvent::DeviceLost), "{events:?}");
+        assert!(
+            events
+                .iter()
+                .any(|ev| matches!(ev, EngineEvent::DeviceRecovered { .. })),
+            "{events:?}"
+        );
+        assert_eq!(backend.opened_requests().len(), 2);
+        drive_until_sound(&backend, 256);
+        assert!(e.health().position.0 >= before.saturating_sub(1_000));
+    }
+
+    #[test]
+    fn a_failed_recovery_is_reported_not_panicked() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.2; 50_000])],
+            backend.clone(),
+        );
+        e.load(&one_stem(50_000)).unwrap();
+        backend.refuse_next_open();
+        backend.lose_device();
+        let events = e.poll();
+        assert!(events.contains(&EngineEvent::DeviceLost));
+        assert!(
+            events
+                .iter()
+                .any(|ev| matches!(ev, EngineEvent::RecoveryFailed(_))),
+            "{events:?}"
+        );
+    }
+
+    #[test]
+    fn a_second_load_changes_the_running_graph_live() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(
+            vec![
+                ("a", Channels::Mono, vec![0.1; 400_000]),
+                ("b", Channels::Mono, vec![0.2; 400_000]),
+            ],
+            backend.clone(),
+        );
+        let mut a = one_stem(400_000);
+        e.load(&a).unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+
+        a.stems[0].insert_slots = vec![EffectSlot {
+            id: SlotId(1),
+            kind: EffectKind("gain".into()),
+            bypassed: false,
+            params: std::collections::BTreeMap::from([("db".to_owned(), -6.0206)]),
+        }];
+        a.stems.push(stem(2, "b", Channels::Mono, 400_000));
+        e.load(&a).unwrap();
+        // The new stem's stream must fill first; then 0.1 * 0.5 + 0.2.
+        assert!(wait_until(|| {
+            let out = backend.drive(256);
+            (out[2 * 255] - 0.25).abs() < 1e-3
+        }));
+        // Removing it again returns to the first stem alone.
+        let mut only_a = a.clone();
+        only_a.stems.truncate(1);
+        e.load(&only_a).unwrap();
+        assert!(wait_until(
+            || (backend.drive(256)[2 * 255] - 0.05).abs() < 1e-3
+        ));
+    }
+
+    #[test]
+    fn an_invalid_graph_is_rejected_and_playback_continues() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.2; 200_000])],
+            backend.clone(),
+        );
+        e.load(&one_stem(200_000)).unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+        let mut bad = one_stem(200_000);
+        bad.stems[0].insert_slots = vec![EffectSlot {
+            id: SlotId(9),
+            kind: EffectKind("does-not-exist".into()),
+            bypassed: false,
+            params: std::collections::BTreeMap::new(),
+        }];
+        assert!(e.load(&bad).is_err());
+        let out = backend.drive(256);
+        assert!((out[2 * 255] - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn transport_and_mix_commands_require_a_loaded_graph() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(vec![], backend);
+        assert!(e.play().is_err());
+        assert!(e.seek(FrameCount(10)).is_err());
+        assert_eq!(e.health().position, FrameCount(0));
+    }
+
+    #[test]
+    fn a_failed_reopen_on_load_leaves_no_stale_state() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.2; 400_000])],
+            backend.clone(),
+        );
+        e.load(&one_stem(400_000)).unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+        // The reopen will fail — but only after the old stream has already been closed.
+        backend.refuse_next_open();
+        // A different rate forces the full-restart path that goes through `start`.
+        let mut other = one_stem(400_000);
+        other.sample_rate = SampleRate(44_100);
+        assert!(e.load(&other).is_err());
+        // No stale `Running` is left behind: the honest state is "nothing loaded".
+        let h = e.health();
+        assert!(!h.playing, "playing {}", h.playing);
+        assert_eq!(h.position, FrameCount(0));
+        // A retried load takes the full-restart branch; the transport starts fresh (paused).
+        e.load(&one_stem(400_000)).unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+    }
+
+    #[test]
+    fn a_layout_change_replaces_the_stem_without_a_click() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        // The same ramp on both sides of the swap: a mono source, then a stereo source whose
+        // two channels carry identical content — so the expected output is unchanged.
+        let ramp = ramp_signal(200_000);
+        let stereo: Vec<f32> = ramp.iter().flat_map(|&v| [v, v]).collect();
+        let mut e = engine(
+            vec![("m", Channels::Mono, ramp), ("s", Channels::Stereo, stereo)],
+            backend.clone(),
+        );
+        let mut spec = graph(vec![stem(1, "m", Channels::Mono, 200_000)]);
+        e.load(&spec).unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+        // Swap late enough that a level discontinuity would be audible (ramp level ≥ 0.03).
+        assert!(wait_until(|| {
+            backend.drive(256);
+            e.health().position.0 > 30_000
+        }));
+        spec.stems[0] = stem(1, "s", Channels::Stereo, 200_000);
+        e.load(&spec).unwrap();
+        // The layout change takes the RemoveStem + AddStem path: the old voice fades out
+        // immediately, and the new one (a fresh stream that must first sync to the transport)
+        // starts its 240-frame fade-in only once its stream can deliver. The ramp advances
+        // 1e-6 per frame and each voice's level ramps over 240 frames, so a click — a jump
+        // of the signal level — would sit far above this bound.
+        let mut window: Vec<f32> = Vec::new();
+        for _ in 0..40 {
+            window.extend(backend.drive(256));
+        }
+        let left: Vec<f32> = window.iter().step_by(2).copied().collect();
+        let right: Vec<f32> = window.iter().skip(1).step_by(2).copied().collect();
+        let step = max_step(&left).max(max_step(&right));
+        // Measured 0.00013 post-fix (the 0.031 signal over a 240-frame ramp); pre-fix the
+        // new stem entered at full level: a step of 0.031.
+        assert!(step < 0.005, "step {step}");
+        // The stereo stem lands: both channels keep playing the same content (the compensated
+        // mono level equals the W3C balance pass-through of the stereo stem at pan 0).
+        let tail = left.len() - 512;
+        for i in tail..left.len() {
+            assert!((left[i] - right[i]).abs() < 1e-6, "channel mismatch at {i}");
+            assert!(left[i] > 0.0, "tail went silent at {i}");
+        }
+    }
+
+    fn max_step(channel: &[f32]) -> f32 {
+        channel
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0_f32, f32::max)
+    }
+
+    #[test]
+    fn a_stream_backed_stem_added_while_playing_fades_in_without_a_click() {
+        // Task 9's add-stem test with a prefetch-stream input instead of `DirectInput` — the
+        // live engine's `apply_diff` shape: the stream must sync to the transport before the
+        // level ramps, or the stem enters at full level (a step of its whole amplitude).
+        let registry = EffectRegistry::with_builtin();
+        let opener: Arc<dyn SourceOpener> = Arc::new(opener(vec![
+            ("a", Channels::Mono, vec![0.1; 200_000]),
+            ("b", Channels::Mono, vec![0.2; 200_000]),
+        ]));
+        let prefetcher = Prefetcher::new(2);
+        let (mut messages, message_rx) = message_ring(64);
+        let (retire_tx, _retired) = queue::<Retired>(64);
+        let shared = Arc::new(Shared::default());
+        let spec = graph(vec![stem(1, "a", Channels::Mono, 200_000)]);
+        let mut live = build_live(
+            &spec,
+            &registry,
+            &opener,
+            &prefetcher,
+            96_000,
+            message_rx,
+            Arc::clone(&shared),
+        )
+        .unwrap()
+        .with_retirer(Retirer::new(retire_tx));
+        let mut out = vec![0.0_f32; 512];
+        assert!(messages.push(Message::Play).is_ok());
+        assert!(wait_until(|| {
+            live.process(&mut out, 256);
+            out.iter().any(|v| *v != 0.0)
+        }));
+        // Advance the transport, so the added stem's stream must sync to a non-zero position.
+        for _ in 0..120 {
+            live.process(&mut out, 256);
+        }
+        // The second stem's voice, built exactly like `apply_diff` builds one — stream-backed.
+        let spec_b = stem(2, "b", Channels::Mono, 200_000);
+        let ctx = CompileContext {
+            registry: &registry,
+            max_block: 4_096,
+            ramp_frames: 240,
+        };
+        let chain = stem_chain(&spec_b, &ctx, RATE).unwrap();
+        let reader = opener.open(&spec_b.source).unwrap();
+        let input = open_stream(&prefetcher, reader, 96_000);
+        let voice =
+            Voice::new(&spec_b, true, Box::new(input), chain, true, 4_096, 240).with_fade_in();
+        assert!(
+            messages
+                .push(Message::AddStem {
+                    voice: Box::new(voice),
+                    mix: spec_b.mix,
+                })
+                .is_ok()
+        );
+        let mut window: Vec<f32> = Vec::new();
+        for _ in 0..40 {
+            live.process(&mut out, 256);
+            window.extend_from_slice(&out);
+        }
+        let left: Vec<f32> = window.iter().step_by(2).copied().collect();
+        let step = max_step(&left);
+        // Both signals are constant, so every step comes from the new stem's entry: a full
+        // level jump (0.2) would be ten times this bound; the 240-frame ramp steps 0.0008
+        // (measured 0.000833 post-fix; 0.20000002 pre-fix, the stem entering at full level).
+        assert!(step < 0.02, "step {step}");
+        // The added stem becomes audible on top of the constant 0.1 at its full 0.2 level.
+        let last = left[left.len() - 1];
+        assert!((last - 0.3).abs() < 1e-4, "{last}");
+    }
+
+    #[test]
+    fn add_then_remove_before_ready_leaves_no_ghost_stem() {
+        // A stem added live and removed again before its fresh stream can buffer must be
+        // swept — not fade in later and mix at full level forever (the removed-while-pending
+        // ghost). gap 0/1 remove it before the stream is ready (swept at parked silence);
+        // gap 2 is the ghost window (readiness lands on the removal block itself); gap 3
+        // removes it after the fade-in began (a normal ramp-down).
+        for gap in [0, 1, 2, 3] {
+            let backend = FakeBackend::new(vec![48_000], 48_000);
+            let mut e = engine(
+                vec![
+                    ("a", Channels::Mono, vec![0.1; 200_000]),
+                    ("b", Channels::Mono, vec![0.2; 200_000]),
+                ],
+                backend.clone(),
+            );
+            let mut spec = graph(vec![stem(1, "a", Channels::Mono, 200_000)]);
+            e.load(&spec).unwrap();
+            e.play().unwrap();
+            drive_until_sound(&backend, 256);
+            // Add stem b live…
+            spec.stems.push(stem(2, "b", Channels::Mono, 200_000));
+            e.load(&spec).unwrap();
+            // …and remove it again before its stream can buffer MIN_FILL_FRAMES.
+            for _ in 0..gap {
+                backend.drive(256);
+            }
+            spec.stems.truncate(1);
+            e.load(&spec).unwrap();
+            // Drain; only stem a (0.1) may remain — a ghost stem would mix at 0.3 forever.
+            for _ in 0..60 {
+                backend.drive(256);
+            }
+            let out = backend.drive(256);
+            for v in &out[out.len() - 4..] {
+                assert!(
+                    (v - 0.1).abs() < 1e-6,
+                    "gap {gap}: ghost stem still audible: {v}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_resampled_callback_never_allocates() {
+        use assert_no_alloc::assert_no_alloc;
+        // End to end over the fake: the device only offers 44.1 kHz, so the project rate is
+        // converted by the output resampler.
+        let backend = FakeBackend::new(vec![44_100], 44_100);
+        let sources = vec![("a", Channels::Mono, vec![0.2; 200_000])];
+        let mut e = engine(sources.clone(), backend.clone());
+        e.load(&one_stem(200_000)).unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 480);
+        assert!(e.health().resampling);
+        // `FakeBackend::drive` allocates its own output Vec on the calling thread, which the
+        // guard would flag as the fake's, not the callback's — and `drive`'s signature is
+        // fixed. So run the engine's own resampled callback (built exactly as `start` builds
+        // it) over a pre-allocated buffer instead.
+        let registry = EffectRegistry::with_builtin();
+        let opener: Arc<dyn SourceOpener> = Arc::new(opener(sources));
+        let prefetcher = Prefetcher::new(2);
+        let (mut messages, message_rx) = message_ring(64);
+        let (retire_tx, _retired) = queue::<Retired>(64);
+        let shared = Arc::new(Shared::default());
+        let spec = one_stem(200_000);
+        let live = build_live(
+            &spec,
+            &registry,
+            &opener,
+            &prefetcher,
+            96_000,
+            message_rx,
+            Arc::clone(&shared),
+        )
+        .unwrap()
+        .with_retirer(Retirer::new(retire_tx));
+        let mut callback =
+            NativeEngine::<FakeBackend>::callback(live, shared, 48_000, 44_100).unwrap();
+        assert!(messages.push(Message::Play).is_ok());
+        let mut out = vec![0.0_f32; 960];
+        // Warm-up outside the guard until the stream has filled and the fade-in is audible.
+        assert!(wait_until(|| {
+            callback(&mut out);
+            out.iter().any(|v| *v != 0.0)
+        }));
+        assert_no_alloc(|| {
+            for _ in 0..10 {
+                callback(&mut out);
+            }
+        });
+    }
+}

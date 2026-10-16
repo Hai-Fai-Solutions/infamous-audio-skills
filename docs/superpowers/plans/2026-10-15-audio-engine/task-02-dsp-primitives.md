@@ -24,7 +24,7 @@
     `trait AudioEffect: Send { fn channel_support(&self) -> ChannelSupport; fn latency(&self) -> u32 { 0 } fn reset(&mut self); fn process(&mut self, channels: &mut [&mut [f32]]); }`.
   - `GainEffect::new(Db)`; `LowPass::new(Hz, q: f32, SampleRate)`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create the six module files with only their `#[cfg(test)]` modules (below), declare them in
 `lib.rs` (`mod ramp; mod pan; mod crossfade; mod delay; mod effect; mod effects;` plus the `pub use`
@@ -259,12 +259,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-dsp`
 Expected: FAIL to compile (items not found).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `ramp.rs` (above the tests):
 
@@ -616,12 +616,12 @@ impl AudioEffect for LowPass {
 }
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-dsp`
 Expected: PASS (all tests above).
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all --check && cargo xtask arch-check`
 Expected: clean.

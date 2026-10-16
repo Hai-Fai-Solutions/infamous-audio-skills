@@ -1,0 +1,32 @@
+[package]
+name = "infamous-adapter-engine"
+description = "Real-time audio engine: graph, voices, transport, prefetch and the device backend."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cpal.workspace = true
+infamous-application.workspace = true
+infamous-domain.workspace = true
+infamous-dsp.workspace = true
+infamous-units.workspace = true
+rubato.workspace = true
+rtrb.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+assert_no_alloc.workspace = true
+hound.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+
+[[bench]]
+name = "stress"
+harness = false
+
+[lints]
+workspace = true

@@ -15,7 +15,8 @@
   `docs/deployment/`, `docs/separation.md`, `docs/separation-release.md`,
   `.github/workflows/separator-release.yml`, `.github/workflows/release.yml`
 - Modify: `mise.toml`, `.github/workflows/ci.yml`, `.github/workflows/bump.yml`,
-  `.pre-commit-config.yaml`, `README.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md`, `AGENTS.md`
+  `.pre-commit-config.yaml`, `README.md`, `ARCHITECTURE.md`, `CONTRIBUTING.md`, `AGENTS.md`,
+  `.gitignore`, `apps/cli/tests/cli.rs`
 
 **Interfaces:**
 - Consumes: tag `v0.11.0`; the Rust workspace of sub-project 0.
@@ -23,7 +24,7 @@
   `crates/adapters/engine/tests/golden/{case}_stem{k}.wav` (inputs), `{case}_mix.wav` (sum after
   pan) and `{case}_final.wav` (after finalise), with parameters in `cases.json`.
 
-- [ ] **Step 1: Create the worktree and branch**
+- [x] **Step 1: Create the worktree and branch**
 
 ```bash
 git worktree add ../infamous-audio-skills-engine -b feat/audio-engine design/rust-rewrite
@@ -32,7 +33,7 @@ cd ../infamous-audio-skills-engine && mise trust
 
 All following steps run in `../infamous-audio-skills-engine`.
 
-- [ ] **Step 2: Verify the safety net (stop if it fails)**
+- [x] **Step 2: Verify the safety net (stop if it fails)**
 
 ```bash
 git rev-parse --verify "v0.11.0^{commit}"
@@ -42,7 +43,7 @@ git ls-remote --tags origin v0.11.0
 Expected: a commit hash from the first command and one line from the second. If the second prints
 nothing, STOP and report BLOCKED: the tag is not on the remote and nothing may be deleted yet.
 
-- [ ] **Step 3: Write the golden capture script**
+- [x] **Step 3: Write the golden capture script**
 
 `crates/adapters/engine/tests/golden/capture_v0_11_0.py`:
 
@@ -162,7 +163,7 @@ stereo mix there. An all-mono mix panned to the centre would be a mono file in v
 therefore not a golden case (the engine master is always stereo; see the README written in
 Step 5).
 
-- [ ] **Step 4: Run it against the tag in a throwaway worktree**
+- [x] **Step 4: Run it against the tag in a throwaway worktree**
 
 ```bash
 SCRIPT="$PWD/crates/adapters/engine/tests/golden/capture_v0_11_0.py"
@@ -180,7 +181,7 @@ about 192 kB mono or 384 kB stereo). If the import of `infamous_audio` fails bec
 `__init__` pulls in heavy dependencies, add `--with soundfile --with librosa --with typer` to the
 `uv run` line, nothing else.
 
-- [ ] **Step 5: Write the fixtures README and commit the fixtures**
+- [x] **Step 5: Write the fixtures README and commit the fixtures**
 
 `crates/adapters/engine/tests/golden/README.md`:
 
@@ -201,7 +202,7 @@ git add crates/adapters/engine/tests/golden
 git commit -m "test(engine): add golden reference outputs captured from v0.11.0"
 ```
 
-- [ ] **Step 6: Move the skills, then delete the Python code**
+- [x] **Step 6: Move the skills, then delete the Python code**
 
 ```bash
 mkdir -p skills
@@ -226,7 +227,7 @@ git rm -r -q src tests separator \
 If `git rm` reports a path that no longer exists, drop that path and continue. Do not commit yet:
 the tooling files in the next steps must change in the same commit so the tree is never broken.
 
-- [ ] **Step 7: Commitizen configuration**
+- [x] **Step 7: Commitizen configuration**
 
 `.cz.toml`:
 
@@ -243,7 +244,7 @@ version_files = ["Cargo.toml:^version ="]
 `version_provider = "scm"` derives the current version from the latest tag, and `version_files`
 writes the new version into the workspace `Cargo.toml`.
 
-- [ ] **Step 8: `mise.toml`**
+- [x] **Step 8: `mise.toml`**
 
 Replace the whole file with:
 
@@ -295,7 +296,7 @@ description = "Stop the local observability stack"
 run = "docker compose -f dev/observability/compose.yaml down"
 ```
 
-- [ ] **Step 9: CI workflows**
+- [x] **Step 9: CI workflows**
 
 Replace `.github/workflows/ci.yml` with:
 
@@ -384,13 +385,13 @@ In `.github/workflows/bump.yml` replace the `Install dependencies` step (`mise r
 with `run: mise install`, and replace `uv run cz bump --yes` with
 `uvx --from commitizen==4.19.1 cz bump --yes`.
 
-- [ ] **Step 10: Pre-commit hooks**
+- [x] **Step 10: Pre-commit hooks**
 
 In `.pre-commit-config.yaml` delete the `ruff-pre-commit` repo block (hooks `ruff-format`, `ruff`)
 and the local `mypy` hook block. Keep every other hook (hygiene, gitleaks, commitizen, Entire,
 CodeGraph, `cargo-fmt`, `cargo-arch-check`, `cargo-clippy`).
 
-- [ ] **Step 11: Documentation**
+- [x] **Step 11: Documentation**
 
 Rewrite `README.md` completely:
 
@@ -423,7 +424,7 @@ every instruction about `uv`, `pytest`, `ruff`, `mypy`, the web UI and Python pa
 replace the build and test instructions with `mise run rs-check`; keep the commit conventions and
 any CodeGraph or agent-workflow guidance unchanged.
 
-- [ ] **Step 12: Verify**
+- [x] **Step 12: Verify**
 
 ```bash
 mise run rs-check
@@ -438,7 +439,7 @@ Expected: `rs-check` exits 0; the `git grep` prints nothing (`mise.toml`, the pr
 or 21 (nothing to bump), and creates no tag or commit (`git tag --list 'v*' | tail -1` is
 unchanged).
 
-- [ ] **Step 13: Commit**
+- [x] **Step 13: Commit**
 
 ```bash
 git add -A

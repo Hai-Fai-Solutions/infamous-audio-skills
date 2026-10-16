@@ -39,6 +39,10 @@ impl<C: LogControl, S: LogStore> CommandHandler for DiagnosticsHandler<C, S> {
                     })?;
                 Ok(vec![Event::LogsQueried(result)])
             }
+            other => Err(AppError::Port {
+                port: "DiagnosticsHandler",
+                message: format!("not a diagnostics command: {}", other.kind()),
+            }),
         }
     }
 }

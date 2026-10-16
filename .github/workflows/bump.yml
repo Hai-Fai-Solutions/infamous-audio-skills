@@ -1,8 +1,10 @@
 name: Bump version
 
-# Runs on every push to main except the bump commit itself.
-# Requires a PAT stored as PAT_TOKEN so the pushed tag triggers the release
-# workflow — GITHUB_TOKEN cannot trigger downstream workflow runs.
+# Runs on every push to main except the bump commit itself. The bump maintains
+# Cargo.toml and CHANGELOG.md only; a release workflow returns in a later
+# sub-project.
+# Requires a PAT stored as PAT_TOKEN so the pushed tag and commit can trigger
+# downstream workflow runs — GITHUB_TOKEN cannot.
 # Create a fine-grained PAT with "Contents: read and write" and add it at
 # Settings > Secrets > Actions > PAT_TOKEN.
 
@@ -26,7 +28,7 @@ jobs:
       - uses: jdx/mise-action@v2
 
       - name: Install dependencies
-        run: mise run install
+        run: mise install
 
       - name: Configure git
         run: |
@@ -51,7 +53,7 @@ jobs:
         id: bump
         run: |
           set +e
-          uv run cz bump --yes
+          uvx --from commitizen==4.19.1 cz bump --yes
           CZ_EXIT=$?
           set -e
           if [ "$CZ_EXIT" -eq 21 ]; then

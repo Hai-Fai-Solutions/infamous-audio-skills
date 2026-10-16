@@ -22,7 +22,7 @@
     `RealtimeCore`, `MasterRuntime`, `CompileContext`, `build_voices`, `build_master`, with the
     signatures in the code below (Task 8 and 9 build on them).
 
-- [ ] **Step 1: Crate skeleton and shared test helpers**
+- [x] **Step 1: Crate skeleton and shared test helpers**
 
 Root `Cargo.toml`: add `"crates/adapters/engine"` to `members`;
 `infamous-adapter-engine = { path = "crates/adapters/engine" }`, `rtrb = "0.3"`,
@@ -168,7 +168,7 @@ pub fn render_all(spec: &GraphSpec, opener: MemorySourceOpener, block: u32) -> V
 }
 ```
 
-- [ ] **Step 2: Write the failing tests**
+- [x] **Step 2: Write the failing tests**
 
 `src/render.rs` (tests only for now):
 
@@ -634,12 +634,12 @@ fn mixed_layouts_match_v0_11_0() {
 }
 ```
 
-- [ ] **Step 3: Run to verify failure**
+- [x] **Step 3: Run to verify failure**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile (modules not implemented).
 
-- [ ] **Step 4: Implement the building blocks**
+- [x] **Step 4: Implement the building blocks**
 
 `src/planar.rs`:
 
@@ -1417,14 +1417,14 @@ impl OfflineRenderer for OfflineEngine {
 }
 ```
 
-- [ ] **Step 5: Run to verify they pass**
+- [x] **Step 5: Run to verify they pass**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: PASS (render tests, chain tests, the no-allocation test and the golden tests). If a
 golden case fails by more than `1e-5`, print the case and the index of the largest difference;
 a difference that grows with the sample index points to a pan-law formula error, not rounding.
 
-- [ ] **Step 6: Lint and commit**
+- [x] **Step 6: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all --check && cargo xtask arch-check && cargo deny check`
 Expected: clean.

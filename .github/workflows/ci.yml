@@ -1,3 +1,4 @@
+---
 name: CI
 
 on:
@@ -27,86 +28,6 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: gitleaks git --redact --verbose --log-opts="${BASE_SHA}..${HEAD_SHA}"
 
-  check:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: write
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: jdx/mise-action@v2
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust/audiofx -> target
-
-      - name: Install dependencies
-        run: mise run install
-
-      - name: Build audiofx native extension
-        run: mise run build-ext
-
-      - name: Lint and typecheck
-        run: mise run lint && mise run typecheck
-
-      - name: Test with coverage
-        run: mise run coverage
-
-      - name: Post coverage comment
-        uses: py-cov-action/python-coverage-comment-action@v3
-        with:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          MINIMUM_GREEN: 95
-          MINIMUM_ORANGE: 70
-
-  separator:
-    # The helper's tests use a fake torch and demucs, so this needs neither; it catches drift
-    # between the helper and the app's protocol before a release tag does.
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: jdx/mise-action@v2
-
-      - name: Test the separator helper
-        run: mise run separator-test
-
-  e2e:
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions:
-      contents: read
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: jdx/mise-action@v2
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust/audiofx -> target
-
-      - name: Install dependencies
-        run: mise run install
-
-      - name: Build audiofx WASM bundle
-        run: mise run build-wasm
-
-      - name: Install Playwright Chromium
-        run: uv run playwright install --with-deps chromium
-
-      - name: Browser tests
-        run: mise run e2e
-
   rust:
     if: github.event_name == 'pull_request'
     strategy:
@@ -120,6 +41,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+
+      - name: Audio development headers (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
 
       - uses: jdx/mise-action@v2
         with:
@@ -135,6 +60,9 @@ jobs:
 
       - name: Test
         run: cargo test --workspace --all-features
+
+      - name: Test audiofx (outside the workspace until sub-project 2)
+        run: cargo test --manifest-path rust/audiofx/Cargo.toml
 
       - name: Architecture rules
         run: cargo xtask arch-check

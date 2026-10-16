@@ -1,0 +1,74 @@
+{
+  "mono_pan": {
+    "rate": 48000,
+    "stems": [
+      {
+        "channels": 1,
+        "pan": -0.5
+      },
+      {
+        "channels": 1,
+        "pan": 0.5
+      }
+    ],
+    "compensate": true,
+    "mode": "peak",
+    "target_lufs": -23.0,
+    "ceiling_db": -1.0
+  },
+  "stereo_balance": {
+    "rate": 48000,
+    "stems": [
+      {
+        "channels": 2,
+        "pan": 0.3
+      },
+      {
+        "channels": 1,
+        "pan": -0.25
+      }
+    ],
+    "compensate": true,
+    "mode": "peak",
+    "target_lufs": -23.0,
+    "ceiling_db": -1.0
+  },
+  "loudness": {
+    "rate": 48000,
+    "stems": [
+      {
+        "channels": 1,
+        "pan": -1.0
+      },
+      {
+        "channels": 1,
+        "pan": 1.0
+      },
+      {
+        "channels": 2,
+        "pan": 0.0
+      }
+    ],
+    "compensate": true,
+    "mode": "loudness",
+    "target_lufs": -23.0,
+    "ceiling_db": -1.0
+  },
+  "loudness_clamped": {
+    "rate": 48000,
+    "stems": [
+      {
+        "channels": 1,
+        "pan": -1.0
+      },
+      {
+        "channels": 1,
+        "pan": 1.0
+      }
+    ],
+    "compensate": true,
+    "mode": "loudness",
+    "target_lufs": -3.0,
+    "ceiling_db": -1.0
+  }
+}

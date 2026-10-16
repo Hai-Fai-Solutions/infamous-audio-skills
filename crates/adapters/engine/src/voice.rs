@@ -1,0 +1,363 @@
+//! One stem at run time: input, trim, chain, fader and pan, summed into the bus.
+
+use infamous_domain::{StemId, StemMix, StemSpec};
+use infamous_dsp::{Crossfade, FadeShape, Ramp, balance_gains, mono_gains};
+
+use crate::chain::{ChainFade, ChainRuntime};
+use crate::input::StemInput;
+use crate::planar::Planar;
+use crate::retire::{Retired, Retirer};
+
+/// A source that is waiting to crossfade with the current one.
+struct SourceSwap {
+    input: Box<dyn StemInput>,
+    length: u64,
+    countdown: u64,
+    fade: Option<Crossfade>,
+    region: Option<(u64, u64)>,
+}
+
+pub(crate) struct Voice {
+    pub id: StemId,
+    /// Length of the source in frames (for transport end and underrun accounting).
+    pub length: u64,
+    /// Frames delivered by the input in the last block.
+    pub last_delivered: usize,
+    input: Box<dyn StemInput>,
+    in_channels: usize,
+    trim: Ramp,
+    level: Ramp,
+    pan: Ramp,
+    compensate: bool,
+    chain: Box<ChainRuntime>,
+    fading: Option<ChainFade>,
+    scratch: Planar,
+    fade_buf: Planar,
+    interleaved: Vec<f32>,
+    interleaved_b: Vec<f32>,
+    swap: Option<SourceSwap>,
+    removing: bool,
+    ramp_frames: u32,
+    /// The stem was added while playing: its level ramp starts only once the input has
+    /// buffered, so it does not fade in while silent and then enter at full level.
+    fade_in_pending: bool,
+    /// The mix's level gain, kept current while the fade-in ramp is parked at silence.
+    level_target: f32,
+}
+
+fn trim_gain(mix: &StemMix) -> f32 {
+    mix.trim.to_linear() * if mix.polarity_inverted { -1.0 } else { 1.0 }
+}
+
+fn level_gain(mix: &StemMix, audible: bool) -> f32 {
+    if audible { mix.fader.to_linear() } else { 0.0 }
+}
+
+impl Voice {
+    pub fn new(
+        spec: &StemSpec,
+        audible: bool,
+        input: Box<dyn StemInput>,
+        chain: ChainRuntime,
+        compensate: bool,
+        max_block: usize,
+        ramp_frames: u32,
+    ) -> Self {
+        let in_channels = input.channels();
+        Self {
+            id: spec.id,
+            length: spec.frames.0,
+            last_delivered: 0,
+            input,
+            in_channels,
+            trim: Ramp::new(trim_gain(&spec.mix)),
+            level: Ramp::new(level_gain(&spec.mix, audible)),
+            pan: Ramp::new(spec.mix.pan),
+            compensate,
+            chain: Box::new(chain),
+            fading: None,
+            scratch: Planar::new(max_block),
+            fade_buf: Planar::new(max_block),
+            interleaved: vec![0.0; max_block * 2],
+            interleaved_b: vec![0.0; max_block * 2],
+            swap: None,
+            removing: false,
+            ramp_frames,
+            fade_in_pending: false,
+            level_target: level_gain(&spec.mix, audible),
+        }
+    }
+
+    pub fn latency(&self) -> u32 {
+        self.chain.total_latency()
+    }
+
+    /// Arms the fade-in from silence to the mix level over `ramp_frames`, so a stem added
+    /// while playing fades in instead of clicking. The ramp starts once the input has
+    /// buffered [`Self::begin_fade_in_when_ready`]'s `min_frames`: a stream-backed stem
+    /// added during playback must not fade in while its stream is still syncing (it would
+    /// enter at full level when the first frames arrive).
+    #[must_use]
+    pub fn with_fade_in(mut self) -> Self {
+        self.level = Ramp::new(0.0);
+        self.fade_in_pending = true;
+        self
+    }
+
+    /// Starts the pending fade-in once the input has buffered; true when the fade began.
+    /// A stem removed before its fade-in started is swept instead.
+    pub fn begin_fade_in_when_ready(&mut self, min_frames: usize) -> bool {
+        if self.fade_in_pending && !self.removing && self.ready(min_frames) {
+            self.fade_in_pending = false;
+            self.level.set_target(self.level_target, self.ramp_frames);
+            return true;
+        }
+        false
+    }
+
+    pub fn set_mix(&mut self, mix: &StemMix, audible: bool) {
+        self.trim.set_target(trim_gain(mix), self.ramp_frames);
+        self.level_target = level_gain(mix, audible);
+        if !self.fade_in_pending {
+            self.level.set_target(self.level_target, self.ramp_frames);
+        }
+        self.pan.set_target(mix.pan, self.ramp_frames);
+    }
+
+    pub fn restart(&mut self, start: u64, loop_region: Option<(u64, u64)>) {
+        self.input.restart(start, loop_region);
+        self.chain.reset();
+    }
+
+    pub fn ready(&mut self, min_frames: usize) -> bool {
+        self.input.ready(min_frames)
+    }
+
+    pub fn set_compensation(&mut self, on: bool) {
+        self.compensate = on;
+    }
+
+    /// Replaces the chain; the outgoing one is faded out over `frames` and then retired.
+    pub fn replace_chain(&mut self, chain: Box<ChainRuntime>, frames: u32, retire: &mut Retirer) {
+        let old = std::mem::replace(&mut self.chain, chain);
+        if let Some(previous) = self.fading.take() {
+            retire.retire(Retired::Chain(previous.old));
+        }
+        self.fading = Some(ChainFade::new(old, frames));
+    }
+
+    /// Replaces the input immediately (nothing is playing, so there is no click to avoid).
+    pub fn replace_source_now(
+        &mut self,
+        mut input: Box<dyn StemInput>,
+        length: u64,
+        position: u64,
+        region: Option<(u64, u64)>,
+        retire: &mut Retirer,
+    ) {
+        input.restart(position, region.filter(|(_, end)| position < *end));
+        let old = std::mem::replace(&mut self.input, input);
+        self.length = length;
+        retire.retire(Retired::Input(old));
+        if let Some(swap) = self.swap.take() {
+            retire.retire(Retired::Input(swap.input));
+        }
+    }
+
+    /// Prepares a swap that happens `horizon` frames from now, at project position `switch_pos`.
+    pub fn begin_source_swap(
+        &mut self,
+        mut input: Box<dyn StemInput>,
+        length: u64,
+        switch_pos: u64,
+        region: Option<(u64, u64)>,
+        horizon: u64,
+        retire: &mut Retirer,
+    ) {
+        input.restart(switch_pos, region.filter(|(_, end)| switch_pos < *end));
+        if let Some(previous) = self.swap.take() {
+            retire.retire(Retired::Input(previous.input));
+        }
+        self.swap = Some(SourceSwap {
+            input,
+            length,
+            countdown: horizon,
+            fade: None,
+            region,
+        });
+    }
+
+    /// Frames until the pending swap is due (only while it has not started fading).
+    pub fn swap_countdown(&self) -> Option<u64> {
+        self.swap
+            .as_ref()
+            .filter(|s| s.fade.is_none() && s.countdown > 0)
+            .map(|s| s.countdown)
+    }
+
+    /// True when the pending swap's moment has come and it has not started fading yet.
+    pub fn swap_due(&self) -> bool {
+        self.swap
+            .as_ref()
+            .is_some_and(|s| s.fade.is_none() && s.countdown == 0)
+    }
+
+    pub fn swap_ready(&mut self, min_frames: usize) -> bool {
+        self.swap
+            .as_mut()
+            .is_some_and(|s| s.input.ready(min_frames))
+    }
+
+    pub fn start_swap_fade(&mut self, frames: u32) {
+        if let Some(swap) = self.swap.as_mut() {
+            swap.fade = Some(Crossfade::new(FadeShape::EqualPower, frames));
+        }
+    }
+
+    /// The new input was not ready in time: try again `horizon` frames later at `switch_pos`.
+    pub fn postpone_swap(&mut self, switch_pos: u64, horizon: u64) {
+        if let Some(swap) = self.swap.as_mut() {
+            let region = swap.region.filter(|(_, end)| switch_pos < *end);
+            swap.input.restart(switch_pos, region);
+            swap.countdown = horizon;
+        }
+    }
+
+    /// Re-bases a pending source swap after the transport moved: a swap that has not started
+    /// fading switches `SWAP_HORIZON` frames after the new position; a crossfade already in
+    /// progress restarts the incoming input at the new position so it stays transport-aligned
+    /// while the fade finishes.
+    pub fn rebase_pending_swap(
+        &mut self,
+        start: u64,
+        switch_pos: u64,
+        horizon: u64,
+        region: Option<(u64, u64)>,
+    ) {
+        if let Some(swap) = self.swap.as_mut() {
+            if swap.fade.is_some() {
+                swap.input
+                    .restart(start, region.filter(|(_, end)| start < *end));
+            } else {
+                // The loop bounds may have changed since the swap was queued.
+                swap.region = region;
+                self.postpone_swap(switch_pos, horizon);
+            }
+        }
+    }
+
+    /// Counts played frames down towards the swap.
+    pub fn consume_swap_time(&mut self, frames: u64) {
+        if let Some(swap) = self.swap.as_mut()
+            && swap.fade.is_none()
+        {
+            swap.countdown = swap.countdown.saturating_sub(frames);
+        }
+    }
+
+    /// Starts fading the stem out; it is removed once silent.
+    pub fn mark_removed(&mut self) {
+        self.removing = true;
+        self.fade_in_pending = false;
+        self.level.set_target(0.0, self.ramp_frames);
+    }
+
+    pub fn is_removed(&self) -> bool {
+        self.removing && self.level.is_idle() && self.level.value() == 0.0
+    }
+
+    pub fn is_removing(&self) -> bool {
+        self.removing
+    }
+
+    /// Mixes `frames` frames into `bus` (which accumulates).
+    pub fn process_block(&mut self, frames: usize, bus: &mut Planar, retire: &mut Retirer) {
+        let ch = self.in_channels;
+        let mut swap_finished = false;
+        let got = match self.swap.as_mut() {
+            Some(swap) if swap.fade.is_some() => {
+                let a = self.input.pull(&mut self.interleaved, frames);
+                self.interleaved[a * ch..frames * ch].fill(0.0);
+                let b = swap.input.pull(&mut self.interleaved_b, frames);
+                self.interleaved_b[b * ch..frames * ch].fill(0.0);
+                if let Some(fade) = swap.fade.as_mut() {
+                    for i in 0..frames {
+                        let (old, new) = fade.next();
+                        for c in 0..ch {
+                            let k = i * ch + c;
+                            self.interleaved[k] =
+                                self.interleaved[k] * old + self.interleaved_b[k] * new;
+                        }
+                    }
+                    swap_finished = fade.is_done();
+                }
+                a.max(b)
+            }
+            _ => self.input.pull(&mut self.interleaved, frames),
+        };
+        if swap_finished && let Some(swap) = self.swap.take() {
+            let old = std::mem::replace(&mut self.input, swap.input);
+            self.length = swap.length;
+            retire.retire(Retired::Input(old));
+        }
+        self.last_delivered = got;
+        self.interleaved[got * ch..frames * ch].fill(0.0);
+        {
+            let (l, r) = self.scratch.pair(frames);
+            for i in 0..frames {
+                let g = self.trim.next();
+                l[i] = self.interleaved[i * ch] * g;
+                if ch == 2 {
+                    r[i] = self.interleaved[i * ch + 1] * g;
+                }
+            }
+        }
+        if let Some(fade) = self.fading.as_mut() {
+            self.fade_buf.copy_from(&self.scratch, frames);
+            fade.old.process(&mut self.fade_buf, frames);
+            self.chain.process(&mut self.scratch, frames);
+            fade.blend(
+                &mut self.fade_buf,
+                &mut self.scratch,
+                self.chain.out_channels(),
+                frames,
+            );
+            if fade.is_done()
+                && let Some(done) = self.fading.take()
+            {
+                retire.retire(Retired::Chain(done.old));
+            }
+        } else {
+            self.chain.process(&mut self.scratch, frames);
+        }
+        let out_ch = self.chain.out_channels();
+        let ramping = !self.pan.is_idle();
+        let (sl, sr) = self.scratch.pair(frames);
+        let (bl, br) = bus.pair(frames);
+        let fixed_mono = mono_gains(self.pan.value(), self.compensate);
+        let fixed_balance = balance_gains(self.pan.value());
+        for i in 0..frames {
+            let level = self.level.next();
+            let pan = self.pan.next();
+            if out_ch == 1 {
+                let (gl, gr) = if ramping {
+                    mono_gains(pan, self.compensate)
+                } else {
+                    fixed_mono
+                };
+                let x = sl[i] * level;
+                bl[i] += x * gl;
+                br[i] += x * gr;
+            } else {
+                let g = if ramping {
+                    balance_gains(pan)
+                } else {
+                    fixed_balance
+                };
+                let (a, b) = (sl[i] * level, sr[i] * level);
+                bl[i] += a * g.l_from_l + b * g.l_from_r;
+                br[i] += b * g.r_from_r + a * g.r_from_l;
+            }
+        }
+    }
+}

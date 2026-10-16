@@ -27,7 +27,7 @@
     (`samples()`, `finished()`, `format()`).
   - `infamous_adapter_audio_files::WavFileFactory`.
 
-- [ ] **Step 1: Write the failing tests for the use case**
+- [x] **Step 1: Write the failing tests for the use case**
 
 `crates/application/src/render_mix.rs` (tests only for now):
 
@@ -139,12 +139,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-application render_mix`
 Expected: FAIL to compile.
 
-- [ ] **Step 3: Implement the use case and the fakes**
+- [x] **Step 3: Implement the use case and the fakes**
 
 `render_mix.rs` (above the tests):
 
@@ -461,12 +461,12 @@ impl OutputFileFactory for FakeOutputFactory {
 `crate::render_mix::{OutputFile, OutputFileFactory, OutputFormat}`,
 `crate::source_ports::CancelToken`.)
 
-- [ ] **Step 4: Run to verify the use-case tests pass**
+- [x] **Step 4: Run to verify the use-case tests pass**
 
 Run: `cargo test -p infamous-application`
 Expected: PASS.
 
-- [ ] **Step 5: WAV output — failing tests, then implementation**
+- [x] **Step 5: WAV output — failing tests, then implementation**
 
 `crates/adapters/audio-files/src/wav.rs` (tests first):
 
@@ -613,7 +613,7 @@ one entry under `[dependencies]` and remove the dev-dependency line).
 Run: `cargo test -p infamous-adapter-audio-files`
 Expected: PASS.
 
-- [ ] **Step 6: End-to-end golden test of the export**
+- [x] **Step 6: End-to-end golden test of the export**
 
 `apps/cli/Cargo.toml`: add under `[dev-dependencies]`:
 `infamous-adapter-engine.workspace = true`, `infamous-adapter-audio-files.workspace = true`,
@@ -730,7 +730,7 @@ means the loudness measurement disagrees: print `outcome.integrated_lufs` and co
 Python value from the capture (`finalize_mix_bus` on `{case}_mix.wav`); report, do not widen the
 tolerance.
 
-- [ ] **Step 7: The stress benchmark**
+- [x] **Step 7: The stress benchmark**
 
 `crates/adapters/engine/Cargo.toml`:
 
@@ -849,7 +849,7 @@ Run: `STRESS_SECONDS=5 cargo bench -p infamous-adapter-engine`
 Expected: prints the report (no assertion on the numbers). Run it with the default 60 s once on
 this machine and put the output in the task report.
 
-- [ ] **Step 8: Documentation**
+- [x] **Step 8: Documentation**
 
 Append to `ARCHITECTURE.md`:
 
@@ -879,7 +879,7 @@ Checks: `mise run rs-check`; stress run: `mise run rs-bench`; real device:
 `cargo test -p infamous-adapter-engine --test device_smoke -- --ignored`.
 ````
 
-- [ ] **Step 9: Full verification and commit**
+- [x] **Step 9: Full verification and commit**
 
 Run: `mise run rs-check`
 Expected: exit 0 (fmt, clippy, tests, audiofx tests, arch-check, deny).

@@ -22,6 +22,12 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+infamous-adapter-engine.workspace = true
+infamous-adapter-audio-files.workspace = true
+infamous-domain.workspace = true
+infamous-dsp.workspace = true
+infamous-units.workspace = true
+hound.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 

@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::process::{Command, Output};
 
-fn infamous_audio(log_dir: &Path, args: &[&str]) -> Output {
+fn run_cli(log_dir: &Path, args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
         .arg("--log-dir")
         .arg(log_dir)
@@ -18,13 +18,13 @@ fn infamous_audio(log_dir: &Path, args: &[&str]) -> Output {
 #[test]
 fn a_command_is_logged_and_queryable_by_the_next_run() {
     let dir = tempfile::tempdir().unwrap();
-    let first = infamous_audio(dir.path(), &["logs", "query", "--json"]);
+    let first = run_cli(dir.path(), &["logs", "query", "--json"]);
     assert!(
         first.status.success(),
         "{}",
         String::from_utf8_lossy(&first.stderr)
     );
-    let second = infamous_audio(dir.path(), &["logs", "query", "--json"]);
+    let second = run_cli(dir.path(), &["logs", "query", "--json"]);
     assert!(
         second.status.success(),
         "{}",
@@ -60,10 +60,10 @@ fn json_lines(output: Output) -> Vec<serde_json::Value> {
 fn command_id_with_session_selects_one_run() {
     let dir = tempfile::tempdir().unwrap();
     // Two earlier runs, each with command id 1 for its own query.
-    infamous_audio(dir.path(), &["logs", "query", "--json"]);
-    infamous_audio(dir.path(), &["logs", "query", "--json"]);
+    run_cli(dir.path(), &["logs", "query", "--json"]);
+    run_cli(dir.path(), &["logs", "query", "--json"]);
 
-    let by_id = json_lines(infamous_audio(
+    let by_id = json_lines(run_cli(
         dir.path(),
         &["logs", "query", "--json", "--command-id", "1"],
     ));
@@ -75,7 +75,7 @@ fn command_id_with_session_selects_one_run() {
 
     // Results are oldest first, so the first record belongs to the first run.
     let first_run = by_id[0]["session_id"].as_str().unwrap().to_owned();
-    let one_run = json_lines(infamous_audio(
+    let one_run = json_lines(run_cli(
         dir.path(),
         &[
             "logs",
@@ -104,7 +104,7 @@ fn command_id_with_session_selects_one_run() {
 #[test]
 fn settings_shows_the_effective_directory() {
     let dir = tempfile::tempdir().unwrap();
-    let out = infamous_audio(dir.path(), &["logs", "settings"]);
+    let out = run_cli(dir.path(), &["logs", "settings"]);
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains(&dir.path().display().to_string()), "{text}");
@@ -118,7 +118,7 @@ fn unwritable_log_dir_reports_degraded_status() {
     // A regular file where the log directory should be: the files cannot be created.
     let blocker = dir.path().join("blocker");
     std::fs::write(&blocker, b"x").unwrap();
-    let out = infamous_audio(&blocker, &["logs", "settings"]);
+    let out = run_cli(&blocker, &["logs", "settings"]);
     assert!(
         out.status.success(),
         "{}",
@@ -139,7 +139,7 @@ fn unwritable_log_dir_reports_degraded_status() {
 #[test]
 fn invalid_query_fails_with_a_message() {
     let dir = tempfile::tempdir().unwrap();
-    let out = infamous_audio(dir.path(), &["logs", "query", "--limit", "0"]);
+    let out = run_cli(dir.path(), &["logs", "query", "--limit", "0"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("invalid log query"), "{stderr}");

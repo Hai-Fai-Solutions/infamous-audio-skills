@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 infamous-application.workspace = true
+infamous-units.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 time.workspace = true
