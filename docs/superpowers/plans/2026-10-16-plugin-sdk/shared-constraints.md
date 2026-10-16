@@ -150,3 +150,8 @@ ARCHITECTURE.md                                   the layer and main-thread rule
   only.
 - **Plugin distribution** (remote install, updates): sub-project 10.
 - **Presets and factory-state files** for first-party plugins beyond the compressor's built-ins.
+- **Parameter undo/redo.** `PluginHistory` (`push_preset`, `push_tweak`, `revert_to`) from the
+  removed `rust/audiofx` is deliberately dropped with the crate, not ported. It was dead even
+  there: neither bridge exposed it and no undo subsystem existed to attach it to. If undo/redo
+  of preset applications and manual tweaks is ever revived, it belongs in the application layer,
+  alongside the app shell's undo in sub-project 4.
