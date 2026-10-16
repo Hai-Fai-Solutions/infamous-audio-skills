@@ -4,6 +4,7 @@ use infamous_domain::EffectSlot;
 use infamous_dsp::{AudioEffect, ChannelSupport, Crossfade, DelayLine, FadeShape};
 use infamous_units::SampleRate;
 
+use crate::effect_control::ControlSink;
 use crate::planar::Planar;
 use crate::registry::{CompileError, EffectRegistry};
 use crate::retire::{Retired, Retirer};
@@ -53,18 +54,36 @@ pub(crate) struct ChainRuntime {
 }
 
 impl ChainRuntime {
-    /// Instantiates the non-bypassed slots for a signal with `in_channels` channels.
+    /// Instantiates the non-bypassed slots for a signal with `in_channels` channels; the
+    /// controls of plugin effects are dropped.
+    #[cfg(test)]
     pub fn build(
         slots: &[&EffectSlot],
         in_channels: usize,
         registry: &EffectRegistry,
         rate: SampleRate,
     ) -> Result<Self, CompileError> {
+        Self::build_collecting(slots, in_channels, registry, rate, &ControlSink::default())
+    }
+
+    /// Like [`ChainRuntime::build`], and hands the main-thread controls of plugin effects to
+    /// `controls`.
+    pub fn build_collecting(
+        slots: &[&EffectSlot],
+        in_channels: usize,
+        registry: &EffectRegistry,
+        rate: SampleRate,
+        controls: &ControlSink,
+    ) -> Result<Self, CompileError> {
         let mut channels = in_channels;
         let mut latency = 0;
         let mut stages = Vec::new();
         for slot in slots.iter().filter(|s| !s.bypassed) {
-            let first = registry.create(slot, rate)?;
+            let created = registry.create(slot, rate, channels)?;
+            let first = created.effect;
+            if let Some(control) = created.control {
+                controls.push(slot.id, control);
+            }
             let support = first.channel_support();
             latency += first.latency();
             let (copies, widen_before) = match support {
@@ -75,7 +94,13 @@ impl ChainRuntime {
                     (vec![first], widen)
                 }
                 ChannelSupport::MonoOnly if channels == 1 => (vec![first], false),
-                ChannelSupport::MonoOnly => (vec![first, registry.create(slot, rate)?], false),
+                ChannelSupport::MonoOnly => {
+                    let second = registry.create(slot, rate, channels)?;
+                    if let Some(control) = second.control {
+                        controls.push(slot.id, control);
+                    }
+                    (vec![first, second.effect], false)
+                }
             };
             stages.push(Stage {
                 copies,
@@ -461,5 +486,64 @@ mod tests {
             ChainRuntime::build(&refs, 1, &reg, RATE),
             Err(CompileError::UnknownEffect(kind)) if kind == "missing"
         ));
+    }
+
+    struct Resolver;
+
+    struct NoControl;
+
+    impl crate::effect_control::EffectControl for NoControl {
+        fn available(&self) -> bool {
+            true
+        }
+        fn name(&self) -> String {
+            "stub".into()
+        }
+        fn latency(&self) -> u32 {
+            0
+        }
+        fn params(&mut self) -> Vec<infamous_application::EffectParam> {
+            Vec::new()
+        }
+        fn set_param(
+            &mut self,
+            _id: u32,
+            _value: f64,
+        ) -> Result<infamous_application::EffectParam, crate::effect_control::ControlError>
+        {
+            Err(crate::effect_control::ControlError("no params".into()))
+        }
+        fn save_state(&mut self) -> Result<Vec<u8>, crate::effect_control::ControlError> {
+            Ok(Vec::new())
+        }
+        fn poll(&mut self) -> Vec<crate::effect_control::ControlEvent> {
+            Vec::new()
+        }
+    }
+
+    impl crate::registry::EffectResolver for Resolver {
+        fn create(
+            &self,
+            _request: &crate::registry::CreateRequest<'_>,
+        ) -> Result<crate::registry::CreatedEffect, String> {
+            Ok(crate::registry::CreatedEffect {
+                effect: Box::new(infamous_dsp::GainEffect::new(infamous_units::Db(0.0))),
+                control: Some(Box::new(NoControl)),
+            })
+        }
+    }
+
+    #[test]
+    fn building_a_chain_collects_the_controls_by_slot() {
+        let mut reg = EffectRegistry::with_builtin();
+        reg.register_resolver("clap:", std::sync::Arc::new(Resolver));
+        let plugin = slot(7, "clap:x");
+        let builtin = slot(8, "gain");
+        let sink = ControlSink::default();
+        let refs = [&plugin, &builtin];
+        ChainRuntime::build_collecting(&refs, 1, &reg, RATE, &sink).unwrap();
+        let controls = sink.take();
+        assert_eq!(controls.len(), 1);
+        assert!(controls.contains_key(&infamous_domain::SlotId(7)));
     }
 }

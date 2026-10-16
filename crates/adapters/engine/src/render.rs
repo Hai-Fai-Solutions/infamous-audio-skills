@@ -9,6 +9,7 @@ use infamous_units::FrameCount;
 
 use crate::compile::{CompileContext, build_master, build_voices};
 use crate::core::RealtimeCore;
+use crate::effect_control::ControlSink;
 use crate::input::DirectInput;
 use crate::registry::{CompileError, EffectRegistry};
 use crate::retire::Retirer;
@@ -42,6 +43,7 @@ impl OfflineRenderer for OfflineEngine {
             registry: &self.registry,
             max_block: MAX_BLOCK,
             ramp_frames: RAMP_FRAMES,
+            controls: ControlSink::default(),
         };
         let opener = &self.opener;
         let voices = build_voices(spec, &ctx, &mut |stem| {

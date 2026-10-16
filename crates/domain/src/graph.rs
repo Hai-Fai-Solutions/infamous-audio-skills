@@ -172,6 +172,15 @@ impl GraphSpec {
     pub fn stem(&self, id: StemId) -> Option<&StemSpec> {
         self.stems.iter().find(|s| s.id == id)
     }
+
+    /// Every effect slot of the graph: the input and insert slots of each stem in order, then the
+    /// master chain.
+    pub fn slots(&self) -> impl Iterator<Item = &EffectSlot> {
+        self.stems
+            .iter()
+            .flat_map(|s| s.input_slots.iter().chain(s.insert_slots.iter()))
+            .chain(self.master.slots.iter())
+    }
 }
 
 #[cfg(test)]
@@ -257,6 +266,19 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn slots_lists_stem_slots_before_the_master_chain() {
+        let mut a = stem(1, 10);
+        a.input_slots = vec![slot(1)];
+        a.insert_slots = vec![slot(2)];
+        let mut b = stem(2, 10);
+        b.insert_slots = vec![slot(3)];
+        let mut g = graph(vec![a, b]);
+        g.master.slots = vec![slot(4)];
+        let ids: Vec<u32> = g.slots().map(|s| s.id.0).collect();
+        assert_eq!(ids, vec![1, 2, 3, 4]);
     }
 
     #[test]

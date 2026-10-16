@@ -116,6 +116,7 @@ mod tests {
         use crate::EffectRegistry;
         use crate::compile::{CompileContext, build_master, build_voices};
         use crate::core::RealtimeCore;
+        use crate::effect_control::ControlSink;
         use crate::input::DirectInput;
         use crate::retire::Retirer;
         use infamous_application::SourceOpener;
@@ -134,6 +135,7 @@ mod tests {
             registry: &registry,
             max_block: 512,
             ramp_frames: 240,
+            controls: ControlSink::default(),
         };
         let voices = build_voices(&spec, &ctx, &mut |s| {
             let reader = o.open(&s.source).map_err(|e| crate::CompileError::Source {
@@ -160,6 +162,7 @@ mod tests {
         use crate::chain::ChainRuntime;
         use crate::compile::{CompileContext, build_master, build_voices};
         use crate::core::RealtimeCore;
+        use crate::effect_control::ControlSink;
         use crate::input::DirectInput;
         use crate::retire::Retirer;
         use infamous_application::SourceOpener;
@@ -172,6 +175,7 @@ mod tests {
             registry: &registry,
             max_block: 512,
             ramp_frames: 240,
+            controls: ControlSink::default(),
         };
         let voices = build_voices(&spec, &ctx, &mut |s| {
             let reader = o.open(&s.source).map_err(|e| crate::CompileError::Source {

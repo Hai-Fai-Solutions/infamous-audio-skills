@@ -96,3 +96,94 @@ pub const COMPRESSOR_ID: &str = "com.hai-fai.infamous.compressor";
 
 /// CLAP id of the test fixture plugin (`plugins/test-fixture`).
 pub const FIXTURE_ID: &str = "com.hai-fai.infamous.test-fixture";
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use infamous_adapter_engine::{
+    ClapEffectResolver, EffectRegistry, EngineConfig, FakeBackend, MemorySourceOpener, NativeEngine,
+};
+use infamous_application::SourceOpener;
+use infamous_domain::{
+    BusId, CacheKey, Channels, EffectKind, EffectSlot, GraphSpec, SlotId, StemId, StemMix,
+    StemSpec, TimeMap,
+};
+use infamous_units::{FrameCount, SampleRate};
+
+/// The project rate of the engine tests.
+pub const RATE: SampleRate = SampleRate(48_000);
+
+/// An engine over a fake device whose effect registry can host the test plugins.
+pub fn engine(
+    sources: Vec<(&str, Channels, Vec<f32>)>,
+    backend: &FakeBackend,
+) -> NativeEngine<FakeBackend> {
+    let mut opener = MemorySourceOpener::new();
+    for (key, channels, samples) in sources {
+        opener.insert(CacheKey(key.to_owned()), channels, RATE, samples);
+    }
+    let opener: Arc<dyn SourceOpener> = Arc::new(opener);
+    let mut registry = EffectRegistry::with_builtin();
+    registry.register_resolver(
+        "clap:",
+        Arc::new(ClapEffectResolver::new(Arc::new(
+            PathLocator::with_test_plugins(),
+        ))),
+    );
+    NativeEngine::new(
+        EngineConfig::default(),
+        Arc::new(registry),
+        opener,
+        backend.clone(),
+    )
+}
+
+/// A mono stem reading source `key`, panned to `pan`.
+pub fn mono_stem(id: u32, key: &str, frames: u64, pan: f32) -> StemSpec {
+    StemSpec {
+        id: StemId(id),
+        name: format!("stem {id}"),
+        source: CacheKey(key.to_owned()),
+        channels: Channels::Mono,
+        frames: FrameCount(frames),
+        output: BusId::Master,
+        mix: StemMix {
+            pan,
+            ..StemMix::default()
+        },
+        input_slots: vec![],
+        insert_slots: vec![],
+        time_map: TimeMap::identity(),
+    }
+}
+
+/// A graph of `stems` at the project rate.
+pub fn graph(stems: Vec<StemSpec>) -> GraphSpec {
+    let mut graph = GraphSpec::new(RATE);
+    graph.stems = stems;
+    graph
+}
+
+/// A plugin effect slot without saved state.
+pub fn plugin_slot(id: u32, plugin: &str) -> EffectSlot {
+    EffectSlot {
+        id: SlotId(id),
+        kind: EffectKind::clap(&infamous_domain::PluginId(plugin.to_owned())),
+        bypassed: false,
+        params: std::collections::BTreeMap::new(),
+        state: None,
+    }
+}
+
+/// Runs the device callback until the output is not silent (the readers fill asynchronously).
+pub fn drive_until_sound(backend: &FakeBackend, frames: usize) -> Vec<f32> {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let out = backend.drive(frames);
+        if out.iter().any(|v| *v != 0.0) {
+            return out;
+        }
+        assert!(Instant::now() < deadline, "the engine stayed silent");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}

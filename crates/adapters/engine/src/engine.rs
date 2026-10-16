@@ -5,17 +5,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use infamous_application::{AudioEngine, EngineHealth, PortError, SourceOpener};
-use infamous_domain::{GraphSpec, LoopRegion, StemId, StemMix, StemSpec};
+use infamous_application::{
+    AudioEngine, EffectParam, EngineHealth, LoadedEffect, PortError, SourceOpener,
+};
+use infamous_domain::{EffectState, GraphSpec, LoopRegion, SlotId, StemId, StemMix, StemSpec};
 use infamous_units::{FrameCount, SampleRate};
 use rtrb::Consumer;
 
 use crate::backend::{AudioBackend, AudioCallback, DeviceRequest, OpenedDevice, negotiate};
 use crate::chain::{ChainRuntime, Compensation};
 use crate::compile::{CompileContext, stem_chain};
+use crate::effect_control::{ControlSink, SlotControls};
 use crate::input::StemInput;
 use crate::live::{
-    LiveCore, Message, MessageProducer, Shared, build_live, message_ring, record_load,
+    LiveCore, Message, MessageProducer, Shared, build_live_with_controls, message_ring, record_load,
 };
 use crate::output_resampler::OutputResampler;
 use crate::prefetch::{Prefetcher, open_stream};
@@ -115,6 +118,14 @@ struct Running {
     /// The leaked count last written to the log, so a steady count is logged once.
     logged_leaked: u64,
     last_warn: Instant,
+    // The controls come last on purpose: a plugin instance is destroyed by whichever of its two
+    // halves is dropped last, and that must be a control on the main thread, so the controls are
+    // dropped after the retire queue (and, because the stream is closed first, after the audio
+    // callback) have released their effects.
+    /// Main-thread controls of the plugin effects, by slot.
+    controls: HashMap<SlotId, SlotControls>,
+    /// Replaced controls, kept until the audio-side effect they belong to has been dropped.
+    graveyard: Vec<SlotControls>,
 }
 
 /// The real-time engine behind the `AudioEngine` port.
@@ -160,6 +171,13 @@ impl<B: AudioBackend> NativeEngine<B> {
         self.running
             .as_mut()
             .ok_or_else(|| PortError("no graph is loaded".into()))
+    }
+
+    fn controls_of(&mut self, slot: SlotId) -> Result<&mut SlotControls, PortError> {
+        self.running_mut()?
+            .controls
+            .get_mut(&slot)
+            .ok_or_else(|| PortError(format!("slot {} has no plugin effect", slot.0)))
     }
 
     fn send(&mut self, message: Message) -> Result<(), PortError> {
@@ -212,7 +230,7 @@ impl<B: AudioBackend> NativeEngine<B> {
         let (retire_tx, retired) = queue::<Retired>(256);
         let shared = Arc::new(Shared::default());
         let ring = self.ring_frames(spec.sample_rate);
-        let live = build_live(
+        let (live, controls) = build_live_with_controls(
             spec,
             &self.registry,
             &self.opener,
@@ -221,8 +239,8 @@ impl<B: AudioBackend> NativeEngine<B> {
             message_rx,
             Arc::clone(&shared),
         )
-        .map_err(port)?
-        .with_retirer(Retirer::new(retire_tx));
+        .map_err(port)?;
+        let live = live.with_retirer(Retirer::new(retire_tx));
         let latencies = live.effect_latencies();
         let callback = Self::callback(live, Arc::clone(&shared), spec.sample_rate.0, device_rate)?;
         // Only now, with the new graph built, stop the old stream: an invalid graph or an unknown
@@ -264,6 +282,8 @@ impl<B: AudioBackend> NativeEngine<B> {
             seen_xruns: 0,
             logged_leaked: 0,
             last_warn: Instant::now(),
+            controls,
+            graveyard: Vec::new(),
         };
         if let Some((position, playing, region)) = resume {
             running.loop_region = region;
@@ -303,6 +323,7 @@ impl<B: AudioBackend> NativeEngine<B> {
             registry: &registry,
             max_block: MAX_BLOCK,
             ramp_frames: RAMP_FRAMES,
+            controls: ControlSink::default(),
         };
         let rate = spec.sample_rate;
         let running = self
@@ -427,7 +448,8 @@ impl<B: AudioBackend> NativeEngine<B> {
         }
         if old.master.slots != spec.master.slots {
             let slots: Vec<&infamous_domain::EffectSlot> = spec.master.slots.iter().collect();
-            let chain = ChainRuntime::build(&slots, 2, &registry, rate).map_err(port)?;
+            let chain = ChainRuntime::build_collecting(&slots, 2, &registry, rate, &ctx.controls)
+                .map_err(port)?;
             messages.push(Message::ReplaceMaster(Box::new(chain)));
         }
         if old.master.safety_limiter != spec.master.safety_limiter {
@@ -437,12 +459,36 @@ impl<B: AudioBackend> NativeEngine<B> {
             messages.push(Message::SetCompensation(spec.mono_pan_compensation));
         }
 
+        let new_controls = ctx.controls.take();
         let running = self.running_mut()?;
         if running.messages.slots() < messages.len() {
             return Err(PortError("the engine is busy; try again".into()));
         }
         for message in messages {
             let _ = running.messages.push(message);
+        }
+        // Controls of rebuilt chains replace the old ones, which wait in the graveyard until their
+        // effects have been retired; controls of slots that no longer run go there as well.
+        for (slot, controls) in new_controls {
+            if let Some(old) = running.controls.insert(slot, controls) {
+                running.graveyard.push(old);
+            }
+        }
+        let live: std::collections::HashSet<SlotId> = spec
+            .slots()
+            .filter(|slot| !slot.bypassed)
+            .map(|slot| slot.id)
+            .collect();
+        let gone: Vec<SlotId> = running
+            .controls
+            .keys()
+            .filter(|slot| !live.contains(slot))
+            .copied()
+            .collect();
+        for slot in gone {
+            if let Some(controls) = running.controls.remove(&slot) {
+                running.graveyard.push(controls);
+            }
         }
         running.spec = spec.clone();
         running.latencies = latencies;
@@ -455,6 +501,7 @@ impl<B: AudioBackend> NativeEngine<B> {
         let mut recover = None;
         if let Some(running) = self.running.as_mut() {
             while running.retired.pop().is_ok() {}
+            running.graveyard.retain(SlotControls::in_use);
             let underruns = running.shared.underruns.load(Ordering::Relaxed);
             if underruns > running.seen_underruns {
                 events.push(EngineEvent::UnderrunsIncreased(
@@ -633,6 +680,49 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
         Ok(())
     }
 
+    fn effect_params(&mut self, slot: SlotId) -> Result<Vec<EffectParam>, PortError> {
+        Ok(self.controls_of(slot)?.primary().params())
+    }
+
+    fn set_effect_param(
+        &mut self,
+        slot: SlotId,
+        param: u32,
+        value: f64,
+    ) -> Result<EffectParam, PortError> {
+        self.controls_of(slot)?
+            .set_param(param, value)
+            .map_err(port)
+    }
+
+    fn effect_state(&mut self, slot: SlotId) -> Result<EffectState, PortError> {
+        self.controls_of(slot)?
+            .primary()
+            .save_state()
+            .map(EffectState::new)
+            .map_err(port)
+    }
+
+    fn loaded_effects(&mut self) -> Vec<LoadedEffect> {
+        let Some(running) = self.running.as_mut() else {
+            return Vec::new();
+        };
+        let mut loaded = Vec::new();
+        for slot in running.spec.slots() {
+            if let Some(controls) = running.controls.get_mut(&slot.id) {
+                let control = controls.primary();
+                loaded.push(LoadedEffect {
+                    slot: slot.id,
+                    plugin: slot.kind.plugin_id(),
+                    name: control.name(),
+                    latency: control.latency(),
+                    available: control.available(),
+                });
+            }
+        }
+        loaded
+    }
+
     fn health(&self) -> EngineHealth {
         match &self.running {
             Some(r) => {
@@ -672,6 +762,7 @@ mod tests {
     use super::*;
     use crate::MemorySourceOpener;
     use crate::backend::FakeBackend;
+    use crate::live::build_live;
     use crate::testing::*;
     use infamous_application::{AudioEngine, SourceOpener};
     use infamous_domain::{Channels, EffectKind, EffectSlot, SlotId};
@@ -1008,6 +1099,7 @@ mod tests {
             registry: &registry,
             max_block: 4_096,
             ramp_frames: 240,
+            controls: ControlSink::default(),
         };
         let chain = stem_chain(&spec_b, &ctx, RATE).unwrap();
         let reader = opener.open(&spec_b.source).unwrap();

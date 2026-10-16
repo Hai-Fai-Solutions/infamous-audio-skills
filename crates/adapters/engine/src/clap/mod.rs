@@ -10,10 +10,13 @@
 mod control;
 mod effect;
 mod entry;
+mod factory;
 mod host;
 mod layout;
+mod placeholder;
 
 pub use entry::{ClapError, ScanReport, ScannedPlugin, scan_bundle};
+pub use factory::ClapEffectResolver;
 
 /// Largest block a plugin is activated for (the engine's maximum block).
 pub(crate) const MAX_FRAMES: usize = 4_096;
