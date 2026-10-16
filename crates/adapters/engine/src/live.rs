@@ -386,17 +386,33 @@ impl LiveCore {
                 {
                     // The stem stops counting for solo/mute at once, even while it fades out.
                     self.mixes.retain(|(id, _)| *id != stem);
+                    self.core.voices[i].mark_removed();
                     if matches!(self.phase, Phase::Paused | Phase::Syncing) {
                         // Nothing is audible, so there is no fade-out to wait for.
-                        let voice = self.core.voices.swap_remove(i);
-                        self.retirer.retire(Retired::Voice(voice));
-                    } else {
-                        self.core.voices[i].mark_removed();
+                        self.drop_removing_voices();
                     }
                     self.apply_mixes();
                 }
             }
         }
+    }
+
+    /// Retires every voice for which `doomed` holds.
+    fn drop_voices_where(&mut self, doomed: fn(&Voice) -> bool) {
+        let mut i = 0;
+        while i < self.core.voices.len() {
+            if doomed(&self.core.voices[i]) {
+                let voice = self.core.voices.swap_remove(i);
+                self.retirer.retire(Retired::Voice(voice));
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    /// Retires the voices that are being removed, without waiting for their fade-out.
+    fn drop_removing_voices(&mut self) {
+        self.drop_voices_where(Voice::is_removing);
     }
 
     /// Frames a stem of `length` should supply in a block of `frames` starting at the current
@@ -464,15 +480,7 @@ impl LiveCore {
                 }
                 // A source swap that just finished may have changed a stem's length.
                 self.sync_length();
-                let mut i = 0;
-                while i < self.core.voices.len() {
-                    if self.core.voices[i].is_removed() {
-                        let voice = self.core.voices.swap_remove(i);
-                        self.retirer.retire(Retired::Voice(voice));
-                    } else {
-                        i += 1;
-                    }
-                }
+                self.drop_voices_where(Voice::is_removed);
                 let underrun = self
                     .core
                     .voices
@@ -511,8 +519,15 @@ impl LiveCore {
                     }
                 }
                 if self.loop_region.is_none() && self.position >= self.length {
-                    self.phase = Phase::Paused;
                     self.position = self.length;
+                    // A removal that is still fading out finishes first (no click).
+                    if !self.core.voices.iter().any(|v| v.is_removing()) {
+                        self.phase = Phase::Paused;
+                    }
+                }
+                if matches!(self.phase, Phase::Paused | Phase::Syncing) {
+                    // Nothing is audible, so a pending removal has no fade-out left to wait for.
+                    self.drop_removing_voices();
                 }
             }
         }
@@ -651,10 +666,15 @@ mod tests {
 
         /// Renders `blocks` blocks of 256 frames and returns the interleaved output.
         fn run(&mut self, blocks: usize) -> Vec<f32> {
+            self.run_blocks(blocks, 256)
+        }
+
+        /// Renders `blocks` blocks of `frames` frames and returns the interleaved output.
+        fn run_blocks(&mut self, blocks: usize, frames: usize) -> Vec<f32> {
             let mut all = Vec::new();
-            let mut out = vec![0.0_f32; 512];
+            let mut out = vec![0.0_f32; frames * 2];
             for _ in 0..blocks {
-                self.core.process(&mut out, 256);
+                self.core.process(&mut out, frames);
                 all.extend_from_slice(&out);
             }
             all
@@ -1210,5 +1230,64 @@ mod tests {
         let out = r.run(10);
         assert!(out.iter().all(|v| v.is_finite()));
         assert!(Rig::left(&out).iter().all(|v| *v == 0.0));
+    }
+
+    #[test]
+    fn removing_the_longest_stem_fades_out_without_a_click_and_leaves_no_voice() {
+        let mut r = rig(
+            vec![
+                ("short", Channels::Mono, vec![0.2; 3_000]),
+                ("long", Channels::Mono, vec![0.1; 200_000]),
+            ],
+            |_| {},
+        );
+        r.send(Message::Play);
+        assert!(wait_until(|| {
+            Rig::left(&r.run_blocks(4, 64)).iter().any(|v| *v != 0.0)
+        }));
+        // Only the long stem is left sounding; removing it shortens the project below the
+        // position, which ends the transport while the removal fade is still running.
+        r.run(20);
+        r.send(Message::RemoveStem(StemId(2)));
+        let left = Rig::left(&r.run_blocks(20, 64));
+        // The fade slopes by 4e-4 per frame. Only the master chain's look-ahead tail (a few
+        // hundredths) is cut when the transport stops, as at any end of the project; cutting
+        // the fade itself short would jump by the stem's whole level (0.1).
+        for pair in left.windows(2) {
+            assert!(
+                (pair[1] - pair[0]).abs() < 0.03,
+                "{} -> {}",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert!(
+            r.core.core.voices.len() == 1,
+            "a removed voice is left over"
+        );
+        assert!(r.core.core.voices.iter().all(|v| !v.is_removing()));
+    }
+
+    #[test]
+    fn a_completed_pause_fade_does_not_leave_a_pending_removal_behind() {
+        let mut r = rig(
+            vec![
+                ("a", Channels::Mono, vec![0.1; 200_000]),
+                ("b", Channels::Mono, vec![0.1; 200_000]),
+            ],
+            |_| {},
+        );
+        r.send(Message::Play);
+        assert!(wait_until(|| {
+            Rig::left(&r.run_blocks(4, 64)).iter().any(|v| *v != 0.0)
+        }));
+        r.run(20);
+        r.send(Message::Pause);
+        r.run_blocks(1, 64);
+        // The removal fade starts after the pause fade did, so the pause completes first.
+        r.send(Message::RemoveStem(StemId(2)));
+        r.run_blocks(10, 64);
+        assert_eq!(r.core.phase, Phase::Paused);
+        assert_eq!(r.core.core.voices.len(), 1, "the removed voice is a zombie");
     }
 }
