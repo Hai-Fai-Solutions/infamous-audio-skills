@@ -1,8 +1,19 @@
 //! A CLAP plugin for tests of the host (`com.hai-fai.infamous.test-fixture`).
 //!
-//! It applies a gain, delays the signal by a settable number of frames and reports exactly that
-//! latency, and it can be told to fail. That lets the host tests cover latency compensation,
-//! restarts and error handling with a real plugin. It is not bundled or shipped.
+//! It lets the host tests cover latency compensation, restarts and error handling with a real
+//! plugin, through three parameters. Their contracts differ over the plugin's lifetime, which is
+//! what makes the fixture useful:
+//!
+//! - `gain` is applied on every `process()` call, so a change is audible on the very next block.
+//! - `latency` only changes what is *reported*. While the parameter differs from the last value
+//!   announced to the host, `process()` announces it again — that announcement is how the host
+//!   learns it must restart the plugin and recompute its PDC. The *applied* delay is latched
+//!   in `activate()` and never changes while running, so a new `latency` only moves the signal
+//!   once the host has (re)activated the plugin; until then the old delay keeps playing.
+//! - `fail`, while set, makes `process()` return an error before any DSP: no sample is written
+//!   to the delay line, no latency is announced, and the buffer is left as it arrived.
+//!
+//! It is not bundled or shipped.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
