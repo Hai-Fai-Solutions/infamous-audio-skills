@@ -112,6 +112,7 @@ mod tests {
             id: SlotId(1),
             kind: EffectKind(kind.into()),
             bypassed: false,
+            state: None,
             params: params
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), *v))

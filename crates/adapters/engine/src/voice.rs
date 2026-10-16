@@ -517,6 +517,7 @@ mod tests {
             id: infamous_domain::SlotId(1),
             kind: infamous_domain::EffectKind("gain".into()),
             bypassed: false,
+            state: None,
             params: std::collections::BTreeMap::from([("db".to_owned(), db)]),
         };
         Box::new(ChainRuntime::build(&[&slot], 1, registry, RATE).unwrap())

@@ -836,6 +836,7 @@ mod tests {
             id: SlotId(1),
             kind: EffectKind("gain".into()),
             bypassed: false,
+            state: None,
             params: std::collections::BTreeMap::from([("db".to_owned(), -6.0206)]),
         }];
         a.stems.push(stem(2, "b", Channels::Mono, 400_000));
@@ -869,6 +870,7 @@ mod tests {
             id: SlotId(9),
             kind: EffectKind("does-not-exist".into()),
             bypassed: false,
+            state: None,
             params: std::collections::BTreeMap::new(),
         }];
         assert!(e.load(&bad).is_err());
@@ -1210,6 +1212,7 @@ mod tests {
             id: SlotId(id),
             kind: EffectKind(kind.into()),
             bypassed: false,
+            state: None,
             params: std::collections::BTreeMap::new(),
         }
     }

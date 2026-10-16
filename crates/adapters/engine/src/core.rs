@@ -188,6 +188,7 @@ mod tests {
                 id: SlotId(1),
                 kind: EffectKind("gain".into()),
                 bypassed: false,
+                state: None,
                 params: std::collections::BTreeMap::from([("db".to_owned(), db)]),
             };
             Box::new(ChainRuntime::build(&[&slot], 2, &registry, RATE).unwrap())

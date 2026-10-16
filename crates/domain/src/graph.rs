@@ -187,6 +187,7 @@ mod tests {
             id: SlotId(id),
             kind: EffectKind("gain".into()),
             bypassed: false,
+            state: None,
             params: BTreeMap::new(),
         }
     }

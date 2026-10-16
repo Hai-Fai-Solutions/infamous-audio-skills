@@ -31,7 +31,10 @@ pub use diagnostics::{
 };
 pub use diagnostics_handler::DiagnosticsHandler;
 pub use engine_handler::EngineHandler;
-pub use engine_ports::{AudioEngine, EngineHealth, OfflineRenderer, RenderRequest, RenderSink};
+pub use engine_ports::{
+    AudioEngine, EffectParam, EngineHealth, LoadedEffect, OfflineRenderer, RenderRequest,
+    RenderSink,
+};
 pub use error::AppError;
 pub use event::Event;
 pub use health::report_engine_health;

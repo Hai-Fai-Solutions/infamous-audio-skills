@@ -31,6 +31,7 @@ fn slot(id: u32, kind: &str, params: &[(&str, f32)]) -> EffectSlot {
         id: SlotId(id),
         kind: EffectKind(kind.to_owned()),
         bypassed: false,
+        state: None,
         params: params
             .iter()
             .map(|(k, v)| ((*k).to_owned(), *v))

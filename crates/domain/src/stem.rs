@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use infamous_units::Db;
 
+use crate::plugin::EffectState;
+
 /// Identifies a stem within a graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct StemId(pub u32);
@@ -64,8 +66,10 @@ pub struct EffectSlot {
     pub kind: EffectKind,
     /// Skipped when true.
     pub bypassed: bool,
-    /// Construction parameters of the effect.
+    /// Construction parameters of a built-in effect.
     pub params: BTreeMap<String, f32>,
+    /// Saved state of a plugin effect, loaded right after the plugin is created.
+    pub state: Option<EffectState>,
 }
 
 /// Mixer state of one stem.

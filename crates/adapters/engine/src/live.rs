@@ -1179,6 +1179,7 @@ mod tests {
                     id: infamous_domain::SlotId(1),
                     kind: infamous_domain::EffectKind("lowpass".into()),
                     bypassed: false,
+                    state: None,
                     params: std::collections::BTreeMap::from([("hz".to_owned(), 5.0)]),
                 });
         });

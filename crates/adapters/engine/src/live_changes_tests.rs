@@ -33,6 +33,7 @@ fn gain_slot(id: u32, db: f32) -> EffectSlot {
         id: SlotId(id),
         kind: EffectKind("gain".into()),
         bypassed: false,
+        state: None,
         params: std::collections::BTreeMap::from([("db".to_owned(), db)]),
     }
 }
