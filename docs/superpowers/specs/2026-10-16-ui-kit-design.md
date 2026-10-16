@@ -107,7 +107,7 @@ that with tests.
 - **Standalone window (app, gallery):** `vizia = { version = "=0.4.0" }` with the default `winit`
   backend. winit 0.30 has native Wayland and X11 (`wayland`, `x11` features); macOS uses Cocoa.
   The app crate calls `Application::new(|cx| ...)` and installs the ui-kit theme and fonts in the
-  closure (`ui_kit::gui::install(cx, ThemeId::Dark)`).
+  closure (`ui_kit::gui::install(cx, ThemeId::Dark, user_css)` then `gui::start_sync(cx)`).
 - **Plugin editor:** a baseview-based Vizia backend creates a child window inside the DAW's parent
   window handle and calls the same view-building closure. The widgets are identical because they only
   use `vizia_core` (U6). The backend crate is the open point U2: Vizia ships `vizia_baseview`
