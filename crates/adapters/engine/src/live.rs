@@ -324,8 +324,10 @@ impl LiveCore {
                 let region = self.loop_region;
                 let switch_pos = advance(position, SWAP_HORIZON, region, self.length);
                 match self.core.voices.iter_mut().find(|v| v.id == stem) {
+                    // A layout mismatch cannot happen here: `NativeEngine` replaces the whole stem
+                    // when the layout changes. The voice retires the input and keeps its source.
                     Some(voice) if playing => {
-                        voice.begin_source_swap(
+                        let _ = voice.begin_source_swap(
                             input,
                             length,
                             switch_pos,
@@ -335,7 +337,13 @@ impl LiveCore {
                         );
                     }
                     Some(voice) => {
-                        voice.replace_source_now(input, length, position, region, &mut self.retirer)
+                        let _ = voice.replace_source_now(
+                            input,
+                            length,
+                            position,
+                            region,
+                            &mut self.retirer,
+                        );
                     }
                     None => self.retirer.retire(Retired::Input(input)),
                 }

@@ -8,6 +8,17 @@ use crate::input::StemInput;
 use crate::planar::Planar;
 use crate::retire::{Retired, Retirer};
 
+/// A replacement source whose channel layout differs from the one the stem was built for.
+///
+/// A stem's layout is fixed by its graph declaration (mono or stereo): its chain is compiled for
+/// that layout, so a different one needs a new voice, not a source swap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the source has {actual} channel(s) but the stem has {expected}")]
+pub(crate) struct ChannelMismatch {
+    pub expected: usize,
+    pub actual: usize,
+}
+
 /// A source that is waiting to crossfade with the current one.
 struct SourceSwap {
     input: Box<dyn StemInput>,
@@ -153,15 +164,34 @@ impl Voice {
         self.fading = Some(ChainFade::new(old, frames));
     }
 
+    /// Hands back `input` if it has the stem's channel layout; otherwise retires it.
+    fn accept_input(
+        &self,
+        input: Box<dyn StemInput>,
+        retire: &mut Retirer,
+    ) -> Result<Box<dyn StemInput>, ChannelMismatch> {
+        let actual = input.channels();
+        if actual == self.in_channels {
+            return Ok(input);
+        }
+        retire.retire(Retired::Input(input));
+        Err(ChannelMismatch {
+            expected: self.in_channels,
+            actual,
+        })
+    }
+
     /// Replaces the input immediately (nothing is playing, so there is no click to avoid).
+    /// An input with another channel layout is rejected and the current one stays.
     pub fn replace_source_now(
         &mut self,
-        mut input: Box<dyn StemInput>,
+        input: Box<dyn StemInput>,
         length: u64,
         position: u64,
         region: Option<(u64, u64)>,
         retire: &mut Retirer,
-    ) {
+    ) -> Result<(), ChannelMismatch> {
+        let mut input = self.accept_input(input, retire)?;
         input.restart(position, region.filter(|(_, end)| position < *end));
         let old = std::mem::replace(&mut self.input, input);
         self.length = length;
@@ -169,18 +199,21 @@ impl Voice {
         if let Some(swap) = self.swap.take() {
             retire.retire(Retired::Input(swap.input));
         }
+        Ok(())
     }
 
     /// Prepares a swap that happens `horizon` frames from now, at project position `switch_pos`.
+    /// An input with another channel layout is rejected and the pending swap, if any, stays.
     pub fn begin_source_swap(
         &mut self,
-        mut input: Box<dyn StemInput>,
+        input: Box<dyn StemInput>,
         length: u64,
         switch_pos: u64,
         region: Option<(u64, u64)>,
         horizon: u64,
         retire: &mut Retirer,
-    ) {
+    ) -> Result<(), ChannelMismatch> {
+        let mut input = self.accept_input(input, retire)?;
         input.restart(switch_pos, region.filter(|(_, end)| switch_pos < *end));
         if let Some(previous) = self.swap.take() {
             retire.retire(Retired::Input(previous.input));
@@ -192,6 +225,7 @@ impl Voice {
             fade: None,
             region,
         });
+        Ok(())
     }
 
     /// Frames until the pending swap is due (only while it has not started fading).
@@ -366,5 +400,100 @@ impl Voice {
                 br[i] += b * g.r_from_r + a * g.r_from_l;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::EffectRegistry;
+    use crate::input::DirectInput;
+    use crate::testing::*;
+    use infamous_application::SourceOpener;
+    use infamous_domain::{CacheKey, Channels};
+
+    const BLOCK: usize = 64;
+
+    fn input(key: &str, channels: Channels, data: Vec<f32>) -> Box<dyn StemInput> {
+        let reader = opener(vec![(key, channels, data)])
+            .open(&CacheKey(key.to_owned()))
+            .unwrap();
+        Box::new(DirectInput::new(reader))
+    }
+
+    fn mono_voice(registry: &EffectRegistry, level: f32) -> Voice {
+        let spec = stem(1, "a", Channels::Mono, 10_000);
+        let chain = ChainRuntime::build(&[], 1, registry, RATE).unwrap();
+        Voice::new(
+            &spec,
+            true,
+            input("a", Channels::Mono, vec![level; 10_000]),
+            chain,
+            false,
+            BLOCK,
+            240,
+        )
+    }
+
+    /// Centre pan of a mono stem without compensation: equal power, `cos(pi / 4)` per side.
+    const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
+
+    fn mix(voice: &mut Voice, retire: &mut Retirer) -> Vec<f32> {
+        let mut bus = Planar::new(BLOCK);
+        bus.clear(BLOCK);
+        voice.process_block(BLOCK, &mut bus, retire);
+        bus.pair(BLOCK).0.to_vec()
+    }
+
+    #[test]
+    fn an_immediate_swap_to_another_channel_count_is_rejected() {
+        let registry = EffectRegistry::with_builtin();
+        let mut voice = mono_voice(&registry, 0.25);
+        let mut retire = Retirer::none();
+        let stereo = input("b", Channels::Stereo, vec![0.9; 20_000]);
+        let result = voice.replace_source_now(stereo, 10_000, 0, None, &mut retire);
+        assert_eq!(
+            result,
+            Err(ChannelMismatch {
+                expected: 1,
+                actual: 2
+            })
+        );
+        let out = mix(&mut voice, &mut retire);
+        assert!(
+            out.iter().all(|v| (v - 0.25 * CENTRE).abs() < 1e-6),
+            "source kept"
+        );
+    }
+
+    #[test]
+    fn a_crossfaded_swap_to_another_channel_count_is_rejected() {
+        let registry = EffectRegistry::with_builtin();
+        let mut voice = mono_voice(&registry, 0.25);
+        let mut retire = Retirer::none();
+        let stereo = input("b", Channels::Stereo, vec![0.9; 20_000]);
+        let result = voice.begin_source_swap(stereo, 10_000, 0, None, 0, &mut retire);
+        assert_eq!(
+            result,
+            Err(ChannelMismatch {
+                expected: 1,
+                actual: 2
+            })
+        );
+        assert!(!voice.swap_due(), "no swap was queued");
+    }
+
+    #[test]
+    fn a_swap_with_the_same_channel_count_is_accepted() {
+        let registry = EffectRegistry::with_builtin();
+        let mut voice = mono_voice(&registry, 0.25);
+        let mut retire = Retirer::none();
+        let mono = input("b", Channels::Mono, vec![0.5; 10_000]);
+        assert_eq!(
+            voice.replace_source_now(mono, 10_000, 0, None, &mut retire),
+            Ok(())
+        );
+        let out = mix(&mut voice, &mut retire);
+        assert!(out.iter().all(|v| (v - 0.5 * CENTRE).abs() < 1e-6));
     }
 }
