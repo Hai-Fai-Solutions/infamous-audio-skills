@@ -47,7 +47,7 @@ impl<E: AudioEngine> EngineHandler<E> {
         if !mix.pan.is_finite() || mix.pan.abs() > 1.0 {
             return Err(AppError::InvalidGraph(GraphError::PanOutOfRange(stem)));
         }
-        if !mix.trim.0.is_finite() || !mix.fader.0.is_finite() {
+        if !mix.trim.to_linear().is_finite() || !mix.fader.to_linear().is_finite() {
             return Err(AppError::InvalidGraph(GraphError::NonFiniteMix(stem)));
         }
         self.engine.set_mix(stem, &mix).map_err(port)?;
@@ -252,6 +252,26 @@ mod tests {
             Event::MixChanged { mix, .. } => assert_eq!(mix.fader, Db::default()),
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn overflowing_gain_changes_nothing() {
+        let (mut h, engine) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        let before = engine.calls().len();
+        let err = run(
+            &mut h,
+            Command::SetGain {
+                stem: StemId(1),
+                fader: Db(800.0),
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::InvalidGraph(GraphError::NonFiniteMix(_))
+        ));
+        assert_eq!(engine.calls().len(), before);
     }
 
     #[test]

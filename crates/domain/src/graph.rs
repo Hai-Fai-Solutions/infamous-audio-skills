@@ -145,7 +145,7 @@ impl GraphSpec {
             if !stem.mix.pan.is_finite() || stem.mix.pan.abs() > 1.0 {
                 return Err(GraphError::PanOutOfRange(stem.id));
             }
-            if !stem.mix.trim.0.is_finite() || !stem.mix.fader.0.is_finite() {
+            if !stem.mix.trim.to_linear().is_finite() || !stem.mix.fader.to_linear().is_finite() {
                 return Err(GraphError::NonFiniteMix(stem.id));
             }
             check_slots("input", &stem.input_slots, MAX_INPUT_SLOTS)?;
@@ -296,6 +296,16 @@ mod tests {
         );
         let mut s = stem(1, 10);
         s.mix.trim = Db(f32::NAN);
+        assert_eq!(
+            graph(vec![s]).validate(),
+            Err(GraphError::NonFiniteMix(StemId(1)))
+        );
+    }
+
+    #[test]
+    fn overflowing_mix_gains_are_rejected() {
+        let mut s = stem(1, 10);
+        s.mix.fader = Db(800.0);
         assert_eq!(
             graph(vec![s]).validate(),
             Err(GraphError::NonFiniteMix(StemId(1)))
