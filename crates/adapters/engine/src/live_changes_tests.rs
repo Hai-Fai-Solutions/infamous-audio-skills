@@ -472,3 +472,50 @@ fn changing_the_compensation_retires_the_old_delay_without_allocating() {
     assert_eq!(r.shared.latency.load(Ordering::Relaxed), before + 100);
     assert!(matches!(r.retired.pop(), Ok(Retired::Compensation(_))));
 }
+
+#[test]
+fn replacing_the_master_chain_crossfades_and_retires_the_old_one() {
+    let mut r = rig(vec![("a", Channels::Mono, vec![0.4; 200_000])]);
+    r.start();
+    let slots = [gain_slot(1, -6.0206)];
+    let refs: Vec<&EffectSlot> = slots.iter().collect();
+    let chain = ChainRuntime::build(&refs, 2, &r.registry, RATE).unwrap();
+    r.send(Message::ReplaceMaster(Box::new(chain)));
+    let out = r.run(8);
+    assert!(max_step(&out) < 0.002, "step {}", max_step(&out));
+    assert!((out[out.len() - 1] - 0.2).abs() < 1e-3);
+    assert!(matches!(r.retired.pop(), Ok(Retired::Chain(_))));
+}
+
+#[test]
+fn switching_the_pan_compensation_changes_a_centred_mono_stem_level() {
+    let mut r = rig(vec![("a", Channels::Mono, vec![0.4; 200_000])]);
+    r.start();
+    // Compensated (the default) a centred mono stem plays at its own level on both sides.
+    assert!((r.run(1)[255] - 0.4).abs() < 1e-4);
+    r.send(Message::SetCompensation(false));
+    let out = r.run(4);
+    // Equal-power without compensation: cos(pi / 4) of the level.
+    assert!(
+        (out[out.len() - 1] - 0.4 * std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-4,
+        "{}",
+        out[out.len() - 1]
+    );
+}
+
+#[test]
+fn leaked_retired_objects_are_published_when_the_retire_queue_is_full() {
+    let mut r = rig(vec![("a", Channels::Mono, vec![0.1; 200_000])]);
+    r.start();
+    // Never drain the queue: every swap beyond its capacity must leak instead of dropping
+    // (and so freeing) on the audio thread.
+    for n in 0..80 {
+        let chain = ChainRuntime::build(&[], 1, &r.registry, RATE).unwrap();
+        r.send(Message::ReplaceChain {
+            stem: StemId(1),
+            chain: Box::new(chain),
+        });
+        r.run(2 + n % 2);
+    }
+    assert!(r.shared.leaked.load(Ordering::Relaxed) > 0);
+}
