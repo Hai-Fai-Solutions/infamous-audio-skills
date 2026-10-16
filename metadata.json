@@ -1,0 +1,31 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M522A40ZSBVZFV6JZ5F3JW1X",
+  "strategy": "manual-commit",
+  "branch": "design/rust-rewrite",
+  "checkpoints_count": 2,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 2,
+    "cache_creation_tokens": 7170,
+    "cache_read_tokens": 158628,
+    "output_tokens": 279,
+    "api_call_count": 1,
+    "subagent_tokens": {
+      "input_tokens": 10,
+      "cache_creation_tokens": 4463,
+      "cache_read_tokens": 540040,
+      "output_tokens": 44,
+      "api_call_count": 5
+    }
+  }
+}
