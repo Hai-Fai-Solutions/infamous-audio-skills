@@ -19,7 +19,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 4 | done | 4701273 | Five v0.11.0 factory presets in `crates/dsp/src/compressor/preset.rs` and the `analysis.rs` port (`SignalFeatures`, `analyse`, `choose_preset`, `suggest_compressor_preset`) in `crates/mir/src/preset_suggestion.rs`; red step failed as predicted; clippy/fmt/arch-check/`rs-check` green. |
 | 5 | done | a2ad1bb | Branch A taken: `rust/audiofx` deleted (tracked files + untracked `target/`), the five wiring files edited as a unit, `nice-plug` workspace dep added; branch check OK and `rs-check` green. |
 | 6 | done | 29c6c56 | `crates/plugin-sdk` added (ids + typed param helpers over `units` + `nice-plug`); red step failed as predicted (`E0432` on the lib re-exports), 6 tests green (5 unit + `clap_id!` doctest); clippy/fmt/arch-check (real workspace)/`deny check`/`rs-check` green; `Cargo.lock` gained `nice-plug` as the plan expected. |
-| 7 | pending | | |
+| 7 | done | a83bd16 | `plugins/compressor` added (cdylib+rlib on `infamous-dsp`/`plugin-sdk`/`infamous-units`/`nice-plug` only); six params with explicit `#[id]`, five defaults from `CompressorSettings::default()` and `wet` at 100 %; red step failed as predicted; clippy/fmt/arch-check/`rs-check` green; one plan defect fixed (the given `lib.rs` lacked the crate docs `missing_docs` demands under `-D warnings`). |
 | 8 | pending | | |
 | 9 | pending | | |
 | 10 | pending | | |
@@ -87,3 +87,19 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   real workspace — `arch-check: ok`), `cargo deny check` (advisories/bans/licenses/sources ok) and
   `mise run rs-check` (exit 0) all green; `Cargo.lock` gained `nice-plug` (+390 lines) as the plan
   expected. No deviations, no plan changes.
+- 2026-10-16 — Task 7 done at `a83bd16`: `plugins/compressor` created (member after `apps/cli`,
+  workspace dep right after `infamous-plugin-sdk`), tests written first and the implementation
+  copied verbatim from the plan; red step failed for exactly the predicted reason (lib `E0432` on
+  `params::CompressorParams`/`plugin::InfamousCompressor`, plus test-body `E0422`/`E0425`/`E0433`
+  on `CompressorParams`, `CompressorSettings`, `LAYOUTS`, `InfamousCompressor`); all 6 tests pass
+  and `cargo build -p infamous-plugin-compressor` produces `target/debug/libinfamous_compressor.so`
+  next to the `.rlib`; clippy `-D warnings`, `fmt --all --check`, `cargo xtask arch-check` and
+  `mise run rs-check` (exit 0, 29 test-result blocks green) all pass; `Cargo.lock` gained only the
+  new member entry, no new external dependency. One plan defect, one deviation: the plan's
+  `lib.rs` snippet has no `//!` crate docs, so Step 5's first run failed with `missing
+  documentation for the crate` under `-D warnings` (a reason the plan did not predict); fixed by
+  adding a three-line crate doc comment to `plugins/compressor/src/lib.rs` — the only change to the
+  plan's code. Confirmations for review: all six parameter ids use explicit `#[id = "..."]`, and
+  the defaults seed five parameters from `CompressorSettings::default()` with `wet` overridden to
+  100 % as the task text specifies (so the shipped default state is audible, unlike the fully dry
+  `CompressorSettings::default()` — recorded, not changed).
