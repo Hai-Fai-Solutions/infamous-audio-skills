@@ -217,6 +217,8 @@ impl Voice {
                 swap.input
                     .restart(start, region.filter(|(_, end)| start < *end));
             } else {
+                // The loop bounds may have changed since the swap was queued.
+                swap.region = region;
                 self.postpone_swap(switch_pos, horizon);
             }
         }

@@ -354,3 +354,67 @@ fn seek_during_a_pending_source_swap_stays_aligned() {
         position - latency
     );
 }
+
+#[test]
+fn set_loop_within_a_pending_swap_updates_its_region() {
+    let mut r = rig(vec![("a", Channels::Mono, ramp_signal(400_000))]);
+    r.start();
+    // The replacement encodes its frames the same way, so every played sample identifies the
+    // source frame — including the wrap at the loop boundary.
+    let replacement = opener(vec![("b", Channels::Mono, ramp_signal(400_000))]);
+    let reader = replacement
+        .open(&infamous_domain::CacheKey("b".into()))
+        .unwrap();
+    let input = crate::prefetch::open_stream(&r.prefetcher, reader, 16_384);
+    r.send(Message::ReplaceSource {
+        stem: StemId(1),
+        input: Box::new(input),
+        length: 400_000,
+    });
+    // A loop set while the swap is still counting down re-bases it: the swap input must pick
+    // up the NEW bounds, not the (absent) ones it was queued with.
+    let before = r.shared.position.load(Ordering::Relaxed);
+    r.send(Message::SetLoop(Some((20_000, 22_000))));
+    // The seek behind SetLoop restarts the streams: wait until the transport really runs
+    // again (position past the restart point, audible) before counting the wraps.
+    assert!(wait_until(|| {
+        let out = r.run(1);
+        out.iter().any(|v| *v != 0.0) && r.shared.position.load(Ordering::Relaxed) > before + 512
+    }));
+    let out = r.run(120);
+    // The stem wraps at the new boundary: a jump from just below 22 000 back to 20 000
+    // (−0.002 in sample values); every other step — ramp, fades, the swap crossfade — is
+    // far smaller in magnitude.
+    let mut wraps = 0;
+    for pair in out.windows(2) {
+        let step = pair[1] - pair[0];
+        if step > -0.001 {
+            continue;
+        }
+        assert!(
+            (pair[0] - 21_999.0 * 1e-6).abs() < 2e-6,
+            "unexpected jump {} -> {}",
+            pair[0],
+            pair[1]
+        );
+        assert!(
+            (pair[1] - 20_000.0 * 1e-6).abs() < 2e-6,
+            "unexpected jump {} -> {}",
+            pair[0],
+            pair[1]
+        );
+        wraps += 1;
+    }
+    assert!(wraps >= 2, "wraps {wraps}");
+    // …and stays aligned with the transport across them.
+    let tail = out[out.len() - 1];
+    let frame = (tail * 1e6).round() as i64;
+    let position = r.shared.position.load(Ordering::Relaxed) as i64;
+    let latency = 48 + infamous_dsp::TRUE_PEAK_LATENCY as i64 - 1;
+    let drift = frame - (position - latency);
+    assert!(
+        drift.abs() <= 1_000,
+        "played frame {frame}, position {position} (expected {}), drift {drift}",
+        position - latency
+    );
+}
