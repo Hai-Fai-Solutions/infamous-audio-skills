@@ -1,7 +1,7 @@
 //! Where a voice gets its frames from: the stream of a worker thread (live) or a direct reader
 //! (offline).
 
-use infamous_application::SourceReader;
+use infamous_application::{PortError, SourceReader};
 use infamous_units::FrameCount;
 
 /// A source of interleaved frames for one stem.
@@ -16,6 +16,12 @@ pub(crate) trait StemInput: Send {
     /// Source reads that failed since the last call. Must not block, allocate or lock when
     /// used live. A failed read delivers nothing; it is never reported as the end of the source.
     fn take_read_errors(&mut self) -> u64;
+
+    /// The first read error since the last call, for callers that can afford to report it
+    /// (offline renders). Inputs that only count errors for the audio thread return `None`.
+    fn take_read_failure(&mut self) -> Option<PortError> {
+        None
+    }
 
     /// Repositions the input at `start`, optionally looping over `[start, end)`.
     fn restart(&mut self, start: u64, loop_region: Option<(u64, u64)>);
@@ -47,6 +53,7 @@ pub(crate) struct DirectInput {
     position: u64,
     loop_region: Option<(u64, u64)>,
     read_errors: u64,
+    first_failure: Option<PortError>,
 }
 
 impl DirectInput {
@@ -58,6 +65,7 @@ impl DirectInput {
             position: 0,
             loop_region: None,
             read_errors: 0,
+            first_failure: None,
         }
     }
 }
@@ -73,9 +81,13 @@ impl StemInput for DirectInput {
         while done < frames {
             let limit = run_length(self.position, self.loop_region, frames - done);
             let slice = &mut out[done * ch..(done + limit) * ch];
-            let Ok(read) = self.reader.read(FrameCount(self.position), slice) else {
-                self.read_errors += 1;
-                break;
+            let read = match self.reader.read(FrameCount(self.position), slice) {
+                Ok(read) => read,
+                Err(error) => {
+                    self.read_errors += 1;
+                    self.first_failure.get_or_insert(error);
+                    break;
+                }
             };
             done += read;
             self.position += read as u64;
@@ -89,6 +101,10 @@ impl StemInput for DirectInput {
 
     fn take_read_errors(&mut self) -> u64 {
         std::mem::take(&mut self.read_errors)
+    }
+
+    fn take_read_failure(&mut self) -> Option<PortError> {
+        self.first_failure.take()
     }
 
     fn restart(&mut self, start: u64, loop_region: Option<(u64, u64)>) {

@@ -93,10 +93,11 @@ impl OfflineRenderer for OfflineEngine {
             }
             let frames = (remaining as usize).min(block);
             core.process_block(&mut out, frames, &mut retirer);
-            if core.take_read_errors() > 0 {
-                return Err(PortError(
-                    "a source could not be read, so the render would have a gap".into(),
-                ));
+            if let Some((stem, error)) = core.take_read_failure() {
+                return Err(PortError(format!(
+                    "stem {}: a source could not be read, so the render would have a gap: {}",
+                    stem.0, error.0
+                )));
             }
             remaining -= frames as u64;
             let skip = (to_drop as usize).min(frames);
@@ -541,5 +542,7 @@ mod tests {
             )
             .unwrap_err();
         assert!(err.0.contains("read"), "{}", err.0);
+        assert!(err.0.contains("stem 1"), "{}", err.0);
+        assert!(err.0.contains("injected read failure"), "{}", err.0);
     }
 }

@@ -1262,6 +1262,61 @@ mod tests {
         );
     }
 
+    fn failing_engine(backend: &FakeBackend) -> NativeEngine<FakeBackend> {
+        let inner = opener(vec![("a", Channels::Mono, vec![0.2; 50_000])]);
+        NativeEngine::new(
+            EngineConfig::default(),
+            Arc::new(EffectRegistry::with_builtin()),
+            Arc::new(FailingOpener {
+                inner,
+                fail_from: 2_000,
+            }),
+            backend.clone(),
+        )
+    }
+
+    #[test]
+    fn poll_reports_source_read_errors_once() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = failing_engine(&backend);
+        e.load(&one_stem(50_000)).unwrap();
+        e.play().unwrap();
+        let mut reported = 0;
+        assert!(wait_until(|| {
+            backend.drive(256);
+            reported += e
+                .poll()
+                .iter()
+                .filter_map(|event| match event {
+                    EngineEvent::SourceReadErrors(n) => Some(*n),
+                    _ => None,
+                })
+                .sum::<u64>();
+            reported > 0
+        }));
+        // Already reported: a poll without new errors stays quiet about them.
+        let again = e.poll();
+        assert!(
+            !again
+                .iter()
+                .any(|event| matches!(event, EngineEvent::SourceReadErrors(_))),
+            "{again:?}"
+        );
+    }
+
+    #[test]
+    fn health_reports_the_read_errors() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = failing_engine(&backend);
+        assert_eq!(e.health().read_errors, 0);
+        e.load(&one_stem(50_000)).unwrap();
+        e.play().unwrap();
+        assert!(wait_until(|| {
+            backend.drive(256);
+            e.health().read_errors > 0
+        }));
+    }
+
     #[test]
     fn resume_state_rescales_through_seconds() {
         let from = SampleRate(44_100);

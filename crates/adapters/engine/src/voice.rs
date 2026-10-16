@@ -1,5 +1,6 @@
 //! One stem at run time: input, trim, chain, fader and pan, summed into the bus.
 
+use infamous_application::PortError;
 use infamous_domain::{StemId, StemMix, StemSpec};
 use infamous_dsp::{Crossfade, FadeShape, Ramp, balance_gains, mono_gains};
 
@@ -325,6 +326,11 @@ impl Voice {
                 .swap
                 .as_mut()
                 .map_or(0, |swap| swap.input.take_read_errors())
+    }
+
+    /// The first read error of the current source since the last call, if its input reports one.
+    pub fn take_read_failure(&mut self) -> Option<PortError> {
+        self.input.take_read_failure()
     }
 
     /// Mixes `frames` frames into `bus` (which accumulates).

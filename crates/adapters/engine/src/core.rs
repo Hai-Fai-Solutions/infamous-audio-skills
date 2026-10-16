@@ -1,5 +1,6 @@
 //! The mixing core shared by live playback and offline render.
 
+use infamous_application::PortError;
 use infamous_domain::StemId;
 use infamous_dsp::TruePeakLimiter;
 
@@ -74,6 +75,13 @@ impl RealtimeCore {
             .iter_mut()
             .map(|voice| voice.take_read_errors())
             .sum()
+    }
+
+    /// The first source read error of any voice since the last call, with the stem it came from.
+    pub fn take_read_failure(&mut self) -> Option<(StemId, PortError)> {
+        self.voices
+            .iter_mut()
+            .find_map(|voice| voice.take_read_failure().map(|error| (voice.id, error)))
     }
 
     /// Renders `frames` (≤ the maximum block) of interleaved stereo into `out`.
