@@ -2,8 +2,11 @@
 # Captures reference outputs of the v0.11.0 compressor (rust/audiofx, the algorithm of record).
 #
 # Run from the repository root:  sh crates/dsp/tests/golden/capture_compressor_v0_11_0.sh
-# Needs: git, cargo. The tag is exported with `git archive`, so the working tree is untouched.
-# Writes input.f32 and one <case>.f32 per case (raw little-endian f32, mono) next to this script.
+# Needs: git, cargo, sha256sum. The tag is exported with `git archive`, so the working tree is untouched.
+# Writes input.f32 and one <case>.f32 per case (raw little-endian f32, mono) next to this script,
+# and rewrites checksums.sha256 — the tag-commit and SHA-256 pins that tests/golden_compressor.rs
+# verifies. Never regenerate the .f32 files without letting it rewrite checksums.sha256 too;
+# the two must not drift, and a fixture that no longer matches its recorded hash fails the golden tests.
 set -eu
 
 OUT="$(cd "$(dirname "$0")" && pwd)"
@@ -73,3 +76,16 @@ RS
 
 (cd "$WORK/rust/audiofx" && cargo run --quiet --release --example capture -- "$OUT")
 ls -l "$OUT"/*.f32
+
+# Regenerate the provenance pins so the fixtures and checksums.sha256 cannot drift apart.
+{
+    printf '%s\n' \
+        '# SHA-256 pins for the v0.11.0 golden fixtures in this directory.' \
+        '# Written by capture_compressor_v0_11_0.sh, which captures the fixtures from the tag' \
+        '# below and pins them here; verified by tests/golden_compressor.rs. Never regenerate' \
+        '# a fixture without letting the capture script rewrite this file alongside it.' \
+        'tag v0.11.0' \
+        "commit $(git rev-parse v0.11.0^{commit})"
+    (cd "$OUT" && sha256sum input.f32 drums.f32 bass_44k.f32 blend.f32)
+} > "$OUT/checksums.sha256"
+echo "wrote $OUT/checksums.sha256"
