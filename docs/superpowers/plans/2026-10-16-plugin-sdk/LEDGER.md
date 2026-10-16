@@ -15,7 +15,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 0 | done | 95fd5ae | Inventory written to `api-inventory.md`; all signatures matched, four deviations (see the inventory). |
 | 1 | done | 167ac69 | `PluginSdk` layer plus its edges (`Plugin`/`App` → `PluginSdk`, `PluginSdk` → `units`,`dsp`) and the one-way rule in `ARCHITECTURE.md`; 12 `xtask` tests, `arch-check` and `rs-check` green. |
 | 2 | done | dbe802e | v0.11.0 compressor ported into `crates/dsp/src/compressor` (settings + DSP, curve V1 with the linear-envelope knee) and `Milliseconds` added to `crates/units`; red step failed as predicted, bit-identity test against the verbatim v0.11.0 copy green, clippy/fmt/arch-check/`rs-check` clean. |
-| 3 | pending | | |
+| 3 | done | 6406690 | Four `.f32` fixtures captured from the `v0.11.0` tag by `capture_compressor_v0_11_0.sh` and committed; the four golden tests pass with a worst-case difference of exactly 0 (< 1e-5), clippy/fmt/arch-check/`rs-check` green. |
 | 4 | pending | | |
 | 5 | pending | | |
 | 6 | pending | | |
@@ -52,3 +52,10 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   `settings::{…}`/`compressor::{…}` imports); all 13 new tests (1 units, 3 settings, 9 compressor)
   pass, `mono_output_is_bit_identical_to_v0_11_0` included; clippy, `fmt --all --check`,
   `arch-check` and `mise run rs-check` green; `rust/audiofx` untouched.
+- 2026-10-16 — Task 3 done at `6406690`: `crates/dsp/tests/golden/` holds the capture script plus
+  four 96 000-byte `.f32` fixtures produced by a `cargo run --release` of the tag's
+  `rust/audiofx` exported via `git archive v0.11.0` (tag verified at `70a7441`; the script's
+  build warning came from the temp copy's `src/analysis.rs`); red step failed as predicted
+  (`cannot read …/input.f32`); all 4 golden tests pass with a worst-case difference of exactly 0
+  against the 1e-5 tolerance; clippy, `fmt --all --check`, `arch-check` and `mise run rs-check`
+  green.
