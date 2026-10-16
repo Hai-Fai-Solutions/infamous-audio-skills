@@ -90,6 +90,38 @@ fn verify(bundle: &Path, manifest: Option<&Manifest>) -> Result<(), String> {
     }
 }
 
+/// Re-checks the bundle's bytes against the manifest of its folder, right before they are
+/// handed to the loader. `refresh` verified them once, but `locate` returns a path that
+/// the host loads in the application process some time later; nothing ties those bytes to
+/// the ones that were hashed back then. This call closes that gap.
+///
+/// Cost: one read plus a SHA-256 of the bundle — a few milliseconds for a typical plugin,
+/// far below the `dlopen` the caller is about to do — so it is cheap enough for every
+/// effect creation. It runs while the catalog lock is held, like the scans in `refresh`.
+fn verify_at_load(entry: &Entry) -> Result<(), String> {
+    let bundle = &entry.path;
+    let folder = bundle
+        .parent()
+        .ok_or_else(|| "the bundle has no containing folder".to_owned())?;
+    let manifest = Manifest::read(folder).map_err(|e| format!("cannot read the manifest: {e}"))?;
+    if entry.info.origin == PluginOrigin::FirstParty {
+        // Fail closed: first-party means "verified by hash", so a missing manifest or
+        // entry, an unreadable manifest, or a mismatch all make the bundle unusable.
+        return verify(bundle, manifest.as_ref());
+    }
+    // Trust model for third-party bundles (D6): they are gated behind the experimental
+    // opt-in and the scan, and there is no hash pinned for them — a system plugin folder
+    // ships no manifest, and its contents belong to other software. When such a folder
+    // does list the file in a manifest, we honour that pin; when it does not, the user's
+    // opt-in is the only trust anchor and re-hashing would verify nothing.
+    match manifest {
+        Some(manifest) if manifest.entry_for_file(&file_name(bundle)).is_some() => {
+            verify(bundle, Some(&manifest))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn info_from(scanned: ScannedPlugin, origin: PluginOrigin, status: PluginStatus) -> PluginInfo {
     PluginInfo {
         id: PluginId(scanned.id),
@@ -333,6 +365,14 @@ impl PluginLocator for FolderCatalog {
                         .to_owned(),
                 });
             }
+        }
+        // The catalog verified this bundle when it scanned the folder; the host loads the
+        // bytes at `path` some time later, so refuse if the file changed in between.
+        if let Err(reason) = verify_at_load(entry) {
+            return Err(LocateError::Unusable {
+                id: id.clone(),
+                reason,
+            });
         }
         if third_party
             && inner.state.active.insert(id.0.clone())

@@ -228,6 +228,23 @@ fn a_bundle_that_cannot_be_scanned_is_listed_as_broken() {
 }
 
 #[test]
+fn a_bundle_that_changes_after_the_scan_is_refused_by_locate() {
+    let env = Env::new();
+    let catalog = env.open(false);
+    catalog.install(&id("fp")).unwrap();
+    catalog.set_enabled(&id("fp"), true).unwrap();
+    assert!(catalog.locate(&id("fp")).is_ok());
+    // Between the scan and the load, the managed copy is rewritten.
+    fs::write(
+        env.dir.path().join("managed/fp.clap"),
+        b"tampered after the scan",
+    )
+    .unwrap();
+    let error = catalog.locate(&id("fp")).unwrap_err();
+    assert!(matches!(error, LocateError::Unusable { .. }), "{error:?}");
+}
+
+#[test]
 fn third_party_plugins_appear_disabled_when_the_setting_is_on() {
     let env = Env::new();
     let catalog = env.open(true);
