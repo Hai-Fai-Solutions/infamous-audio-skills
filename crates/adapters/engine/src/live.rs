@@ -114,7 +114,11 @@ impl LiveCore {
     fn apply(&mut self, message: Message) {
         match message {
             Message::Play => {
-                if self.phase == Phase::Paused {
+                // At (or past) the project end without a loop there is nothing to play:
+                // `advance` would stop again on the very next block.
+                if self.phase == Phase::Paused
+                    && (self.loop_region.is_some() || self.position < self.length)
+                {
                     self.begin_playing();
                 }
             }
@@ -200,11 +204,11 @@ impl LiveCore {
                 }
                 self.position =
                     advance(self.position, frames as u64, self.loop_region, self.length);
-                if self.loop_region.is_none() && self.position >= self.length {
-                    self.phase = Phase::Paused;
-                    self.position = self.length;
-                    return;
-                }
+                // The pending `After` action runs before the end-of-project check so a seek
+                // (or pause) whose fade-out completes at the very end still executes instead
+                // of being dropped by the stop. Every variant is safe with the check after it:
+                // falling off the end and a completed pause both land in `Paused`, and a seek
+                // repositions first (so the check sees the clamped target, not the old spot).
                 if let Phase::FadeOut(after) = self.phase
                     && self.gain.is_idle()
                 {
@@ -221,6 +225,10 @@ impl LiveCore {
                             self.phase = Phase::Paused;
                         }
                     }
+                }
+                if self.loop_region.is_none() && self.position >= self.length {
+                    self.phase = Phase::Paused;
+                    self.position = self.length;
                 }
             }
         }
@@ -580,5 +588,77 @@ mod tests {
                 r.core.process(&mut out, 256);
             }
         });
+    }
+
+    #[test]
+    fn loop_past_the_source_plays_silence_then_resumes() {
+        // The loop end reaches past the source: [10_000, 15_000) has no frames, so it must
+        // play as silence — and only for the missing frames: after the wrap at 15_000 the
+        // stem must be audible again.
+        let mut r = rig(vec![("a", Channels::Mono, quiet_ramp(10_000))], |_| {});
+        r.send(Message::SetLoop(Some((1_000, 15_000))));
+        r.send(Message::Seek(1_000));
+        r.send(Message::Play);
+        // Source frame to output frame delay of the safety limiter (1 ms look-ahead + the
+        // true-peak stage), the same value the seek test asserts against.
+        let latency = 48 + infamous_dsp::TRUE_PEAK_LATENCY as u64;
+        let mut played = false;
+        let mut silent_gap = false;
+        let mut resumed = false;
+        let observed = wait_until(|| {
+            for _ in 0..40 {
+                let out = r.run(1);
+                let position = r.shared.position.load(Ordering::Relaxed);
+                let non_zero = Rig::left(&out).iter().any(|v| *v != 0.0);
+                if non_zero && !played && position > 1_000 && position < 10_000 {
+                    played = true;
+                }
+                if position >= 10_256 + latency && position < 15_000 {
+                    // This block maps entirely (with the limiter's latency) into the gap:
+                    // all of the missing frames must be silence, and no more than those.
+                    assert!(
+                        !non_zero,
+                        "sound inside the loop gap at position {position}"
+                    );
+                    silent_gap = true;
+                }
+                if silent_gap && non_zero && position > 1_000 && position < 10_000 {
+                    resumed = true;
+                }
+            }
+            played && silent_gap && resumed
+        });
+        assert!(
+            observed,
+            "played {played}, silent_gap {silent_gap}, resumed {resumed}"
+        );
+    }
+
+    #[test]
+    fn a_seek_near_the_project_end_still_repositions() {
+        let mut r = rig(vec![("a", Channels::Mono, quiet_ramp(10_000))], |_| {});
+        r.send(Message::Play);
+        // Run to the last block below the project end — the next block would advance the
+        // position to `length`.
+        let reached = wait_until(|| {
+            r.run(1);
+            let position = r.shared.position.load(Ordering::Relaxed);
+            r.shared.playing.load(Ordering::Relaxed) && (9_900..10_000).contains(&position)
+        });
+        assert!(reached, "never reached the end of the project");
+        r.send(Message::Seek(500));
+        // The seek must reposition the transport instead of leaving it stopped at the end.
+        let moved = wait_until(|| {
+            r.run(1);
+            r.shared.position.load(Ordering::Relaxed) < 5_000
+        });
+        assert!(
+            moved,
+            "position stuck at {}",
+            r.shared.position.load(Ordering::Relaxed)
+        );
+        // …and playback resumes producing output.
+        let audible = wait_until(|| Rig::left(&r.run(1)).iter().any(|v| *v != 0.0));
+        assert!(audible, "no output after the seek");
     }
 }

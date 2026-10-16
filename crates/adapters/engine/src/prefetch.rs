@@ -70,7 +70,8 @@ impl ReaderJob {
         }
     }
 
-    /// Fills the ring as far as possible; returns whether anything was pushed.
+    /// Fills the ring as far as possible; returns whether anything was pushed. With a loop
+    /// that reaches past the source, the frames past the source end are pushed as silence.
     fn service(&mut self) -> bool {
         self.handle_commands();
         if self.at_end {
@@ -90,15 +91,24 @@ impl ReaderJob {
                 .reader
                 .read(FrameCount(self.position), slice)
                 .unwrap_or(0);
-            frames += read;
-            self.position += read as u64;
-            if read < limit {
+            if read < limit && self.loop_region.is_none() {
+                // Without a loop a short read is the end of the stream.
+                frames += read;
+                self.position += read as u64;
                 self.at_end = true;
                 self.shared
                     .end_generation
                     .store(self.generation, Ordering::Release);
                 break;
             }
+            if read < limit {
+                // The loop reaches past the source: [source end, loop end) plays as silence.
+                self.scratch[(frames + read) * ch..(frames + limit) * ch].fill(0.0);
+            }
+            // The padded frames are pushed and counted like read frames: they occupy the
+            // ring and the boundary accounting on restart must cover them too.
+            frames += limit;
+            self.position += limit as u64;
             self.position = wrap(self.position, self.loop_region);
         }
         for sample in &self.scratch[..frames * ch] {
