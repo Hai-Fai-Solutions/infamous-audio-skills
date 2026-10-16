@@ -32,7 +32,7 @@ the repository, and its quirks are deliberate — the level figure is `10·log10
 amplitude (not the usual `20·log10`) and the decision rules run in a fixed order. Copy both as
 they are, so the new app suggests the preset the old app suggested.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create both module files with only their `#[cfg(test)]` modules (below) and wire them in. In
 `crates/dsp/src/compressor/mod.rs`, the declarations after the doc comment become:
@@ -190,7 +190,7 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-dsp -p infamous-mir`
 Expected: FAIL to compile — in `dsp`'s `preset` tests, `CompressorPreset` does not exist yet
@@ -198,7 +198,7 @@ Expected: FAIL to compile — in `dsp`'s `preset` tests, `CompressorPreset` does
 `SignalFeatures`, `rms_db`, `peak_db`, `transient_density`, `spectral_centroid`,
 `choose_preset` and `suggest_compressor_preset` are not found.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `crates/dsp/src/compressor/preset.rs`, above the tests already in the file:
 
@@ -380,13 +380,13 @@ pub fn suggest_compressor_preset(samples: &[f32], rate: SampleRate) -> Compresso
 }
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-dsp -p infamous-mir`
 Expected: PASS — all nine tests above: the three in `preset` and the six in
 `preset_suggestion`.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings`, then
 `cargo fmt --all --check` and `cargo xtask arch-check`.

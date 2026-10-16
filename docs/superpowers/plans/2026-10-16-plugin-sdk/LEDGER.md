@@ -16,7 +16,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 1 | done | 167ac69 | `PluginSdk` layer plus its edges (`Plugin`/`App` → `PluginSdk`, `PluginSdk` → `units`,`dsp`) and the one-way rule in `ARCHITECTURE.md`; 12 `xtask` tests, `arch-check` and `rs-check` green. |
 | 2 | done | dbe802e | v0.11.0 compressor ported into `crates/dsp/src/compressor` (settings + DSP, curve V1 with the linear-envelope knee) and `Milliseconds` added to `crates/units`; red step failed as predicted, bit-identity test against the verbatim v0.11.0 copy green, clippy/fmt/arch-check/`rs-check` clean. |
 | 3 | done | 6406690 | Four `.f32` fixtures captured from the `v0.11.0` tag by `capture_compressor_v0_11_0.sh` and committed; the four golden tests pass with a worst-case difference of exactly 0 (< 1e-5), clippy/fmt/arch-check/`rs-check` green. |
-| 4 | pending | | |
+| 4 | done | 4701273 | Five v0.11.0 factory presets in `crates/dsp/src/compressor/preset.rs` and the `analysis.rs` port (`SignalFeatures`, `analyse`, `choose_preset`, `suggest_compressor_preset`) in `crates/mir/src/preset_suggestion.rs`; red step failed as predicted; clippy/fmt/arch-check/`rs-check` green. |
 | 5 | pending | | |
 | 6 | pending | | |
 | 7 | pending | | |
@@ -59,3 +59,10 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   (`cannot read …/input.f32`); all 4 golden tests pass with a worst-case difference of exactly 0
   against the 1e-5 tolerance; clippy, `fmt --all --check`, `arch-check` and `mise run rs-check`
   green.
+- 2026-10-16 — Task 4 done at `4701273`: `compressor/preset.rs` (enum `CompressorPreset`, `ALL`,
+  `name`, `settings`) and `mir/preset_suggestion.rs` (`SignalFeatures`, `analyse`, `choose_preset`,
+  `suggest_compressor_preset`, the 10·log10 "RMS" and the fixed-order rules copied verbatim from
+  `rust/audiofx/src/analysis.rs`, which is unmodified); red step failed to compile as predicted
+  (`cannot find type 'CompressorPreset'`/`Db`/`Milliseconds` in `dsp`, and `mir` failed as a
+  consequence on the unresolved `preset::CompressorPreset`); all 9 new tests pass (3 `preset`, 6
+  `preset_suggestion`); clippy, `fmt --all --check`, `arch-check` and `mise run rs-check` green.
