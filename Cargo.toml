@@ -50,6 +50,8 @@ hound = "3.5"
 nice-plug = { version = "0.4", default-features = false }
 rubato = "0.16"
 rtrb = "0.3"
+# Used on Unix only, for killing the scan helper's process group (safe API, no `unsafe` here).
+rustix = { version = "1", features = ["process"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

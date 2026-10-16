@@ -3,8 +3,10 @@
 
 use std::ffi::OsString;
 use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,6 +14,14 @@ use crate::scanner::{BundleScanner, ScanError, ScannedPlugin, parse_report};
 
 /// How long a scan may take before the helper is killed.
 pub const DEFAULT_SCAN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How much a helper may print before its output counts as hostile. A `.clap` bundle
+/// runs code in the helper; without this cap it could stream forever and force the
+/// parent to allocate without bound. Reports are a few kilobytes at most.
+const MAX_REPORT_BYTES: usize = 8 * 1024 * 1024;
+
+/// How often the scanner re-checks a deadline it is waiting on.
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 /// Runs `<program> <leading args> <bundle>` and reads the JSON report from its standard output.
 #[derive(Debug, Clone)]
@@ -44,12 +54,33 @@ impl ProcessScanner {
     }
 }
 
-/// Reads a pipe to its end on its own thread, so a chatty helper never blocks on a full pipe.
-fn drain(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<Vec<u8>> {
+/// What one drain thread read: the bytes up to the cap, and whether there were more.
+#[derive(Debug, Default)]
+struct Drained {
+    bytes: Vec<u8>,
+    overflow: bool,
+}
+
+/// Reads a pipe to its end on its own thread, so a chatty helper never blocks on a full
+/// pipe. Reading continues past [`MAX_REPORT_BYTES`] (the extra is dropped), so a
+/// flooding helper can still finish and be killed; only the storage is capped, and
+/// overflowing it turns the scan into an error.
+fn drain(mut pipe: impl Read + Send + 'static) -> thread::JoinHandle<Drained> {
     thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = pipe.read_to_end(&mut bytes);
-        bytes
+        let mut drained = Drained::default();
+        let mut chunk = [0u8; 8192];
+        loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) | Err(_) => break,
+                Ok(read) => {
+                    let room = MAX_REPORT_BYTES.saturating_sub(drained.bytes.len());
+                    let kept = read.min(room);
+                    drained.bytes.extend_from_slice(&chunk[..kept]);
+                    drained.overflow |= kept < read;
+                }
+            }
+        }
+        drained
     })
 }
 
@@ -61,43 +92,109 @@ fn last_line(bytes: &[u8]) -> String {
         .to_owned()
 }
 
+/// Joins a drain thread, but only until `deadline`: the pipe reaches EOF only when every
+/// write end is closed, and a bundle that `fork()`ed keeps one open in a descendant.
+/// `None` means EOF never came in time.
+fn join_until(handle: thread::JoinHandle<Drained>, deadline: Instant) -> Option<Drained> {
+    while !handle.is_finished() && Instant::now() < deadline {
+        thread::sleep(POLL_INTERVAL);
+    }
+    if handle.is_finished() {
+        Some(handle.join().unwrap_or_default())
+    } else {
+        None
+    }
+}
+
+/// Stops the helper for good: kills its whole process group (so descendants that
+/// inherited the pipes die too) and reaps it. Every error path leaves through here, so
+/// a failed scan never leaks a child process.
+fn stop(child: &mut Child) {
+    #[cfg(unix)]
+    {
+        // `scan` put the helper in its own process group, so `-pid` reaches everything
+        // it forked. `rustix`'s API is safe; this crate forbids `unsafe`.
+        if let Some(pid) = i32::try_from(child.id())
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn timed_out(timeout: Duration, what: &str) -> ScanError {
+    ScanError(format!(
+        "the scan took longer than {} s ({what}) and was stopped",
+        timeout.as_secs_f32()
+    ))
+}
+
 impl BundleScanner for ProcessScanner {
     fn scan(&self, bundle: &Path) -> Result<Vec<ScannedPlugin>, ScanError> {
-        let mut child = Command::new(&self.program)
+        let mut command = Command::new(&self.program);
+        command
             .args(&self.leading_args)
             .arg(bundle)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(Stdio::piped());
+        // A bundle runs arbitrary code in the helper (its constructor runs at load
+        // time); a private process group lets `stop` kill anything it forks.
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command
             .spawn()
             .map_err(|e| ScanError(format!("cannot start {}: {e}", self.program.display())))?;
         let stdout = child.stdout.take().map(drain);
         let stderr = child.stderr.take().map(drain);
-        let started = Instant::now();
+        let deadline = Instant::now() + self.timeout;
         let status = loop {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
-                Ok(None) if started.elapsed() >= self.timeout => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(ScanError(format!(
-                        "the scan took longer than {} s and was stopped",
-                        self.timeout.as_secs_f32()
-                    )));
+                Ok(None) if Instant::now() >= deadline => {
+                    stop(&mut child);
+                    return Err(timed_out(self.timeout, "the helper did not exit"));
                 }
-                Ok(None) => thread::sleep(Duration::from_millis(5)),
-                Err(e) => return Err(ScanError(format!("cannot wait for the scan: {e}"))),
+                Ok(None) => thread::sleep(POLL_INTERVAL),
+                Err(e) => {
+                    stop(&mut child);
+                    return Err(ScanError(format!("cannot wait for the scan: {e}")));
+                }
             }
         };
-        let out = stdout.and_then(|h| h.join().ok()).unwrap_or_default();
-        let err = stderr.and_then(|h| h.join().ok()).unwrap_or_default();
+        // The helper is gone, but a forked descendant may still hold the pipes open:
+        // joining without a deadline would block until every write end closes.
+        let out = match stdout {
+            Some(handle) => join_until(handle, deadline),
+            None => Some(Drained::default()),
+        };
+        let err = match stderr {
+            Some(handle) => join_until(handle, deadline),
+            None => Some(Drained::default()),
+        };
+        let (Some(out), Some(err)) = (out, err) else {
+            stop(&mut child);
+            return Err(timed_out(
+                self.timeout,
+                "a forked descendant kept its output open",
+            ));
+        };
+        if out.overflow || err.overflow {
+            stop(&mut child);
+            return Err(ScanError(format!(
+                "the helper printed more than {MAX_REPORT_BYTES} bytes and was stopped"
+            )));
+        }
         if !status.success() {
             return Err(ScanError(format!(
                 "the scan failed ({status}): {}",
-                last_line(&err)
+                last_line(&err.bytes)
             )));
         }
-        parse_report(&out)
+        parse_report(&out.bytes)
     }
 }
 
@@ -154,6 +251,22 @@ mod tests {
     }
 
     #[test]
+    fn a_forked_grandchild_holding_the_pipes_does_not_hang_the_scan() {
+        // The helper prints its report and exits 0, but a forked grandchild inherits the
+        // write ends of stdout/stderr and keeps them open, so the parent's drain never
+        // sees EOF. The scan must still come back with a timeout error.
+        let scanner = shell(
+            r#"(sleep 30 &)
+echo '{"schema":1,"plugins":[]}'"#,
+        )
+        .with_timeout(Duration::from_millis(300));
+        let started = Instant::now();
+        let error = scanner.scan(Path::new("x.clap")).unwrap_err();
+        assert!(error.0.contains("longer than"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
     fn a_missing_program_is_an_error() {
         let scanner = ProcessScanner::new("/nonexistent/helper");
         assert!(scanner.scan(Path::new("x.clap")).is_err());
@@ -163,5 +276,12 @@ mod tests {
     fn noisy_stderr_does_not_block_the_helper() {
         let scanner = shell(r#"head -c 300000 /dev/zero >&2; echo '{"schema":1,"plugins":[]}'"#);
         assert_eq!(scanner.scan(Path::new("x.clap")).unwrap(), vec![]);
+    }
+
+    #[test]
+    fn a_helper_that_prints_more_than_the_cap_is_stopped() {
+        let scanner = shell("head -c 9000000 /dev/zero");
+        let error = scanner.scan(Path::new("x.clap")).unwrap_err();
+        assert!(error.0.contains("printed more than"), "{error}");
     }
 }

@@ -16,6 +16,11 @@ sha2.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 
+# Unix-only: killing the scan helper's process group. rustix's API is safe, so the
+# crate's `unsafe_code = "forbid"` stays satisfied.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 
