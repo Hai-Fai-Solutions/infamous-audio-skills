@@ -20,7 +20,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 5 | done | a2ad1bb | Branch A taken: `rust/audiofx` deleted (tracked files + untracked `target/`), the five wiring files edited as a unit, `nice-plug` workspace dep added; branch check OK and `rs-check` green. |
 | 6 | done | 29c6c56 | `crates/plugin-sdk` added (ids + typed param helpers over `units` + `nice-plug`); red step failed as predicted (`E0432` on the lib re-exports), 6 tests green (5 unit + `clap_id!` doctest); clippy/fmt/arch-check (real workspace)/`deny check`/`rs-check` green; `Cargo.lock` gained `nice-plug` as the plan expected. |
 | 7 | done | a83bd16 | `plugins/compressor` added (cdylib+rlib on `infamous-dsp`/`plugin-sdk`/`infamous-units`/`nice-plug` only); six params with explicit `#[id]`, five defaults from `CompressorSettings::default()` and `wet` at 100 %; red step failed as predicted; clippy/fmt/arch-check/`rs-check` green; one plan defect fixed (the given `lib.rs` lacked the crate docs `missing_docs` demands under `-D warnings`). |
-| 8 | pending | | |
+| 8 | done | 4c0ab5b | `plugins/test-fixture` added (cdylib+rlib `infamous_fixture` on `plugin-sdk`/`units`/`nice-plug` only); three knobs (`gain` dB, `latency` frames = both delay and reported latency, `fail` error switch); red step failed as predicted; clippy/fmt/arch-check/`rs-check` green; the given `lib.rs` already had the crate docs Task 7 lacked. |
 | 9 | pending | | |
 | 10 | pending | | |
 | 11 | pending | | |
@@ -103,3 +103,20 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   the defaults seed five parameters from `CompressorSettings::default()` with `wet` overridden to
   100 % as the task text specifies (so the shipped default state is audible, unlike the fully dry
   `CompressorSettings::default()` — recorded, not changed).
+- 2026-10-16 — Task 8 done at `4c0ab5b`: `plugins/test-fixture` created (member after
+  `plugins/compressor`, workspace dep right after `infamous-plugin-compressor`), tests written
+  first and the implementation copied verbatim from the plan; red step failed for exactly the
+  predicted reason (lib `E0433` on `Fixture` and `FixtureParams`, plus an `unused import:
+  super::*` warning); both tests pass and `cargo build -p infamous-plugin-fixture` produces
+  `target/debug/libinfamous_fixture.so` next to the `.rlib`; clippy `-D warnings`, `fmt
+  --all --check`, `cargo xtask arch-check` (`arch-check: ok`) and `mise run rs-check`
+  (advisories/bans/licenses/sources ok) all green. Unlike Task 7, the given `lib.rs` snippet
+  already carried the `//!` crate docs, so no `missing_docs` fix was needed and the
+  `nice_export_clap!` expansion again compiled clean under `forbid(unsafe_code)`. Knobs for the
+  later host tests: `gain` (dB, default 0, −60…+24), `latency` (frames, default 0, 0…4096 — the
+  delay applied AND the latency reported; it is latched into `active_delay` only in `activate`,
+  while a change while running makes `process` call `set_latency_samples` again so the host
+  restarts it), `fail` (bool, default false — `process` returns
+  `ProcessStatus::Error("fixture failure requested")` before any DSP); stereo and mono layouts;
+  `activate` allocates one `MAX_LATENCY + 1`-sample ring per channel; `reset` zeroes the rings.
+  No deviations, no plan changes.
