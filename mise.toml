@@ -15,7 +15,6 @@ run = [
     "cargo fmt --all --check",
     "cargo clippy --workspace --all-targets --all-features -- -D warnings",
     "cargo test --workspace --all-features",
-    "cargo test --manifest-path rust/audiofx/Cargo.toml",
     "cargo xtask arch-check",
     "cargo deny check",
 ]

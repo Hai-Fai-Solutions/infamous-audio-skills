@@ -61,9 +61,6 @@ jobs:
       - name: Test
         run: cargo test --workspace --all-features
 
-      - name: Test audiofx (outside the workspace until sub-project 2)
-        run: cargo test --manifest-path rust/audiofx/Cargo.toml
-
       - name: Architecture rules
         run: cargo xtask arch-check
 
