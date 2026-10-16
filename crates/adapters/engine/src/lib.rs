@@ -6,6 +6,7 @@
 
 mod backend;
 mod chain;
+mod clap;
 mod compile;
 mod core;
 mod engine;
@@ -31,6 +32,7 @@ mod testing;
 pub use backend::{
     AudioBackend, BackendError, CpalBackend, DeviceRequest, FakeBackend, OpenedDevice, negotiate,
 };
+pub use clap::{ClapError, ScanReport, ScannedPlugin, scan_bundle};
 pub use engine::{EngineConfig, EngineEvent, NativeEngine};
 pub use memory::MemorySourceOpener;
 pub use registry::{CompileError, EffectBuilder, EffectRegistry};
