@@ -26,7 +26,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 11 | done | 1220f60 | Plugin vocabulary (`domain/plugin.rs`: `PluginId`, `EffectState`, `EffectKind::clap`/`plugin_id`), catalog ports (`application/plugin_ports.rs`) and `FolderCatalog` + `CatalogState` (install/enable/crash-suspect semantics); red failed as predicted; 3 domain + 46 application + 12 lib + 13 catalog tests green; scoped gates clean, workspace gate red only on `real_helper.rs`'s `ProcessScanner` until Task 12. |
 | 12 | done | 89dd8ce | `ProcessScanner` (`process_scanner.rs`) runs the scan helper as a child process: stdin null, stdout/stderr piped and drained on their own threads, 5 ms `try_wait` poll, kill+reap at the timeout (10 s default), non-zero exit reported as `ScanError` with the last non-empty stderr line; red step failed as predicted; 7 unit + live `real_helper` tests green; workspace gate green again for the first time since Task 11. |
 | 13 | done | 7c7b0fc | `effect_control.rs` (`ControlError`, `ControlEvent`, `EffectControl`, `SlotControls` multi-copy, `pub(crate) ControlSink`) with its unit test; red step failed as predicted; **workspace deliberately red on `EffectParam` until Task 16** (the task file's Step-4 design, rs-check green again at Task 17); fmt/arch-check clean. |
-| 14 | pending | | |
+| 14 | blocked | | Stopped before Step 1 on a missing consumable: the Step-1 test files import `support::{PathLocator, COMPRESSOR_ID, FIXTURE_ID}` (the task file's declared Task-9 deliverable) which exist in **no** `.rs` file and are defined by **no** task file in the plan (`tests/support/mod.rs` holds only `plugin_library`/`compressor`/`fixture`), so writing them would invent an interface Tasks 15/17 consume; baseline red re-verified as exactly the one `EffectParam` `E0432`, nothing in Rust written, no task commit. |
 | 15 | pending | | |
 | 16 | pending | | |
 | 17 | pending | | |
@@ -245,3 +245,32 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   and the drop-order contract (audio half `Arc<()>`, control `Weak<()>`, graveyard drops only
   when `in_use` is false) is implemented at the trait level exactly as `shared-constraints.md`
   requires — no simplification. No deviations; the task file's code was used verbatim.
+- 2026-10-16 — Task 14 **blocked** before Step 1, on a missing consumable. Baseline first: the
+  inherited workspace red is exactly the one declared item — `E0432` unresolved import
+  `infamous_application::EffectParam` in `effect_control.rs:11`, everything else compiles — so
+  nothing unexpected was inherited. Step 1 then turned out to be un-writable without improvising:
+  both given test files open with `use support::{COMPRESSOR_ID, FIXTURE_ID, PathLocator}` (and
+  `PathLocator::with_test_plugins()`), which the task file declares as Task 9's, but a repo-wide
+  `grep -rn 'PathLocator\|COMPRESSOR_ID\|FIXTURE_ID' --include='*.rs'` over `crates plugins apps
+  xtask` returns **nothing**, and no task file in the plan ever *defines* them — task-09's
+  `tests/support/mod.rs` block says "write exactly this and let the later tasks extend it" and
+  lists only `plugin_library`/`compressor`/`fixture` (verified against task-09's source block, a
+  past task, no later task read), while tasks 14/15/17 only *use* the three names and task 17
+  asserts they "already exist". `shared-constraints.md`'s File Structure table does attribute
+  `tests/support/mod.rs` ("shared helpers, saved state") to Task 14, but neither given file
+  supplies the source and task-14's own Files list omits the file. Creating the helpers would mean
+  inventing `PathLocator`'s `PluginLocator`/`PluginLocation` semantics (unknown-id behaviour,
+  what path/hash a freshly built test cdylib reports) that Tasks 15 and 17 both consume —
+  improvising, which the task prompt forbids, so per its STOP rule nothing in Rust was written or
+  committed and no box was ticked (same handling as Task 11's first attempt). Two further findings
+  for the plan fix: Step 2's predicted reds are stale in one direction — `EffectKind::clap`,
+  `PluginId` and `EffectState` *do* resolve (Task 11 delivered them), so those three errors will
+  not appear — while the `support::{…}` import failure would appear **undeclared**, making Step 4's
+  "exactly the declared cross-task reds and nothing else" unmeasurable until the helper is
+  specified (declared reds otherwise: `EffectParam` for Task 16, `ClapEffectResolver`/
+  `CreateRequest`/`CreatedEffect`/`EffectResolver` for Task 17 — none exist yet, confirmed by
+  grep — plus `EffectSlot.state`, Task 16). Secondary: the same File Structure row assigns
+  `tests/fixtures/` ("saved state") to Task 14, which this task file also never defines.
+  Positive checks while stopping: `assert_no_alloc` is already an engine dev-dependency
+  (`Cargo.toml:26`), and the plan-dir grep for a `PathLocator` definition finds only usages
+  (tasks 14/15/17), never one.
