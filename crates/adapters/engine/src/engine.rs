@@ -72,8 +72,20 @@ pub enum EngineEvent {
     XrunsIncreased(u64),
 }
 
-/// Transport state carried over when the output stream is rebuilt: position, playing, loop.
+/// Transport state carried over when the output stream is rebuilt: position, playing, loop, in
+/// frames of the project rate.
 type Resume = (u64, bool, Option<(u64, u64)>);
+
+/// `resume` re-expressed in frames of rate `to`, keeping the same time positions.
+fn rescale_resume(resume: Resume, from: SampleRate, to: SampleRate) -> Resume {
+    let rescale = |frames: u64| to.frames_in(FrameCount(frames).to_seconds(from)).0;
+    let (position, playing, region) = resume;
+    (
+        rescale(position),
+        playing,
+        region.map(|(start, end)| (rescale(start), rescale(end))),
+    )
+}
 
 struct Running {
     spec: GraphSpec,
@@ -501,11 +513,12 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
             Some(running) if running.spec.sample_rate == spec.sample_rate => self.apply_diff(spec),
             _ => {
                 let resume = self.running.as_ref().map(|r| {
-                    (
+                    let resume = (
                         r.shared.position.load(Ordering::Relaxed),
                         r.shared.playing.load(Ordering::Relaxed),
                         r.loop_region,
-                    )
+                    );
+                    rescale_resume(resume, r.spec.sample_rate, spec.sample_rate)
                 });
                 self.start(spec, resume)
             }
@@ -1054,5 +1067,54 @@ mod tests {
                 callback(&mut out);
             }
         });
+    }
+
+    #[test]
+    fn a_project_rate_change_resumes_at_the_same_time_position() {
+        let backend = FakeBackend::new(vec![44_100, 48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.2; 1_200_000])],
+            backend.clone(),
+        );
+        let mut at_44k = one_stem(1_200_000);
+        at_44k.sample_rate = SampleRate(44_100);
+        e.load(&at_44k).unwrap();
+        e.set_loop(Some(
+            LoopRegion::new(FrameCount(441_000), FrameCount(882_000)).unwrap(),
+        ))
+        .unwrap();
+        e.seek(FrameCount(441_000)).unwrap();
+        backend.drive(256);
+        assert_eq!(
+            e.running
+                .as_ref()
+                .unwrap()
+                .shared
+                .position
+                .load(Ordering::Relaxed),
+            441_000
+        );
+
+        e.load(&one_stem(1_200_000)).unwrap(); // 48 kHz
+        backend.drive(256);
+
+        let running = e.running.as_ref().unwrap();
+        assert_eq!(running.shared.position.load(Ordering::Relaxed), 480_000);
+        assert_eq!(running.loop_region, Some((480_000, 960_000)));
+    }
+
+    #[test]
+    fn resume_state_rescales_through_seconds() {
+        let from = SampleRate(44_100);
+        let to = SampleRate(48_000);
+        assert_eq!(
+            rescale_resume((441_000, true, Some((44_100, 88_200))), from, to),
+            (480_000, true, Some((48_000, 96_000)))
+        );
+        assert_eq!(rescale_resume((0, false, None), from, to), (0, false, None));
+        assert_eq!(
+            rescale_resume((480_000, false, None), to, from),
+            (441_000, false, None)
+        );
     }
 }
