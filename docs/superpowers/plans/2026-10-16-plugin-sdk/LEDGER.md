@@ -28,7 +28,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 13 | done | 7c7b0fc | `effect_control.rs` (`ControlError`, `ControlEvent`, `EffectControl`, `SlotControls` multi-copy, `pub(crate) ControlSink`) with its unit test; red step failed as predicted; **workspace deliberately red on `EffectParam` until Task 16** (the task file's Step-4 design, rs-check green again at Task 17); fmt/arch-check clean. |
 | 14 | done | 4d1ca5f | `clap/{host,layout,effect}.rs` (`Flags`/`HostShared`/`HostMain`/`Host`, port-layout selection, `ClapEffect` preallocating everything in `new`), the two integration test files and the Step-3 support extension (`PathLocator`, `COMPRESSOR_ID`, `FIXTURE_ID`); red steps failed for the (corrected) predicted reasons; `fmt --all --check` + `arch-check` clean, engine clippy red only on the declared `EffectParam`; `unsafe` still confined to `entry.rs`; no `unsafe` added. |
 | 15 | done | f745441 | `clap/control.rs` (`ClapControl`: `describe`/`find` over `ParamInfoBuffer`, `set_param` → `rtrb` queue + `pending` map, `save_state`, `poll` translating `Flags`, `in_use` = `alive.strong_count() > 0`), `tests/clap_params.rs` + `tests/clap_state.rs` and the 183-byte committed `compressor-state-0.11.0.bin` fixture; red step failed on the declared `EffectParam` alone (lib aborts before the test targets compile, so their Task-16/17 reds stay unobservable until then); `fmt --all --check` + `arch-check` clean, engine clippy red only on the declared `EffectParam` per the task file (full gate green again at Task 17); `unsafe` still confined to `entry.rs`; the P2 `pending`-never-cleared defect kept verbatim, fixed in Task 19. |
-| 16 | pending | | |
+| 16 | done | d193a4b | `EffectSlot.state` (fifth field, 16 literals updated), `EffectParam`/`LoadedEffect` + four effect methods on `AudioEngine`, `FakeEngine` effect fakes and `FakePluginCatalog`/`CatalogCall`; red failed as predicted; 49 application + 13 domain tests green; scoped clippy/fmt/arch-check clean; workspace red is now exactly the declared Task-17 `NativeEngine` methods. |
 | 17 | pending | | |
 | 18 | pending | | |
 | 19 | pending | | |
@@ -338,3 +338,32 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   `crates plugins apps xtask` finds real `unsafe` only there; `process_scanner.rs` mentions the
   word in a comment). No deviations in the task file's code; the P2 "Known follow-up" paragraph
   was already present in the task file, so nothing was added.
+- 2026-10-17 — Task 16 done at `d193a4b`: baseline re-verified first — the inherited workspace red
+  is exactly the declared item (`E0432` unresolved `infamous_application::EffectParam` in
+  `clap/control.rs:10` and `effect_control.rs:11`, workspace-wide nothing else). Tests written
+  first (`plugin_catalog_tests` appended verbatim); red step (Step 2) failed for the predicted
+  reason — `FakePluginCatalog`/`CatalogCall`-side and `PluginStatus`/`PluginInfo`/`LocateError`
+  (plus `PluginId`, which the prediction did not name but which is part of the same unwidened
+  import) unresolved in `application`; `domain` passed unchanged (13 tests). Implementation
+  verbatim: `EffectSlot.state` (`Option<EffectState>`, fifth field; the task file's struct snippet
+  also refreshes the `params` doc to "of a built-in effect", applied as written), `EffectParam` +
+  `LoadedEffect` + the four `AudioEngine` methods in `engine_ports.rs`, widened re-export in
+  `lib.rs`, `FakeEngine`'s three new fields/builders/methods + `EngineCall::SetEffectParam`, and
+  `FakePluginCatalog`/`CatalogCall`. Green after implementation: 49 application tests (46 + 3 new)
+  and 13 domain tests. EffectSlot sweep: the compiler listed **15** `E0063` literals (chain, core,
+  engine ×3, live, registry, live_changes_tests, render ×6, voice); the `graph.rs` helper was
+  fixed per Step 3, and one more literal (`benches/stress.rs`) is invisible to the repo compiler
+  because the lib's declared E0046 aborts downstream targets — enumerated in a throwaway copy
+  under `/tmp/opencode` with a scratch `NativeEngine` stub (copy-only, nothing of it committed),
+  where it was the **only** additional error; the four `clap_{effect,params,state,realtime}.rs`
+  test files already carry `state` in their literals (written with the field in Tasks 14/15).
+  Total literals given `state: None`: **17**. After the sweep the repo's red is exactly the
+  declared Task-17 item — `NativeEngine` missing `effect_params`/`set_effect_param`/`effect_state`
+  /`loaded_effects` (`E0046`) — and the copy proves nothing else remains behind it (only the
+  four resolver `E0432`s, Task 17's). Step-5 gate per the task file: scoped clippy `-D warnings`
+  (domain+application) clean, `fmt --all --check` and `cargo xtask arch-check` clean; the task
+  file states the full `mise run rs-check` goes green again in Task 17, so it was NOT run as a
+  gate (same handling as Tasks 13/14/15). Deviations: none in the given code; one ordering note —
+  the task file's Step-3 instruction puts the catalog fake "before the `plugin_catalog_tests`
+  module of Step 1", which required inserting it between the existing `tests` module and the
+  Step-1 module at the end of `fakes.rs`.

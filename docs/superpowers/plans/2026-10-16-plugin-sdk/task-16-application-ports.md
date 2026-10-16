@@ -37,7 +37,7 @@ names; do not grep for them. One thing stays deliberately broken after this task
 `crates/adapters/engine/src/engine.rs` does not yet implement the four new `AudioEngine` methods.
 Task 17 implements them with the real control plumbing; do not stub them here.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append this test module to the end of `crates/application/src/fakes.rs` (it tests the catalog fake
 of Step 3; it needs the `plugin_ports` imports of Step 3, which is part of the red):
@@ -109,7 +109,7 @@ mod plugin_catalog_tests {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-domain -p infamous-application`.
 Expected: `domain` compiles and passes unchanged; `application` FAILS to compile — `fakes.rs`
@@ -117,7 +117,7 @@ reports `FakePluginCatalog` and `CatalogCall` not found, and the new test module
 `PluginStatus`, `PluginInfo` and `LocateError` not in scope (the `plugin_ports` imports of Step 3
 are part of the red).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `crates/domain/src/stem.rs`: add `use crate::plugin::EffectState;` after the `infamous_units::Db`
 import, and give `EffectSlot` its fifth field (the whole struct, unchanged fields and all):
@@ -436,7 +436,7 @@ impl PluginCatalog for FakePluginCatalog {
 }
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-domain -p infamous-application`.
 Expected: PASS — the four `plugin_catalog_tests` and every existing test of both crates.
@@ -448,7 +448,7 @@ lists with `state: None,` (there are no saved states anywhere yet), and re-run. 
 and `loaded_effects`. That red is deliberate: it is Task 17's implementation, and it is exactly
 what this task's new tests cannot cover.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy -p infamous-domain -p infamous-application --all-targets --all-features`
 with `-D warnings`, then `cargo fmt --all --check && cargo xtask arch-check`.
