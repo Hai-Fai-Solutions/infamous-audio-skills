@@ -277,6 +277,34 @@ fn a_third_party_plugin_active_during_a_crash_needs_confirmation() {
 }
 
 #[test]
+fn a_corrupt_state_file_fails_closed_on_crash_suspects() {
+    let env = Env::new();
+    let catalog = env.open(true);
+    catalog.set_enabled(&id("tp"), true).unwrap();
+    catalog.locate(&id("tp")).unwrap();
+    // The process dies here: tp stays active and becomes a crash suspect.
+    std::mem::forget(catalog);
+    // Then the state file is damaged: nothing in it can be read any more.
+    fs::write(
+        env.dir.path().join("state/plugins-state.json"),
+        b"{ truncated",
+    )
+    .unwrap();
+
+    let reopened = env.open(true);
+    // Fail closed: the lost file may have held suspects, so every third-party plugin
+    // needs confirmation again rather than coming back as plain Disabled.
+    assert_eq!(status_of(&reopened, "tp"), PluginStatus::NeedsConfirmation);
+    assert!(matches!(
+        reopened.locate(&id("tp")),
+        Err(LocateError::Unusable { .. })
+    ));
+    // Explicitly enabling it is the confirmation, and it sticks.
+    reopened.set_enabled(&id("tp"), true).unwrap();
+    assert!(reopened.locate(&id("tp")).is_ok());
+}
+
+#[test]
 fn a_clean_shutdown_leaves_no_suspects() {
     let env = Env::new();
     let catalog = env.open(true);

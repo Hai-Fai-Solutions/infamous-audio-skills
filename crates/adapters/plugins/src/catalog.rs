@@ -193,13 +193,16 @@ impl FolderCatalog {
         Ok(catalog)
     }
 
-    /// Records a clean exit: no plugin is active any more. Also done on drop.
+    /// Records a clean exit: no plugin is any more active, and the state file was just
+    /// rewritten in a known-good shape, so a corrupt file's fail-closed flag is cleared.
+    /// Also done on drop.
     pub fn shutdown(&self) {
         let mut inner = self.lock();
-        if inner.state.active.is_empty() {
+        if inner.state.active.is_empty() && !inner.state.unverified {
             return;
         }
         inner.state.active.clear();
+        inner.state.unverified = false;
         if let Err(error) = inner.state.save(&self.config.dirs.state_file) {
             tracing::warn!(%error, "cannot save the plugin state at shutdown");
         }
@@ -278,7 +281,12 @@ impl FolderCatalog {
                 match self.scanner.scan(&bundle) {
                     Ok(plugins) => {
                         for scanned in plugins {
-                            let status = if state.suspects.contains(&scanned.id) {
+                            // Fail closed on a corrupt state file (`unverified`): the
+                            // lost file may have held suspects, so everything the user
+                            // has not explicitly re-enabled needs confirmation again.
+                            let status = if state.suspects.contains(&scanned.id)
+                                || (state.unverified && !state.enabled.contains(&scanned.id))
+                            {
                                 PluginStatus::NeedsConfirmation
                             } else if state.enabled.contains(&scanned.id) {
                                 PluginStatus::Enabled
