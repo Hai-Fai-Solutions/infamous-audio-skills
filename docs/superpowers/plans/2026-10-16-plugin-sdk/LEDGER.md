@@ -29,7 +29,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 14 | done | 4d1ca5f | `clap/{host,layout,effect}.rs` (`Flags`/`HostShared`/`HostMain`/`Host`, port-layout selection, `ClapEffect` preallocating everything in `new`), the two integration test files and the Step-3 support extension (`PathLocator`, `COMPRESSOR_ID`, `FIXTURE_ID`); red steps failed for the (corrected) predicted reasons; `fmt --all --check` + `arch-check` clean, engine clippy red only on the declared `EffectParam`; `unsafe` still confined to `entry.rs`; no `unsafe` added. |
 | 15 | done | f745441 | `clap/control.rs` (`ClapControl`: `describe`/`find` over `ParamInfoBuffer`, `set_param` → `rtrb` queue + `pending` map, `save_state`, `poll` translating `Flags`, `in_use` = `alive.strong_count() > 0`), `tests/clap_params.rs` + `tests/clap_state.rs` and the 183-byte committed `compressor-state-0.11.0.bin` fixture; red step failed on the declared `EffectParam` alone (lib aborts before the test targets compile, so their Task-16/17 reds stay unobservable until then); `fmt --all --check` + `arch-check` clean, engine clippy red only on the declared `EffectParam` per the task file (full gate green again at Task 17); `unsafe` still confined to `entry.rs`; the P2 `pending`-never-cleared defect kept verbatim, fixed in Task 19. |
 | 16 | done | d193a4b | `EffectSlot.state` (fifth field, 16 literals updated), `EffectParam`/`LoadedEffect` + four effect methods on `AudioEngine`, `FakeEngine` effect fakes and `FakePluginCatalog`/`CatalogCall`; red failed as predicted; 49 application + 13 domain tests green; scoped clippy/fmt/arch-check clean; workspace red is now exactly the declared Task-17 `NativeEngine` methods. |
-| 17 | pending | | |
+| 17 | done | 8d26798 | `clap/{factory,placeholder}.rs` (`ClapEffectResolver` + the D4 pass-through placeholder; the un-rate-limited `warn!` is P11, left for Task 19), `GraphSpec::slots`, resolver-aware `EffectRegistry::create` (+`channels`, `CreatedEffect`), `build_collecting`/`build_live_with_controls`, engine `controls`/`graveyard` + the four effect methods; red failed as predicted; **the workspace is green again** (`mise run rs-check` exit 0, 395 tests / 43 blocks); one plan omission filled (`clap/mod.rs` module wiring). |
 | 18 | pending | | |
 | 19 | pending | | |
 | 20 | pending | | |
@@ -367,3 +367,50 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   the task file's Step-3 instruction puts the catalog fake "before the `plugin_catalog_tests`
   module of Step 1", which required inserting it between the existing `tests` module and the
   Step-1 module at the end of `fakes.rs`.
+- 2026-10-17 — Task 17 done at `8d26798`: baseline re-verified first — the inherited workspace red
+  is exactly the declared item (`E0046` `NativeEngine` missing `effect_params`/`set_effect_param`/
+  `effect_state`/`loaded_effects` at `engine.rs:559`, workspace-wide nothing else; the four
+  `clap_{effect,params,state,realtime}.rs` `E0432`s stay unobservable behind the red lib, same
+  "lib aborts the build first" pattern as Tasks 6–16). Tests written first; red step failed for
+  the predicted reasons (domain `E0599` `GraphSpec::slots` missing; engine lib `E0046` carried
+  over plus `E0405`/`E0422`/`E0425`/`E0433` on `EffectResolver`/`CreateRequest`/`CreatedEffect`/
+  `ControlSink`/`PassThrough`/`PlaceholderControl` in the new test modules — the
+  `build_collecting`/`build_live_with_controls`/`ClapEffectResolver` reds never surfaced as such
+  because the call sites that would name them were themselves already red). Implementation
+  verbatim from the task file: `GraphSpec::slots`, the registry's `CreateRequest`/
+  `CreatedEffect`/`EffectResolver`/`register_resolver`/`resolvers` + new `create` (builders win
+  over resolvers, catch-all `""` prefix supported), `CompileContext.controls` +
+  `ControlSink`, `ChainRuntime::build` demoted to a `#[cfg(test)]` wrapper around
+  `build_collecting` (latency summed from `AudioEffect::latency()`, D8 — no new plumbing),
+  `build_live`/`build_live_with_controls`, engine `controls: HashMap<SlotId, SlotControls>` +
+  `graveyard: Vec<SlotControls>` as the **last** fields of `Running` with the drop-order comment,
+  `controls_of`, the graveyard sweep `running.graveyard.retain(SlotControls::in_use)` in `poll`,
+  the graveyard dance in `apply_diff`, the four `AudioEngine` methods, `lib.rs` re-exports, and
+  `clap/{factory,placeholder}.rs` (D4: every load failure becomes `PassThrough` +
+  `PlaceholderControl` keeping `slot.state` verbatim; the un-rate-limited `tracing::warn!` in
+  `factory::placeholder` written as specified and left as review finding **P11** for Task 19).
+  Verified while wiring: clack 0.2 shares `PluginInstanceInner` via `Arc` between the control and
+  the audio processor, so whichever half drops last performs deactivate+destroy — the engine's
+  graveyard/field-order discipline guarantees that half is a main-thread control. Ripple of the
+  `create` signature + `CompileContext` field, all 9 files: `registry.rs`, `chain.rs`,
+  `compile.rs`, `live.rs`, `engine.rs`, `render.rs` (the Task-0 sixth caller — included),
+  `core.rs` (two test literals), `tests/support/mod.rs`. Green after implementation: engine crate
+  **142** tests + 2 ignored (lib 112 = 106 + 3 registry + 1 chain + 2 placeholder;
+  `clap_engine` 4; `clap_lifecycle` 3; the two `assert_no_alloc` real-time tests in
+  `clap_realtime.rs` and core.rs's `process_block_never_allocates` now **execute and pass** —
+  they could not run while the lib was red), domain **14** (+1 `slots` test); workspace
+  `cargo test --workspace` exit 0. Gates: clippy `-D warnings` exit 0 (forced a full re-lint of
+  the touched crates), `cargo fmt --all --check` exit 0, `cargo xtask arch-check` ok,
+  `cargo deny check` exit 0 (only the pre-existing duplicate warnings), and **`mise run rs-check`
+  GREEN, exit 0** (43 green test-result blocks, 395 passing tests) — the workspace red Task 13
+  left behind is gone. `grep -rn unsafe` over `crates plugins apps xtask` still returns only
+  `clap/entry.rs` (doc comment, allow attribute, the single `unsafe { PluginEntry::load }`).
+  Plan defects/ambiguities: (1) the Files list omits `clap/mod.rs`, yet `factory.rs` addresses
+  `super::control`/`super::effect`/etc. and `lib.rs` re-exports `clap::ClapEffectResolver`, so
+  `mod factory;`, `mod placeholder;` (Step 1 already needed the latter for the test-only file) and
+  `pub use factory::ClapEffectResolver;` had to be added there — the only non-snippet change;
+  (2) the two pre-existing registry tests needed the new `channels` argument (the task says "let
+  the compiler list the call sites" — there were exactly 4, all inside `registry.rs`'s own tests);
+  (3) the live.rs test rig's `CompileContext` literal also needed `controls` (covered by the
+  task's "the compiler lists them" instruction). No other deviations; the given code was used
+  verbatim.

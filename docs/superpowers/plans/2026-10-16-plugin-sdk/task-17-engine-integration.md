@@ -50,7 +50,7 @@ that must be the main thread. `Running`'s `controls` and `graveyard` fields are 
 **last** fields — read the comment on them — and `poll` drops graveyard entries only once
 `SlotControls::in_use` says their audio half is gone. Never reorder or "tidy" that.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `crates/domain/src/graph.rs` test module: add this test (its helper `slot(id)` already exists):
 
@@ -564,7 +564,7 @@ fn a_failing_plugin_passes_audio_through_and_reports_the_failure_once() {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-domain -p infamous-adapter-engine`
 Expected: FAIL to compile. `domain` reports `GraphSpec::slots` missing. The engine crate reports,
@@ -574,7 +574,7 @@ in this order of discovery: `CreateRequest`, `CreatedEffect`, `EffectResolver` a
 and — carried over from Task 16 — `NativeEngine` still not implementing the four `AudioEngine`
 methods.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `crates/domain/src/graph.rs`: add the method next to `stem`/`any_solo`:
 
@@ -1244,7 +1244,7 @@ impl EffectControl for PlaceholderControl {
 }
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-domain -p infamous-adapter-engine`
 Expected: PASS. The support helpers build the compressor and fixture plugin crates on first use,
@@ -1257,7 +1257,7 @@ Expected: PASS — the workspace red Task 16 left behind (`NativeEngine` without
 `AudioEngine` methods) is gone; `loaded_effects`, `effect_params`, `set_effect_param` and
 `effect_state` are implemented, and the graveyard runs in `poll`.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings` followed by
 `cargo fmt --all --check && cargo xtask arch-check && cargo deny check`.
