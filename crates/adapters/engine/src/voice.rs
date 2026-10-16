@@ -3,7 +3,7 @@
 use infamous_domain::{StemId, StemMix, StemSpec};
 use infamous_dsp::{Crossfade, FadeShape, Ramp, balance_gains, mono_gains};
 
-use crate::chain::{ChainFade, ChainRuntime};
+use crate::chain::{ChainRuntime, ChainTransition};
 use crate::input::StemInput;
 use crate::planar::Planar;
 use crate::retire::{Retired, Retirer};
@@ -41,9 +41,8 @@ pub(crate) struct Voice {
     pan: Ramp,
     compensate: bool,
     chain: Box<ChainRuntime>,
-    fading: Option<ChainFade>,
+    transition: ChainTransition,
     scratch: Planar,
-    fade_buf: Planar,
     interleaved: Vec<f32>,
     interleaved_b: Vec<f32>,
     swap: Option<SourceSwap>,
@@ -86,9 +85,8 @@ impl Voice {
             pan: Ramp::new(spec.mix.pan),
             compensate,
             chain: Box::new(chain),
-            fading: None,
+            transition: ChainTransition::new(max_block),
             scratch: Planar::new(max_block),
-            fade_buf: Planar::new(max_block),
             interleaved: vec![0.0; max_block * 2],
             interleaved_b: vec![0.0; max_block * 2],
             swap: None,
@@ -155,13 +153,11 @@ impl Voice {
         self.compensate = on;
     }
 
-    /// Replaces the chain; the outgoing one is faded out over `frames` and then retired.
+    /// Replaces the chain; the outgoing one is faded out over `frames` and then retired. A
+    /// replacement during a running fade waits for it to finish.
     pub fn replace_chain(&mut self, chain: Box<ChainRuntime>, frames: u32, retire: &mut Retirer) {
-        let old = std::mem::replace(&mut self.chain, chain);
-        if let Some(previous) = self.fading.take() {
-            retire.retire(Retired::Chain(previous.old));
-        }
-        self.fading = Some(ChainFade::new(old, frames));
+        self.transition
+            .replace(&mut self.chain, chain, frames, retire);
     }
 
     /// Hands back `input` if it has the stem's channel layout; otherwise retires it.
@@ -353,24 +349,8 @@ impl Voice {
                 }
             }
         }
-        if let Some(fade) = self.fading.as_mut() {
-            self.fade_buf.copy_from(&self.scratch, frames);
-            fade.old.process(&mut self.fade_buf, frames);
-            self.chain.process(&mut self.scratch, frames);
-            fade.blend(
-                &mut self.fade_buf,
-                &mut self.scratch,
-                self.chain.out_channels(),
-                frames,
-            );
-            if fade.is_done()
-                && let Some(done) = self.fading.take()
-            {
-                retire.retire(Retired::Chain(done.old));
-            }
-        } else {
-            self.chain.process(&mut self.scratch, frames);
-        }
+        self.transition
+            .process(&mut self.chain, &mut self.scratch, frames, retire);
         let out_ch = self.chain.out_channels();
         let ramping = !self.pan.is_idle();
         let (sl, sr) = self.scratch.pair(frames);
@@ -438,11 +418,15 @@ mod tests {
     /// Centre pan of a mono stem without compensation: equal power, `cos(pi / 4)` per side.
     const CENTRE: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
-    fn mix(voice: &mut Voice, retire: &mut Retirer) -> Vec<f32> {
+    fn mix_frames(voice: &mut Voice, frames: usize, retire: &mut Retirer) -> Vec<f32> {
         let mut bus = Planar::new(BLOCK);
-        bus.clear(BLOCK);
-        voice.process_block(BLOCK, &mut bus, retire);
-        bus.pair(BLOCK).0.to_vec()
+        bus.clear(frames);
+        voice.process_block(frames, &mut bus, retire);
+        bus.pair(frames).0.to_vec()
+    }
+
+    fn mix(voice: &mut Voice, retire: &mut Retirer) -> Vec<f32> {
+        mix_frames(voice, BLOCK, retire)
     }
 
     #[test]
@@ -495,5 +479,38 @@ mod tests {
         );
         let out = mix(&mut voice, &mut retire);
         assert!(out.iter().all(|v| (v - 0.5 * CENTRE).abs() < 1e-6));
+    }
+
+    fn gain_chain(registry: &EffectRegistry, db: f32) -> Box<ChainRuntime> {
+        let slot = infamous_domain::EffectSlot {
+            id: infamous_domain::SlotId(1),
+            kind: infamous_domain::EffectKind("gain".into()),
+            bypassed: false,
+            params: std::collections::BTreeMap::from([("db".to_owned(), db)]),
+        };
+        Box::new(ChainRuntime::build(&[&slot], 1, registry, RATE).unwrap())
+    }
+
+    #[test]
+    fn two_chain_replacements_one_millisecond_apart_do_not_click() {
+        let registry = EffectRegistry::with_builtin();
+        let mut voice = mono_voice(&registry, 0.4);
+        let mut retire = Retirer::none();
+        let mut out = Vec::new();
+        for _ in 0..4 {
+            out.extend(mix(&mut voice, &mut retire));
+        }
+        voice.replace_chain(gain_chain(&registry, -12.0), 240, &mut retire);
+        out.extend(mix_frames(&mut voice, 48, &mut retire)); // 1 ms at 48 kHz
+        voice.replace_chain(gain_chain(&registry, 6.0), 240, &mut retire);
+        for _ in 0..12 {
+            out.extend(mix(&mut voice, &mut retire));
+        }
+        let step = out
+            .windows(2)
+            .fold(0.0_f32, |m, w| m.max((w[1] - w[0]).abs()));
+        // A linear 240-frame fade across a gain difference of 1.75 on a 0.4 signal slopes by at
+        // most 0.4 * 1.75 / 240 = 0.0029 per sample; a cut fade jumps by more than 0.15.
+        assert!(step < 0.004, "step {step}");
     }
 }

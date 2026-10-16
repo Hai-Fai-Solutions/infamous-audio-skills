@@ -2,17 +2,16 @@
 
 use infamous_dsp::TruePeakLimiter;
 
-use crate::chain::{ChainFade, ChainRuntime};
+use crate::chain::{ChainRuntime, ChainTransition};
 use crate::planar::Planar;
-use crate::retire::{Retired, Retirer};
+use crate::retire::Retirer;
 use crate::voice::Voice;
 
 /// Master chain and the optional safety limiter.
 pub(crate) struct MasterRuntime {
     pub chain: Box<ChainRuntime>,
     pub limiter: Option<TruePeakLimiter>,
-    pub fading: Option<ChainFade>,
-    pub fade_buf: Planar,
+    pub transition: ChainTransition,
 }
 
 impl MasterRuntime {
@@ -20,13 +19,11 @@ impl MasterRuntime {
         self.chain.total_latency() + self.limiter.as_ref().map_or(0, TruePeakLimiter::latency)
     }
 
-    /// Replaces the master chain; the outgoing one fades out and is then retired.
+    /// Replaces the master chain; the outgoing one fades out and is then retired. A replacement
+    /// during a running fade waits for it to finish.
     pub fn replace_chain(&mut self, chain: Box<ChainRuntime>, frames: u32, retire: &mut Retirer) {
-        let old = std::mem::replace(&mut self.chain, chain);
-        if let Some(previous) = self.fading.take() {
-            retire.retire(Retired::Chain(previous.old));
-        }
-        self.fading = Some(ChainFade::new(old, frames));
+        self.transition
+            .replace(&mut self.chain, chain, frames, retire);
     }
 
     /// Ramps the safety limiter's gain reduction in or out; its delay stays constant.
@@ -72,19 +69,9 @@ impl RealtimeCore {
         for voice in &mut self.voices {
             voice.process_block(frames, &mut self.bus, retire);
         }
-        if let Some(fade) = self.master.fading.as_mut() {
-            self.master.fade_buf.copy_from(&self.bus, frames);
-            fade.old.process(&mut self.master.fade_buf, frames);
-            self.master.chain.process(&mut self.bus, frames);
-            fade.blend(&mut self.master.fade_buf, &mut self.bus, 2, frames);
-            if fade.is_done()
-                && let Some(done) = self.master.fading.take()
-            {
-                retire.retire(Retired::Chain(done.old));
-            }
-        } else {
-            self.master.chain.process(&mut self.bus, frames);
-        }
+        self.master
+            .transition
+            .process(&mut self.master.chain, &mut self.bus, frames, retire);
         let (l, r) = self.bus.pair(frames);
         if let Some(limiter) = self.master.limiter.as_mut() {
             limiter.process(&mut [&mut *l, &mut *r]);
@@ -143,5 +130,65 @@ mod tests {
             }
         });
         assert!(out.iter().any(|v| *v != 0.0));
+    }
+
+    #[test]
+    fn two_master_chain_replacements_one_millisecond_apart_do_not_click() {
+        use crate::EffectRegistry;
+        use crate::chain::ChainRuntime;
+        use crate::compile::{CompileContext, build_master, build_voices};
+        use crate::core::RealtimeCore;
+        use crate::input::DirectInput;
+        use crate::retire::Retirer;
+        use infamous_application::SourceOpener;
+        use infamous_domain::{EffectKind, EffectSlot, SlotId};
+
+        let spec = graph(vec![stem(1, "a", Channels::Mono, 20_000)]);
+        let o = opener(vec![("a", Channels::Mono, vec![0.4; 20_000])]);
+        let registry = EffectRegistry::with_builtin();
+        let ctx = CompileContext {
+            registry: &registry,
+            max_block: 512,
+            ramp_frames: 240,
+        };
+        let voices = build_voices(&spec, &ctx, &mut |s| {
+            let reader = o.open(&s.source).map_err(|e| crate::CompileError::Source {
+                stem: s.id,
+                message: e.0,
+            })?;
+            Ok(Box::new(DirectInput::new(reader)))
+        })
+        .unwrap();
+        let master = build_master(&spec, &ctx, false).unwrap();
+        let mut core = RealtimeCore::new(voices, master, 512);
+        let gain = |db: f32| {
+            let slot = EffectSlot {
+                id: SlotId(1),
+                kind: EffectKind("gain".into()),
+                bypassed: false,
+                params: std::collections::BTreeMap::from([("db".to_owned(), db)]),
+            };
+            Box::new(ChainRuntime::build(&[&slot], 2, &registry, RATE).unwrap())
+        };
+        let mut retire = Retirer::none();
+        let mut out = vec![0.0_f32; 2 * 512];
+        let mut left = Vec::new();
+        let mut run = |core: &mut RealtimeCore, frames: usize, retire: &mut Retirer| {
+            core.process_block(&mut out[..2 * frames], frames, retire);
+            left.extend(out[..2 * frames].iter().step_by(2).copied());
+        };
+        run(&mut core, 64, &mut retire);
+        core.master.replace_chain(gain(-12.0), 240, &mut retire);
+        run(&mut core, 48, &mut retire); // 1 ms at 48 kHz
+        core.master.replace_chain(gain(6.0), 240, &mut retire);
+        for _ in 0..8 {
+            run(&mut core, 64, &mut retire);
+        }
+        let step = left
+            .windows(2)
+            .fold(0.0_f32, |m, w| m.max((w[1] - w[0]).abs()));
+        // A linear 240-frame fade across a gain difference of 1.75 on a 0.4 signal slopes by at
+        // most 0.4 * 1.75 / 240 = 0.0029 per sample; a cut fade jumps by more than 0.15.
+        assert!(step < 0.004, "step {step}");
     }
 }

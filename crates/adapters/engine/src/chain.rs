@@ -6,6 +6,7 @@ use infamous_units::SampleRate;
 
 use crate::planar::Planar;
 use crate::registry::{CompileError, EffectRegistry};
+use crate::retire::{Retired, Retirer};
 
 struct Stage {
     copies: Vec<Box<dyn AudioEffect>>,
@@ -165,6 +166,72 @@ impl ChainFade {
 
     pub fn is_done(&self) -> bool {
         self.fade.is_done()
+    }
+}
+
+/// Runs a chain and, while one is being replaced, the outgoing chain faded against it.
+///
+/// A fade is never cut: a replacement that arrives while one is in flight waits (a newer one
+/// supersedes an older waiting one, which was never audible) and fades in once the running fade
+/// has finished, so the output stays continuous however fast chains are replaced.
+pub(crate) struct ChainTransition {
+    fading: Option<ChainFade>,
+    queued: Option<(Box<ChainRuntime>, u32)>,
+    fade_buf: Planar,
+}
+
+impl ChainTransition {
+    pub fn new(max_block: usize) -> Self {
+        Self {
+            fading: None,
+            queued: None,
+            fade_buf: Planar::new(max_block),
+        }
+    }
+
+    /// Makes `chain` the current one, fading the outgoing chain out over `frames`.
+    pub fn replace(
+        &mut self,
+        current: &mut Box<ChainRuntime>,
+        chain: Box<ChainRuntime>,
+        frames: u32,
+        retire: &mut Retirer,
+    ) {
+        if self.fading.is_some() {
+            if let Some((superseded, _)) = self.queued.replace((chain, frames)) {
+                retire.retire(Retired::Chain(superseded));
+            }
+        } else {
+            let old = std::mem::replace(current, chain);
+            self.fading = Some(ChainFade::new(old, frames));
+        }
+    }
+
+    /// Runs `current` (and the outgoing chain while fading) in place on `frames` frames of `buf`.
+    pub fn process(
+        &mut self,
+        current: &mut Box<ChainRuntime>,
+        buf: &mut Planar,
+        frames: usize,
+        retire: &mut Retirer,
+    ) {
+        let Some(fade) = self.fading.as_mut() else {
+            current.process(buf, frames);
+            return;
+        };
+        self.fade_buf.copy_from(buf, frames);
+        fade.old.process(&mut self.fade_buf, frames);
+        current.process(buf, frames);
+        fade.blend(&mut self.fade_buf, buf, current.out_channels(), frames);
+        if fade.is_done()
+            && let Some(done) = self.fading.take()
+        {
+            // The outgoing chain's gain is zero now.
+            retire.retire(Retired::Chain(done.old));
+            if let Some((next, frames)) = self.queued.take() {
+                self.replace(current, next, frames, retire);
+            }
+        }
     }
 }
 
