@@ -4,7 +4,10 @@
 //! that is computed on the linear envelope instead of in dB. Keep it that way: the golden tests
 //! compare against v0.11.0 output. A corrected curve would be a new, versioned option.
 
+mod preset;
 mod settings;
+
+pub use preset::CompressorPreset;
 
 pub use settings::{
     ATTACK_RANGE, CompressorSettings, MAKEUP_RANGE, RATIO_RANGE, RELEASE_RANGE, THRESHOLD_MAX,

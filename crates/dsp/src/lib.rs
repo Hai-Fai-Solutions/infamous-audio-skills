@@ -15,8 +15,8 @@ mod ramp;
 mod true_peak;
 
 pub use compressor::{
-    ATTACK_RANGE, Compressor, CompressorSettings, MAKEUP_RANGE, RATIO_RANGE, RELEASE_RANGE,
-    THRESHOLD_MAX, THRESHOLD_MIN, WET_RANGE, auto_makeup,
+    ATTACK_RANGE, Compressor, CompressorPreset, CompressorSettings, MAKEUP_RANGE, RATIO_RANGE,
+    RELEASE_RANGE, THRESHOLD_MAX, THRESHOLD_MIN, WET_RANGE, auto_makeup,
 };
 pub use crossfade::{Crossfade, FadeShape};
 pub use delay::DelayLine;
