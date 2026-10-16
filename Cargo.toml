@@ -6,6 +6,7 @@ members = [
     "crates/dsp",
     "crates/units",
     "crates/mir",
+    "crates/plugin-sdk",
     "crates/adapters/logging",
     "crates/adapters/audio-files",
     "crates/adapters/engine",
@@ -26,6 +27,7 @@ infamous-application = { path = "crates/application" }
 infamous-domain = { path = "crates/domain" }
 infamous-dsp = { path = "crates/dsp" }
 infamous-mir = { path = "crates/mir" }
+infamous-plugin-sdk = { path = "crates/plugin-sdk" }
 infamous-units = { path = "crates/units" }
 infamous-adapter-logging = { path = "crates/adapters/logging" }
 infamous-adapter-audio-files = { path = "crates/adapters/audio-files" }
