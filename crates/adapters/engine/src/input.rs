@@ -17,6 +17,10 @@ pub(crate) trait StemInput: Send {
     /// used live. A failed read delivers nothing; it is never reported as the end of the source.
     fn take_read_errors(&mut self) -> u64;
 
+    /// Whether a read failed and the input stays silent until the next restart. A failed input
+    /// delivers nothing by design, so it is not an underrun. Must not block, allocate or lock.
+    fn has_failed(&self) -> bool;
+
     /// The first read error since the last call, for callers that can afford to report it
     /// (offline renders). Inputs that only count errors for the audio thread return `None`.
     fn take_read_failure(&mut self) -> Option<PortError> {
@@ -54,6 +58,7 @@ pub(crate) struct DirectInput {
     loop_region: Option<(u64, u64)>,
     read_errors: u64,
     first_failure: Option<PortError>,
+    failed: bool,
 }
 
 impl DirectInput {
@@ -66,6 +71,7 @@ impl DirectInput {
             loop_region: None,
             read_errors: 0,
             first_failure: None,
+            failed: false,
         }
     }
 }
@@ -85,6 +91,7 @@ impl StemInput for DirectInput {
                 Ok(read) => read,
                 Err(error) => {
                     self.read_errors += 1;
+                    self.failed = true;
                     self.first_failure.get_or_insert(error);
                     break;
                 }
@@ -103,11 +110,16 @@ impl StemInput for DirectInput {
         std::mem::take(&mut self.read_errors)
     }
 
+    fn has_failed(&self) -> bool {
+        self.failed
+    }
+
     fn take_read_failure(&mut self) -> Option<PortError> {
         self.first_failure.take()
     }
 
     fn restart(&mut self, start: u64, loop_region: Option<(u64, u64)>) {
+        self.failed = false;
         self.position = start;
         self.loop_region = loop_region;
     }

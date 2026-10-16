@@ -481,11 +481,10 @@ impl LiveCore {
                 // A source swap that just finished may have changed a stem's length.
                 self.sync_length();
                 self.drop_voices_where(Voice::is_removed);
-                let underrun = self
-                    .core
-                    .voices
-                    .iter()
-                    .any(|voice| voice.last_delivered < self.frames_due(voice.length, frames));
+                let underrun = self.core.voices.iter().any(|voice| {
+                    !voice.has_failed()
+                        && voice.last_delivered < self.frames_due(voice.length, frames)
+                });
                 if underrun {
                     self.shared.underruns.fetch_add(1, Ordering::Relaxed);
                 }
@@ -1289,5 +1288,28 @@ mod tests {
         r.run_blocks(10, 64);
         assert_eq!(r.core.phase, Phase::Paused);
         assert_eq!(r.core.core.voices.len(), 1, "the removed voice is a zombie");
+    }
+
+    #[test]
+    fn a_failed_read_is_not_also_an_underrun_on_every_later_block() {
+        let mut r = rig_with(
+            vec![("a", Channels::Mono, quiet_ramp(20_000))],
+            |_| {},
+            |inner| {
+                Arc::new(FailingOpener {
+                    inner,
+                    fail_from: 2_000,
+                })
+            },
+            16_384,
+        );
+        r.send(Message::Play);
+        assert!(wait_until(|| {
+            r.run(1);
+            r.shared.read_errors.load(Ordering::Relaxed) > 0
+        }));
+        r.run(60); // the buffered frames drain and the stem runs dry
+        assert_eq!(r.shared.read_errors.load(Ordering::Relaxed), 1);
+        assert_eq!(r.shared.underruns.load(Ordering::Relaxed), 0);
     }
 }

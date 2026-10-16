@@ -33,6 +33,8 @@ struct StreamShared {
     boundary: AtomicU64,
     end_generation: AtomicU32,
     read_errors: AtomicU64,
+    /// A read failed and the reader is idle until the next restart.
+    failed: AtomicBool,
     closed: AtomicBool,
 }
 
@@ -62,6 +64,7 @@ impl ReaderJob {
             self.loop_region = loop_region.filter(|(_, end)| start < *end);
             self.generation = generation;
             self.at_end = false;
+            self.shared.failed.store(false, Ordering::Release);
             self.shared
                 .boundary
                 .store(self.pushed_total, Ordering::Release);
@@ -76,6 +79,7 @@ impl ReaderJob {
     fn fail(&mut self) {
         self.shared.read_errors.fetch_add(1, Ordering::Relaxed);
         self.at_end = true;
+        self.shared.failed.store(true, Ordering::Release);
         self.shared
             .end_generation
             .store(self.generation, Ordering::Release);
@@ -315,6 +319,10 @@ impl StemInput for StreamInput {
             self.skip_debt += ((frames - delivered) * ch) as u64;
         }
         delivered
+    }
+
+    fn has_failed(&self) -> bool {
+        self.shared.failed.load(Ordering::Acquire)
     }
 
     fn take_read_errors(&mut self) -> u64 {

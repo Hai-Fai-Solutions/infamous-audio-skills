@@ -319,6 +319,11 @@ impl Voice {
         self.removing
     }
 
+    /// Whether the current source failed to read and stays silent until it is restarted.
+    pub fn has_failed(&self) -> bool {
+        self.input.has_failed()
+    }
+
     /// Failed source reads (of the current and a pending source) since the last call.
     pub fn take_read_errors(&mut self) -> u64 {
         self.input.take_read_errors()
