@@ -162,11 +162,21 @@ impl LiveCore {
     }
 
     fn restart_voices(&mut self, start: u64) {
+        self.aim_voices(start, Voice::restart);
+    }
+
+    /// Re-points every voice at the current position for a changed loop region. Unlike a
+    /// seek it leaves the transport, the fades and the effect state alone (E13).
+    fn reaim_voices(&mut self) {
+        self.aim_voices(self.position, Voice::reaim);
+    }
+
+    fn aim_voices(&mut self, start: u64, aim: fn(&mut Voice, u64, Option<(u64, u64)>)) {
         let region = self.loop_region.filter(|(_, end)| start < *end);
         let switch_pos = advance(start, SWAP_HORIZON, self.loop_region, self.length);
         for voice in &mut self.core.voices {
             voice.rebase_pending_swap(start, switch_pos, SWAP_HORIZON, region);
-            voice.restart(start, region);
+            aim(voice, start, region);
         }
     }
 
@@ -279,9 +289,12 @@ impl LiveCore {
                 }
             }
             Message::SetLoop(region) => {
-                self.loop_region = region;
-                // Streams must wrap in the right place: restart at the current position.
-                self.apply_message(Message::Seek(self.position));
+                if region != self.loop_region {
+                    self.loop_region = region;
+                    // Streams must wrap in the right place. A pending seek keeps its target:
+                    // it re-aims the voices itself with the new region when its fade ends.
+                    self.reaim_voices();
+                }
             }
             Message::SetMix { stem, mix } => self.set_stem_mix(stem, mix),
             Message::SetCompensation(on) => {
@@ -1048,5 +1061,64 @@ mod tests {
                 tail[tail.len() - 1]
             );
         }
+    }
+
+    fn playing_rig(frames: usize) -> Rig {
+        let mut r = rig(vec![("a", Channels::Mono, quiet_ramp(frames))], |_| {});
+        r.send(Message::Play);
+        assert!(wait_until(|| {
+            Rig::left(&r.run(4)).iter().any(|v| *v != 0.0)
+        }));
+        r
+    }
+
+    #[test]
+    fn set_loop_does_not_discard_a_pending_seek() {
+        let mut r = playing_rig(300_000);
+        r.send(Message::Seek(100_000));
+        r.send(Message::SetLoop(Some((1_000, 3_000))));
+        let reached = wait_until(|| {
+            r.run(1);
+            r.shared.position.load(Ordering::Relaxed) >= 100_000
+        });
+        assert!(reached, "the seek target was lost");
+    }
+
+    #[test]
+    fn set_loop_while_playing_keeps_position_continuous() {
+        let mut r = playing_rig(300_000);
+        r.run(4);
+        let before = r.shared.position.load(Ordering::Relaxed);
+        r.send(Message::SetLoop(Some((250_000, 260_000))));
+        r.run(1);
+        assert_eq!(r.shared.position.load(Ordering::Relaxed), before + 256);
+        r.run(1);
+        assert_eq!(r.shared.position.load(Ordering::Relaxed), before + 512);
+        assert!(r.shared.playing.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn set_loop_keeps_effect_tails() {
+        let mut r = rig(vec![("a", Channels::Mono, vec![0.4; 300_000])], |spec| {
+            spec.stems[0]
+                .insert_slots
+                .push(infamous_domain::EffectSlot {
+                    id: infamous_domain::SlotId(1),
+                    kind: infamous_domain::EffectKind("lowpass".into()),
+                    bypassed: false,
+                    params: std::collections::BTreeMap::from([("hz".to_owned(), 5.0)]),
+                });
+        });
+        r.send(Message::Play);
+        assert!(wait_until(|| {
+            Rig::left(&r.run(4)).iter().any(|v| *v != 0.0)
+        }));
+        let settled = Rig::left(&r.run(20));
+        let before = settled[settled.len() - 1];
+        assert!(before > 0.05, "filter never charged: {before}");
+        r.send(Message::SetLoop(Some((250_000, 260_000))));
+        let after = Rig::left(&r.run(4));
+        let last = after[after.len() - 1];
+        assert!(last > before * 0.9, "tail reset: {before} -> {last}");
     }
 }

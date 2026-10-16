@@ -124,9 +124,16 @@ impl Voice {
         self.pan.set_target(mix.pan, self.ramp_frames);
     }
 
+    /// Repositions the stem and clears its effect state (a transport seek).
     pub fn restart(&mut self, start: u64, loop_region: Option<(u64, u64)>) {
-        self.input.restart(start, loop_region);
+        self.reaim(start, loop_region);
         self.chain.reset();
+    }
+
+    /// Re-points the stem's input at the transport position with a new loop region; effect
+    /// state is untouched, so tails continue.
+    pub fn reaim(&mut self, position: u64, loop_region: Option<(u64, u64)>) {
+        self.input.restart(position, loop_region);
     }
 
     pub fn ready(&mut self, min_frames: usize) -> bool {
