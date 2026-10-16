@@ -128,3 +128,30 @@ pub fn wait_until(mut condition: impl FnMut() -> bool) -> bool {
     }
     false
 }
+
+/// An `AddStem` message for a mono stem that is not part of any rig's graph.
+pub(crate) fn added_stem(
+    registry: &EffectRegistry,
+    id: u32,
+    key: &str,
+    data: Vec<f32>,
+) -> crate::live::Message {
+    let spec = stem(id, key, Channels::Mono, data.len() as u64);
+    let reader = opener(vec![(key, Channels::Mono, data)])
+        .open(&spec.source)
+        .unwrap();
+    let chain = crate::chain::ChainRuntime::build(&[], 1, registry, RATE).unwrap();
+    let voice = crate::voice::Voice::new(
+        &spec,
+        true,
+        Box::new(crate::input::DirectInput::new(reader)),
+        chain,
+        true,
+        512,
+        240,
+    );
+    crate::live::Message::AddStem {
+        voice: Box::new(voice),
+        mix: spec.mix,
+    }
+}

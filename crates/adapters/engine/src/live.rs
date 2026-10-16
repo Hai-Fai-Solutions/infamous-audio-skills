@@ -339,8 +339,22 @@ impl LiveCore {
                 }
             }
             Message::RemoveStem(stem) => {
-                if let Some(voice) = self.core.voices.iter_mut().find(|v| v.id == stem) {
-                    voice.mark_removed();
+                if let Some(i) = self
+                    .core
+                    .voices
+                    .iter()
+                    .position(|v| v.id == stem && !v.is_removing())
+                {
+                    // The stem stops counting for solo/mute at once, even while it fades out.
+                    self.mixes.retain(|(id, _)| *id != stem);
+                    if matches!(self.phase, Phase::Paused | Phase::Syncing) {
+                        // Nothing is audible, so there is no fade-out to wait for.
+                        let voice = self.core.voices.swap_remove(i);
+                        self.retirer.retire(Retired::Voice(voice));
+                    } else {
+                        self.core.voices[i].mark_removed();
+                    }
+                    self.apply_mixes();
                 }
             }
         }
@@ -397,13 +411,7 @@ impl LiveCore {
                 while i < self.core.voices.len() {
                     if self.core.voices[i].is_removed() {
                         let voice = self.core.voices.swap_remove(i);
-                        let id = voice.id;
                         self.retirer.retire(Retired::Voice(voice));
-                        // A replacement voice with the same id may already be in the list.
-                        if !self.core.voices.iter().any(|v| v.id == id) {
-                            self.mixes.retain(|(m, _)| *m != id);
-                        }
-                        self.apply_mixes();
                     } else {
                         i += 1;
                     }
@@ -976,5 +984,69 @@ mod tests {
         });
         assert!(reached, "never resumed at the seek target");
         assert!(r.shared.playing.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn removing_a_soloed_stem_while_paused_unmutes_the_rest() {
+        let mut r = rig(
+            vec![
+                ("a", Channels::Mono, vec![0.1; 20_000]),
+                ("b", Channels::Mono, vec![0.2; 20_000]),
+            ],
+            |_| {},
+        );
+        let solo = StemMix {
+            solo: true,
+            ..StemMix::default()
+        };
+        r.send(Message::SetMix {
+            stem: StemId(2),
+            mix: solo,
+        });
+        r.send(Message::RemoveStem(StemId(2)));
+        r.run(1);
+        // The removed stem's solo must not outlive the removal (nothing is playing to finish it).
+        assert!(r.core.mixes.iter().all(|(id, _)| *id != StemId(2)));
+        r.send(Message::Play);
+        assert!(wait_until(|| {
+            Rig::left(&r.run(4)).iter().any(|v| *v != 0.0)
+        }));
+        let tail = Rig::left(&r.run(20));
+        assert!((tail[tail.len() - 1] - 0.1).abs() < 1e-4);
+    }
+
+    #[test]
+    fn removed_stems_release_voice_capacity_while_paused() {
+        let mut r = rig(vec![("a", Channels::Mono, vec![0.1; 20_000])], |_| {});
+        r.send(Message::RemoveStem(StemId(1)));
+        r.run(1);
+        assert!(r.core.core.voices.is_empty());
+    }
+
+    #[test]
+    fn re_adding_a_removed_id_replaces_the_old_voice() {
+        for start_playing in [false, true] {
+            let mut r = rig(vec![("a", Channels::Mono, vec![0.1; 200_000])], |_| {});
+            if start_playing {
+                r.send(Message::Play);
+                assert!(wait_until(|| {
+                    Rig::left(&r.run(4)).iter().any(|v| *v != 0.0)
+                }));
+            }
+            let registry = EffectRegistry::with_builtin();
+            r.send(Message::RemoveStem(StemId(1)));
+            r.send(added_stem(&registry, 1, "b", vec![0.3; 200_000]));
+            r.send(Message::Play);
+            assert!(wait_until(|| {
+                r.run(4);
+                r.core.core.voices.len() == 1
+            }));
+            let tail = Rig::left(&r.run(30));
+            assert!(
+                (tail[tail.len() - 1] - 0.3).abs() < 1e-4,
+                "{}",
+                tail[tail.len() - 1]
+            );
+        }
     }
 }

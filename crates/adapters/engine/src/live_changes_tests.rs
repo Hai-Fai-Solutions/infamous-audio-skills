@@ -419,31 +419,10 @@ fn set_loop_within_a_pending_swap_updates_its_region() {
     );
 }
 
-/// A voice for a stem that is not part of the rig's graph yet, ready to be sent as `AddStem`.
-fn added_stem(r: &Rig, id: u32, key: &str, data: Vec<f32>) -> Message {
-    let spec = stem(id, key, Channels::Mono, data.len() as u64);
-    let o = opener(vec![(key, Channels::Mono, data)]);
-    let reader = o.open(&spec.source).unwrap();
-    let chain = ChainRuntime::build(&[], 1, &r.registry, RATE).unwrap();
-    let voice = crate::voice::Voice::new(
-        &spec,
-        true,
-        Box::new(DirectInput::new(reader)),
-        chain,
-        true,
-        512,
-        240,
-    );
-    Message::AddStem {
-        voice: Box::new(voice),
-        mix: spec.mix,
-    }
-}
-
 #[test]
 fn loading_a_longer_graph_after_an_empty_one_allows_play() {
     let mut r = rig(vec![]);
-    let add = added_stem(&r, 1, "a", vec![0.1; 20_000]);
+    let add = added_stem(&r.registry, 1, "a", vec![0.1; 20_000]);
     r.send(add);
     r.send(Message::Play);
     assert!(wait_until(|| r.run(4).iter().any(|v| *v != 0.0)));
