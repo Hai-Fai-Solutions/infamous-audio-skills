@@ -6,7 +6,9 @@ use super::{
     AudioBackend, AudioCallback, BackendError, DeviceRequest, ErrorCallback, OpenedDevice,
 };
 
-const CANDIDATE_RATES: [u32; 6] = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000];
+const CANDIDATE_RATES: [u32; 11] = [
+    8_000, 11_025, 16_000, 22_050, 32_000, 44_100, 48_000, 88_200, 96_000, 176_400, 192_000,
+];
 
 /// The default audio host of the platform.
 pub struct CpalBackend {
