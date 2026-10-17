@@ -1063,6 +1063,7 @@ dependencies = [
  "infamous-adapter-audio-files",
  "infamous-adapter-engine",
  "infamous-adapter-logging",
+ "infamous-adapter-plugins",
  "infamous-application",
  "infamous-domain",
  "infamous-dsp",

@@ -14,6 +14,7 @@ mod event;
 mod health;
 mod middleware;
 mod pipeline;
+mod plugin_handler;
 mod plugin_ports;
 mod ports;
 mod prepare_source;
@@ -40,6 +41,7 @@ pub use event::Event;
 pub use health::report_engine_health;
 pub use middleware::{MetricsMiddleware, TracingMiddleware};
 pub use pipeline::{CommandHandler, Middleware, Next, Pipeline};
+pub use plugin_handler::PluginHandler;
 pub use plugin_ports::{
     LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PluginOrigin,
     PluginStatus,

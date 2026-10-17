@@ -67,11 +67,13 @@ impl CatalogState {
     }
 
     /// Writes the state to a temporary file and renames it, so a crash never leaves half a file.
+    /// The temporary name carries this process's id: two processes writing the same state
+    /// file (two CLI invocations at once) must not rename each other's temporary away.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let temporary = path.with_extension("json.tmp");
+        let temporary = path.with_extension(format!("json.tmp.{}", std::process::id()));
         fs::write(&temporary, serde_json::to_vec_pretty(self)?)?;
         fs::rename(temporary, path)
     }
