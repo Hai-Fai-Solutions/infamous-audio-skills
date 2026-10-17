@@ -31,7 +31,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 16 | done | d193a4b | `EffectSlot.state` (fifth field, 16 literals updated), `EffectParam`/`LoadedEffect` + four effect methods on `AudioEngine`, `FakeEngine` effect fakes and `FakePluginCatalog`/`CatalogCall`; red failed as predicted; 49 application + 13 domain tests green; scoped clippy/fmt/arch-check clean; workspace red is now exactly the declared Task-17 `NativeEngine` methods. |
 | 17 | done | 8d26798 | `clap/{factory,placeholder}.rs` (`ClapEffectResolver` + the D4 pass-through placeholder; the un-rate-limited `warn!` is P11, left for Task 19), `GraphSpec::slots`, resolver-aware `EffectRegistry::create` (+`channels`, `CreatedEffect`), `build_collecting`/`build_live_with_controls`, engine `controls`/`graveyard` + the four effect methods; red failed as predicted; **the workspace is green again** (`mise run rs-check` exit 0, 395 tests / 43 blocks); one plan omission filled (`clap/mod.rs` module wiring). |
 | 18 | done | 89fd621 | Five plugin commands (+`CommandTarget::Plugins`), five plugin events, `PluginHandler` and the router's third arm, plus `infamous-audio plugin list\|scan\|install\|uninstall\|enable\|disable` (+`--bundled-plugins`, `--allow-third-party`); red failed as predicted (three deviations, four plan defects fixed — including the fixed-tmp `CatalogState::save` race the always-open CLI catalog exposed, fixed in `state.rs`); `rs-check` green (exit 0, 409 tests / 43 blocks). |
-| 19 | pending | | |
+| 19 | done | a256e70 | Six control-path defects closed: P1's drain rebuilds a restarted slot with every plugin slot's state carried over, controls swapped through a real `ControlSink` (old ones to the graveyard) and the PDC recomputed + the activation-time restart absorbed so a rebuild cannot loop; P2's `pending` expires on every `poll`; P9's `debug_assert!` block contract with a release-side early return (never a plain `assert!`); P10 validates on the primary before any copy moves and names the residual divergence; P11 rate-limits the placeholder warning per plugin id; H-1 flushes queued changes through CLAP's `flush_active` on the audio thread while paused/syncing and declines changes while the device is lost. Tests first: P2/P9/P10/P11 red at runtime, P1 + both H-1 engine tests red at runtime once the event names landed; `rs-check` green (exit 0, 43 blocks, 421 tests). Plan defects/deviations logged below. |
 | 20 | pending | | |
 | 21 | pending | | |
 
@@ -454,3 +454,74 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   `crates/application apps/cli` with `crates/adapters/plugins/src/state.rs` and `Cargo.lock` (the
   lock gained the `infamous-cli` → `infamous-adapter-plugins` edge) so the commit contains the race
   fix and stays consistent.
+- 2026-10-17 — Task 19 done at `a256e70`: baseline first — `mise run rs-check` exit 0, 43 blocks,
+  **409** tests. Tests written first; red verified per finding, twice where the API shape forced
+  it: at Step 2 the task's predicted compile reds appeared exactly (`EngineEvent` missing the
+  three variants, `AudioEffect` missing `flush_params`), and after adding only the three variants
+  the five new `clap_engine` tests went **red at runtime** (P1 ×3: no drain; H-1 ×2: no flush, no
+  lost-device decline — exactly the task's "the two H-1 tests still fail until 3f" note), while
+  P2 (`left: 0.8, right: 0.800000011920929` — the host's optimistic value masking the plugin's
+  `f32`), P9 (both `should_panic` tests silent-failing: truncation and channel no-op), P10-b
+  (`the caller was not told the copies may disagree: copy rejected 99 at 0.5`) and P11 (`left: 2,
+  right: 1` — the second compile warned inside the window) were runtime-red from the start.
+  Implementation per 3a–3f; green afterwards: engine lib 120, `clap_effect` 8, `clap_engine` 9
+  (incl. both H-1), `clap_lifecycle` 3, `clap_params` 7, `clap_realtime` 4 — the new
+  `flushing_changes_while_not_processing_never_allocates` **executes** (Review Focus 3) — and
+  application 55; gates clippy `-D warnings` exit 0, `fmt --all --check` exit 0, `arch-check` ok,
+  **`mise run rs-check` GREEN, exit 0, 43 blocks, 421 tests** (409 + 12 new). Plan defects and
+  deviations, all reported: (1) **wrong crate in Step 1** — no `EngineEvent` exists in
+  `crates/application` (the enum lives in the adapter's `engine.rs` and 3a pushes into it), so the
+  three variants went there and `engine_ports.rs` is untouched; (2) **P1's given test bodies name
+  the wrong plugin** — state-dirty, restart and failure knobs exist only on the fixture
+  (`Emit`/`Latency`/`Fail`; nice-plug never calls CLAP `mark_dirty`), so all three use a fixture
+  graph, and the helpers the bodies reference were written (`plugin_engine`, `param_id`,
+  `fixture_marks_its_state_dirty`, `wait_until_failures_are_reported` — the latter two need the
+  backend the bodies omit: a `FakeBackend` never runs a callback unless a test drives it);
+  `compressor_engine` was written in `clap_params.rs` where P2's body puts it; (3) **the P1
+  rebuild machinery had to go beyond the given snippet**, which builds with a temporary
+  `ControlSink` (the new controls would be dropped and `running.controls` would keep answering a
+  replaced instance — its own restart test would pass only by reading that zombie), builds once
+  per *restarted slot* (twice for two slots of one chain), carries no state and never recomputes
+  the PDC; wrote `rebuild_restarted` instead: one build per chain, the current state of **every**
+  plugin slot of the rebuilt chains saved from the live controls into a spec clone, a real
+  `ControlSink` swapped in with the old controls pushed to the graveyard (drop-order contract),
+  `latencies` updated and the PDC recomputed (rebuilt chain `set_pdc`, `SetPdc` for every other
+  stem whose compensation moved), a message-ring capacity check before anything is handed over,
+  and `PluginRestarted` reported only for slots whose chain actually rebuilt; (4) **a rebuild
+  loop the new test exposed** — a restored plugin re-announces its latency from `activate`,
+  arming `restart` on the instance the rebuild just created, so every poll rebuilt again (test
+  red: the "next poll is quiet" assertion); fixed in `factory::start` by clearing `flags.restart`
+  after activation + the host's own latency read — safe because `start` has just read the latency
+  itself; (5) **`Running::seen_plugin_failures`/`last_plugin_warn` were not added** — the task's
+  own snippet never reads them (edge-trigger comes from `ClapControl`'s delta counters,
+  rate-limiting from the existing `warn_now`/`last_warn`) and never-read fields fail `-D
+  warnings`; (6) **P11's literal snippet suppresses the first warning** (it seeds the map with a
+  *second* `Instant::now()` read, making `duration_since` just short of the interval — the new
+  test caught it), seeded with the single `now - PLACEHOLDER_WARN_INTERVAL` instead, and the
+  denied `.expect("poisoned")` replaced by the repo's `unwrap_or_else(PoisonError::into_inner)`;
+  (7) **P9's literal snippet still truncates in release** (`.min(MAX_FRAMES)` processes 4096 of a
+  larger block, contradicting its own "safe early return" prose) — dropped the `.min()`, kept
+  `debug_assert!` (never a plain `assert!`) plus a release-side early return, and added the two
+  contract tests in `tests/clap_effect.rs` the task file lacks (both red first); (8) **P2's given
+  body cannot pass** — the compressor's CLAP range is normalised 0..1, so `-12.0` clamps to 0.0,
+  there is no fixture dB quantisation, and no backend drives the queue; rewrote it as: set the
+  normalised value of -12.0 dB (0.8, not `f32`-representable), drive blocks, poll, assert the
+  plugin's own `f32` round-trip; (9) **P10's given test is unsatisfiable for its own
+  implementation** — its primary (`Counting`) accepts every id, so validation never rejects and
+  the second copy holding `moved` is always reached; split into the task-named test with a
+  rejecting primary (green before *and* after — the old loop was already primary-first, so this
+  one could **not** be made red; reported honestly) and a new test that is red-first on the
+  missing "copies may disagree" message; (10) **P10's literal snippet** double-applies to the
+  primary (validate call + apply loop — breaks Task 13's existing `sets == 2` assertion) and
+  doesn't borrow-check (`self.copies.len()` inside `iter_mut()`); written as
+  validate-once-on-primary then apply to the remaining copies, `total` computed before the loop;
+  (11) **H-1's `take_changes(&mut self)`** collides with `run`'s borrow of the processor and its
+  pop-then-check loop regresses M-1's capacity-before-pop ordering — kept `drain`'s ordering and
+  made the helper take the three fields like `drain`; (12) `ControlEvent::DroppedChanges` (from
+  `3d65580`) is missing from the task's match — armed with a `tracing::warn!` inside the drain
+  (unreachable in production: `set_param` validates ids); (13) the P11 unit test lives in
+  `src/clap/factory.rs` and the P9 tests in `tests/clap_effect.rs` (the task file specifies no
+  test for either finding). One flake observed once under full-suite load:
+  `live::tests::a_starved_reader_is_exactly_one_underrun` — passes in isolation ×3 and in every
+  later full run; pre-existing timing flake, none of this task's files. Commit command and
+  message exactly as the task file gives them (no `--no-verify`; commitizen + gitleaks ran).

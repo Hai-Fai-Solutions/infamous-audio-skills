@@ -118,7 +118,7 @@ Two residuals are accepted, both narrow and reported rather than silent:
   set, `set_effect_param` refuses with a plain error, so this window is at worst a handful of
   microseconds wide, not a standing state.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `crates/application/src/engine_ports.rs` — next to the existing `EngineEvent`-shaped types, the
 three new event variants are part of the contract under test:
@@ -379,7 +379,7 @@ promise on the audio thread:
     }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile — `PluginStateChanged`, `PluginRestarted` and `PluginProcessFailures`
@@ -389,7 +389,7 @@ Once the missing names exist, the two H-1 tests still fail until 3f lands:
 `a_parameter_change_while_stopped_is_delivered_before_it_is_saved` and
 `a_change_while_the_device_is_lost_is_rejected_instead_of_queued`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 **3a — P1, drain the control events.** In `engine.rs`, add the three counters to `Running`:
 
@@ -864,7 +864,7 @@ This sub-step and 3a both edit `engine.rs` but different functions — 3a touche
 the `Running` counters, 3f touches only `set_effect_param` — so they can be applied in either
 order; nothing else in 3a–3e overlaps 3f's files.
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-adapter-engine -p infamous-application`
 Expected: PASS — every test in Step 1, plus the existing plugin suites still green
@@ -875,7 +875,7 @@ Sanity check that the no-allocation guarantee survived the new work in the callb
 Run: `cargo test -p infamous-adapter-engine --test clap_realtime`
 Expected: PASS — `assert_no_alloc` still holds; none of these fixes allocates on the audio thread.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all --check && cargo xtask arch-check`
 Expected: clean.
