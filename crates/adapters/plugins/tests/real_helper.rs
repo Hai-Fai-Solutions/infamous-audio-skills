@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use infamous_adapter_plugins::{
-    CatalogConfig, FolderCatalog, MANIFEST_FILE, Manifest, ManifestEntry, PluginDirs,
-    ProcessScanner, hash_bundle,
+    BundleScanner, CatalogConfig, FolderCatalog, MANIFEST_FILE, Manifest, ManifestEntry,
+    PluginDirs, ProcessScanner, hash_bundle,
 };
 use infamous_application::{PluginCatalog, PluginLocator, PluginStatus};
 use infamous_domain::PluginId;
@@ -103,4 +103,75 @@ fn the_real_compressor_goes_from_available_to_locatable() {
     catalog.set_enabled(&id, true).unwrap();
     let location = catalog.locate(&id).unwrap();
     assert!(location.path.ends_with("managed/infamous-compressor.clap"));
+}
+
+#[test]
+fn the_packed_bundle_is_verified_installed_and_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundled = dir.path().join("bundled");
+
+    // Package: the real xtask command copies the built cdylibs and writes manifest.json itself.
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let status = Command::new(cargo)
+        .args([
+            "run",
+            "--quiet",
+            "--package",
+            "xtask",
+            "--",
+            "package-plugins",
+            "--profile",
+            "dev",
+            "--out",
+        ])
+        .arg(&bundled)
+        .status()
+        .unwrap();
+    assert!(status.success(), "cargo xtask package-plugins failed");
+
+    // The document parses with manifest.rs's own reader and hashes what it recorded.
+    let manifest = Manifest::read(&bundled).unwrap().expect("manifest.json");
+    assert_eq!(manifest.schema, Manifest::SCHEMA);
+    let entry = manifest
+        .entry_for_file("infamous-compressor.clap")
+        .expect("the compressor is listed");
+    assert_eq!(entry.id, "com.hai-fai.infamous.compressor");
+    assert_eq!(entry.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        entry.sha256,
+        hash_bundle(&bundled.join("infamous-compressor.clap")).unwrap()
+    );
+
+    // Opening the catalog verifies every bundle (a mismatch is listed Broken) and loads both
+    // through the real scan helper.
+    let config = CatalogConfig {
+        bundled_dir: bundled,
+        dirs: PluginDirs {
+            managed: dir.path().join("managed"),
+            state_file: dir.path().join("state.json"),
+            third_party: vec![],
+        },
+        allow_third_party: false,
+    };
+    let catalog =
+        FolderCatalog::open(config, Box::new(ProcessScanner::new(helper_binary()))).unwrap();
+    let listed = catalog.list();
+    assert_eq!(listed.len(), 2);
+    for info in &listed {
+        assert_eq!(info.status, PluginStatus::Available, "{}", info.id.0);
+    }
+
+    // Install re-hashes the copy against the manifest before moving it into place.
+    let id = PluginId("com.hai-fai.infamous.compressor".into());
+    catalog.install(&id).unwrap();
+    catalog.set_enabled(&id, true).unwrap();
+    let location = catalog.locate(&id).unwrap();
+    assert!(location.path.ends_with("managed/infamous-compressor.clap"));
+
+    // Load the installed copy: the helper opens it and reports id and version from inside.
+    let scanned = ProcessScanner::new(helper_binary())
+        .scan(&location.path)
+        .unwrap();
+    assert_eq!(scanned[0].id, "com.hai-fai.infamous.compressor");
+    assert_eq!(scanned[0].version, env!("CARGO_PKG_VERSION"));
 }

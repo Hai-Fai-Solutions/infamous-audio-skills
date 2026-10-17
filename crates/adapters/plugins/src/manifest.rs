@@ -1,7 +1,7 @@
 //! The manifest of first-party plugins: file name, SHA-256 and identity of each bundle.
 //!
-//! `cargo xtask bundle` writes it next to the bundles. The catalog installs and loads a
-//! first-party plugin only when the file still has the recorded hash. (Signing the manifest is
+//! `cargo xtask package-plugins` writes it next to the bundles. The catalog installs and loads
+//! a first-party plugin only when the file still has the recorded hash. (Signing the manifest is
 //! part of plugin distribution, sub-project 10.)
 
 use std::fs;
