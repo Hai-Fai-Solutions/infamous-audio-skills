@@ -296,13 +296,17 @@ fn rebuild_restarted(
 
     // Recompute the PDC: a rebuilt chain usually brings a new latency, and that moves every
     // other stem's compensation as well — a latency change must never be silently wrong
-    // (Review Focus 5).
+    // (Review Focus 5). The new latencies are kept aside until the rebuild is actually
+    // delivered: on the bail path below nothing changes hands, so the stored map must go
+    // on describing the chains that are still running — writing it early made the next
+    // rebuild or `apply_diff` compute the PDC from a corrupted map (review finding M1).
     let old_pdc = compensation(&running.latencies);
     let mut messages: Vec<Message> = Vec::new();
-    for (stem_id, chain) in &mut built {
-        running.latencies.insert(*stem_id, chain.latency());
+    let mut latencies = running.latencies.clone();
+    for (stem_id, chain) in &built {
+        latencies.insert(*stem_id, chain.latency());
     }
-    let new_pdc = compensation(&running.latencies);
+    let new_pdc = compensation(&latencies);
     for (stem_id, chain) in &mut built {
         if let Some(frames) = new_pdc.get(stem_id) {
             chain.set_pdc(*frames);
@@ -337,6 +341,8 @@ fn rebuild_restarted(
     for message in messages {
         let _ = running.messages.push(message);
     }
+    // Every message was accepted, so the stored latencies may describe the new chains.
+    running.latencies = latencies;
     // Swap in the new controls; the replaced ones wait in the graveyard until their effects
     // have been retired (drop-order contract).
     for (slot, controls) in collected {
@@ -1081,7 +1087,8 @@ mod tests {
         /// What the fake plugin does in one test.
         #[derive(Clone)]
         pub(super) struct FakePlugin {
-            pub latency: u32,
+            /// Latency of the next created effects; settable while the engine runs.
+            pub latency: Arc<AtomicU32>,
             pub save_state: Result<Vec<u8>, String>,
             pub params: Vec<EffectParam>,
             pub request_restart: bool,
@@ -1094,7 +1101,7 @@ mod tests {
         impl FakePlugin {
             pub(super) fn new() -> Self {
                 Self {
-                    latency: 0,
+                    latency: Arc::new(AtomicU32::new(0)),
                     save_state: Ok(vec![1]),
                     params: Vec::new(),
                     request_restart: false,
@@ -1128,7 +1135,7 @@ mod tests {
                 let id = NEXT.fetch_add(1, Ordering::Relaxed);
                 Ok(CreatedEffect {
                     effect: Box::new(FakeEffect {
-                        latency: self.0.latency,
+                        latency: self.0.latency.load(Ordering::Relaxed),
                         id,
                         drops: Arc::clone(&self.0.drops),
                     }),
@@ -1176,7 +1183,7 @@ mod tests {
                 "fake".to_owned()
             }
             fn latency(&self) -> u32 {
-                self.plugin.latency
+                self.plugin.latency.load(Ordering::Relaxed)
             }
             fn params(&mut self) -> Vec<EffectParam> {
                 self.plugin.params.clone()
@@ -1257,6 +1264,41 @@ mod tests {
             rebuilt.params.get("Gain"),
             Some(&0.75_f32),
             "the current parameter values must be carried into the rebuilt slot"
+        );
+    }
+
+    /// A rebuild whose messages cannot be delivered must leave the latency bookkeeping
+    /// exactly as it was: on the capacity-bail path nothing was delivered, the running
+    /// chains keep their old latencies, so the stored map must keep describing them —
+    /// otherwise the next rebuild or `apply_diff` computes the PDC from a corrupted map
+    /// and the stems are silently misaligned (M1).
+    #[test]
+    fn a_rebuild_that_cannot_be_delivered_leaves_the_latency_map_untouched() {
+        let plugin = FakePlugin {
+            request_restart: true,
+            ..FakePlugin::new()
+        };
+        let latency = Arc::clone(&plugin.latency);
+        let mut e = fake_engine(plugin);
+        assert_eq!(
+            e.running.as_ref().unwrap().latencies.get(&StemId(1)),
+            Some(&0),
+            "the loaded chain starts without latency"
+        );
+        // The plugin changes its latency, which is what asks for the rebuild.
+        latency.store(128, Ordering::Relaxed);
+        // Fill the message ring to the brim: the rebuild's ReplaceChain cannot be pushed.
+        while e.set_loop(None).is_ok() {}
+        let events = e.poll();
+        assert!(
+            !events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "the rebuild claimed success although nothing was delivered: {events:?}"
+        );
+        let running = e.running.as_ref().unwrap();
+        assert_eq!(
+            running.latencies.get(&StemId(1)),
+            Some(&0),
+            "the latency map claims the rebuilt latency although the old chain still runs"
         );
     }
 
