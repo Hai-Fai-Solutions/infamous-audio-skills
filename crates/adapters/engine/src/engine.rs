@@ -33,6 +33,30 @@ const MAX_BLOCK: usize = 4_096;
 const RAMP_FRAMES: u32 = 240;
 const MAX_DEVICE_BLOCK: usize = 8_192;
 
+/// Restart rebuilds one slot may ask for within [`RESTART_WINDOW`].
+///
+/// A legitimate latency change re-announces once — the re-announcement from `activate` is
+/// absorbed in `factory::start` — so a healthy plugin never needs more than one rebuild
+/// per change. The bound exists for the broken or hostile one that announces a new
+/// latency from `process` on *every* block: without it, every poll would re-instantiate
+/// the whole chain, crossfade, churn the graveyard and re-activate the plugin on the main
+/// thread, forever (review finding M3).
+const MAX_RESTART_REBUILDS: u32 = 3;
+
+/// How long a slot's restart-rebuild budget lasts; afterwards a rebuild is allowed again,
+/// so a plugin that flaps slowly still gets its latency changes through.
+const RESTART_WINDOW: Duration = Duration::from_secs(10);
+
+/// How many restart rebuilds a slot used in the current [`RESTART_WINDOW`].
+struct RestartBudget {
+    /// Rebuilds allowed and used since the window opened.
+    rebuilt: u32,
+    /// When the current window opened.
+    window: Instant,
+    /// Whether the refusal has already been warned about in this window.
+    warned: bool,
+}
+
 /// Engine settings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngineConfig {
@@ -147,6 +171,8 @@ struct Running {
     controls: HashMap<SlotId, SlotControls>,
     /// Replaced controls, kept until the audio-side effect they belong to has been dropped.
     graveyard: Vec<SlotControls>,
+    /// Restart-rebuild budget per slot, so a flapping plugin cannot rebuild forever (M3).
+    restart_budget: HashMap<SlotId, RestartBudget>,
 }
 
 /// The real-time engine behind the `AudioEngine` port.
@@ -175,12 +201,58 @@ fn port(e: impl std::fmt::Display) -> PortError {
 /// the old ones the way `apply_diff` does it: the replaced controls wait in the graveyard
 /// until their effects have been retired, so a plugin instance is only ever destroyed by a
 /// main-thread control (the drop-order contract).
+///
+/// A slot that keeps asking is bounded to [`MAX_RESTART_REBUILDS`] rebuilds per
+/// [`RESTART_WINDOW`], so a plugin announcing a new latency on every block cannot keep the
+/// main thread rebuilding forever (review finding M3).
 fn rebuild_restarted(
     running: &mut Running,
     registry: &EffectRegistry,
     restarts: &[SlotId],
     events: &mut Vec<EngineEvent>,
 ) {
+    // Bound the rebuilds per slot (M3, see `MAX_RESTART_REBUILDS`): a plugin announcing a
+    // new latency on every block must not rebuild the chain on every poll forever. Each
+    // slot gets its budget of rebuilds per window; the first refusal in a window is
+    // warned about, and one window's worth of changes always gets through.
+    let now = Instant::now();
+    let allowed: Vec<SlotId> = restarts
+        .iter()
+        .copied()
+        .filter(|slot| {
+            let budget = running
+                .restart_budget
+                .entry(*slot)
+                .or_insert(RestartBudget {
+                    rebuilt: 0,
+                    window: now,
+                    warned: false,
+                });
+            if now.duration_since(budget.window) >= RESTART_WINDOW {
+                *budget = RestartBudget {
+                    rebuilt: 0,
+                    window: now,
+                    warned: false,
+                };
+            }
+            if budget.rebuilt >= MAX_RESTART_REBUILDS {
+                if !budget.warned {
+                    budget.warned = true;
+                    tracing::warn!(
+                        slot = slot.0,
+                        "a plugin keeps asking to be restarted; its rebuilds are ignored for now"
+                    );
+                }
+                return false;
+            }
+            budget.rebuilt += 1;
+            true
+        })
+        .collect();
+    if allowed.is_empty() {
+        return;
+    }
+    let restarts = allowed.as_slice();
     // Which chains hold the restarted slots: `SlotId` is graph-wide unique, so each restart
     // names exactly one chain, and two restarted slots of one chain must not compile it twice.
     let mut stems: Vec<StemId> = Vec::new();
@@ -517,6 +589,7 @@ impl<B: AudioBackend> NativeEngine<B> {
             last_warn: Instant::now(),
             controls,
             graveyard: Vec::new(),
+            restart_budget: HashMap::new(),
         };
         if let Some((position, playing, region)) = resume {
             running.loop_region = region;
@@ -1342,6 +1415,39 @@ mod tests {
                 "the control of instance {id} was dropped before its effect: {drops:?}"
             );
         }
+    }
+
+    /// A plugin that announces a restart on every block — broken or hostile — must not
+    /// keep the main thread rebuilding forever: rebuilds are bounded per slot within a
+    /// window (M3). A plugin that changes its latency once is unaffected (the tests above
+    /// rebuild exactly once).
+    #[test]
+    fn repeated_restart_requests_are_capped_so_a_flapping_plugin_cannot_rebuild_forever() {
+        let plugin = FakePlugin {
+            request_restart: true,
+            ..FakePlugin::new()
+        };
+        let created = Arc::clone(&plugin.created);
+        let mut e = fake_engine(plugin);
+        let polls = MAX_RESTART_REBUILDS + 5;
+        let mut rebuilds = 0;
+        for _ in 0..polls {
+            if e.poll()
+                .contains(&EngineEvent::PluginRestarted { slot: SlotId(1) })
+            {
+                rebuilds += 1;
+            }
+        }
+        assert_eq!(
+            rebuilds, MAX_RESTART_REBUILDS,
+            "restart rebuilds must be bounded within the window"
+        );
+        // The instance churn stopped with the rebuilds: only the bounded number was built.
+        assert_eq!(
+            created.lock().unwrap().len(),
+            1 + MAX_RESTART_REBUILDS as usize,
+            "the flapping plugin kept the engine instantiating new instances"
+        );
     }
 
     #[test]
