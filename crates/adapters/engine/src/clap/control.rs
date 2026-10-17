@@ -29,8 +29,39 @@ pub(super) struct ClapControl {
     state: Option<PluginState>,
     /// Values set through this control; the plugin applies them at the next block.
     pending: HashMap<u32, f64>,
-    failures_seen: u64,
+    /// Shared counters already reported by [`ClapControl::poll`].
+    counters: Counters,
     alive: Weak<()>,
+}
+
+/// How much of each shared [`Flags`] counter `poll` has already reported, so every
+/// advance is turned into an event exactly once.
+#[derive(Default)]
+struct Counters {
+    failures: u64,
+    dropped_changes: u64,
+}
+
+impl Counters {
+    /// The events for every advance of the counters since the last call.
+    fn changes_since(&mut self, flags: &Flags) -> Vec<ControlEvent> {
+        let mut events = Vec::new();
+        let failures = flags.failures.load(Ordering::Relaxed);
+        if failures > self.failures {
+            events.push(ControlEvent::ProcessFailed {
+                count: failures - self.failures,
+            });
+            self.failures = failures;
+        }
+        let dropped = flags.dropped_changes.load(Ordering::Relaxed);
+        if dropped > self.dropped_changes {
+            events.push(ControlEvent::DroppedChanges {
+                count: dropped - self.dropped_changes,
+            });
+            self.dropped_changes = dropped;
+        }
+        events
+    }
 }
 
 impl ClapControl {
@@ -53,7 +84,7 @@ impl ClapControl {
             params,
             state,
             pending: HashMap::new(),
-            failures_seen: 0,
+            counters: Counters::default(),
             alive,
         }
     }
@@ -160,13 +191,35 @@ impl EffectControl for ClapControl {
         if self.flags.state_dirty.swap(false, Ordering::AcqRel) {
             events.push(ControlEvent::StateChanged);
         }
-        let failures = self.flags.failures.load(Ordering::Relaxed);
-        if failures > self.failures_seen {
-            events.push(ControlEvent::ProcessFailed {
-                count: failures - self.failures_seen,
-            });
-            self.failures_seen = failures;
-        }
+        events.extend(self.counters.changes_since(&self.flags));
         events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Both counters are surfaced as delta events, exactly once each — including the
+    /// dropped-change counter, which the audio thread bumps when a change's CLAP id
+    /// turns out to be invalid.
+    #[test]
+    fn counter_advances_are_surfaced_once_as_control_events() {
+        let flags = Flags::default();
+        let mut counters = Counters::default();
+        assert!(counters.changes_since(&flags).is_empty());
+
+        flags.failures.fetch_add(2, Ordering::Relaxed);
+        flags.dropped_changes.fetch_add(3, Ordering::Relaxed);
+
+        assert_eq!(
+            counters.changes_since(&flags),
+            vec![
+                ControlEvent::ProcessFailed { count: 2 },
+                ControlEvent::DroppedChanges { count: 3 },
+            ]
+        );
+        // Already reported: nothing is emitted twice.
+        assert!(counters.changes_since(&flags).is_empty());
     }
 }

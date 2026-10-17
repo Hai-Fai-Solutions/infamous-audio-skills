@@ -105,18 +105,24 @@ impl ClapEffect {
     /// The capacity check comes before the pop: a change only leaves the queue once it
     /// is certain to be delivered in this block. What does not fit stays queued for the
     /// next block (D7: a full queue is an error to the caller, never a silent drop).
-    fn drain(changes: &mut Consumer<ParamChange>, events: &mut EventBuffer) {
+    /// A change whose id `ClapId::from_raw` rejects (`u32::MAX` = `CLAP_INVALID_ID`)
+    /// can never become an event; it is counted so `poll` can report it instead of
+    /// dropping it without a trace.
+    fn drain(changes: &mut Consumer<ParamChange>, events: &mut EventBuffer, flags: &Flags) {
         while (events.len() as usize) < EVENT_CAPACITY {
             let Ok(change) = changes.pop() else {
                 break;
             };
-            if let Some(id) = ClapId::from_raw(change.id) {
-                events.push(&ParamValueEvent::new(
+            match ClapId::from_raw(change.id) {
+                Some(id) => events.push(&ParamValueEvent::new(
                     0,
                     id,
                     Pckn::match_all(),
                     change.value,
-                ));
+                )),
+                None => {
+                    flags.dropped_changes.fetch_add(1, Ordering::Relaxed);
+                }
             }
         }
     }
@@ -130,7 +136,7 @@ impl ClapEffect {
         let Ok(started) = self.processor.ensure_processing_started() else {
             return false;
         };
-        Self::drain(&mut self.changes, &mut self.events_in);
+        Self::drain(&mut self.changes, &mut self.events_in, &self.flags);
         let input = self.ports_in.with_input_buffers([AudioPortBuffer {
             latency: 0,
             channels: AudioPortBufferType::f32_input_only(
@@ -216,7 +222,7 @@ mod tests {
             .push(ParamChange { id: 1, value: 0.5 })
             .expect("the queue has room");
 
-        ClapEffect::drain(&mut consumer, &mut events);
+        ClapEffect::drain(&mut consumer, &mut events, &Flags::default());
 
         assert_eq!(
             consumer.slots(),
@@ -240,10 +246,39 @@ mod tests {
                 .expect("the queue has room");
         }
 
-        ClapEffect::drain(&mut consumer, &mut events);
+        ClapEffect::drain(&mut consumer, &mut events, &Flags::default());
 
         assert!(consumer.is_empty());
         assert_eq!(events.len(), 3);
+    }
+
+    /// A change whose id clack's `ClapId::from_raw` rejects (`u32::MAX` =
+    /// `CLAP_INVALID_ID`) can never become an event — but it must not vanish without a
+    /// trace either: the drop is counted so `poll` can surface it (D7).
+    #[test]
+    fn a_change_with_an_invalid_clap_id_is_counted_not_silently_dropped() {
+        let (mut producer, mut consumer) = rtrb::RingBuffer::new(CHANGE_QUEUE);
+        let mut events = EventBuffer::with_capacity(EVENT_CAPACITY);
+        let flags = Flags::default();
+        producer
+            .push(ParamChange {
+                id: u32::MAX,
+                value: 0.5,
+            })
+            .expect("the queue has room");
+
+        ClapEffect::drain(&mut consumer, &mut events, &flags);
+
+        assert!(
+            events.is_empty(),
+            "an invalid change must not reach the plugin"
+        );
+        assert!(consumer.is_empty(), "the change must leave the queue");
+        assert_eq!(
+            flags.dropped_changes.load(Ordering::Relaxed),
+            1,
+            "the dropped change must be counted for poll to report"
+        );
     }
 
     /// The output side counts events instead of storing them, so even a hostile flood —

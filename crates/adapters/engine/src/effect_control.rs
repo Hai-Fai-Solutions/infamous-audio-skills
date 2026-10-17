@@ -29,6 +29,12 @@ pub enum ControlEvent {
         /// Failures since the last poll.
         count: u64,
     },
+    /// `count` parameter changes were dropped because the plugin's parameter id was not a
+    /// valid CLAP id (`CLAP_INVALID_ID`); they never reached the plugin.
+    DroppedChanges {
+        /// Dropped changes since the last poll.
+        count: u64,
+    },
 }
 
 /// Main-thread handle of one effect instance. Not `Send`: it belongs to the thread that built it.

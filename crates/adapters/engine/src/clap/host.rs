@@ -22,6 +22,8 @@ pub(super) struct Flags {
     pub state_dirty: AtomicBool,
     /// Number of `process` calls that failed so far.
     pub failures: AtomicU64,
+    /// Parameter changes dropped because their id was not a valid CLAP id.
+    pub dropped_changes: AtomicU64,
 }
 
 /// Thread-safe part of the host handlers.
