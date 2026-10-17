@@ -259,9 +259,13 @@ fn rebuild_restarted(
     // Compile the chains — one build per chain, collecting the new controls as
     // `build_collecting` produces them. A failed build keeps the running chain in place;
     // its half-built controls drop with their context right here, on the main thread.
+    // The controls are declared *before* the chains on purpose: locals drop in reverse
+    // declaration order, so on any early return the freshly built effects are destroyed
+    // before the controls that own the plugin's main half — never the other way round
+    // (the drop-order contract, review finding M2).
+    let mut collected: HashMap<SlotId, SlotControls> = HashMap::new();
     let mut built: Vec<(StemId, ChainRuntime)> = Vec::new();
     let mut master_chain: Option<Box<ChainRuntime>> = None;
-    let mut collected: HashMap<SlotId, SlotControls> = HashMap::new();
     for &stem_id in &stems {
         let Some(stem_spec) = spec.stem(stem_id) else {
             continue;
@@ -333,9 +337,13 @@ fn rebuild_restarted(
     }
 
     // Only hand the rebuild over when the message ring has room: a rebuild that cannot be
-    // delivered must leave the graph and its controls exactly as they were (the freshly
-    // built effects and controls drop here, on the main thread).
+    // delivered must leave the graph and its controls exactly as they were.
     if messages.len() > running.messages.slots() {
+        // The messages own the freshly built chains (and their audio halves); drop them
+        // here, explicitly, before `collected` drops the controls on the way out: a plugin
+        // instance may only be destroyed by its main-thread control once its audio half is
+        // gone (the drop-order contract, review finding M2).
+        drop(messages);
         return;
     }
     for message in messages {
@@ -1300,6 +1308,40 @@ mod tests {
             Some(&0),
             "the latency map claims the rebuilt latency although the old chain still runs"
         );
+    }
+
+    /// On the capacity-bail path the freshly built effects must be dropped *before* their
+    /// controls: a plugin instance's main half is destroyed by its control, and the
+    /// drop-order contract says the audio half must already be gone by then — the
+    /// graveyard mechanism exists to keep that inversion from ever happening (M2).
+    #[test]
+    fn a_rebuild_that_cannot_be_delivered_drops_its_effects_before_its_controls() {
+        let plugin = FakePlugin {
+            request_restart: true,
+            ..FakePlugin::new()
+        };
+        let drops = Arc::clone(&plugin.drops);
+        let mut e = fake_engine(plugin);
+        // Fill the message ring to the brim, then trigger a rebuild that cannot be delivered.
+        while e.set_loop(None).is_ok() {}
+        e.poll();
+        let drops = drops.lock().unwrap();
+        assert!(!drops.is_empty(), "the bailed rebuild dropped nothing");
+        let ids: std::collections::BTreeSet<u32> = drops.iter().map(|(id, _)| *id).collect();
+        for id in ids {
+            let effect_at = drops
+                .iter()
+                .position(|(i, kind)| *i == id && *kind == "effect")
+                .unwrap_or_else(|| panic!("the effect of instance {id} was never dropped"));
+            let control_at = drops
+                .iter()
+                .position(|(i, kind)| *i == id && *kind == "control")
+                .unwrap_or_else(|| panic!("the control of instance {id} was never dropped"));
+            assert!(
+                effect_at < control_at,
+                "the control of instance {id} was dropped before its effect: {drops:?}"
+            );
+        }
     }
 
     #[test]
