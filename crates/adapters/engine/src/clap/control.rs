@@ -157,6 +157,11 @@ impl EffectControl for ClapControl {
             return Err(ControlError(format!("{value} is not a valid value")));
         }
         let value = value.clamp(known.min, known.max);
+        let value = if known.stepped {
+            value.round().clamp(known.min, known.max)
+        } else {
+            value
+        };
         self.changes.push(ParamChange { id, value }).map_err(|_| {
             ControlError("too many parameter changes are waiting; try again".into())
         })?;
@@ -181,6 +186,9 @@ impl EffectControl for ClapControl {
     }
 
     fn poll(&mut self) -> Vec<ControlEvent> {
+        // The audio thread has had a block to consume whatever was queued since the last poll,
+        // so the plugin's own value is authoritative again (review finding P2).
+        self.pending.clear();
         if self.flags.callback.swap(false, Ordering::AcqRel) {
             self.instance.call_on_main_thread_callback();
         }

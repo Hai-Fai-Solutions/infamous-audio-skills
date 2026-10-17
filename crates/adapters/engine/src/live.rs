@@ -448,6 +448,15 @@ impl LiveCore {
     }
 
     fn process_chunk(&mut self, out: &mut [f32], frames: usize) {
+        // The paused and syncing arms below produce silence without ever calling
+        // `core.process_block`, so the effects' `process` never drains their parameter
+        // queues. The parameter flush is the audio-thread call that delivers changes to an
+        // active plugin outside `process`: without it a change made while stopped would be
+        // reported as current, silently never arrive, and be lost by the next
+        // `state.save` (review finding H-1).
+        if matches!(self.phase, Phase::Paused | Phase::Syncing) {
+            self.core.flush_params();
+        }
         match self.phase {
             Phase::Paused => out[..frames * 2].fill(0.0),
             Phase::Syncing => {

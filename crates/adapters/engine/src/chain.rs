@@ -153,6 +153,15 @@ impl ChainRuntime {
         self.delay.reset();
     }
 
+    /// Hands queued parameter changes to every effect copy without running a block.
+    pub fn flush_params(&mut self) {
+        for stage in &mut self.stages {
+            for effect in &mut stage.copies {
+                effect.flush_params();
+            }
+        }
+    }
+
     /// Runs the chain in place on the first `frames` frames of `buf`.
     pub fn process(&mut self, buf: &mut Planar, frames: usize) {
         for stage in &mut self.stages {
@@ -277,6 +286,15 @@ impl ChainTransition {
         retire.retire(Retired::Compensation(
             target.swap_compensation(compensation),
         ));
+    }
+
+    /// Hands queued changes to the current chain and, while one is being replaced, also to
+    /// the outgoing chain — exactly the two chains `process` runs.
+    pub fn flush_params(&mut self, current: &mut Box<ChainRuntime>) {
+        current.flush_params();
+        if let Some(fade) = self.fading.as_mut() {
+            fade.old.flush_params();
+        }
     }
 
     /// Runs `current` (and the outgoing chain while fading) in place on `frames` frames of `buf`.

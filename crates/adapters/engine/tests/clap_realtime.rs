@@ -118,3 +118,28 @@ fn a_plugin_flooding_output_events_does_not_allocate() {
         "the plugin's output events must still reach state_dirty"
     );
 }
+
+/// The parameter flush is the audio-thread path that delivers changes while the engine runs
+/// no audio through the plugin (review finding H-1, Review Focus 3): it must hold the same
+/// no-allocation promise as `process`.
+#[test]
+fn flushing_changes_while_not_processing_never_allocates() {
+    let CreatedEffect {
+        mut effect,
+        control,
+    } = create(COMPRESSOR_ID, 2);
+    let mut control = control.unwrap();
+    let wet = control
+        .params()
+        .into_iter()
+        .find(|p| p.name == "Wet")
+        .unwrap()
+        .id;
+    for round in 0..100 {
+        // The queueing side is main-thread work; only the flush runs on the audio thread.
+        control.set_param(wet, f64::from(round % 2)).unwrap();
+        assert_no_alloc(|| {
+            effect.flush_params();
+        });
+    }
+}

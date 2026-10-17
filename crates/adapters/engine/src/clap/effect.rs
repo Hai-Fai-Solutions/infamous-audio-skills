@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use clack_extensions::params::PluginParams;
 use clack_host::events::event_types::ParamValueEvent;
 use clack_host::events::io::{OutputEventBuffer, TryPushError};
 use clack_host::prelude::*;
@@ -58,6 +59,8 @@ impl OutputEventBuffer for OutputEventCounter {
 /// for the main thread to report.
 pub(super) struct ClapEffect {
     processor: PluginAudioProcessor<Host>,
+    /// The plugin's parameter extension; needed for the flush outside `process` (H-1).
+    params: Option<PluginParams>,
     changes: Consumer<ParamChange>,
     flags: Arc<Flags>,
     support: ChannelSupport,
@@ -75,7 +78,7 @@ pub(super) struct ClapEffect {
 
 impl ClapEffect {
     pub fn new(
-        processor: StoppedPluginAudioProcessor<Host>,
+        mut processor: StoppedPluginAudioProcessor<Host>,
         changes: Consumer<ParamChange>,
         flags: Arc<Flags>,
         support: ChannelSupport,
@@ -83,8 +86,12 @@ impl ClapEffect {
         latency: u32,
         alive: Arc<()>,
     ) -> Self {
+        // `plugin_handle` exists on the stopped processor and derefs to the shared handle
+        // that can look up extensions.
+        let params = processor.plugin_handle().get_extension();
         Self {
             processor: processor.into(),
+            params,
             changes,
             flags,
             support,
@@ -98,6 +105,21 @@ impl ClapEffect {
             steady_time: 0,
             _alive: alive,
         }
+    }
+
+    /// Moves waiting parameter changes into the event buffer; `true` when there is at least
+    /// one. Shared by `process` and [`ClapEffect::flush_params`]; `drain` keeps the capacity
+    /// check before the pop (the M-1 race: a change may only leave the queue once the block
+    /// that carries it is guaranteed to run) and counts changes whose id can never become an
+    /// event. Takes the three fields like `drain`, because `run` holds a borrow of the
+    /// processor while it is called.
+    fn take_changes(
+        changes: &mut Consumer<ParamChange>,
+        events: &mut EventBuffer,
+        flags: &Flags,
+    ) -> bool {
+        Self::drain(changes, events, flags);
+        !events.is_empty()
     }
 
     /// Moves waiting parameter changes into the plugin's input buffer, in order.
@@ -136,7 +158,7 @@ impl ClapEffect {
         let Ok(started) = self.processor.ensure_processing_started() else {
             return false;
         };
-        Self::drain(&mut self.changes, &mut self.events_in, &self.flags);
+        Self::take_changes(&mut self.changes, &mut self.events_in, &self.flags);
         let input = self.ports_in.with_input_buffers([AudioPortBuffer {
             latency: 0,
             channels: AudioPortBufferType::f32_input_only(
@@ -180,8 +202,23 @@ impl AudioEffect for ClapEffect {
     }
 
     fn process(&mut self, channels: &mut [&mut [f32]]) {
-        let frames = channels.first().map_or(0, |c| c.len()).min(MAX_FRAMES);
-        if frames == 0 || channels.len() != self.channels {
+        let frames = channels.first().map_or(0, |c| c.len());
+        debug_assert!(
+            channels.first().is_none_or(|c| c.len() <= MAX_FRAMES),
+            "the engine must never hand a hosted plugin more than {MAX_FRAMES} frames"
+        );
+        if frames == 0 || frames > MAX_FRAMES {
+            // Release builds return instead of processing a truncated block (P9): the debug
+            // assertion above catches the violation where it can be seen, and nothing the
+            // engine runs can exceed `MAX_FRAMES` — the offline render clamps to it too.
+            return;
+        }
+        debug_assert_eq!(
+            channels.len(),
+            self.channels,
+            "a hosted plugin is built for a fixed channel layout"
+        );
+        if channels.len() != self.channels {
             return;
         }
         for (copy, channel) in self.input.iter_mut().zip(channels.iter()) {
@@ -196,6 +233,35 @@ impl AudioEffect for ClapEffect {
                 channel[..frames].copy_from_slice(&copy[..frames]);
             }
             self.flags.failures.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Delivers queued parameter changes while the engine runs no audio through the plugin.
+    ///
+    /// This is CLAP's parameter flush on the audio thread, the documented way an active
+    /// plugin that is not inside `process` receives changes; the main-thread flush is
+    /// unreachable because the host keeps every plugin activated (see the task-19 note on
+    /// the two halves of the extension).
+    fn flush_params(&mut self) {
+        // Checked before anything is popped: without the extension the changes could never
+        // be delivered, and dropping them here would be the silent loss this path prevents.
+        let Some(params) = self.params else {
+            return;
+        };
+        self.events_in.clear();
+        self.events_out.clear();
+        if !Self::take_changes(&mut self.changes, &mut self.events_in, &self.flags) {
+            return;
+        }
+        let mut handle = self.processor.plugin_handle();
+        params.flush_active(
+            &mut handle,
+            &InputEvents::from_buffer(&self.events_in),
+            &mut OutputEvents::from_buffer(&mut self.events_out),
+        );
+        // A plugin may answer the flush with changes of its own, exactly as in `process`.
+        if !self.events_out.is_empty() {
+            self.flags.state_dirty.store(true, Ordering::Release);
         }
     }
 }

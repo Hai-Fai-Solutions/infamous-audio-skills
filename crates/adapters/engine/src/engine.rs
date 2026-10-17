@@ -8,14 +8,16 @@ use std::time::{Duration, Instant};
 use infamous_application::{
     AudioEngine, EffectParam, EngineHealth, LoadedEffect, PortError, SourceOpener,
 };
-use infamous_domain::{EffectState, GraphSpec, LoopRegion, SlotId, StemId, StemMix, StemSpec};
+use infamous_domain::{
+    EffectSlot, EffectState, GraphSpec, LoopRegion, SlotId, StemId, StemMix, StemSpec,
+};
 use infamous_units::{FrameCount, SampleRate};
 use rtrb::Consumer;
 
 use crate::backend::{AudioBackend, AudioCallback, DeviceRequest, OpenedDevice, negotiate};
 use crate::chain::{ChainRuntime, Compensation};
 use crate::compile::{CompileContext, stem_chain};
-use crate::effect_control::{ControlSink, SlotControls};
+use crate::effect_control::{ControlEvent, ControlSink, SlotControls};
 use crate::input::StemInput;
 use crate::live::{
     LiveCore, Message, MessageProducer, Shared, build_live_with_controls, message_ring, record_load,
@@ -75,6 +77,25 @@ pub enum EngineEvent {
     SourceReadErrors(u64),
     /// Callbacks over budget since the last poll.
     XrunsIncreased(u64),
+    /// A plugin changed its own state, for example from its own editor. The engine saves it.
+    PluginStateChanged {
+        /// The slot whose plugin changed.
+        slot: SlotId,
+    },
+    /// A plugin asked to be restarted, for example because its latency changed. The engine has
+    /// rebuilt the effect and carried its state over.
+    PluginRestarted {
+        /// The slot that was rebuilt.
+        slot: SlotId,
+    },
+    /// `process` failed `count` more times for this slot since the last poll. Audio passes
+    /// through unchanged while a plugin fails.
+    PluginProcessFailures {
+        /// The slot whose plugin failed.
+        slot: SlotId,
+        /// Failures since the last poll.
+        count: u64,
+    },
 }
 
 /// Transport state carried over when the output stream is rebuilt: position, playing, loop, in
@@ -140,6 +161,182 @@ pub struct NativeEngine<B: AudioBackend> {
 
 fn port(e: impl std::fmt::Display) -> PortError {
     PortError(e.to_string())
+}
+
+/// Rebuilds the chains of the slots that asked for a restart, carrying their state over.
+///
+/// A plugin that raises `request_restart` (usually because its latency changed) has to be
+/// re-created — that is how a new latency reaches the host — so every chain holding such a
+/// slot is compiled again from the running spec with each of its plugin slots' *current*
+/// state saved into it first. The rebuilt chain gets its compensation from the recomputed
+/// PDC, other stems are retimed when their compensation moved, and the new controls replace
+/// the old ones the way `apply_diff` does it: the replaced controls wait in the graveyard
+/// until their effects have been retired, so a plugin instance is only ever destroyed by a
+/// main-thread control (the drop-order contract).
+fn rebuild_restarted(
+    running: &mut Running,
+    registry: &EffectRegistry,
+    restarts: &[SlotId],
+    events: &mut Vec<EngineEvent>,
+) {
+    // Which chains hold the restarted slots: `SlotId` is graph-wide unique, so each restart
+    // names exactly one chain, and two restarted slots of one chain must not compile it twice.
+    let mut stems: Vec<StemId> = Vec::new();
+    let mut master = false;
+    for &slot in restarts {
+        if running.spec.master.slots.iter().any(|s| s.id == slot) {
+            master = true;
+        } else if let Some(stem) = running.spec.stems.iter().find(|stem| {
+            stem.input_slots
+                .iter()
+                .chain(&stem.insert_slots)
+                .any(|s| s.id == slot)
+        }) && !stems.contains(&stem.id)
+        {
+            stems.push(stem.id);
+        }
+    }
+    if stems.is_empty() && !master {
+        return;
+    }
+
+    // Carry the current state of every plugin slot of those chains over: a chain rebuild
+    // re-creates every instance of the chain, not just the one that asked for the restart.
+    let mut spec = running.spec.clone();
+    let mut chain_slots: Vec<SlotId> = Vec::new();
+    if master {
+        chain_slots.extend(running.spec.master.slots.iter().map(|s| s.id));
+    }
+    for &stem_id in &stems {
+        if let Some(stem) = running.spec.stem(stem_id) {
+            chain_slots.extend(
+                stem.input_slots
+                    .iter()
+                    .chain(&stem.insert_slots)
+                    .map(|s| s.id),
+            );
+        }
+    }
+    for &slot_id in &chain_slots {
+        let Some(controls) = running.controls.get_mut(&slot_id) else {
+            continue;
+        };
+        let Ok(bytes) = controls.primary().save_state() else {
+            continue;
+        };
+        let mut every = spec.master.slots.iter_mut().chain(
+            spec.stems
+                .iter_mut()
+                .flat_map(|s| s.input_slots.iter_mut().chain(s.insert_slots.iter_mut())),
+        );
+        if let Some(entry) = every.find(|e| e.id == slot_id) {
+            entry.state = Some(EffectState::new(bytes));
+        }
+    }
+
+    // Compile the chains — one build per chain, collecting the new controls as
+    // `build_collecting` produces them. A failed build keeps the running chain in place;
+    // its half-built controls drop with their context right here, on the main thread.
+    let mut built: Vec<(StemId, ChainRuntime)> = Vec::new();
+    let mut master_chain: Option<Box<ChainRuntime>> = None;
+    let mut collected: HashMap<SlotId, SlotControls> = HashMap::new();
+    for &stem_id in &stems {
+        let Some(stem_spec) = spec.stem(stem_id) else {
+            continue;
+        };
+        let ctx = CompileContext {
+            registry,
+            max_block: MAX_BLOCK,
+            ramp_frames: RAMP_FRAMES,
+            controls: ControlSink::default(),
+        };
+        let Ok(chain) = stem_chain(stem_spec, &ctx, spec.sample_rate) else {
+            continue;
+        };
+        collected.extend(ctx.controls.take());
+        built.push((stem_id, chain));
+    }
+    if master {
+        let slots: Vec<&EffectSlot> = spec.master.slots.iter().collect();
+        let ctx = CompileContext {
+            registry,
+            max_block: MAX_BLOCK,
+            ramp_frames: RAMP_FRAMES,
+            controls: ControlSink::default(),
+        };
+        if let Ok(chain) =
+            ChainRuntime::build_collecting(&slots, 2, registry, spec.sample_rate, &ctx.controls)
+        {
+            collected.extend(ctx.controls.take());
+            master_chain = Some(Box::new(chain));
+        }
+    }
+
+    // Recompute the PDC: a rebuilt chain usually brings a new latency, and that moves every
+    // other stem's compensation as well — a latency change must never be silently wrong
+    // (Review Focus 5).
+    let old_pdc = compensation(&running.latencies);
+    let mut messages: Vec<Message> = Vec::new();
+    for (stem_id, chain) in &mut built {
+        running.latencies.insert(*stem_id, chain.latency());
+    }
+    let new_pdc = compensation(&running.latencies);
+    for (stem_id, chain) in &mut built {
+        if let Some(frames) = new_pdc.get(stem_id) {
+            chain.set_pdc(*frames);
+        }
+    }
+    let rebuilt: Vec<StemId> = built.iter().map(|(id, _)| *id).collect();
+    for (stem_id, chain) in built {
+        messages.push(Message::ReplaceChain {
+            stem: stem_id,
+            chain: Box::new(chain),
+        });
+    }
+    for (&stem_id, frames) in &new_pdc {
+        if !rebuilt.contains(&stem_id) && old_pdc.get(&stem_id) != Some(frames) {
+            messages.push(Message::SetPdc {
+                stem: stem_id,
+                compensation: Compensation::new(*frames),
+            });
+        }
+    }
+    let built_master = master_chain.is_some();
+    if let Some(chain) = master_chain {
+        messages.push(Message::ReplaceMaster(chain));
+    }
+
+    // Only hand the rebuild over when the message ring has room: a rebuild that cannot be
+    // delivered must leave the graph and its controls exactly as they were (the freshly
+    // built effects and controls drop here, on the main thread).
+    if messages.len() > running.messages.slots() {
+        return;
+    }
+    for message in messages {
+        let _ = running.messages.push(message);
+    }
+    // Swap in the new controls; the replaced ones wait in the graveyard until their effects
+    // have been retired (drop-order contract).
+    for (slot, controls) in collected {
+        if let Some(old) = running.controls.insert(slot, controls) {
+            running.graveyard.push(old);
+        }
+    }
+    // Report every restart whose chain was actually rebuilt.
+    for &slot in restarts {
+        let in_built = (master && built_master && spec.master.slots.iter().any(|s| s.id == slot))
+            || rebuilt.iter().any(|stem_id| {
+                spec.stem(*stem_id).is_some_and(|stem| {
+                    stem.input_slots
+                        .iter()
+                        .chain(&stem.insert_slots)
+                        .any(|s| s.id == slot)
+                })
+            });
+        if in_built {
+            events.push(EngineEvent::PluginRestarted { slot });
+        }
+    }
 }
 
 impl<B: AudioBackend> NativeEngine<B> {
@@ -527,6 +724,38 @@ impl<B: AudioBackend> NativeEngine<B> {
                 running.logged_leaked = leaked;
                 tracing::error!(count = leaked, "retired objects leaked on the audio thread");
             }
+            // Plugin controls are main-thread handles: their requests are collected here, not
+            // on the audio thread. A restart rebuilds the slot so the PDC cannot go stale.
+            let mut restarts: Vec<SlotId> = Vec::new();
+            let slots: Vec<SlotId> = running.controls.keys().copied().collect();
+            for slot in slots {
+                let Some(controls) = running.controls.get_mut(&slot) else {
+                    continue;
+                };
+                for event in controls.poll() {
+                    match event {
+                        ControlEvent::StateChanged => {
+                            events.push(EngineEvent::PluginStateChanged { slot });
+                        }
+                        ControlEvent::ProcessFailed { count } => {
+                            events.push(EngineEvent::PluginProcessFailures { slot, count });
+                        }
+                        ControlEvent::RestartRequested => restarts.push(slot),
+                        ControlEvent::DroppedChanges { count } => {
+                            // Only reachable if a change with `CLAP_INVALID_ID` ever entered
+                            // the queue; `set_param` validates ids, so this is defensive —
+                            // but it must not vanish without a trace (D7).
+                            tracing::warn!(
+                                count,
+                                "parameter changes with an invalid CLAP id were dropped"
+                            );
+                        }
+                    }
+                }
+            }
+            if !restarts.is_empty() {
+                rebuild_restarted(running, &self.registry, &restarts, &mut events);
+            }
             if running.lost.load(Ordering::Relaxed) {
                 events.push(EngineEvent::DeviceLost);
                 recover = Some((
@@ -555,6 +784,12 @@ impl<B: AudioBackend> NativeEngine<B> {
                 }
                 EngineEvent::XrunsIncreased(n) if warn_now => {
                     tracing::warn!(count = *n, "audio callbacks over budget")
+                }
+                EngineEvent::PluginProcessFailures { count, .. } if warn_now => {
+                    tracing::warn!(
+                        count = *count,
+                        "plugin process failed; audio passes through"
+                    )
                 }
                 EngineEvent::DeviceLost => tracing::warn!("audio device lost"),
                 _ => {}
@@ -690,6 +925,18 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
         param: u32,
         value: f64,
     ) -> Result<EffectParam, PortError> {
+        // With the device lost no callback runs, so nothing could ever deliver a queued
+        // change: refusing is honest, where queueing would fill the queue and then lose the
+        // change in the recovery rebuild (review finding H-1).
+        let lost = self
+            .running
+            .as_ref()
+            .is_some_and(|r| r.lost.load(Ordering::Relaxed));
+        if lost {
+            return Err(PortError(
+                "the audio device is lost; parameter changes cannot be delivered".to_owned(),
+            ));
+        }
         self.controls_of(slot)?
             .set_param(param, value)
             .map_err(port)

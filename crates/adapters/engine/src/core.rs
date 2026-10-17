@@ -34,6 +34,11 @@ impl MasterRuntime {
             limiter.set_enabled(enabled);
         }
     }
+
+    /// Hands queued parameter changes to the master chain without processing a block.
+    pub fn flush_params(&mut self) {
+        self.transition.flush_params(&mut self.chain);
+    }
 }
 
 /// Voices, master and the bus. `process_block` is the only real-time entry point.
@@ -102,6 +107,14 @@ impl RealtimeCore {
             out[2 * i] = l[i];
             out[2 * i + 1] = r[i];
         }
+    }
+
+    /// Hands queued control changes to every effect without running a block.
+    pub fn flush_params(&mut self) {
+        for voice in &mut self.voices {
+            voice.flush_params();
+        }
+        self.master.flush_params();
     }
 }
 

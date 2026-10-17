@@ -8,13 +8,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use infamous_adapter_engine::{
-    ClapEffectResolver, CreateRequest, CreatedEffect, EffectControl, EffectResolver,
+    ClapEffectResolver, CreateRequest, CreatedEffect, EffectControl, EffectResolver, FakeBackend,
+    NativeEngine,
 };
-use infamous_application::EffectParam;
-use infamous_domain::{EffectKind, EffectSlot, PluginId, SlotId};
+use infamous_application::{AudioEngine, EffectParam};
+use infamous_domain::{Channels, EffectKind, EffectSlot, PluginId, SlotId};
 use infamous_dsp::{Compressor, CompressorSettings};
 use infamous_units::{Db, SampleRate};
-use support::{COMPRESSOR_ID, PathLocator};
+use support::{
+    COMPRESSOR_ID, PathLocator, drive_until_sound, engine, graph, mono_stem, plugin_slot,
+};
 
 const RATE: SampleRate = SampleRate(48_000);
 
@@ -151,4 +154,49 @@ fn a_full_queue_is_an_error_instead_of_a_wait() {
         }
     }
     assert!(failed, "no block ran, so the queue must fill up");
+}
+
+/// An engine with the compressor loaded in slot 1 of a single mono stem.
+fn compressor_engine(backend: &FakeBackend) -> NativeEngine<FakeBackend> {
+    let mut e = engine(vec![("a", Channels::Mono, vec![0.2; 100_000])], backend);
+    let mut stem = mono_stem(1, "a", 100_000, 0.0);
+    stem.insert_slots = vec![plugin_slot(1, COMPRESSOR_ID)];
+    e.load(&graph(vec![stem])).unwrap();
+    e
+}
+
+/// After a change has been delivered, the plugin's own value is the authority: CLAP values
+/// are doubles but the plugin stores them as `f32`, so its number is the `f32` round-trip of
+/// what the host queued — never the host's optimistic `f64` (review finding P2).
+#[test]
+fn the_plugin_owns_the_value_after_it_is_applied() {
+    let backend = FakeBackend::new(vec![48_000], 48_000);
+    let mut e = compressor_engine(&backend);
+    e.play().unwrap();
+    drive_until_sound(&backend, 512);
+    let params = e.effect_params(SlotId(1)).unwrap();
+    let threshold = params.iter().find(|p| p.name == "Threshold").unwrap();
+    // The normalised value of -12.0 dB on the plugin's -60..0 dB range; not representable
+    // exactly in `f32`, which is how the plugin's number differs from the host's.
+    let requested = 0.8;
+    e.set_effect_param(SlotId(1), threshold.id, requested)
+        .unwrap();
+    // Give the audio thread blocks in which to consume the queued change, then let the
+    // main-thread heartbeat expire whatever was queued for it.
+    for _ in 0..8 {
+        backend.drive(512);
+    }
+    e.poll();
+    let after = e
+        .effect_params(SlotId(1))
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id == threshold.id)
+        .unwrap();
+    assert_eq!(
+        after.value,
+        f64::from(requested as f32),
+        "the host is reporting its own value instead of the plugin's"
+    );
+    assert_eq!(after.text, "-12.0 dB");
 }

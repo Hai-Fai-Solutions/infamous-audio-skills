@@ -95,13 +95,29 @@ impl SlotControls {
     }
 
     /// Applies the change to every copy and returns the first copy's view.
+    ///
+    /// The change is validated against the primary copy first: every copy is the same plugin
+    /// with the same parameter table, so an unknown id, a non-finite value or a value outside
+    /// the range is rejected before any copy moves. If a later copy still fails (the queue
+    /// can fill between copies) the error says so, because the copies may then disagree and
+    /// the caller has to retry.
     pub fn set_param(&mut self, id: u32, value: f64) -> Result<EffectParam, ControlError> {
-        let mut result = None;
-        for copy in &mut self.copies {
-            let param = copy.set_param(id, value)?;
-            result.get_or_insert(param);
+        if self.copies.is_empty() {
+            return Err(ControlError("the slot has no running effect".to_owned()));
         }
-        result.ok_or_else(|| ControlError("the slot has no running effect".to_owned()))
+        // The primary both validates and applies (the trait has no check-only call); the
+        // remaining copies only ever see a change the primary already accepted.
+        let result = self.copies[0].set_param(id, value)?;
+        let total = self.copies.len();
+        for (index, copy) in self.copies.iter_mut().enumerate().skip(1) {
+            if let Err(error) = copy.set_param(id, value) {
+                return Err(ControlError(format!(
+                    "copy {index} of {total} rejected the change after earlier copies accepted \
+                     it: {error}; retry the change"
+                )));
+            }
+        }
+        Ok(result)
     }
 
     /// Notifications of every copy.
@@ -183,6 +199,75 @@ mod tests {
         fn poll(&mut self) -> Vec<ControlEvent> {
             vec![ControlEvent::StateChanged]
         }
+    }
+
+    /// Rejects a value for an id only the second copy knows, so the copies can diverge.
+    struct SecondOnly {
+        diverges: Rc<Cell<bool>>,
+    }
+
+    impl EffectControl for SecondOnly {
+        fn available(&self) -> bool {
+            true
+        }
+        fn name(&self) -> String {
+            "second-only".into()
+        }
+        fn latency(&self) -> u32 {
+            0
+        }
+        fn params(&mut self) -> Vec<EffectParam> {
+            Vec::new()
+        }
+        fn set_param(&mut self, id: u32, value: f64) -> Result<EffectParam, ControlError> {
+            self.diverges.set(true);
+            Err(ControlError(format!("copy rejected {id} at {value}")))
+        }
+        fn save_state(&mut self) -> Result<Vec<u8>, ControlError> {
+            Ok(Vec::new())
+        }
+        fn poll(&mut self) -> Vec<ControlEvent> {
+            Vec::new()
+        }
+    }
+
+    /// The primary copy rejects the change, so the second one must never see it: validating on
+    /// the primary has to happen before any copy is applied to (review finding P10).
+    #[test]
+    fn a_rejected_change_does_not_leave_the_copies_diverged() {
+        let sets = Rc::new(Cell::new(0));
+        let mut controls = SlotControls::new(Box::new(SecondOnly {
+            diverges: Rc::new(Cell::new(false)),
+        }));
+        controls.push(Box::new(Counting { sets: sets.clone() }));
+        let error = controls.set_param(99, 0.5).unwrap_err();
+        assert!(error.0.contains("99"), "{error}");
+        assert_eq!(
+            sets.get(),
+            0,
+            "a copy was changed although the change was rejected"
+        );
+    }
+
+    /// The residual case the primary cannot predict — the second copy fails after the first
+    /// accepted (the ring buffer can fill between copies), so the copies may now disagree.
+    /// The caller must be told that plainly instead of receiving a bare error (P10).
+    #[test]
+    fn a_later_copy_failing_says_the_copies_may_disagree() {
+        let diverged = Rc::new(Cell::new(false));
+        let mut controls = SlotControls::new(Box::new(Counting {
+            sets: Rc::new(Cell::new(0)),
+        }));
+        controls.push(Box::new(SecondOnly {
+            diverges: diverged.clone(),
+        }));
+        let error = controls.set_param(99, 0.5).unwrap_err();
+        assert!(error.0.contains("99"), "{error}");
+        assert!(diverged.get(), "the second copy must have been consulted");
+        assert!(
+            error.0.contains("copy 1 of 2"),
+            "the caller was not told the copies may disagree: {error}"
+        );
     }
 
     #[test]

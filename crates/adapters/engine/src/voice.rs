@@ -166,6 +166,11 @@ impl Voice {
             .replace(&mut self.chain, chain, frames, retire);
     }
 
+    /// Hands queued parameter changes to the chain without processing a block.
+    pub fn flush_params(&mut self) {
+        self.transition.flush_params(&mut self.chain);
+    }
+
     /// Changes the latency-compensation delay while keeping the chain's effect state.
     pub fn set_pdc(&mut self, compensation: Compensation, retire: &mut Retirer) {
         self.transition
