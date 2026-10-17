@@ -61,16 +61,18 @@ impl ClapEffect {
         }
     }
 
-    /// Hands the block to the plugin; `false` when the plugin failed.
-    fn run(&mut self, channels: &mut [&mut [f32]], frames: usize) -> bool {
-        self.events_in.clear();
-        self.events_out.clear();
-        while let Ok(change) = self.changes.pop() {
-            if self.events_in.len() as usize >= EVENT_CAPACITY {
+    /// Moves waiting parameter changes into the plugin's input buffer, in order.
+    ///
+    /// The capacity check comes before the pop: a change only leaves the queue once it
+    /// is certain to be delivered in this block. What does not fit stays queued for the
+    /// next block (D7: a full queue is an error to the caller, never a silent drop).
+    fn drain(changes: &mut Consumer<ParamChange>, events: &mut EventBuffer) {
+        while (events.len() as usize) < EVENT_CAPACITY {
+            let Ok(change) = changes.pop() else {
                 break;
-            }
+            };
             if let Some(id) = ClapId::from_raw(change.id) {
-                self.events_in.push(&ParamValueEvent::new(
+                events.push(&ParamValueEvent::new(
                     0,
                     id,
                     Pckn::match_all(),
@@ -78,9 +80,18 @@ impl ClapEffect {
                 ));
             }
         }
+    }
+
+    /// Hands the block to the plugin; `false` when the plugin failed.
+    fn run(&mut self, channels: &mut [&mut [f32]], frames: usize) -> bool {
+        self.events_in.clear();
+        self.events_out.clear();
+        // Starting comes first: a change may only leave the queue once the block it is
+        // delivered in is guaranteed to run, otherwise a failed start would discard it.
         let Ok(started) = self.processor.ensure_processing_started() else {
             return false;
         };
+        Self::drain(&mut self.changes, &mut self.events_in);
         let input = self.ports_in.with_input_buffers([AudioPortBuffer {
             latency: 0,
             channels: AudioPortBufferType::f32_input_only(
@@ -141,5 +152,58 @@ impl AudioEffect for ClapEffect {
             }
             self.flags.failures.fetch_add(1, Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::CHANGE_QUEUE;
+    use super::*;
+
+    /// The race of M-1 in unit form: the main thread pushed a change while the audio
+    /// thread was draining, so the buffer is already full when the queue hands out the
+    /// next change. The change must stay queued for the next block — popping it and
+    /// breaking would discard something the caller was already told `Ok`.
+    #[test]
+    fn a_change_that_does_not_fit_is_left_in_the_queue() {
+        let (mut producer, mut consumer) = rtrb::RingBuffer::new(CHANGE_QUEUE);
+        let mut events = EventBuffer::with_capacity(EVENT_CAPACITY);
+        let id = ClapId::from_raw(1).expect("1 is a valid CLAP id");
+        for _ in 0..EVENT_CAPACITY {
+            events.push(&ParamValueEvent::new(0, id, Pckn::match_all(), 0.0));
+        }
+        assert_eq!(events.len() as usize, EVENT_CAPACITY);
+        producer
+            .push(ParamChange { id: 1, value: 0.5 })
+            .expect("the queue has room");
+
+        ClapEffect::drain(&mut consumer, &mut events);
+
+        assert_eq!(
+            consumer.slots(),
+            1,
+            "the change did not fit and must wait for the next block"
+        );
+        assert_eq!(events.len() as usize, EVENT_CAPACITY);
+    }
+
+    /// The normal path still delivers every waiting change, oldest first.
+    #[test]
+    fn drain_delivers_every_change_that_fits_in_order() {
+        let (mut producer, mut consumer) = rtrb::RingBuffer::new(CHANGE_QUEUE);
+        let mut events = EventBuffer::with_capacity(EVENT_CAPACITY);
+        for n in 0..3 {
+            producer
+                .push(ParamChange {
+                    id: 7,
+                    value: f64::from(n),
+                })
+                .expect("the queue has room");
+        }
+
+        ClapEffect::drain(&mut consumer, &mut events);
+
+        assert!(consumer.is_empty());
+        assert_eq!(events.len(), 3);
     }
 }
