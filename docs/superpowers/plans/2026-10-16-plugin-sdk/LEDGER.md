@@ -32,7 +32,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 17 | done | 8d26798 | `clap/{factory,placeholder}.rs` (`ClapEffectResolver` + the D4 pass-through placeholder; the un-rate-limited `warn!` is P11, left for Task 19), `GraphSpec::slots`, resolver-aware `EffectRegistry::create` (+`channels`, `CreatedEffect`), `build_collecting`/`build_live_with_controls`, engine `controls`/`graveyard` + the four effect methods; red failed as predicted; **the workspace is green again** (`mise run rs-check` exit 0, 395 tests / 43 blocks); one plan omission filled (`clap/mod.rs` module wiring). |
 | 18 | done | 89fd621 | Five plugin commands (+`CommandTarget::Plugins`), five plugin events, `PluginHandler` and the router's third arm, plus `infamous-audio plugin list\|scan\|install\|uninstall\|enable\|disable` (+`--bundled-plugins`, `--allow-third-party`); red failed as predicted (three deviations, four plan defects fixed — including the fixed-tmp `CatalogState::save` race the always-open CLI catalog exposed, fixed in `state.rs`); `rs-check` green (exit 0, 409 tests / 43 blocks). |
 | 19 | done | a256e70 | Six control-path defects closed: P1's drain rebuilds a restarted slot with every plugin slot's state carried over, controls swapped through a real `ControlSink` (old ones to the graveyard) and the PDC recomputed + the activation-time restart absorbed so a rebuild cannot loop; P2's `pending` expires on every `poll`; P9's `debug_assert!` block contract with a release-side early return (never a plain `assert!`); P10 validates on the primary before any copy moves and names the residual divergence; P11 rate-limits the placeholder warning per plugin id; H-1 flushes queued changes through CLAP's `flush_active` on the audio thread while paused/syncing and declines changes while the device is lost. Tests first: P2/P9/P10/P11 red at runtime, P1 + both H-1 engine tests red at runtime once the event names landed; `rs-check` green (exit 0, 43 blocks, 421 tests). Plan defects/deviations logged below. |
-| 20 | pending | | |
+| 20 | done | 6a3953a | `cargo xtask package-plugins` added (`xtask/src/package.rs`, `main.rs` arm): builds both first-party cdylibs, copies them as flat `.clap` bundles and (re)writes `manifest.json` with the SHA-256 manifest schema mirrored from `manifest.rs`; round-trip test packages → catalog verifies → installs → helper loads; `rs-check` exit 0 (433 tests / 43 blocks). |
 | 21 | pending | | |
 
 ## Log
@@ -525,3 +525,34 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   `live::tests::a_starved_reader_is_exactly_one_underrun` — passes in isolation ×3 and in every
   later full run; pre-existing timing flake, none of this task's files. Commit command and
   message exactly as the task file gives them (no `--no-verify`; commitizen + gitleaks ran).
+- 2026-10-17 — Task 20 done at `6a3953a`: `cargo xtask package-plugins [--profile <name>]
+  [--out <dir>]` added — `xtask/src/package.rs` (private mirror of `manifest.rs`: `MANIFEST_FILE`,
+  `SCHEMA = 1`, `Manifest`/`ManifestEntry`, `sha256_hex`/`file_sha256`/`copy_bundle`/
+  `write_manifest`/`build_libraries` over cargo's `--message-format=json` stream, `FIRST_PARTY` =
+  compressor + fixture) plus the `main.rs` arm, `package_options()` and `run_package_plugins()`;
+  `manifest.rs`'s module doc now names the real command (replaced the stale `cargo xtask bundle`
+  paragraph, keeping the title line). Tests written first: red (Step 2) — `cargo test -p xtask`
+  failed to compile exactly as predicted (`E0425`/`E0422` on `MANIFEST_FILE`/`write_manifest`/
+  `copy_bundle`/`ManifestEntry`/`Manifest`/`SCHEMA`), and `real_helper` failed on
+  `assert!(status.success())` after xtask printed its usage and exited 2 (the existing test stayed
+  green) — **but only after one plan fix**: the given round-trip snippet calls `.scan(...)` while
+  the file's imports lack `BundleScanner`, so the file first failed to compile (`E0599 … trait
+  BundleScanner … not in scope`) and the predicted runtime red was unreachable; added
+  `BundleScanner` to the `infamous_adapter_plugins` import list. Green (Step 4):
+  `cargo test -p xtask` 14 (12 arch + 2 new), `real_helper` 2/2 — the round trip proves the
+  SHA-256 `xtask` writes is the hash `Manifest::read` + `verify` + `install`'s re-hash recompute,
+  then the real helper loads the installed copy and reports the recorded id/version; a manual
+  `package-plugins --out /tmp/opencode/t20-out` run cross-checked against `sha256sum` matches
+  entry for entry. Deviations: (1) the `BundleScanner` import above (plan defect); (2) Step 3's
+  "replace the first three doc lines" of `manifest.rs` would duplicate the sentence tail (lines
+  4–5 are its continuation) — replaced the actual stale paragraph instead; (3) `cargo fmt --all`
+  reflowed six spots of the given snippets (three struct literals incl. one in the Step-1 test,
+  `sha256_hex`'s chain, the `command.args([...])` array, `real_helper`'s `.scan().unwrap()`
+  chain) — `fmt --all --check` then clean; (4) `git add` extended with `Cargo.lock` (the `xtask`
+  entry gained `serde`/`sha2`/`tempfile` edges — `sha2` was **not** an xtask dependency before,
+  only `serde_json`, so the task file's dependency adds were needed); the ticked task file goes in
+  this ledger commit, per instruction. Gates before the feature commit: clippy `-D warnings`
+  exit 0, `fmt --all --check` exit 0, `cargo xtask arch-check` ok, and **`mise run rs-check`
+  GREEN, exit 0** (43 blocks, **433** tests = 430 + 2 xtask + 1 round trip). Output:
+  `<out>/infamous-compressor.clap`, `<out>/infamous-test-fixture.clap`, `<out>/manifest.json`;
+  default `--out` is the folder cargo built into (`target/<profile>`).

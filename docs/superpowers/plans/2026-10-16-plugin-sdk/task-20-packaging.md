@@ -58,7 +58,7 @@ the round-trip test of Step 1: it runs the real command and lets the catalog's o
 is packaged too ("Never shipped" only limits what an application ships, a distribution decision
 in sub-project 10); it gives Task 21 a bundle built by the same path.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `xtask/src/package.rs` with only its test module (the items it names arrive in Step 3),
 add `mod package;` under `mod arch;` in `xtask/src/main.rs`, and in `xtask/Cargo.toml` add
@@ -198,7 +198,7 @@ fn the_packed_bundle_is_verified_installed_and_loaded() {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p xtask`
 Expected: FAIL to compile — the test module names `copy_bundle`, `write_manifest`,
@@ -209,7 +209,7 @@ Expected: FAIL — the new test runs `cargo run --quiet --package xtask -- packa
 `xtask` has no such subcommand, prints its usage and exits 2, so `assert!(status.success())`
 fails. The file's two existing tests keep passing.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Give `xtask/src/package.rs` the following contents **above** the `#[cfg(test)] mod tests` from
 Step 1 (the tests stay unchanged at the bottom):
@@ -470,14 +470,14 @@ the first three doc lines of `crates/adapters/plugins/src/manifest.rs`:
 //! part of plugin distribution, sub-project 10.)
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p xtask && cargo test -p infamous-adapter-plugins --test real_helper`
 Expected: PASS — the `xtask` unit tests, and the round trip: package → the catalog verifies the
 manifest hash → install re-hashes the copy → the helper loads the installed bundle and reports
 the id and version the manifest recorded.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings`, then
 `cargo fmt --all --check`, then `cargo xtask arch-check`.
