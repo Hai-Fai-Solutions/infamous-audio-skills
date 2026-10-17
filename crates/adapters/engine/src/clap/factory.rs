@@ -1,6 +1,6 @@
 //! Creating hosted plugin effects for the engine's effect registry.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ffi::CString;
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -20,6 +20,7 @@ use super::host::{Flags, Host, HostMain, HostShared};
 use super::layout;
 use super::placeholder::{PassThrough, PlaceholderControl};
 use super::{CHANGE_QUEUE, MAX_FRAMES};
+use crate::effect_control::EffectControl;
 use crate::registry::{CreateRequest, CreatedEffect, EffectResolver};
 
 /// How long before the same plugin is warned about again.
@@ -70,12 +71,17 @@ fn start(path: &Path, id: &PluginId, request: &CreateRequest<'_>) -> Result<Crea
     .map_err(|e| format!("cannot create the plugin: {e}"))?;
 
     let chosen = layout::choose(&mut instance, request.channels)?;
+    // Restoring saved state wins over the slot's parameter values below: state is the
+    // fuller snapshot. A slot without restorable state — no state bytes, or a plugin that
+    // does not export the `state` extension — falls back to its parameter values.
+    let mut restored = false;
     if let Some(bytes) = request.slot.state.as_ref().map(|s| s.as_bytes()) {
         let state: Option<PluginState> = instance.plugin_handle().get_extension();
         if let Some(state) = state {
             state
                 .load(&instance.plugin_handle(), &mut &bytes[..])
                 .map_err(|e| format!("the saved plugin state could not be loaded: {e}"))?;
+            restored = true;
         }
     }
     let configuration = PluginAudioConfiguration {
@@ -118,7 +124,7 @@ fn start(path: &Path, id: &PluginId, request: &CreateRequest<'_>) -> Result<Crea
         latency,
         Arc::clone(&alive),
     );
-    let control = ClapControl::new(
+    let mut control = ClapControl::new(
         instance,
         flags,
         producer,
@@ -126,10 +132,42 @@ fn start(path: &Path, id: &PluginId, request: &CreateRequest<'_>) -> Result<Crea
         latency,
         Arc::downgrade(&alive),
     );
+    if !restored {
+        apply_slot_params(&mut control, id, &request.slot.params);
+    }
     Ok(CreatedEffect {
         effect: Box::new(effect),
         control: Some(Box::new(control)),
     })
+}
+
+/// Re-applies a slot's parameter values (matched by display name) to a fresh instance.
+///
+/// This is the fallback for a slot whose state could not be carried over: a plugin that
+/// does not export the CLAP `state` extension cannot be snapshotted, so the engine keeps
+/// its current parameter values in the slot instead and this applies them at creation
+/// (review finding M4). Values are skipped for parameters the plugin no longer has, and a
+/// rejection is warned about — a silent revert to the defaults is what this exists to
+/// prevent.
+fn apply_slot_params(control: &mut ClapControl, id: &PluginId, params: &BTreeMap<String, f32>) {
+    for (name, wanted) in params {
+        let Some(found) = control.params().into_iter().find(|p| &p.name == name) else {
+            tracing::debug!(
+                plugin = %id.0,
+                param = %name,
+                "the plugin no longer has this parameter; the saved value is skipped"
+            );
+            continue;
+        };
+        if let Err(error) = control.set_param(found.id, f64::from(*wanted)) {
+            tracing::warn!(
+                plugin = %id.0,
+                param = %name,
+                %error,
+                "the slot's saved parameter value could not be applied"
+            );
+        }
+    }
 }
 
 /// A pass-through that keeps the slot's saved state, for a plugin that cannot run.

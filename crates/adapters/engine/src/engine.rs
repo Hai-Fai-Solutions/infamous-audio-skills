@@ -1,6 +1,6 @@
 //! The engine facade: owns the device, the prefetcher and the running graph.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -168,7 +168,9 @@ fn port(e: impl std::fmt::Display) -> PortError {
 /// A plugin that raises `request_restart` (usually because its latency changed) has to be
 /// re-created — that is how a new latency reaches the host — so every chain holding such a
 /// slot is compiled again from the running spec with each of its plugin slots' *current*
-/// state saved into it first. The rebuilt chain gets its compensation from the recomputed
+/// state saved into it first; a slot whose plugin cannot be snapshotted (no `state`
+/// extension, or a failed save) carries its current parameter values instead, which the
+/// creation re-applies. The rebuilt chain gets its compensation from the recomputed
 /// PDC, other stems are retimed when their compensation moved, and the new controls replace
 /// the old ones the way `apply_diff` does it: the replaced controls wait in the graveyard
 /// until their effects have been retired, so a plugin instance is only ever destroyed by a
@@ -221,8 +223,27 @@ fn rebuild_restarted(
         let Some(controls) = running.controls.get_mut(&slot_id) else {
             continue;
         };
-        let Ok(bytes) = controls.primary().save_state() else {
-            continue;
+        let (state, params) = match controls.primary().save_state() {
+            Ok(bytes) => (Some(EffectState::new(bytes)), BTreeMap::new()),
+            Err(error) => {
+                // A plugin that cannot be snapshotted — no CLAP `state` extension, or a
+                // failed save — must not lose the user's edits on a rebuild: its *current
+                // parameter values* are carried into the slot instead, and the creation
+                // re-applies them (M4). Keeping the spec's stale load-time state (or
+                // nothing at all) would silently revert every change since load.
+                let values = controls
+                    .primary()
+                    .params()
+                    .into_iter()
+                    .map(|p| (p.name, p.value as f32))
+                    .collect();
+                tracing::warn!(
+                    slot = slot_id.0,
+                    %error,
+                    "the plugin could not save its state; its parameters carry over to the rebuild"
+                );
+                (None, values)
+            }
         };
         let mut every = spec.master.slots.iter_mut().chain(
             spec.stems
@@ -230,7 +251,8 @@ fn rebuild_restarted(
                 .flat_map(|s| s.input_slots.iter_mut().chain(s.insert_slots.iter_mut())),
         );
         if let Some(entry) = every.find(|e| e.id == slot_id) {
-            entry.state = Some(EffectState::new(bytes));
+            entry.state = state;
+            entry.params = params;
         }
     }
 
@@ -1039,6 +1061,203 @@ mod tests {
 
     fn one_stem(frames: u64) -> infamous_domain::GraphSpec {
         graph(vec![stem(1, "a", Channels::Mono, frames)])
+    }
+
+    /// Controllable fake plugin halves for the restart-rebuild tests: a resolver that hands
+    /// out effects with a chosen latency and controls that can fail snapshots and request
+    /// restarts, while recording what the engine created and in which order the two halves
+    /// of each instance are dropped.
+    mod restart_fakes {
+        use std::sync::Mutex;
+        use std::sync::atomic::AtomicU32;
+
+        use infamous_application::EffectParam;
+        use infamous_dsp::{AudioEffect, ChannelSupport};
+
+        use super::*;
+        use crate::effect_control::{ControlError, ControlEvent, EffectControl};
+        use crate::registry::{CreateRequest, CreatedEffect, EffectResolver};
+
+        /// What the fake plugin does in one test.
+        #[derive(Clone)]
+        pub(super) struct FakePlugin {
+            pub latency: u32,
+            pub save_state: Result<Vec<u8>, String>,
+            pub params: Vec<EffectParam>,
+            pub request_restart: bool,
+            /// `(instance id, "effect" | "control")` in drop order.
+            pub drops: Arc<Mutex<Vec<(u32, &'static str)>>>,
+            /// The slot of every creation, in order.
+            pub created: Arc<Mutex<Vec<EffectSlot>>>,
+        }
+
+        impl FakePlugin {
+            pub(super) fn new() -> Self {
+                Self {
+                    latency: 0,
+                    save_state: Ok(vec![1]),
+                    params: Vec::new(),
+                    request_restart: false,
+                    drops: Arc::default(),
+                    created: Arc::default(),
+                }
+            }
+        }
+
+        /// One parameter as this plugin reports it.
+        pub(super) fn effect_param(name: &str, value: f64) -> EffectParam {
+            EffectParam {
+                id: 1,
+                name: name.to_owned(),
+                module: String::new(),
+                min: 0.0,
+                max: 1.0,
+                default: 0.0,
+                value,
+                text: value.to_string(),
+                stepped: false,
+            }
+        }
+
+        pub(super) struct FakeResolver(pub FakePlugin);
+
+        impl EffectResolver for FakeResolver {
+            fn create(&self, request: &CreateRequest<'_>) -> Result<CreatedEffect, String> {
+                self.0.created.lock().unwrap().push(request.slot.clone());
+                static NEXT: AtomicU32 = AtomicU32::new(1);
+                let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                Ok(CreatedEffect {
+                    effect: Box::new(FakeEffect {
+                        latency: self.0.latency,
+                        id,
+                        drops: Arc::clone(&self.0.drops),
+                    }),
+                    control: Some(Box::new(FakeControl {
+                        plugin: self.0.clone(),
+                        id,
+                    })),
+                })
+            }
+        }
+
+        struct FakeEffect {
+            latency: u32,
+            id: u32,
+            drops: Arc<Mutex<Vec<(u32, &'static str)>>>,
+        }
+
+        impl AudioEffect for FakeEffect {
+            fn channel_support(&self) -> ChannelSupport {
+                ChannelSupport::Either
+            }
+            fn latency(&self) -> u32 {
+                self.latency
+            }
+            fn reset(&mut self) {}
+            fn process(&mut self, _channels: &mut [&mut [f32]]) {}
+        }
+
+        impl Drop for FakeEffect {
+            fn drop(&mut self) {
+                self.drops.lock().unwrap().push((self.id, "effect"));
+            }
+        }
+
+        struct FakeControl {
+            plugin: FakePlugin,
+            id: u32,
+        }
+
+        impl EffectControl for FakeControl {
+            fn available(&self) -> bool {
+                true
+            }
+            fn name(&self) -> String {
+                "fake".to_owned()
+            }
+            fn latency(&self) -> u32 {
+                self.plugin.latency
+            }
+            fn params(&mut self) -> Vec<EffectParam> {
+                self.plugin.params.clone()
+            }
+            fn set_param(&mut self, id: u32, value: f64) -> Result<EffectParam, ControlError> {
+                Ok(effect_param(&format!("p{id}"), value))
+            }
+            fn save_state(&mut self) -> Result<Vec<u8>, ControlError> {
+                self.plugin.save_state.clone().map_err(ControlError)
+            }
+            fn poll(&mut self) -> Vec<ControlEvent> {
+                if self.plugin.request_restart {
+                    vec![ControlEvent::RestartRequested]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+
+        impl Drop for FakeControl {
+            fn drop(&mut self) {
+                self.plugin.drops.lock().unwrap().push((self.id, "control"));
+            }
+        }
+    }
+
+    use restart_fakes::{FakePlugin, FakeResolver};
+
+    /// An engine over one mono stem whose insert slot 1 resolves through `plugin`.
+    fn fake_engine(plugin: FakePlugin) -> NativeEngine<FakeBackend> {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let opener: Arc<dyn SourceOpener> =
+            Arc::new(opener(vec![("a", Channels::Mono, vec![0.2; 10_000])]));
+        let mut registry = EffectRegistry::with_builtin();
+        registry.register_resolver("fake:", Arc::new(FakeResolver(plugin)));
+        let mut e = NativeEngine::new(EngineConfig::default(), Arc::new(registry), opener, backend);
+        let mut spec = one_stem(10_000);
+        spec.stems[0].insert_slots = vec![EffectSlot {
+            id: SlotId(1),
+            kind: EffectKind("fake:thing".into()),
+            bypassed: false,
+            state: None,
+            params: BTreeMap::new(),
+        }];
+        e.load(&spec).unwrap();
+        e
+    }
+
+    /// A plugin that cannot be snapshotted — its `save_state` fails, exactly as for a CLAP
+    /// plugin without the `state` extension — must not lose its current parameter values on
+    /// a restart rebuild: they are carried into the slot and re-applied at creation (M4).
+    /// Restoring the spec's stale load-time state, or nothing at all, would silently revert
+    /// every edit made since load.
+    #[test]
+    fn a_rebuild_that_cannot_snapshot_carries_the_current_parameters() {
+        let plugin = FakePlugin {
+            save_state: Err("the plugin cannot save its state".to_owned()),
+            params: vec![restart_fakes::effect_param("Gain", 0.75)],
+            request_restart: true,
+            ..FakePlugin::new()
+        };
+        let created = Arc::clone(&plugin.created);
+        let mut e = fake_engine(plugin);
+        let events = e.poll();
+        assert!(
+            events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "{events:?}"
+        );
+        let created = created.lock().unwrap();
+        assert_eq!(created.len(), 2, "the slot was not rebuilt: {created:?}");
+        let rebuilt = &created[1];
+        assert!(
+            rebuilt.state.is_none(),
+            "stale spec state must not be restored: {:?}",
+            rebuilt.state
+        );
+        assert_eq!(
+            rebuilt.params.get("Gain"),
+            Some(&0.75_f32),
+            "the current parameter values must be carried into the rebuilt slot"
+        );
     }
 
     #[test]
