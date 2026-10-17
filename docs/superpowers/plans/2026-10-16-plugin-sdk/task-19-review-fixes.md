@@ -1,18 +1,23 @@
-# Task 19 — Drain control events, expire pending values, assert the plugin contracts
+# Task 19 — Drain control events, expire pending values, flush changes while stopped, assert the plugin contracts
 
 > This is Task 19 of the plugin SDK plan. Tasks run test-first, in order. Global constraints,
 > design decisions, review focus and the file structure live in
 > [`shared-constraints.md`](shared-constraints.md); the index and the orchestrator prompt are
 > [`README.md`](README.md).
 
-Tasks 13–17 built the plugin control path. This task closes five defects the code review found in
-it (P1, P2, P9, P10, P11 in
-[`../../reviews/2026-10-16-subproject-2-plugin-sdk-review.md`](../../../reviews/2026-10-16-subproject-2-plugin-sdk-review.md)).
-They are grouped because they all touch the same control path and must not be split across
-parallel workers.
+Tasks 13–17 built the plugin control path. This task closes six defects found in it by the code
+review (P1, P2, P9, P10, P11 in
+[`../../reviews/2026-10-16-subproject-2-plugin-sdk-review.md`](../../../reviews/2026-10-16-subproject-2-plugin-sdk-review.md))
+and by a follow-up phase review of the CLAP host (H-1). They are grouped because they all touch
+the same control path and must not be split across parallel workers.
 
-The five, in one line each:
+The six, in one line each:
 
+- **H-1** — a parameter change made while the engine is not processing — stopped, syncing, or
+  with a lost device — is accepted, reported as current, and silently never delivered: only
+  `ClapEffect::process` drains the change queue, so a state saved afterwards loses the edit,
+  and after 256 undelivered changes the caller gets the misleading "too many parameter
+  changes" error while nothing is even running.
 - **P1** — `SlotControls::poll()` collects `ControlEvent`s that **nothing in production ever
   reads**. A latency change never rebuilds, a plugin-side edit is never persisted, and process
   failures never surface.
@@ -24,14 +29,19 @@ The five, in one line each:
 - **P11** — the placeholder warns on every compile for an unloadable plugin.
 
 **Files:**
+- Modify: `crates/dsp/src/effect.rs`
 - Modify: `crates/adapters/engine/src/engine.rs`
 - Modify: `crates/adapters/engine/src/effect_control.rs`
 - Modify: `crates/adapters/engine/src/clap/control.rs`
 - Modify: `crates/adapters/engine/src/clap/effect.rs`
 - Modify: `crates/adapters/engine/src/clap/factory.rs`
+- Modify: `crates/adapters/engine/src/live.rs`
+- Modify: `crates/adapters/engine/src/core.rs`
+- Modify: `crates/adapters/engine/src/voice.rs`
+- Modify: `crates/adapters/engine/src/chain.rs`
 - Modify: `crates/application/src/engine_ports.rs`
 - Tests in: `crates/adapters/engine/tests/clap_engine.rs`, `tests/clap_params.rs`,
-  `crates/adapters/engine/src/effect_control.rs` (`mod tests`)
+  `tests/clap_realtime.rs`, `crates/adapters/engine/src/effect_control.rs` (`mod tests`)
 
 **Interfaces:**
 - Consumes (all created by earlier tasks): `SlotControls::{poll, in_use, set_param, primary}`
@@ -42,11 +52,14 @@ The five, in one line each:
   - `EngineEvent::PluginStateChanged { slot: SlotId }`
   - `EngineEvent::PluginRestarted { slot: SlotId }`
   - `EngineEvent::PluginProcessFailures { slot: SlotId, count: u64 }`
+- Produces (`infamous_dsp`):
+  - `AudioEffect::flush_params`, a defaulted no-op that a hosted plugin overrides
 - Produces (`infamous-adapter-engine`, internal):
   - `Running::seen_plugin_failures: u64`
   - `Running::last_plugin_warn: Instant`
   - `ClapControl::pending` cleared on every `poll()`
   - `EffectControl::describe` no longer trusts a stale `pending`
+  - `ClapEffect::flush_params` delivering queued changes through the plugin's parameter flush
 
 ### Note on assertions in the audio callback (P9)
 
@@ -69,6 +82,41 @@ that states plainly that the copies may disagree.
 There is no shared rate-limit helper in this crate. The convention, used by `NativeEngine::poll`
 for underruns and read errors, is a `last_warn: Instant` compared against `Duration::from_secs(1)`.
 `ClapEffectResolver` is long-lived and is created on the main thread, so it holds the state.
+
+### Note on H-1 vs P2
+
+P2's fix changes what `describe()` *reports*; it does not *deliver* anything. A change queued
+while the engine is not processing still waits in the `rtrb` queue however `pending` is
+cleared, and `save_state` still calls the plugin's `state.save` on the main thread, which
+serialises the plugin's own — unchanged — values. Only H-1's flush moves the change into the
+plugin. Neither fix subsumes the other: without P2 the host masks the plugin's value, without
+H-1 the plugin never receives the host's value.
+
+### Note on how a not-processing plugin is reached (H-1)
+
+CLAP's parameter flush is the delivery path for a plugin that is not inside `process`, and
+`clack-extensions` 0.2 exposes both halves of it: `PluginParams::flush` wants an
+`InactivePluginMainThreadHandle`, and `PluginParams::flush_active` wants a
+`PluginAudioProcessorHandle`. The host activates every plugin in `factory::start` and keeps
+it activated for its whole life, so `PluginInstance::inactive_plugin_handle()` always returns
+`None` and the main-thread half is unreachable. The reachable half is the audio thread's:
+`ClapEffect` owns the `PluginAudioProcessor`, and `PluginAudioProcessor::plugin_handle`
+produces the `PluginAudioProcessorHandle` in both its started and stopped states. CLAP permits
+`flush_active` on the audio thread outside `process` — exactly the paused and syncing phases
+of `process_chunk`, which still run in the device callback while the transport is stopped.
+The compressor plugin implements the plugin side (`nice-plug` sets `clap_plugin_params.flush`),
+and the flush applies incoming values immediately, so a `state.save` on the main thread
+afterwards serialises the new value. This sub-step therefore delivers on the next device
+callback; the stream runs from `load` onwards whether or not the transport plays.
+
+Two residuals are accepted, both narrow and reported rather than silent:
+
+- A save issued in the same main-thread turn as the change, before the next device callback,
+  still sees the pre-change value. The guarantee is "delivered at the next callback".
+- A change pushed after the device's final callback but before `poll` observes the loss dies
+  with the queue when recovery rebuilds the graph from the last saved state. Once `lost` is
+  set, `set_effect_param` refuses with a plain error, so this window is at worst a handful of
+  microseconds wide, not a standing state.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -231,12 +279,115 @@ after the host has set one, and the host must report the plugin's number, not it
     }
 ```
 
+`crates/adapters/engine/tests/clap_engine.rs` — H-1, the data loss itself, and the honest
+error on a lost device:
+
+```rust
+    #[test]
+    fn a_parameter_change_while_stopped_is_delivered_before_it_is_saved() {
+        let backend = backend();
+        let mut e = engine(vec![("a", Channels::Mono, vec![0.2; 100_000])], &backend);
+        let mut stem = mono_stem(1, "a", 100_000, 0.0);
+        stem.insert_slots = vec![plugin_slot(1, COMPRESSOR_ID)];
+        e.load(&graph(vec![stem])).unwrap();
+        // No `play`: the transport stays in its paused phase, so the chain runs no audio
+        // through the plugin and its `process` never drains the parameter queue.
+        let wet = e
+            .effect_params(SlotId(1))
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == "Wet")
+            .unwrap();
+        e.set_effect_param(SlotId(1), wet.id, 0.0).unwrap();
+        // The device stream runs from `load` onwards even while stopped; the next callback
+        // must deliver the change although no audio is processed.
+        backend.drive(512);
+        let saved = e.effect_state(SlotId(1)).unwrap();
+
+        // Reopen the saved bytes the way a project reload would: a fresh graph whose slot
+        // carries the saved state, and a plugin instance created from it.
+        let mut restored_slot = plugin_slot(1, COMPRESSOR_ID);
+        restored_slot.state = Some(saved);
+        let mut restored_stem = mono_stem(1, "a", 100_000, 0.0);
+        restored_stem.insert_slots = vec![restored_slot];
+        let reopened_device = FakeBackend::new(vec![48_000], 48_000);
+        let mut reopened = engine(
+            vec![("a", Channels::Mono, vec![0.2; 100_000])],
+            &reopened_device,
+        );
+        reopened.load(&graph(vec![restored_stem])).unwrap();
+        let restored = reopened
+            .effect_params(SlotId(1))
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == "Wet")
+            .unwrap();
+        assert_eq!(
+            restored.text, "0 %",
+            "the change made while stopped was lost"
+        );
+    }
+
+    #[test]
+    fn a_change_while_the_device_is_lost_is_rejected_instead_of_queued() {
+        let backend = backend();
+        let mut e = engine(vec![("a", Channels::Mono, vec![0.2; 100_000])], &backend);
+        let mut stem = mono_stem(1, "a", 100_000, 0.0);
+        stem.insert_slots = vec![plugin_slot(1, COMPRESSOR_ID)];
+        e.load(&graph(vec![stem])).unwrap();
+        let wet = e
+            .effect_params(SlotId(1))
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == "Wet")
+            .unwrap();
+        // With the device gone no callback runs, so nothing could ever deliver a queued
+        // change: the caller must be told instead of filling a queue that recovery drops.
+        backend.lose_device();
+        let error = e.set_effect_param(SlotId(1), wet.id, 0.0).unwrap_err();
+        assert!(error.0.contains("device"), "{error}");
+        // The engine recovers on the next poll and the same change is accepted again.
+        e.poll();
+        assert!(e.set_effect_param(SlotId(1), wet.id, 0.0).is_ok());
+    }
+```
+
+`crates/adapters/engine/tests/clap_realtime.rs` — H-1's flush must keep the no-allocation
+promise on the audio thread:
+
+```rust
+    #[test]
+    fn flushing_changes_while_not_processing_never_allocates() {
+        let CreatedEffect {
+            mut effect,
+            control,
+        } = create(COMPRESSOR_ID, 2);
+        let mut control = control.unwrap();
+        let wet = control
+            .params()
+            .into_iter()
+            .find(|p| p.name == "Wet")
+            .unwrap()
+            .id;
+        for round in 0..100 {
+            // The queueing side is main-thread work; only the flush runs on the audio thread.
+            control.set_param(wet, f64::from(round % 2)).unwrap();
+            assert_no_alloc(|| {
+                effect.flush_params();
+            });
+        }
+    }
+```
+
 - [ ] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile — `PluginStateChanged`, `PluginRestarted` and `PluginProcessFailures`
-do not exist on `EngineEvent`, and `the_plugin_owns_the_value_after_it_is_applied` is the wrong
-shape until `pending` is cleared.
+do not exist on `EngineEvent`, `AudioEffect` has no `flush_params` yet, and
+`the_plugin_owns_the_value_after_it_is_applied` is the wrong shape until `pending` is cleared.
+Once the missing names exist, the two H-1 tests still fail until 3f lands:
+`a_parameter_change_while_stopped_is_delivered_before_it_is_saved` and
+`a_change_while_the_device_is_lost_is_rejected_instead_of_queued`.
 
 - [ ] **Step 3: Implement**
 
@@ -502,6 +653,217 @@ Construct it with `warned: Mutex::new(HashMap::new())` in `new`, and replace the
 `placeholder` needs the resolver passed in — it is a free function today, so change its signature
 to take `&ClapEffectResolver` and pass `self` from `EffectResolver::create`.
 
+**3f — H-1, flush changes into plugins that are not processing.** The queue must be drained
+even in the phases where `process_chunk` runs no audio; the CLAP-correct call for that is the
+plugin's parameter flush from the audio thread (the note above explains why the main-thread
+half is unreachable). Five layers pass the request down to the effects, then the engine
+declines the changes it can no longer deliver.
+
+`crates/dsp/src/effect.rs`, on the `AudioEffect` trait:
+
+```rust
+    /// Hands queued control changes to the effect without processing audio.
+    ///
+    /// The device callback calls this even in phases that run no audio through the effects,
+    /// so a change made while the engine is stopped still reaches the effect before anything
+    /// can read its state. The default does nothing: an effect whose only input is `process`
+    /// has already applied everything there.
+    fn flush_params(&mut self) {}
+```
+
+`crates/adapters/engine/src/chain.rs`, on `ChainRuntime` (next to `reset`) and on
+`ChainTransition` (next to `process`):
+
+```rust
+    /// Hands queued parameter changes to every effect copy without running a block.
+    pub fn flush_params(&mut self) {
+        for stage in &mut self.stages {
+            for effect in &mut stage.copies {
+                effect.flush_params();
+            }
+        }
+    }
+```
+
+```rust
+    /// Hands queued changes to the current chain and, while one is being replaced, also to
+    /// the outgoing chain — exactly the two chains `process` runs.
+    pub fn flush_params(&mut self, current: &mut Box<ChainRuntime>) {
+        current.flush_params();
+        if let Some(fade) = self.fading.as_mut() {
+            fade.old.flush_params();
+        }
+    }
+```
+
+`crates/adapters/engine/src/voice.rs`, on `Voice` (next to `replace_chain`):
+
+```rust
+    /// Hands queued parameter changes to the chain without processing a block.
+    pub fn flush_params(&mut self) {
+        self.transition.flush_params(&mut self.chain);
+    }
+```
+
+`crates/adapters/engine/src/core.rs`, on `MasterRuntime` and on `RealtimeCore`:
+
+```rust
+    /// Hands queued parameter changes to the master chain without processing a block.
+    pub fn flush_params(&mut self) {
+        self.transition.flush_params(&mut self.chain);
+    }
+```
+
+```rust
+    /// Hands queued control changes to every effect without running a block.
+    pub fn flush_params(&mut self) {
+        for voice in &mut self.voices {
+            voice.flush_params();
+        }
+        self.master.flush_params();
+    }
+```
+
+`crates/adapters/engine/src/live.rs`, at the top of `process_chunk`, before the `match` on
+`self.phase`:
+
+```rust
+        // The paused and syncing arms below produce silence without ever calling
+        // `core.process_block`, so the effects' `process` never drains their parameter
+        // queues. The parameter flush is the audio-thread call that delivers changes to an
+        // active plugin outside `process`: without it a change made while stopped would be
+        // reported as current, silently never arrive, and be lost by the next
+        // `state.save` (review finding H-1).
+        if matches!(self.phase, Phase::Paused | Phase::Syncing) {
+            self.core.flush_params();
+        }
+```
+
+`crates/adapters/engine/src/clap/effect.rs`, give `ClapEffect` the extension and the flush.
+Add `use clack_extensions::params::PluginParams;` to the imports, add the field
+`params: Option<PluginParams>,` to the struct, and change the constructor to fetch it —
+`plugin_handle` exists on the stopped processor and derefs to the shared handle that can look
+up extensions:
+
+```rust
+    pub fn new(
+        mut processor: StoppedPluginAudioProcessor<Host>,
+        changes: Consumer<ParamChange>,
+        flags: Arc<Flags>,
+        support: ChannelSupport,
+        channels: usize,
+        latency: u32,
+        alive: Arc<()>,
+    ) -> Self {
+        let params = processor.plugin_handle().get_extension();
+        Self {
+            processor: processor.into(),
+            params,
+            changes,
+            flags,
+            support,
+            channels,
+            latency,
+            input: vec![vec![0.0; MAX_FRAMES]; channels],
+            ports_in: AudioPorts::with_capacity(MAX_CHANNELS, 1),
+            ports_out: AudioPorts::with_capacity(MAX_CHANNELS, 1),
+            events_in: EventBuffer::with_capacity(EVENT_CAPACITY),
+            events_out: EventBuffer::with_capacity(EVENT_CAPACITY),
+            steady_time: 0,
+            _alive: alive,
+        }
+    }
+```
+
+Pull the event-building loop out of `run` into a helper both paths share (inside
+`impl ClapEffect`):
+
+```rust
+        /// Moves queued changes into the event buffer; true when there is at least one.
+        fn take_changes(&mut self) -> bool {
+            while let Ok(change) = self.changes.pop() {
+                if self.events_in.len() as usize >= EVENT_CAPACITY {
+                    break;
+                }
+                if let Some(id) = ClapId::from_raw(change.id) {
+                    self.events_in.push(&ParamValueEvent::new(
+                        0,
+                        id,
+                        Pckn::match_all(),
+                        change.value,
+                    ));
+                }
+            }
+            !self.events_in.is_empty()
+        }
+```
+
+`run` keeps its two `clear` calls and replaces the pop loop with `self.take_changes();`. The
+`AudioEffect` impl for `ClapEffect` gains the override, next to `process`:
+
+```rust
+    /// Delivers queued parameter changes while the engine runs no audio through the plugin.
+    ///
+    /// This is CLAP's parameter flush on the audio thread, the documented way an active
+    /// plugin that is not inside `process` receives changes; the main-thread flush is
+    /// unreachable because the host keeps every plugin activated (see the note above).
+    fn flush_params(&mut self) {
+        // Checked before anything is popped: without the extension the changes could never
+        // be delivered, and dropping them here would be the silent loss this path prevents.
+        let Some(params) = self.params else {
+            return;
+        };
+        self.events_in.clear();
+        self.events_out.clear();
+        if !self.take_changes() {
+            return;
+        }
+        let mut handle = self.processor.plugin_handle();
+        params.flush_active(
+            &mut handle,
+            &InputEvents::from_buffer(&self.events_in),
+            &mut OutputEvents::from_buffer(&mut self.events_out),
+        );
+        // A plugin may answer the flush with changes of its own, exactly as in `process`.
+        if !self.events_out.is_empty() {
+            self.flags.state_dirty.store(true, Ordering::Release);
+        }
+    }
+```
+
+Finally `crates/adapters/engine/src/engine.rs`, replace `set_effect_param`. The change is
+declined while no callback can deliver it, instead of filling a queue whose contents the
+device-loss recovery then drops on the floor:
+
+```rust
+    fn set_effect_param(
+        &mut self,
+        slot: SlotId,
+        param: u32,
+        value: f64,
+    ) -> Result<EffectParam, PortError> {
+        // With the device lost no callback runs, so nothing could ever deliver a queued
+        // change: refusing is honest, where queueing would fill the queue and then lose the
+        // change in the recovery rebuild (review finding H-1).
+        let lost = self
+            .running
+            .as_ref()
+            .is_some_and(|r| r.lost.load(Ordering::Relaxed));
+        if lost {
+            return Err(PortError(
+                "the audio device is lost; parameter changes cannot be delivered".to_owned(),
+            ));
+        }
+        self.controls_of(slot)?
+            .set_param(param, value)
+            .map_err(port)
+    }
+```
+
+This sub-step and 3a both edit `engine.rs` but different functions — 3a touches `poll` and adds
+the `Running` counters, 3f touches only `set_effect_param` — so they can be applied in either
+order; nothing else in 3a–3e overlaps 3f's files.
+
 - [ ] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-adapter-engine -p infamous-application`
@@ -519,6 +881,6 @@ Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings && ca
 Expected: clean.
 
 ```bash
-git add crates/adapters/engine crates/application
-git commit -m "fix(engine): drain plugin control events and stop masking parameter values"
+git add crates/adapters/engine crates/application crates/dsp
+git commit -m "fix(engine): flush plugin parameters while stopped and drain control events"
 ```
