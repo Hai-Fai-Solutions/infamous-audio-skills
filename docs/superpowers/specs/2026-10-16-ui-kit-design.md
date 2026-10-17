@@ -8,8 +8,10 @@ The plan is [`../plans/2026-10-16-ui-kit/`](../plans/2026-10-16-ui-kit/README.md
 
 ## Decisions needing the user
 
-Everything else in the U table below is a recommendation that the plan executes unless you object.
-These are the ones only you can settle (licence policy, third-party code, project direction):
+**Decided 2026-10-17:** the user delegated U1-U4; all four recommendations below are accepted.
+The plan executes them as written.
+
+Original questions (licence policy, third-party code, project direction):
 
 | # | Question | Recommendation |
 |---|---|---|

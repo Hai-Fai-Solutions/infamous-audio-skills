@@ -30,7 +30,7 @@ spec builds on. Each sub-project gets its own spec → plan → implementation c
 | D1 | Full replacement of Python by Rust, including the CLI used by the Claude skills | One language, one engine for live playback and export |
 | D2 | Hard rewrite in this repo: the Python implementation is not kept working during the rewrite. Reference outputs for golden tests are captured from the last Python release, tag `v0.11.0` | No effort spent keeping two implementations alive; the Python version stays available at its tag; existing CI, signing and history stay |
 | D3 | Platforms: Linux and macOS, both must work; Windows later | Linux is the development platform; macOS for bandmates |
-| D4 | GUI: Vizia | One component library for the app and the plugin editors (baseview); CSS theming with hot reload; built-in knob, slider and XY pad views |
+| D4 | GUI: Vizia (`0.4.0`, signal-based API; the lens-based wiki is outdated) | One component library for the app and the plugin editors; CSS theming with hot reload; built-in knob, slider and XY pad views. The crates.io release has only the winit backend; the baseview editor backend is unpublished (git-pinned fork), see sub-project 3 spec decision U2 |
 | D5 | Effects are our own CLAP plugins, hosted by the app via `clack-host`. The plugin framework (nice-plug or nih-plug) is chosen in sub-project 2 | Same plugin in the app and in DAWs; install, uninstall, enable and disable per plugin |
 | D6 | Single process; engine and command layer behind ports so the engine can move out of process later | Lowest latency and complexity now; crash isolation and remote control stay possible |
 | D7 | Every user action is a `Command` through one entry point | Undo/redo, logging, and a later MCP control interface reuse the same path |
@@ -81,6 +81,7 @@ crates/
   ui-kit/          Vizia components and themes; knows nothing about the app
 apps/
   desktop/         Vizia UI + composition root
+  gallery/         ui-kit component gallery for visual review (composition root, dev tool)
   cli/             clap commands + composition root; no engine, no UI
 plugins/
   compressor/      CLAP plugin: dsp + ui-kit + plugin framework
@@ -97,7 +98,7 @@ Allowed dependencies (arrows point inward only):
 | `mir` | `units`, `dsp` |
 | `application` | `units`, `domain`, `dsp`, `mir` |
 | `adapters/*` | `units`, `application`, `domain`, `dsp`, `mir`, external libraries |
-| `ui-kit` | nothing of ours (Vizia only) |
+| `ui-kit` | nothing of ours (external `vizia_core` only; the windowing backend is chosen by `apps/*` and plugin editors) |
 | `apps/*` | everything (composition roots) |
 | `plugins/*` | `units`, `dsp`, `ui-kit`, plugin framework |
 
@@ -331,7 +332,7 @@ MySong.infamous/
 | `mir` | Golden tests against reference outputs captured from the Python implementation at tag `v0.11.0` (beat and onset F-measure, pitch cent error) on short committed clips and synthetic signals |
 | `engine` | Device-less render tests; `assert_no_alloc`; stress test (24 stems, several plugins, 128-sample buffer) with `criterion` timing against the callback budget |
 | `plugins/*` | `clap-validator` in CI, state fixtures from older versions, fuzz test of `process()` |
-| `ui-kit` | Control logic (value mapping, step snapping, fine drag) as pure functions with unit tests; component gallery app for visual review in every theme |
+| `ui-kit` | Headless core (value mapping, step snapping, gestures, meter ballistics, theme tokens) tested without Vizia via `--no-default-features`; CSS contract tests (no literal colours in widget stylesheets); `apps/gallery` for visual review in every theme; no pixel goldens in CI (non-gating screenshot artifact only) |
 | adapters | Integration tests on real files in temporary directories |
 | `apps/cli` | End-to-end tests on fixture projects |
 | `apps/desktop` | Startup smoke test on Linux under X11 (Xvfb) and headless Wayland (`weston --backend=headless`); deeper UI tests later via MCP diagnostics |
@@ -357,7 +358,9 @@ Code rules:
   code does not block the golden tests.
 - **Versioning:** one repo version; commitizen also updates the workspace `Cargo.toml`.
 - **CI:** Rust jobs on `ubuntu-latest` and `macos-latest` (fmt, clippy, tests, arch-check, deny,
-  audit, clap-validator, stress test reporting only). Python jobs are removed together with the Python
+  audit, clap-validator, stress test reporting only). The UI jobs need Linux GL and fontconfig
+  packages plus Xvfb; the first Skia build downloads a prebuilt Skia (about 3.5 GB), so the cargo
+  cache matters. Python jobs are removed together with the Python
   code.
 - **Release:** Linux AppImage; macOS signed and notarized `.dmg` with every bundled `.clap` signed;
   Rust CLI binaries on GitHub Releases. Requires a paid Apple Developer account and signing
@@ -388,7 +391,7 @@ Code rules:
   windows", `clap/ext/gui.h`). Covered by D13.
 - Wayland clients cannot position their windows; plugin editors stay above the app via
   `set_transient()`, but the compositor chooses their position.
-- baseview, which Vizia uses for plugin editors, is believed to be X11-only on Linux; editors then
+- baseview, the Vizia plugin-editor backend (not on crates.io, see D4), is believed to be X11-only on Linux; editors then
   run through XWayland and may look blurry with fractional scaling. Verification task in
   sub-project 3: confirm baseview's Wayland status and test editors on GNOME and KDE under
   Wayland with fractional scaling. The generic `ui-kit` panel is the fallback.
