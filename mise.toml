@@ -3,6 +3,14 @@ uv = "latest"
 "aqua:gitleaks/gitleaks" = "8.30.1"
 rust = "1.99.0"
 "cargo:cargo-deny" = "0.20.2"
+# clap-validator (the reference CLAP conformance tool) is NOT published on crates.io — the
+# `cargo:` crates.io backend 404s for it — so it is built from the reference repository's own
+# tag through mise's cargo backend. Still a pinned mise tool: local and CI run tag 0.4.1.
+# The prebuilt GitHub release assets are unusable here: the 0.4.1 ubuntu asset is a zip that
+# only contains a nested tar.gz, which mise's single-pass extraction leaves unexpanded.
+# CARGO_NET_GIT_FETCH_WITH_CLI: cargo's libgit2 fetch fails on machines with a `!command`
+# git credential helper ("no authentication methods succeeded"); the git CLI fetch works.
+"cargo:free-audio/clap-validator" = { version = "tag:0.4.1", crate = "clap-validator", install_env = { CARGO_NET_GIT_FETCH_WITH_CLI = "true" } }
 
 [env]
 _.file = ".env"
@@ -26,6 +34,22 @@ run = "cargo test --workspace --all-features"
 [tasks.rs-bench]
 description = "Run the engine stress benchmark (reports only)"
 run = "cargo bench -p infamous-adapter-engine"
+
+[tasks.plugin-validate]
+description = "CLAP conformance of the first-party plugins (not part of rs-check: needs clap-validator and packaged bundles)"
+run = [
+    "cargo xtask package-plugins",
+    # The compressor ships: the full suite, unmodified (34 passed, 10 skipped for extensions
+    # this plan does not implement; the validator skips those itself).
+    "clap-validator validate target/release/infamous-compressor.clap",
+    # The test fixture is a deliberately misbehaving double (see plugins/test-fixture): its
+    # `fail` knob makes process() return CLAP_PROCESS_ERROR, and its `latency` knob
+    # re-announces latency from process() (Task 8's contract, which the host tests rely on).
+    # The parameter-randomisation suites premise that every parameter value keeps processing
+    # fine, so they cannot pass for that bundle by design; they are dropped FOR THE FIXTURE
+    # ONLY. The compressor line above still runs them.
+    "clap-validator validate target/release/infamous-test-fixture.clap --exclude '^param-fuzz-' --exclude '^param-set-(events|no-cookies)$'",
+]
 
 [tasks.precommit-install]
 description = "Install git hooks via pre-commit (safe to re-run; repairs hook loops with Entire)"

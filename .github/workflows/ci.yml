@@ -69,6 +69,36 @@ jobs:
       - name: Architecture rules
         run: cargo xtask arch-check
 
+  plugin-validate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      # The default shallow clone is deliberate, unlike the `rust` job's fetch-depth 0: that
+      # job runs `cargo test`, whose golden-fixture provenance test resolves the v0.11.0 tag,
+      # while nothing here builds a test target. `package-plugins` is a plain `cargo build`
+      # of the two plugin crates, the tag-resolving test lives in `crates/dsp/tests/` (never
+      # compiled by `cargo build`, and no build script in the dependency closure touches git),
+      # and `clap-validator` only loads the packaged bundles. No tags or history are needed.
+      - uses: actions/checkout@v4
+
+      - name: Audio development headers
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: rust
+
+      - uses: Swatinem/rust-cache@v2
+
+      # `mise run plugin-validate` packages the bundles itself (one place that knows how to
+      # build them) and then runs clap-validator against both first-party plugins.
+      - name: CLAP conformance
+        run: mise run plugin-validate
+
   rust-deny:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
