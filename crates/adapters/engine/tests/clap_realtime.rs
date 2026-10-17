@@ -83,3 +83,38 @@ fn a_failing_plugin_does_not_allocate_either() {
         }
     });
 }
+
+/// The fixture can emit output events on demand (`Emit`). More of them in one block than the
+/// host reserves (`EVENT_CAPACITY`) must not make the audio thread allocate — with a
+/// `Vec`-backed output buffer it would grow on the 257th event.
+#[test]
+fn a_plugin_flooding_output_events_does_not_allocate() {
+    let CreatedEffect {
+        mut effect,
+        control,
+    } = create(FIXTURE_ID, 1);
+    let mut control = control.unwrap();
+    let emit = control
+        .params()
+        .into_iter()
+        .find(|p| p.name == "Emit")
+        .unwrap()
+        .id;
+    let mut block = vec![0.25_f32; 128];
+    // The first block starts the plugin while `Emit` is still 0 (activation belongs outside
+    // the guard); the queued change is applied at time 0 of the next block.
+    effect.process(&mut [&mut block]);
+    control.set_param(emit, 4096.0).unwrap();
+    assert_no_alloc(|| {
+        for _ in 0..3 {
+            effect.process(&mut [&mut block]);
+        }
+    });
+    // The flood must still be visible: emitting sets `state_dirty`, which surfaces here.
+    assert!(
+        control
+            .poll()
+            .contains(&infamous_adapter_engine::ControlEvent::StateChanged),
+        "the plugin's output events must still reach state_dirty"
+    );
+}

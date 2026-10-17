@@ -4,12 +4,51 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use clack_host::events::event_types::ParamValueEvent;
+use clack_host::events::io::{OutputEventBuffer, TryPushError};
 use clack_host::prelude::*;
 use infamous_dsp::{AudioEffect, ChannelSupport};
 use rtrb::Consumer;
 
 use super::host::{Flags, Host};
 use super::{EVENT_CAPACITY, MAX_CHANNELS, MAX_FRAMES, ParamChange};
+
+/// What the host does with a plugin's output events: count them, never store them.
+///
+/// The host's only use of the output side is noticing that the plugin emitted *something*
+/// during a block (`state_dirty`); the contents are never read. Storing them is what
+/// allocates: clack's [`EventBuffer`] is `Vec`-backed, so a plugin emitting one event more
+/// than the reserved [`EVENT_CAPACITY`] in one block — reachable with `MAX_FRAMES` samples,
+/// and unbounded for a hostile plugin — grows it on the audio thread, as does a single
+/// oversized event header. This counter cannot allocate no matter what a plugin sends: no
+/// buffer, no growth. Events are accepted without being kept, which is exactly the
+/// behaviour of the old buffer: it was cleared every block and its contents never read.
+#[derive(Default)]
+pub(super) struct OutputEventCounter {
+    /// Output events received since the last [`Self::clear`], saturating at `u32::MAX`.
+    count: u32,
+}
+
+impl OutputEventCounter {
+    /// Forgets the events of the previous block.
+    pub fn clear(&mut self) {
+        self.count = 0;
+    }
+
+    /// True while no output event has arrived in this block.
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+}
+
+impl OutputEventBuffer for OutputEventCounter {
+    fn try_push(&mut self, _event: &UnknownEvent) -> Result<(), TryPushError> {
+        // No storage means no capacity to run out of: accept every event (as the old
+        // Vec-backed buffer did), count it, and never touch the event's bytes — a hostile
+        // plugin controls their size, and copying them is what would force a reallocation.
+        self.count = self.count.saturating_add(1);
+        Ok(())
+    }
+}
 
 /// Runs a CLAP plugin as an [`AudioEffect`].
 ///
@@ -28,7 +67,7 @@ pub(super) struct ClapEffect {
     ports_in: AudioPorts,
     ports_out: AudioPorts,
     events_in: EventBuffer,
-    events_out: EventBuffer,
+    events_out: OutputEventCounter,
     steady_time: u64,
     /// Dropped with the effect; the control watches it to know when it may go.
     _alive: Arc<()>,
@@ -55,7 +94,7 @@ impl ClapEffect {
             ports_in: AudioPorts::with_capacity(MAX_CHANNELS, 1),
             ports_out: AudioPorts::with_capacity(MAX_CHANNELS, 1),
             events_in: EventBuffer::with_capacity(EVENT_CAPACITY),
-            events_out: EventBuffer::with_capacity(EVENT_CAPACITY),
+            events_out: OutputEventCounter::default(),
             steady_time: 0,
             _alive: alive,
         }
@@ -205,5 +244,30 @@ mod tests {
 
         assert!(consumer.is_empty());
         assert_eq!(events.len(), 3);
+    }
+
+    /// The output side counts events instead of storing them, so even a hostile flood —
+    /// far beyond `EVENT_CAPACITY` — cannot allocate on the audio thread.
+    #[test]
+    fn output_events_are_counted_not_stored_so_a_flood_never_allocates() {
+        use assert_no_alloc::assert_no_alloc;
+
+        let mut sink = OutputEventCounter::default();
+        let id = ClapId::from_raw(1).expect("1 is a valid CLAP id");
+        let event = ParamValueEvent::new(0, id, Pckn::match_all(), 0.5);
+        assert!(sink.is_empty());
+
+        assert_no_alloc(|| {
+            for _ in 0..(EVENT_CAPACITY * 4) {
+                sink.try_push(event.as_ref())
+                    .expect("the host accepts events");
+            }
+        });
+
+        assert_eq!(sink.count, (EVENT_CAPACITY * 4) as u32);
+        assert!(!sink.is_empty());
+        sink.clear();
+        assert!(sink.is_empty());
+        assert_eq!(sink.count, 0);
     }
 }
