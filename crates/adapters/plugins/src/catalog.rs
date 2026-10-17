@@ -41,6 +41,9 @@ struct Inner {
 pub struct FolderCatalog {
     config: CatalogConfig,
     scanner: Box<dyn BundleScanner>,
+    /// True when opened read-only: it then never touches the state file (no crash
+    /// recovery, no save, no shutdown write) and refuses every mutation.
+    read_only: bool,
     inner: Mutex<Inner>,
 }
 
@@ -184,6 +187,7 @@ impl FolderCatalog {
         let catalog = Self {
             config,
             scanner,
+            read_only: false,
             inner: Mutex::new(Inner {
                 entries: Vec::new(),
                 state,
@@ -193,10 +197,35 @@ impl FolderCatalog {
         Ok(catalog)
     }
 
+    /// Opens the catalog for reading only: no crash recovery, no state write, no scan.
+    ///
+    /// Commands that do not manage plugins must not mutate the crash ledger. [`Self::open`]
+    /// moves every plugin that was active at the last unclean exit to the suspects and
+    /// rewrites the state file — correct for the process that manages plugins, but
+    /// corruptive for any other process running beside the application: a `logs query`
+    /// would wipe the *running* app's `active` list and with it the crash detection that
+    /// gates third-party plugins (review finding M5). A read-only catalog therefore loads
+    /// no state, scans no folders (no scan helpers are spawned) and lists nothing; every
+    /// mutation is refused, and dropping it writes nothing.
+    pub fn open_read_only(config: CatalogConfig, scanner: Box<dyn BundleScanner>) -> Self {
+        Self {
+            config,
+            scanner,
+            read_only: true,
+            inner: Mutex::new(Inner {
+                entries: Vec::new(),
+                state: CatalogState::default(),
+            }),
+        }
+    }
+
     /// Records a clean exit: no plugin is any more active, and the state file was just
     /// rewritten in a known-good shape, so a corrupt file's fail-closed flag is cleared.
     /// Also done on drop.
     pub fn shutdown(&self) {
+        if self.read_only {
+            return;
+        }
         let mut inner = self.lock();
         if inner.state.active.is_empty() && !inner.state.unverified {
             return;
@@ -205,6 +234,17 @@ impl FolderCatalog {
         inner.state.unverified = false;
         if let Err(error) = inner.state.save(&self.config.dirs.state_file) {
             tracing::warn!(%error, "cannot save the plugin state at shutdown");
+        }
+    }
+
+    /// The error every mutating operation fails with on a read-only catalog.
+    fn refuse_mutation(&self) -> Result<(), PortError> {
+        if self.read_only {
+            Err(port(
+                "the catalog was opened read-only; plugin commands manage the catalog",
+            ))
+        } else {
+            Ok(())
         }
     }
 
@@ -345,6 +385,10 @@ fn find<'a>(inner: &'a Inner, id: &PluginId) -> Result<&'a Entry, PortError> {
 
 impl PluginLocator for FolderCatalog {
     fn locate(&self, id: &PluginId) -> Result<PluginLocation, LocateError> {
+        // A read-only catalog has no entries and must never record an active plugin.
+        if self.read_only {
+            return Err(LocateError::NotInstalled(id.clone()));
+        }
         let mut inner = self.lock();
         let entry = inner
             .entries
@@ -398,12 +442,14 @@ impl PluginCatalog for FolderCatalog {
     }
 
     fn rescan(&self) -> Result<Vec<PluginInfo>, PortError> {
+        self.refuse_mutation()?;
         let mut inner = self.lock();
         self.refresh(&mut inner);
         Ok(inner.entries.iter().map(|e| e.info.clone()).collect())
     }
 
     fn install(&self, id: &PluginId) -> Result<(), PortError> {
+        self.refuse_mutation()?;
         let mut inner = self.lock();
         let entry = find(&inner, id)?;
         if entry.info.origin != PluginOrigin::FirstParty
@@ -443,6 +489,7 @@ impl PluginCatalog for FolderCatalog {
     }
 
     fn uninstall(&self, id: &PluginId) -> Result<(), PortError> {
+        self.refuse_mutation()?;
         let mut inner = self.lock();
         let entry = find(&inner, id)?;
         let managed = &self.config.dirs.managed;
@@ -461,6 +508,7 @@ impl PluginCatalog for FolderCatalog {
     }
 
     fn set_enabled(&self, id: &PluginId, enabled: bool) -> Result<(), PortError> {
+        self.refuse_mutation()?;
         let mut inner = self.lock();
         match &find(&inner, id)?.info.status {
             PluginStatus::Available => {

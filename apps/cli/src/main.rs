@@ -254,14 +254,20 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             .map(PathBuf::from)
             .as_deref(),
     );
-    let catalog = FolderCatalog::open(
-        CatalogConfig {
-            bundled_dir: bundled,
-            dirs,
-            allow_third_party: cli.allow_third_party,
-        },
-        Box::new(ProcessScanner::new(exe_dir.join("infamous-plugin-scan"))),
-    )?;
+    // Only a plugin subcommand manages plugins: it opens the full catalog, which recovers
+    // the crash ledger and scans the plugin folders. Every other command gets a read-only
+    // view, so a `logs` command running beside the running application can neither wipe
+    // that application's crash list nor spawn scan helpers (review finding M5).
+    let catalog_config = CatalogConfig {
+        bundled_dir: bundled,
+        dirs,
+        allow_third_party: cli.allow_third_party,
+    };
+    let scanner = Box::new(ProcessScanner::new(exe_dir.join("infamous-plugin-scan")));
+    let catalog = match &cli.command {
+        TopLevel::Plugin(_) => FolderCatalog::open(catalog_config, scanner)?,
+        TopLevel::Logs(_) => FolderCatalog::open_read_only(catalog_config, scanner),
+    };
     let pipeline = Pipeline::new(RouterHandler::new(
         DiagnosticsHandler::new(runtime.clone(), FileLogStore),
         NoEngine,

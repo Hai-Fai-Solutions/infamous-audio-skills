@@ -339,3 +339,45 @@ fn rescan_picks_up_files_added_later() {
         PluginStatus::Broken { reason } if reason.contains("late.clap")
     )));
 }
+
+#[test]
+fn a_read_only_catalog_touches_neither_the_state_file_nor_the_folders() {
+    let env = Env::new();
+    let catalog = env.open(true);
+    catalog.set_enabled(&id("tp"), true).unwrap();
+    catalog.locate(&id("tp")).unwrap();
+    // The process dies here: tp stays active in the ledger.
+    std::mem::forget(catalog);
+    let ledger = env.dir.path().join("state/plugins-state.json");
+    let before = fs::read(&ledger).unwrap();
+
+    let view = FolderCatalog::open_read_only(env.config(true), Box::new(env.scanner.clone()));
+    assert_eq!(
+        fs::read(&ledger).unwrap(),
+        before,
+        "opening the view touched the ledger"
+    );
+    // No scan happened and nothing is listed; locating fails without recording anything.
+    assert!(view.list().is_empty());
+    assert!(matches!(
+        view.locate(&id("tp")),
+        Err(LocateError::NotInstalled(_))
+    ));
+    // Every mutation is refused.
+    assert!(view.rescan().is_err());
+    assert!(view.install(&id("fp")).is_err());
+    assert!(view.uninstall(&id("tp")).is_err());
+    assert!(view.set_enabled(&id("tp"), true).is_err());
+    // Dropping the view must not write the ledger either.
+    drop(view);
+    assert_eq!(
+        fs::read(&ledger).unwrap(),
+        before,
+        "dropping the view touched the ledger"
+    );
+
+    // The full catalog opened afterwards still sees the running plugin as active and
+    // flags it as a crash suspect: the read-only view did not weaken crash detection.
+    let reopened = env.open(true);
+    assert_eq!(status_of(&reopened, "tp"), PluginStatus::NeedsConfirmation);
+}
