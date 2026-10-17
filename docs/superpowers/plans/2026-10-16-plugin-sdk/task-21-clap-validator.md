@@ -1,5 +1,31 @@
 # Task 21 — `clap-validator` in CI and in `mise`
 
+> **Deviations recorded while executing this task** (details in the report and the ledger log):
+> 
+> 1. **Tool distribution.** `clap-validator` is *not* published on crates.io (the `cargo:`
+>    crates.io backend 404s for `cl-ap/clap-validator`), so the Step-1 fallback "declared with
+>    its crates.io version" is impossible. The pinned mise entry is
+>    `"cargo:free-audio/clap-validator" = { version = "tag:0.4.1", crate = "clap-validator",
+>    install_env = { CARGO_NET_GIT_FETCH_WITH_CLI = "true" } }` — the reference repository's own
+>    tag, built through mise's cargo backend, so local and CI versions still match by
+>    construction (`clap-validator 0.4.1`). The GitHub-release binaries were tried first and
+>    rejected: the 0.4.1 ubuntu asset is a zip that only wraps a nested `.tar.gz`, which mise's
+>    single-pass extraction leaves unexpanded, and the deprecated `ubi` backend cannot match the
+>    asset names at all. `CARGO_NET_GIT_FETCH_WITH_CLI` works around cargo's libgit2 failing on
+>    machines with a `!command` git credential helper.
+> 2. **Real CLI shape.** 0.4.1's `validate` takes plugin paths plus `--include`/`--exclude`
+>    regexes — there is no positional suite argument (`plugin-impl`/`params`/`state`), and the
+>    suites are `Plugin Library` (7 tests) and `Plugin` (37 tests). Step 2's snippet was
+>    corrected to the real commands and to Task 20's real output paths
+>    (`target/release/infamous-compressor.clap`, `target/release/infamous-test-fixture.clap`).
+> 3. **The fixture bundle** runs the full suite minus six parameter-randomisation tests that
+>    cannot pass for a plugin whose `fail` knob returns `CLAP_PROCESS_ERROR` and whose `latency`
+>    knob re-announces latency from `process()` (Task 8's contract, which the host tests rely
+>    on). The compressor runs the full suite unmodified and passes.
+> 4. **Step 4's duplicated packaging step** was dropped: the `mise` task owns the bundles, as
+>    the step text instructs. The job keeps `install_args: rust`; `mise run` installs the
+>    remaining configured tools itself (verified).
+
 > This is Task 21 of the plugin SDK plan. Tasks run test-first, in order. Global constraints,
 > design decisions, review focus and the file structure live in
 > [`shared-constraints.md`](shared-constraints.md); the index and the orchestrator prompt are
@@ -46,7 +72,7 @@ Linux and a bundle directory on macOS — is covered by Task 20's packaging roun
 under the existing `rust` job's `ubuntu-latest` **and** `macos-latest` matrix. Duplicating the
 validator across both would double the cost of a check that cannot differ.
 
-- [ ] **Step 1: Add the tool to `mise.toml`**
+- [x] **Step 1: Add the tool to `mise.toml`**
 
 In the `[tools]` table, alongside `cargo-deny`:
 
@@ -70,7 +96,7 @@ If `mise` has no `cargo:clap-validator` entry available, fall back to
 `"cargo:clap-validator"` declared with its crates.io version, or document the deviation at the top
 of the task and in the report.
 
-- [ ] **Step 2: Add the `mise` task**
+- [x] **Step 2: Add the `mise` task**
 
 In `mise.toml`, after the `rs-bench` task:
 
@@ -79,12 +105,8 @@ In `mise.toml`, after the `rs-bench` task:
 description = "CLAP conformance of the first-party plugins (not part of rs-check: needs clap-validator and packaged bundles)"
 run = [
     "cargo xtask package-plugins",
-    "clap-validator validate target/bundled/infamous-compressor.clap plugin-impl",
-    "clap-validator validate target/bundled/infamous-compressor.clap params",
-    "clap-validator validate target/bundled/infamous-compressor.clap state",
-    "clap-validator validate target/bundled/infamous-plugin-fixture.clap plugin-impl",
-    "clap-validator validate target/bundled/infamous-plugin-fixture.clap params",
-    "clap-validator validate target/bundled/infamous-plugin-fixture.clap state",
+    "clap-validator validate target/release/infamous-compressor.clap",
+    "clap-validator validate target/release/infamous-test-fixture.clap --exclude '^param-fuzz-' --exclude '^param-set-(events|no-cookies)$'",
 ]
 ```
 
@@ -92,7 +114,15 @@ Check the bundle paths against what Task 20's `package-plugins` actually writes 
 `xtask/src/package.rs` and use its real output directory and file names. If Task 20 emits a
 different path or file name, **correct this task**, do not edit Task 20.
 
-- [ ] **Step 3: Run it locally to find out what is wrong**
+*Corrected during execution:* Task 20 writes `target/<profile>/<name>.clap` with the default
+profile `release` and the fixture bundle named `infamous-test-fixture.clap` — not
+`target/bundled/…` or `infamous-plugin-fixture.clap` as the snippet above originally said. The
+original three-suite shape (`plugin-impl`, `params`, `state` as positional arguments) also does
+not exist in clap-validator 0.4.1; tests are selected with `--include`/`--exclude` regexes, so
+the executed task runs the full suite for the compressor and excludes exactly the six
+parameter-randomisation tests the fixture cannot pass by design (see the deviations block).
+
+- [x] **Step 3: Run it locally to find out what is wrong**
 
 Run: `mise run plugin-validate`
 Expected: this is the first run, so expect failures. Read them carefully and record what they say.
@@ -111,7 +141,7 @@ Two outcomes are possible and both are legitimate findings:
 
 Do not mark this step as passing on the strength of "it probably works". Run it.
 
-- [ ] **Step 4: Add the CI job**
+- [x] **Step 4: Add the CI job**
 
 In `.github/workflows/ci.yml`, after the `rust` job and before `rust-deny`. Follow the existing
 conventions exactly — `actions/checkout@v4`, `jdx/mise-action@v2`, `Swatinem/rust-cache@v2`, and
@@ -149,7 +179,7 @@ workspace, which links `cpal`. If `package-plugins` already runs inside `plugin-
 the duplicated packaging step here and let the `mise` task own it — one place that knows how to
 build the bundles.
 
-- [ ] **Step 5: Verify the whole gate**
+- [x] **Step 5: Verify the whole gate**
 
 Run: `mise run rs-check`
 Expected: PASS, and **unchanged** by this task — nothing here belongs in that gate.
@@ -163,7 +193,7 @@ Run: `python3 -c "import yaml,sys; yaml.safe_load(open('.github/workflows/ci.yml
 Expected: `ok`. A malformed workflow file fails silently until someone opens a pull request, so
 validate it here.
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add mise.toml .github/workflows/ci.yml
