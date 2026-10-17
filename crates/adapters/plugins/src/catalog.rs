@@ -175,6 +175,15 @@ fn remove_tree(path: &Path) -> io::Result<()> {
     }
 }
 
+/// The temporary file [`FolderCatalog::write_installed_manifest`] renames into place.
+///
+/// The name carries this process's id: two concurrent install or uninstall operations
+/// (two CLI invocations at once) must not rename each other's temporary file away —
+/// the same pattern as `CatalogState::save` (review finding M6).
+fn temporary_manifest(dir: &Path) -> PathBuf {
+    dir.join(format!("{MANIFEST_FILE}.tmp.{}", std::process::id()))
+}
+
 impl FolderCatalog {
     /// Opens the catalog: reads the saved state, treats plugins that were active at the last
     /// (unclean) exit as crash suspects, and scans the folders.
@@ -352,7 +361,7 @@ impl FolderCatalog {
         let dir = &self.config.dirs.managed;
         fs::create_dir_all(dir).map_err(|e| io_error("cannot create the plugin folder", e))?;
         let json = serde_json::to_vec_pretty(manifest).map_err(|e| port(e.to_string()))?;
-        let temporary = dir.join(format!("{MANIFEST_FILE}.tmp"));
+        let temporary = temporary_manifest(dir);
         fs::write(&temporary, json).map_err(|e| io_error("cannot write the manifest", e))?;
         fs::rename(temporary, dir.join(MANIFEST_FILE))
             .map_err(|e| io_error("cannot write the manifest", e))
@@ -536,5 +545,28 @@ impl PluginCatalog for FolderCatalog {
             entry.info.status = status;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The manifest's temporary file is renamed into place; with a fixed name two
+    /// concurrent install or uninstall operations (two CLI invocations) could rename
+    /// each other's temporary away, leaving a half-written manifest. The name must
+    /// therefore carry the process id, the same way `CatalogState::save` does
+    /// (review finding M6).
+    #[test]
+    fn the_manifest_temporary_name_carries_the_process_id() {
+        let dir = Path::new("/plugins");
+        assert_eq!(
+            temporary_manifest(dir),
+            dir.join(format!("{MANIFEST_FILE}.tmp.{}", std::process::id()))
+        );
+        assert_ne!(
+            temporary_manifest(dir),
+            dir.join(format!("{MANIFEST_FILE}.tmp"))
+        );
     }
 }
