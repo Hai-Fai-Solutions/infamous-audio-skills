@@ -106,21 +106,32 @@ fn join_until(handle: thread::JoinHandle<Drained>, deadline: Instant) -> Option<
     }
 }
 
-/// Stops the helper for good: kills its whole process group (so descendants that
-/// inherited the pipes die too) and reaps it. Every error path leaves through here, so
-/// a failed scan never leaks a child process.
-fn stop(child: &mut Child) {
-    #[cfg(unix)]
+/// Kills every process in the process group `pgid`.
+///
+/// `scan` puts the helper in its own process group, so the group reaches everything the
+/// bundle forked. The group id is captured when the helper is spawned — it must not be
+/// resolved from the child later: once `try_wait` has reaped the helper, the child is
+/// gone and the group id is the only handle left on its descendants. `rustix`'s API is
+/// safe; this crate forbids `unsafe`.
+#[cfg(unix)]
+fn kill_group(pgid: u32) {
+    if let Some(pid) = i32::try_from(pgid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
     {
-        // `scan` put the helper in its own process group, so `-pid` reaches everything
-        // it forked. `rustix`'s API is safe; this crate forbids `unsafe`.
-        if let Some(pid) = i32::try_from(child.id())
-            .ok()
-            .and_then(rustix::process::Pid::from_raw)
-        {
-            let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
-        }
+        let _ = rustix::process::kill_process_group(pid, rustix::process::Signal::KILL);
     }
+}
+
+#[cfg(not(unix))]
+fn kill_group(_pgid: u32) {}
+
+/// Stops the helper for good: kills its whole process group (so descendants that
+/// outlived it or inherited the pipes die too) and reaps it. The group id was captured
+/// at spawn, so this works whatever the child's state is. Every error path leaves
+/// through here, so a failed scan never leaks a child process.
+fn stop(child: &mut Child, pgid: u32) {
+    kill_group(pgid);
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -148,6 +159,10 @@ impl BundleScanner for ProcessScanner {
         let mut child = command
             .spawn()
             .map_err(|e| ScanError(format!("cannot start {}: {e}", self.program.display())))?;
+        // Captured while the helper is certainly alive: `process_group(0)` made it its
+        // own group leader, so its pid *is* the group id. Every later exit path — the
+        // helper reaped, its descendants still running — kills this group.
+        let pgid = child.id();
         let stdout = child.stdout.take().map(drain);
         let stderr = child.stderr.take().map(drain);
         let deadline = Instant::now() + self.timeout;
@@ -155,12 +170,12 @@ impl BundleScanner for ProcessScanner {
             match child.try_wait() {
                 Ok(Some(status)) => break status,
                 Ok(None) if Instant::now() >= deadline => {
-                    stop(&mut child);
+                    stop(&mut child, pgid);
                     return Err(timed_out(self.timeout, "the helper did not exit"));
                 }
                 Ok(None) => thread::sleep(POLL_INTERVAL),
                 Err(e) => {
-                    stop(&mut child);
+                    stop(&mut child, pgid);
                     return Err(ScanError(format!("cannot wait for the scan: {e}")));
                 }
             }
@@ -176,14 +191,19 @@ impl BundleScanner for ProcessScanner {
             None => Some(Drained::default()),
         };
         let (Some(out), Some(err)) = (out, err) else {
-            stop(&mut child);
+            stop(&mut child, pgid);
             return Err(timed_out(
                 self.timeout,
                 "a forked descendant kept its output open",
             ));
         };
+        // The pipes are fully drained (or we already gave up above). Kill the helper's
+        // group before judging the outcome: on the success and the non-zero-exit paths
+        // no `stop` call follows, and a descendant that did not hold the pipes — a
+        // daemon the bundle forked before exiting cleanly — would outlive the scan.
+        kill_group(pgid);
         if out.overflow || err.overflow {
-            stop(&mut child);
+            stop(&mut child, pgid);
             return Err(ScanError(format!(
                 "the helper printed more than {MAX_REPORT_BYTES} bytes and was stopped"
             )));
@@ -200,6 +220,10 @@ impl BundleScanner for ProcessScanner {
 
 #[cfg(all(test, unix))]
 mod tests {
+    // Test helpers (not `#[test]` fns) parse the helper's output, so the unwrap-family
+    // lints are allowed here as they are in the other test modules.
+    #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+
     use super::*;
 
     /// A scanner whose "helper" is `sh -c <script> sh <bundle>`.
@@ -254,16 +278,62 @@ mod tests {
     fn a_forked_grandchild_holding_the_pipes_does_not_hang_the_scan() {
         // The helper prints its report and exits 0, but a forked grandchild inherits the
         // write ends of stdout/stderr and keeps them open, so the parent's drain never
-        // sees EOF. The scan must still come back with a timeout error.
-        let scanner = shell(
-            r#"(sleep 30 &)
-echo '{"schema":1,"plugins":[]}'"#,
-        )
+        // sees EOF. The scan must still come back with a timeout error — and the
+        // grandchild must not outlive the scan.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pidfile = dir.path().join("pid");
+        let scanner = shell(&format!(
+            "( sleep 30 & echo $! > '{}' )\necho '{{\"schema\":1,\"plugins\":[]}}'",
+            pidfile.display()
+        ))
         .with_timeout(Duration::from_millis(300));
         let started = Instant::now();
         let error = scanner.scan(Path::new("x.clap")).unwrap_err();
         assert!(error.0.contains("longer than"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
+        assert_gone(&pidfile);
+    }
+
+    /// A helper that forks a descendant which does *not* hold the pipes and then exits
+    /// cleanly takes the success path through `scan`, which must still kill the group:
+    /// nothing a scanned bundle forked may outlive the scan (D5).
+    #[test]
+    fn a_forked_descendant_is_killed_when_the_helper_exits_cleanly() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let pidfile = dir.path().join("pid");
+        // The descendant redirects its own stdout/stderr to /dev/null, so the report's
+        // pipes reach EOF and the scan succeeds instead of timing out.
+        let scanner = shell(&format!(
+            "( sleep 30 >/dev/null 2>&1 & echo $! > '{}' )\necho '{{\"schema\":1,\"plugins\":[]}}'",
+            pidfile.display()
+        ));
+        let plugins = scanner.scan(Path::new("x.clap")).expect("clean scan");
+        assert!(plugins.is_empty());
+        assert_gone(&pidfile);
+    }
+
+    /// Polls until the process recorded in `pidfile` no longer runs.
+    fn assert_gone(pidfile: &Path) {
+        let pid: i32 = std::fs::read_to_string(pidfile)
+            .expect("the helper wrote the pid before its report")
+            .trim()
+            .parse()
+            .expect("a pid");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            // `kill -0` is the portable existence probe; the descendant is orphaned, so
+            // its init reaps it shortly after the SIGKILL.
+            let alive = Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .status()
+                .map(|status| status.success())
+                .unwrap_or(false);
+            if !alive {
+                return;
+            }
+            assert!(Instant::now() < deadline, "process {pid} outlived the scan");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     #[test]
