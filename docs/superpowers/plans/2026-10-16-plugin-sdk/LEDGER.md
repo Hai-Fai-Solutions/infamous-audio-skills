@@ -30,7 +30,7 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
 | 15 | done | f745441 | `clap/control.rs` (`ClapControl`: `describe`/`find` over `ParamInfoBuffer`, `set_param` → `rtrb` queue + `pending` map, `save_state`, `poll` translating `Flags`, `in_use` = `alive.strong_count() > 0`), `tests/clap_params.rs` + `tests/clap_state.rs` and the 183-byte committed `compressor-state-0.11.0.bin` fixture; red step failed on the declared `EffectParam` alone (lib aborts before the test targets compile, so their Task-16/17 reds stay unobservable until then); `fmt --all --check` + `arch-check` clean, engine clippy red only on the declared `EffectParam` per the task file (full gate green again at Task 17); `unsafe` still confined to `entry.rs`; the P2 `pending`-never-cleared defect kept verbatim, fixed in Task 19. |
 | 16 | done | d193a4b | `EffectSlot.state` (fifth field, 16 literals updated), `EffectParam`/`LoadedEffect` + four effect methods on `AudioEngine`, `FakeEngine` effect fakes and `FakePluginCatalog`/`CatalogCall`; red failed as predicted; 49 application + 13 domain tests green; scoped clippy/fmt/arch-check clean; workspace red is now exactly the declared Task-17 `NativeEngine` methods. |
 | 17 | done | 8d26798 | `clap/{factory,placeholder}.rs` (`ClapEffectResolver` + the D4 pass-through placeholder; the un-rate-limited `warn!` is P11, left for Task 19), `GraphSpec::slots`, resolver-aware `EffectRegistry::create` (+`channels`, `CreatedEffect`), `build_collecting`/`build_live_with_controls`, engine `controls`/`graveyard` + the four effect methods; red failed as predicted; **the workspace is green again** (`mise run rs-check` exit 0, 395 tests / 43 blocks); one plan omission filled (`clap/mod.rs` module wiring). |
-| 18 | pending | | |
+| 18 | done | 89fd621 | Five plugin commands (+`CommandTarget::Plugins`), five plugin events, `PluginHandler` and the router's third arm, plus `infamous-audio plugin list\|scan\|install\|uninstall\|enable\|disable` (+`--bundled-plugins`, `--allow-third-party`); red failed as predicted (three deviations, four plan defects fixed — including the fixed-tmp `CatalogState::save` race the always-open CLI catalog exposed, fixed in `state.rs`); `rs-check` green (exit 0, 409 tests / 43 blocks). |
 | 19 | pending | | |
 | 20 | pending | | |
 | 21 | pending | | |
@@ -414,3 +414,43 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   (3) the live.rs test rig's `CompileContext` literal also needed `controls` (covered by the
   task's "the compiler lists them" instruction). No other deviations; the given code was used
   verbatim.
+- 2026-10-17 — Task 18 done at `89fd621`: baseline re-verified first — the first `mise run rs-check`
+  run hit a **pre-existing flaky** test (`live_changes_tests::
+  set_loop_within_a_pending_swap_updates_its_region`, "drift 1999", none of my files); it passes in
+  isolation and the second full run was green (exit 0, 402 tests / 43 blocks), so no inherited red.
+  Tests written first; red step (Step 2) failed for the predicted reasons — `E0599` on
+  `ListPlugins`/`RescanPlugins`/`InstallPlugin`/`UninstallPlugin`/`SetPluginEnabled` and
+  `CommandTarget::Plugins`, `E0432` unresolved `crate::PluginHandler`, CLI `E0599` `TopLevel::Plugin`
+  — with three prediction deviations: (1) the router arity error is the **reverse** of what the task
+  file says (`this function takes 2 arguments but 3 were supplied`, not "3 … but 2", because at red
+  time `RouterHandler::new` still takes 2 while the appended test passes 3); (2) `no method
+  to_command found` never appeared (suppressed behind the unresolved `TopLevel::Plugin` match); (3)
+  `plugin_handler.rs`'s own red was unobservable — Step 1 creates the file but Step 3 declares
+  `mod plugin_handler;`, so it is not compiled at red time (plus an undeclared error: `PluginId`
+  unresolved in the CLI tests until Step 3's import). Implementation verbatim except four fixes:
+  the plan's `plugin_handler.rs` snippet imports `PluginId` it never names (dropped — the
+  unused-import warning would fail `-D warnings`); `PluginCommand::to_command(self)` trips
+  `clippy::wrong_self_convention` (non-Copy `to_*` by value; changed to `&self` + `id.clone()`); the
+  given `run()` snippet uses `Path::to_path_buf`/`Path::new` while Step 3's import list never adds
+  `Path` (import extended to `use std::path::{Path, PathBuf}`); and `cargo fmt --all` reformatted
+  five spots of the given code (import order, two `var_os` chains, two assertions). **One real
+  defect found by the tests:** the given `run()` opens `FolderCatalog` on *every* invocation and
+  `CatalogState::save` renamed a fixed `plugins-state.json.tmp`, so concurrent CLI processes stole
+  each other's temp file — `apps/cli/tests/cli.rs` failed 1–2 tests per run with `cannot save the
+  plugin state: No such file or directory (os error 2)` (proven: sequential `--test-threads=1` 6/6
+  pass; 120 concurrent `logs settings` runs → 34 failures, 31 with exactly that error). Fixed at the
+  root in `crates/adapters/plugins/src/state.rs` (temp name gains `std::process::id()`), outside
+  this task's Files list — reported; after the fix 0/120 concurrent failures. Latent sibling left
+  alone but reported: `FolderCatalog::write_installed_manifest` has the same fixed
+  `manifest.json.tmp` pattern. Green after implementation: application **55** (49 + 6 new), CLI
+  **17** (9 bin + 6 `cli` + 2 doc), plugins adapter **38** (22 lib + 15 + 1 live). Gates: clippy
+  `-D warnings` exit 0, `fmt --all --check` exit 0, `xtask arch-check` ok (accepts `apps/*` →
+  `infamous-adapter-plugins`, as the task file says), and **`mise run rs-check` GREEN, exit 0**
+  (43 blocks, **409** tests = 402 + 7). MCP constraint verified by grep: `command.rs`/`event.rs`
+  import only `infamous_domain`, `infamous_units` and application-internal types — no
+  `infamous_adapter_*` anywhere in the payloads. CLI smoke: `plugin list`/`scan` exit 0;
+  `plugin install|enable|… com.example.a` → `error: PluginCatalog failed: unknown plugin
+  com.example.a`, exit 1 (existing reporting path). `git add` extended beyond the task file's
+  `crates/application apps/cli` with `crates/adapters/plugins/src/state.rs` and `Cargo.lock` (the
+  lock gained the `infamous-cli` → `infamous-adapter-plugins` edge) so the commit contains the race
+  fix and stays consistent.

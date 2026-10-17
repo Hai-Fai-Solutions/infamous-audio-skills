@@ -43,7 +43,7 @@ adapter type appears in `command.rs`.
 - Produces (`infamous-cli`): `infamous-audio plugin list|scan|install|uninstall|enable|disable`,
   plus the global flags `--bundled-plugins <DIR>` and `--allow-third-party`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Every test below references items this task does not define yet, so the step is red at compile
 time; that is the red step for this task.
@@ -263,7 +263,7 @@ mod tests {
     }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-application && cargo test -p infamous-cli`
 Expected: FAIL to compile; nothing runs. The first errors name exactly what is missing:
@@ -272,7 +272,7 @@ Expected: FAIL to compile; nothing runs. The first errors name exactly what is m
 `TopLevel``, `no method `to_command` found`, and in `router.rs` `this function takes 3 arguments
 but 2 were supplied` for `RouterHandler::new`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 **The commands.** In `crates/application/src/command.rs`, replace `CommandTarget` with:
 
@@ -646,7 +646,7 @@ fn status_text(status: &PluginStatus) -> String {
 The catalog is dropped when `run()` returns; `FolderCatalog`'s `Drop` records the clean exit, so
 `plugin` subcommands never leave a plugin marked active.
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-application && cargo test -p infamous-cli`
 Expected: PASS — the four `plugin_handler` tests, the extended router test
@@ -654,7 +654,7 @@ Expected: PASS — the four `plugin_handler` tests, the extended router test
 `plugin_commands_have_stable_names_and_the_plugin_target`,
 `the_plugin_subcommands_build_the_right_commands`, and the pre-existing tests.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings && cargo fmt --all
 --check && cargo xtask arch-check`
