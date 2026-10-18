@@ -219,6 +219,46 @@ fn main() -> ExitCode {
     }
 }
 
+/// Where the catalog looks. Only the `plugin` commands read the plugin folders, so only they need
+/// a home directory; the `logs` commands get the inert read-only catalog, which is never asked
+/// anything, and therefore empty folders.
+fn catalog_config(
+    command: &TopLevel,
+    bundled: Option<&Path>,
+    allow_third_party: bool,
+    exe_dir: &Path,
+) -> anyhow::Result<CatalogConfig> {
+    let bundled_dir = bundled.map_or_else(|| exe_dir.join("plugins"), Path::to_path_buf);
+    let dirs = match command {
+        TopLevel::Plugin(_) => {
+            let home = std::env::var("HOME")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .context("cannot determine the home directory (HOME is not set)")?;
+            PluginDirs::for_os(
+                std::env::consts::OS,
+                Path::new(&home),
+                std::env::var_os("XDG_DATA_HOME")
+                    .map(PathBuf::from)
+                    .as_deref(),
+                std::env::var_os("XDG_CONFIG_HOME")
+                    .map(PathBuf::from)
+                    .as_deref(),
+            )?
+        }
+        TopLevel::Logs(_) => PluginDirs {
+            managed: PathBuf::new(),
+            state_file: PathBuf::new(),
+            third_party: Vec::new(),
+        },
+    };
+    Ok(CatalogConfig {
+        bundled_dir,
+        dirs,
+        allow_third_party,
+    })
+}
+
 fn run(cli: Cli) -> anyhow::Result<()> {
     let directory = match cli.log_dir {
         Some(dir) => dir,
@@ -250,24 +290,6 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         .parent()
         .map(Path::to_path_buf)
         .context("the executable path has no parent directory")?;
-    let bundled = cli
-        .bundled_plugins
-        .clone()
-        .unwrap_or_else(|| exe_dir.join("plugins"));
-    let home = std::env::var("HOME")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .context("cannot determine the home directory (HOME is not set)")?;
-    let dirs = PluginDirs::for_os(
-        std::env::consts::OS,
-        Path::new(&home),
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .as_deref(),
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .as_deref(),
-    );
     // Only a *managing* plugin subcommand (install, uninstall, enable, disable) opens the
     // mutable catalog, which recovers the crash ledger and writes the state file. `plugin
     // list` and `plugin scan` open the read-only scanning catalog: they see the real
@@ -275,11 +297,12 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     // application without wiping its crash list (review finding M5, final review Fix 2).
     // Every other command gets the inert read-only view, which neither touches the ledger
     // nor spawns a scan helper.
-    let catalog_config = CatalogConfig {
-        bundled_dir: bundled,
-        dirs,
-        allow_third_party: cli.allow_third_party,
-    };
+    let catalog_config = catalog_config(
+        &cli.command,
+        cli.bundled_plugins.as_deref(),
+        cli.allow_third_party,
+        &exe_dir,
+    )?;
     let scanner = Box::new(ProcessScanner::new(exe_dir.join("infamous-plugin-scan")));
     let catalog = match &cli.command {
         TopLevel::Plugin(command) if command.manages_catalog() => {

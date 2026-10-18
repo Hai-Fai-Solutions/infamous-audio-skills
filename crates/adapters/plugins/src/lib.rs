@@ -10,7 +10,7 @@ mod scanner;
 mod state;
 
 pub use catalog::{CatalogConfig, FolderCatalog};
-pub use layout::PluginDirs;
+pub use layout::{PluginDirs, UnsupportedPlatform};
 pub use manifest::{MANIFEST_FILE, Manifest, ManifestEntry, hash_bundle};
 pub use process_scanner::{DEFAULT_SCAN_TIMEOUT, ProcessScanner};
 pub use scanner::{BundleScanner, ScanError, ScanReport, ScannedPlugin, parse_report};
