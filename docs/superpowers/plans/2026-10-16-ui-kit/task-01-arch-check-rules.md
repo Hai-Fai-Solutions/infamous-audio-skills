@@ -26,7 +26,8 @@ grep -n "^    [A-Z][A-Za-z]*,$" xtask/src/arch.rs | head -20
 ```
 
 Note whether `PluginSdk` is in the enum (sub-project 2, Task 1). The tests below list the layers
-explicitly; if `PluginSdk` exists, add `Layer::PluginSdk` to the `inner` array in the second test.
+explicitly; if `PluginSdk` exists, add `Layer::PluginSdk` to **both** arrays (`everything` and
+`inner`) — the "every layer" premise is the point of both tests.
 
 - [ ] **Step 2: Write the tests**
 
@@ -41,6 +42,7 @@ Add to `mod tests` in `xtask/src/arch.rs`, after the last existing test:
 
     #[test]
     fn ui_kit_depends_on_nothing_of_ours() {
+        // Update when a Layer variant is added: this array must list every layer.
         let everything = [
             Layer::Units,
             Layer::Domain,
@@ -61,6 +63,7 @@ Add to `mod tests` in `xtask/src/arch.rs`, after the last existing test:
     fn only_plugins_and_apps_may_use_ui_kit() {
         assert!(Layer::Plugin.may_depend_on(Layer::UiKit));
         assert!(Layer::App.may_depend_on(Layer::UiKit));
+        // Update when a Layer variant is added: this array must list every other layer.
         let inner = [
             Layer::Units,
             Layer::Domain,
@@ -68,6 +71,7 @@ Add to `mod tests` in `xtask/src/arch.rs`, after the last existing test:
             Layer::Mir,
             Layer::Application,
             Layer::Adapter,
+            Layer::Tool,
         ];
         for layer in inner {
             assert!(!layer.may_depend_on(Layer::UiKit), "{layer:?} must not depend on ui-kit");
@@ -118,7 +122,7 @@ In `ARCHITECTURE.md`, add this row to the crate table after `crates/mir`/`crates
 
 ```markdown
 | `crates/ui-kit` | reusable Vizia components, themes, parameter binding | nothing of ours |
-| `apps/gallery` | widget gallery (composition root) | `ui-kit` |
+| `apps/gallery` | widget gallery (composition root) | like `apps/*`: everything (additionally exercises `ui-kit`) |
 ```
 
 and add this paragraph below the table:

@@ -483,6 +483,7 @@ mod tests {
 
     #[test]
     fn ui_kit_depends_on_nothing_of_ours() {
+        // Update when a Layer variant is added: this array must list every layer.
         let everything = [
             Layer::Units,
             Layer::Domain,
@@ -492,6 +493,7 @@ mod tests {
             Layer::Adapter,
             Layer::App,
             Layer::Plugin,
+            Layer::PluginSdk,
             Layer::Tool,
         ];
         for target in everything {
@@ -506,6 +508,7 @@ mod tests {
     fn only_plugins_and_apps_may_use_ui_kit() {
         assert!(Layer::Plugin.may_depend_on(Layer::UiKit));
         assert!(Layer::App.may_depend_on(Layer::UiKit));
+        // Update when a Layer variant is added: this array must list every other layer.
         let inner = [
             Layer::Units,
             Layer::Domain,
@@ -514,6 +517,7 @@ mod tests {
             Layer::Application,
             Layer::Adapter,
             Layer::PluginSdk,
+            Layer::Tool,
         ];
         for layer in inner {
             assert!(

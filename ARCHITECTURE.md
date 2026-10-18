@@ -10,7 +10,7 @@ implementation (hard rewrite; the last Python version is tag `v0.11.0`). Design:
 | `crates/mir` | analysis | `dsp` |
 | `crates/application` | use cases, commands, middleware, ports | `domain`, `dsp`, `mir` |
 | `crates/ui-kit` | reusable Vizia components, themes, parameter binding | nothing of ours |
-| `apps/gallery` | widget gallery (composition root) | `ui-kit` |
+| `apps/gallery` | widget gallery (composition root) | like `apps/*`: everything (additionally exercises `ui-kit`) |
 | `crates/adapters/*` | port implementations | `application`, `domain`, `dsp`, `mir` |
 | `crates/plugin-sdk` | plugin SDK | `units`, `dsp` |
 | `apps/*` | composition roots | everything |
