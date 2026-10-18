@@ -264,7 +264,7 @@ fn a_third_party_plugin_active_during_a_crash_needs_confirmation() {
     catalog.set_enabled(&id("tp"), true).unwrap();
     catalog.locate(&id("tp")).unwrap();
     // The process dies here: no clean shutdown.
-    std::mem::forget(catalog);
+    catalog.crash();
 
     let reopened = env.open(true);
     assert_eq!(status_of(&reopened, "tp"), PluginStatus::NeedsConfirmation);
@@ -283,7 +283,7 @@ fn a_corrupt_state_file_fails_closed_on_crash_suspects() {
     catalog.set_enabled(&id("tp"), true).unwrap();
     catalog.locate(&id("tp")).unwrap();
     // The process dies here: tp stays active and becomes a crash suspect.
-    std::mem::forget(catalog);
+    catalog.crash();
     // Then the state file is damaged: nothing in it can be read any more.
     fs::write(
         env.dir.path().join("state/plugins-state.json"),
@@ -322,7 +322,7 @@ fn first_party_plugins_never_enter_the_crash_list() {
     catalog.install(&id("fp")).unwrap();
     catalog.set_enabled(&id("fp"), true).unwrap();
     catalog.locate(&id("fp")).unwrap();
-    std::mem::forget(catalog);
+    catalog.crash();
     let reopened = env.open(false);
     assert_eq!(status_of(&reopened, "fp"), PluginStatus::Enabled);
 }
@@ -347,7 +347,7 @@ fn a_read_only_catalog_touches_neither_the_state_file_nor_the_folders() {
     catalog.set_enabled(&id("tp"), true).unwrap();
     catalog.locate(&id("tp")).unwrap();
     // The process dies here: tp stays active in the ledger.
-    std::mem::forget(catalog);
+    catalog.crash();
     let ledger = env.dir.path().join("state/plugins-state.json");
     let before = fs::read(&ledger).unwrap();
 
@@ -425,4 +425,91 @@ fn a_read_only_scanning_catalog_lists_without_touching_the_ledger() {
     // becomes a crash suspect, which is what arms the confirmation gate.
     let managed = env.open(true);
     assert_eq!(status_of(&managed, "tp"), PluginStatus::NeedsConfirmation);
+}
+
+/// Review finding I2, first half: a second process that opens the catalog while the first one
+/// is running must not turn the first one's loaded plugin into a crash suspect.
+#[test]
+fn a_second_catalog_does_not_suspect_a_plugin_the_first_one_has_loaded() {
+    let env = Env::new();
+    let first = env.open(true);
+    first.set_enabled(&id("tp"), true).unwrap();
+    first.locate(&id("tp")).unwrap();
+
+    // `plugin enable …` in a terminal while the app runs: a managing catalog opens.
+    let second = env.open(true);
+    assert_eq!(status_of(&second, "tp"), PluginStatus::Enabled);
+    drop(second);
+
+    // The first catalog's entry survived the second one's open *and* its clean shutdown.
+    let ledger: serde_json::Value =
+        serde_json::from_slice(&fs::read(env.dir.path().join("state/plugins-state.json")).unwrap())
+            .unwrap();
+    assert_eq!(ledger["active"], serde_json::json!(["tp"]), "{ledger}");
+    assert_eq!(ledger["suspects"], serde_json::json!([]), "{ledger}");
+
+    // And it is still armed: when the first one dies, the plugin is a suspect.
+    first.crash();
+    let reopened = env.open(true);
+    assert_eq!(status_of(&reopened, "tp"), PluginStatus::NeedsConfirmation);
+}
+
+/// Review finding I2, second half: two catalogs must not overwrite each other's changes.
+#[test]
+fn a_second_catalog_sees_and_keeps_the_first_ones_changes() {
+    let env = Env::new();
+    let first = env.open(true);
+    let second = env.open(true);
+    first.set_enabled(&id("tp"), true).unwrap();
+    // The second catalog never heard of it, and writes something else.
+    second.install(&id("fp")).unwrap();
+    second.set_enabled(&id("fp"), true).unwrap();
+    // Before the fix this write replayed the second catalog's stale state and un-enabled `tp`.
+    let list = first.rescan().unwrap();
+    let status = |plugin: &str| {
+        list.iter()
+            .find(|p| p.id.0 == plugin)
+            .unwrap()
+            .status
+            .clone()
+    };
+    assert_eq!(status("tp"), PluginStatus::Enabled);
+    assert_eq!(status("fp"), PluginStatus::Enabled);
+}
+
+/// A clean exit releases the claim; a crash leaves it for the next start to find.
+#[test]
+fn a_clean_shutdown_releases_the_claim_and_the_lease_file() {
+    let env = Env::new();
+    let catalog = env.open(true);
+    catalog.set_enabled(&id("tp"), true).unwrap();
+    catalog.locate(&id("tp")).unwrap();
+    drop(catalog);
+    let ledger: serde_json::Value =
+        serde_json::from_slice(&fs::read(env.dir.path().join("state/plugins-state.json")).unwrap())
+            .unwrap();
+    assert_eq!(ledger["active"], serde_json::json!([]), "{ledger}");
+    assert_eq!(ledger["owners"], serde_json::json!({}), "{ledger}");
+    let leases = env.dir.path().join("state/plugins-state.leases");
+    assert_eq!(
+        fs::read_dir(leases).unwrap().count(),
+        0,
+        "a lease file was left behind"
+    );
+}
+
+/// Disabling a plugin from another process must not remove the claim of the process that has
+/// it loaded.
+#[test]
+fn disabling_from_another_catalog_keeps_the_running_catalogs_claim() {
+    let env = Env::new();
+    let running = env.open(true);
+    running.set_enabled(&id("tp"), true).unwrap();
+    running.locate(&id("tp")).unwrap();
+    let cli = env.open(true);
+    cli.set_enabled(&id("tp"), false).unwrap();
+    drop(cli);
+    running.crash();
+    let reopened = env.open(true);
+    assert_eq!(status_of(&reopened, "tp"), PluginStatus::NeedsConfirmation);
 }

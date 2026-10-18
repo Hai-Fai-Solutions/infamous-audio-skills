@@ -206,6 +206,10 @@ fn log_commands_leave_the_plugin_crash_ledger_untouched() {
 /// `list` and `scan` — precisely the commands someone runs beside the running
 /// application — open it read-only, so they can neither wipe that application's `active`
 /// list nor disarm the D6 crash-confirmation gate (final review Fix 2).
+/// The managing subcommands keep the full semantics for an entry nobody can vouch for: this
+/// ledger names no owner (a file written before owners existed), so opening the catalog recovers
+/// it. An entry whose owner is alive is *not* recovered — see
+/// `a_plugin_command_leaves_a_running_apps_ledger_entry_alone`.
 #[test]
 fn only_mutating_plugin_commands_recover_the_crash_ledger() {
     let dir = tempfile::tempdir().unwrap();
@@ -263,6 +267,77 @@ fn only_mutating_plugin_commands_recover_the_crash_ledger() {
     assert_eq!(out.status.code(), Some(1));
     let state: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_file).unwrap()).unwrap();
+    assert_eq!(state["active"], serde_json::json!([]), "{state}");
+    assert_eq!(
+        state["suspects"],
+        serde_json::json!(["com.example.running"]),
+        "{state}"
+    );
+}
+
+/// Review finding I2 end to end: `plugin enable` run while the desktop app is open (it holds a
+/// lease and has a third-party plugin loaded) must leave the app's ledger entry alone; the
+/// same entry with a dead owner is a crash and is recovered.
+#[test]
+fn a_plugin_command_leaves_a_running_apps_ledger_entry_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&home).unwrap();
+    let state_file = config.join("infamous-audio/plugins-state.json");
+    let leases = state_file.with_extension("leases");
+    std::fs::create_dir_all(&leases).unwrap();
+    let ledger = br#"{"active": ["com.example.running"], "enabled": ["com.example.running"],
+        "owners": {"com.example.running": ["app-1"]}}"#;
+    let run = |args: &[&str]| {
+        std::fs::write(&state_file, ledger).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
+            .arg("--log-dir")
+            .arg(dir.path().join("logs"))
+            .args(args)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("XDG_DATA_HOME", dir.path().join("data"))
+            .output()
+            .unwrap()
+    };
+    let read_state = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&state_file).unwrap()).unwrap()
+    };
+
+    // The app is alive: its lease file exists and is locked by this test process.
+    let app = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(leases.join("app-1"))
+        .unwrap();
+    app.lock().unwrap();
+    let out = run(&["plugin", "enable", "com.example.running"]);
+    assert_eq!(out.status.code(), Some(1), "an unknown plugin is reported");
+    let state = read_state();
+    assert_eq!(
+        state["active"],
+        serde_json::json!(["com.example.running"]),
+        "{state}"
+    );
+    assert_eq!(
+        state["owners"]["com.example.running"],
+        serde_json::json!(["app-1"]),
+        "{state}"
+    );
+    assert_eq!(state["suspects"], serde_json::json!([]), "{state}");
+    assert_eq!(
+        state["enabled"],
+        serde_json::json!(["com.example.running"]),
+        "{state}"
+    );
+
+    // The app died: the lock is gone with it, the file stays. Now it is a crash.
+    drop(app);
+    let out = run(&["plugin", "enable", "com.example.running"]);
+    assert_eq!(out.status.code(), Some(1));
+    let state = read_state();
     assert_eq!(state["active"], serde_json::json!([]), "{state}");
     assert_eq!(
         state["suspects"],

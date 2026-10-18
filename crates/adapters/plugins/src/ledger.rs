@@ -8,14 +8,6 @@
 //!
 //! Both fail closed: whatever cannot be established counts as "not alive".
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the catalog starts using the ledger in the next task"
-    )
-)]
-
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
