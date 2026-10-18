@@ -123,6 +123,15 @@ pub enum EngineEvent {
         /// The slot that was rebuilt.
         slot: SlotId,
     },
+    /// A plugin asked to be restarted but the rebuilt effect chain could not be compiled. The
+    /// running chain stays as it was (so its latency compensation may be stale) and the request
+    /// is not retried.
+    PluginRestartFailed {
+        /// The slot that asked to be restarted.
+        slot: SlotId,
+        /// Why the chain could not be built.
+        reason: String,
+    },
     /// `process` failed `count` more times for this slot since the last poll. Audio passes
     /// through unchanged while a plugin fails.
     PluginProcessFailures {
@@ -387,6 +396,9 @@ fn rebuild_restarted(
     let mut collected: HashMap<SlotId, SlotControls> = HashMap::new();
     let mut built: Vec<(StemId, ChainRuntime)> = Vec::new();
     let mut master_chain: Option<Box<ChainRuntime>> = None;
+    // Why a chain could not be rebuilt, by stem; the running chain stays in place.
+    let mut failures: Vec<(StemId, String)> = Vec::new();
+    let mut master_failure: Option<String> = None;
     for &stem_id in &stems {
         let Some(stem_spec) = spec.stem(stem_id) else {
             continue;
@@ -397,8 +409,17 @@ fn rebuild_restarted(
             ramp_frames: RAMP_FRAMES,
             controls: ControlSink::default(),
         };
-        let Ok(chain) = stem_chain(stem_spec, &ctx, spec.sample_rate) else {
-            continue;
+        let chain = match stem_chain(stem_spec, &ctx, spec.sample_rate) {
+            Ok(chain) => chain,
+            Err(error) => {
+                tracing::warn!(
+                    stem = stem_id.0,
+                    %error,
+                    "a plugin restart could not rebuild its chain; the running chain stays"
+                );
+                failures.push((stem_id, error.to_string()));
+                continue;
+            }
         };
         collected.extend(ctx.controls.take());
         built.push((stem_id, chain));
@@ -411,11 +432,18 @@ fn rebuild_restarted(
             ramp_frames: RAMP_FRAMES,
             controls: ControlSink::default(),
         };
-        if let Ok(chain) =
-            ChainRuntime::build_collecting(&slots, 2, registry, spec.sample_rate, &ctx.controls)
-        {
-            collected.extend(ctx.controls.take());
-            master_chain = Some(Box::new(chain));
+        match ChainRuntime::build_collecting(&slots, 2, registry, spec.sample_rate, &ctx.controls) {
+            Ok(chain) => {
+                collected.extend(ctx.controls.take());
+                master_chain = Some(Box::new(chain));
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "a plugin restart could not rebuild the master chain; the running chain stays"
+                );
+                master_failure = Some(error.to_string());
+            }
         }
     }
 
@@ -489,21 +517,37 @@ fn rebuild_restarted(
             running.graveyard.push(old);
         }
     }
-    // Report every restart whose chain was actually rebuilt.
+    // Report every restart: rebuilt, or why it could not be.
     for &slot in restarts {
-        let in_built = (master && built_master && spec.master.slots.iter().any(|s| s.id == slot))
+        let in_master = spec.master.slots.iter().any(|s| s.id == slot);
+        let in_built = (master && built_master && in_master)
             || rebuilt.iter().any(|stem_id| {
-                spec.stem(*stem_id).is_some_and(|stem| {
-                    stem.input_slots
-                        .iter()
-                        .chain(&stem.insert_slots)
-                        .any(|s| s.id == slot)
-                })
+                spec.stem(*stem_id)
+                    .is_some_and(|stem| stem_holds(stem, slot))
             });
         if in_built {
             events.push(EngineEvent::PluginRestarted { slot });
+            continue;
+        }
+        let reason = master_failure.clone().filter(|_| in_master).or_else(|| {
+            failures.iter().find_map(|(stem_id, reason)| {
+                spec.stem(*stem_id)
+                    .is_some_and(|stem| stem_holds(stem, slot))
+                    .then(|| reason.clone())
+            })
+        });
+        if let Some(reason) = reason {
+            events.push(EngineEvent::PluginRestartFailed { slot, reason });
         }
     }
+}
+
+/// True when `slot` is one of the chain slots of `stem`.
+fn stem_holds(stem: &StemSpec, slot: SlotId) -> bool {
+    stem.input_slots
+        .iter()
+        .chain(&stem.insert_slots)
+        .any(|s| s.id == slot)
 }
 
 impl<B: AudioBackend> NativeEngine<B> {
@@ -1269,6 +1313,8 @@ mod tests {
             pub drops: Arc<Mutex<Vec<(u32, &'static str)>>>,
             /// The slot of every creation, in order.
             pub created: Arc<Mutex<Vec<EffectSlot>>>,
+            /// While set, the resolver refuses to create effects: how a rebuild fails.
+            pub fail_creations: Arc<AtomicBool>,
         }
 
         impl FakePlugin {
@@ -1281,6 +1327,7 @@ mod tests {
                     restart_once: Arc::new(AtomicBool::new(false)),
                     drops: Arc::default(),
                     created: Arc::default(),
+                    fail_creations: Arc::new(AtomicBool::new(false)),
                 }
             }
         }
@@ -1313,6 +1360,9 @@ mod tests {
         impl EffectResolver for FakeResolver {
             fn create(&self, request: &CreateRequest<'_>) -> Result<CreatedEffect, String> {
                 self.0.created.lock().unwrap().push(request.slot.clone());
+                if self.0.fail_creations.load(Ordering::Relaxed) {
+                    return Err("the fake plugin refused to start".to_owned());
+                }
                 static NEXT: AtomicU32 = AtomicU32::new(1);
                 let id = NEXT.fetch_add(1, Ordering::Relaxed);
                 Ok(CreatedEffect {
@@ -1462,6 +1512,58 @@ mod tests {
             rebuilt.params.get("Gain"),
             Some(&0.75_f32),
             "the current parameter values must be carried into the rebuilt slot"
+        );
+    }
+
+    /// Review finding M3: a rebuild whose chain cannot be compiled used to vanish. The running
+    /// plugin must stay, the failure must be reported once, and the request must not loop.
+    #[test]
+    fn a_restart_whose_rebuild_fails_is_reported_and_keeps_the_running_plugin() {
+        let plugin = FakePlugin::new();
+        let restart_once = Arc::clone(&plugin.restart_once);
+        let fail = Arc::clone(&plugin.fail_creations);
+        let created = Arc::clone(&plugin.created);
+        let mut e = fake_engine(plugin);
+        assert_eq!(created.lock().unwrap().len(), 1);
+
+        fail.store(true, Ordering::Relaxed);
+        restart_once.store(true, Ordering::Relaxed);
+        let events = e.poll();
+
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                EngineEvent::PluginRestartFailed { slot, reason }
+                    if *slot == SlotId(1) && reason.contains("the fake plugin refused to start")
+            )),
+            "the failed rebuild was not reported: {events:?}"
+        );
+        assert!(
+            !events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "a failed rebuild claimed success: {events:?}"
+        );
+        assert_eq!(
+            created.lock().unwrap().len(),
+            2,
+            "the rebuild was attempted once"
+        );
+        assert_eq!(
+            e.loaded_effects().len(),
+            1,
+            "the running plugin must stay in place"
+        );
+        // The request was consumed: the next poll neither retries nor repeats the report.
+        let quiet = e.poll();
+        assert!(
+            !quiet
+                .iter()
+                .any(|event| matches!(event, EngineEvent::PluginRestartFailed { .. })),
+            "{quiet:?}"
+        );
+        assert_eq!(
+            created.lock().unwrap().len(),
+            2,
+            "a failed rebuild must not be retried"
         );
     }
 
