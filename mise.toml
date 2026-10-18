@@ -39,7 +39,7 @@ run = "cargo bench -p infamous-adapter-engine"
 description = "ui-kit's headless core builds and tests without Vizia or Skia"
 run = [
     "cargo test -p infamous-ui-kit --no-default-features",
-    "sh -c '! cargo tree -p infamous-ui-kit --no-default-features -e normal,dev,build | grep -i -E \"vizia|skia\"'",
+    "sh -c 'out=$(cargo tree -p infamous-ui-kit --no-default-features -e normal,dev,build) || exit 1; if printf \"%s\\n\" \"$out\" | grep -i -E \"vizia|skia\"; then echo \"ui-kit-headless: Vizia/Skia leaked into the headless tree\" >&2; exit 1; fi'",
 ]
 
 [tasks.plugin-validate]
