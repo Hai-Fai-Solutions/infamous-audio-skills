@@ -1,5 +1,6 @@
 //! The audio-thread half of a hosted plugin.
 
+use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -199,6 +200,41 @@ impl ClapEffect {
     }
 }
 
+/// How a block can break the contract between the engine and a hosted plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockViolation {
+    /// More frames than the buffers prepared in [`ClapEffect::new`].
+    TooManyFrames,
+    /// A channel count the plugin instance was not built for.
+    ChannelMismatch,
+}
+
+impl fmt::Display for BlockViolation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooManyFrames => write!(
+                f,
+                "the engine must never hand a hosted plugin more than {MAX_FRAMES} frames"
+            ),
+            Self::ChannelMismatch => {
+                write!(f, "a hosted plugin is built for a fixed channel layout")
+            }
+        }
+    }
+}
+
+/// What is wrong with a block of `frames` frames and `channels` channels for an instance built
+/// for `expected` channels, if anything. An empty block is fine (the caller skips it).
+fn block_violation(frames: usize, channels: usize, expected: usize) -> Option<BlockViolation> {
+    if frames > MAX_FRAMES {
+        Some(BlockViolation::TooManyFrames)
+    } else if channels != expected {
+        Some(BlockViolation::ChannelMismatch)
+    } else {
+        None
+    }
+}
+
 impl AudioEffect for ClapEffect {
     fn channel_support(&self) -> ChannelSupport {
         self.support
@@ -214,22 +250,20 @@ impl AudioEffect for ClapEffect {
 
     fn process(&mut self, channels: &mut [&mut [f32]]) {
         let frames = channels.first().map_or(0, |c| c.len());
-        debug_assert!(
-            channels.first().is_none_or(|c| c.len() <= MAX_FRAMES),
-            "the engine must never hand a hosted plugin more than {MAX_FRAMES} frames"
-        );
-        if frames == 0 || frames > MAX_FRAMES {
-            // Release builds return instead of processing a truncated block (P9): the debug
-            // assertion above catches the violation where it can be seen, and nothing the
-            // engine runs can exceed `MAX_FRAMES` — the offline render clamps to it too.
+        if frames == 0 {
             return;
         }
-        debug_assert_eq!(
-            channels.len(),
-            self.channels,
-            "a hosted plugin is built for a fixed channel layout"
+        let violation = block_violation(frames, channels.len(), self.channels);
+        // Debug builds stop where the bug can be seen. Release builds pass the block through
+        // untouched (never a truncated block) and count the violation, so a splitting bug in the
+        // engine is reported as a plugin failure instead of a plugin that quietly stopped (M2).
+        debug_assert!(
+            violation.is_none(),
+            "{}",
+            violation.map_or_else(String::new, |v| v.to_string())
         );
-        if channels.len() != self.channels {
+        if violation.is_some() {
+            self.flags.failures.fetch_add(1, Ordering::Relaxed);
             return;
         }
         for (copy, channel) in self.input.iter_mut().zip(channels.iter()) {
@@ -282,6 +316,35 @@ impl AudioEffect for ClapEffect {
 mod tests {
     use super::super::CHANGE_QUEUE;
     use super::*;
+
+    /// The block contract as data: what the debug assertion rejects and what release counts.
+    #[test]
+    fn the_block_contract_names_both_violations() {
+        assert_eq!(block_violation(128, 2, 2), None);
+        assert_eq!(
+            block_violation(MAX_FRAMES, 1, 1),
+            None,
+            "the limit itself is allowed"
+        );
+        assert_eq!(
+            block_violation(MAX_FRAMES + 1, 2, 2),
+            Some(BlockViolation::TooManyFrames)
+        );
+        assert_eq!(
+            block_violation(128, 1, 2),
+            Some(BlockViolation::ChannelMismatch)
+        );
+        assert!(
+            BlockViolation::TooManyFrames
+                .to_string()
+                .contains("the engine must never hand a hosted plugin more than")
+        );
+        assert!(
+            BlockViolation::ChannelMismatch
+                .to_string()
+                .contains("a hosted plugin is built for a fixed channel layout")
+        );
+    }
 
     /// The flush decision: queued host changes flush as before; a plugin's own request flushes
     /// even with nothing queued, and is consumed so it flushes once.
