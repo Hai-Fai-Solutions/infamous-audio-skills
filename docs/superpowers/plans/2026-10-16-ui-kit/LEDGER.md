@@ -1,13 +1,15 @@
 # ui-kit — Progress Ledger
 
-One row per task. Append-only: never rewrite history. After any crash or restart, resume from the
-first task that is not `done`.
+One row per task; update only your own row's Status/Commit/Note — never rewrite or delete a past
+note. Status vocabulary: `pending` / `in-progress` / `done` / `blocked`. This file is what survives
+context loss: after any crash, interruption or restart, read it and resume from the first task that
+is not `done`.
 
 | Task | Status | Commit | Note |
 |---|---|---|---|
 | 0 repo-and-api-inventory | done | 32a9d8b | 43/43 API checks PASS; licences BSL-1.0 only; 3 extra unmaintained advisories (RUSTSEC-2026-0370/71/72) need human acceptance at U1 |
 | 1 arch-check-rules | pending | | |
-| 2 licence-policy | pending | | Needs human decision U1 first |
+| 2 licence-policy | pending | | U1 answered: allow BSL-1.0, ack FIVE unmaintained advisories (RUSTSEC-2025-0057, -2026-0192, -0370, -0371, -0372; last three added 2026-10-18 after Task 0 probe). Task file + shared-constraints already updated. |
 | 3 crate-skeleton | pending | | |
 | 4 normalized-and-range | pending | | |
 | 5 steps | pending | | |

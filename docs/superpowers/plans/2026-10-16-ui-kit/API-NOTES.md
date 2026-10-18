@@ -92,24 +92,25 @@ error[unmaintained]: `zvariant_derive` is unmaintained
 advisories FAILED
 ```
 
-**DEVIATION (recorded, not acted on):** `RUSTSEC-2026-0370`, `RUSTSEC-2026-0371`,
+**DEVIATION (recorded, now resolved at the U1 gate):** `RUSTSEC-2026-0370`, `RUSTSEC-2026-0371`,
 `RUSTSEC-2026-0372` are three `unmaintained` advisories beyond the two the plan documents.
 They were published **2026-10-16/17** — after (or on) the day the plan was written — which is why
-the 2026-10-16 expectation saw exactly two. Dependency chain (all three):
+the 2026-10-16 expectation saw exactly two. Dependency chain (dependency → dependent, all three):
 
 ```
-zvariant v5.15.1 / zbus v5.19.0 / zbus_names, zvariant_derive
-  └── accesskit_atspi_common v0.18.1 → accesskit_unix v0.21.1 → accesskit_winit v0.32.2
-      └── vizia_winit v0.4.0 → vizia v0.4.0     (the `accesskit` + `wayland` features)
+vizia v0.4.0 → vizia_winit v0.4.0 → accesskit_winit v0.32.2 → accesskit_unix v0.21.1
+  → accesskit_atspi_common v0.18.1 → zbus v5.19.0 → zvariant v5.15.1 / zbus_names / zvariant_derive
 ```
 
 All three are the same advisory class as the two already expected (`unmaintained`; "No safe
 upgrade is available"), they only appear with the winit/accesskit backend (never the headless
 core), and accepting any advisory beyond the documented two requires the human (decision U1 —
-shared-constraints: "nothing else may be ignored without the human"). **This is a stop-and-ask
-item for Task 2's U1 gate, not a licence rejection, GPL, vulnerability or `unsound` entry; Task 0
-records it for that decision.** The two plan-documented advisories are present exactly as
-expected: `RUSTSEC-2025-0057` (fxhash, via vizia_core/vizia_style) and `RUSTSEC-2026-0192`
+shared-constraints: "nothing else may be ignored without the human"). **This was the stop-and-ask
+item for Task 2's U1 gate, not a licence rejection, GPL, vulnerability or `unsound` entry.**
+**RESOLVED 2026-10-18: the human folded all three into U1.** `task-02-licence-policy.md` and
+`shared-constraints.md` were updated in the same commit to expect five ignores. If a future probe
+finds a sixth, that is again a stop-and-ask. The two plan-documented advisories are present exactly
+as expected: `RUSTSEC-2025-0057` (fxhash, via vizia_core/vizia_style) and `RUSTSEC-2026-0192`
 (ttf-parser, via winit → sctk-adwaita → ab_glyph).
 
 ## Check script (Step 5)
@@ -199,6 +200,6 @@ nih_plug_vizia: {"errors":[{"detail":"crate `nih_plug_vizia` does not exist"}]}
 | 3 registry download (0.4.0, MIT, 105 crates, skia-safe 0.93.1) | PASS |
 | 4 licences + bans (BSL-1.0 only, no GPL) | PASS |
 | 4 advisories | 2 expected present; **3 extra `unmaintained`** (`RUSTSEC-2026-0370/71/72`,
-  published 2026-10-16/17) → human decision at Task 2 / U1 |
+  published 2026-10-16/17) → **resolved 2026-10-18: folded into U1** (see DEVIATION above) |
 | 5 API check script | PASS — 43/43, no DIFF |
 | 6 editor-embedding facts | PASS |

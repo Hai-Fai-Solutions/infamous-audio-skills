@@ -40,7 +40,7 @@ the umbrella is
   functions of integration tests (`tests/*.rs`): such files start with an inner `#![allow(...)]` for
   exactly the lints they need.
 - Licences: only MIT/Apache/BSD/ISC/Zlib/CC0/Unicode/BSL-1.0 and MPL-2.0 (unmodified);
-  `cargo deny check` must pass after every dependency change (licences, bans, sources and advisories; Task 2 records the two accepted `unmaintained` advisories `RUSTSEC-2025-0057` and `RUSTSEC-2026-0192`, nothing else may be ignored without the human). New dependencies and their pins:
+  `cargo deny check` must pass after every dependency change (licences, bans, sources and advisories; Task 2 records the five accepted `unmaintained` advisories `RUSTSEC-2025-0057`, `RUSTSEC-2026-0192`, `RUSTSEC-2026-0370`, `RUSTSEC-2026-0371` and `RUSTSEC-2026-0372` — the last three added 2026-10-18 after Task 0's probe, all via the `winit`/`accesskit` Wayland chain, human-approved as part of U1 — nothing else may be ignored without the human). New dependencies and their pins:
   `vizia_core =0.4.0` (no default features), `vizia =0.4.0` (only in `apps/gallery`, features
   `winit x11 wayland accesskit`), `thiserror` (already in the workspace). Never enable the
   `clipboard` or `markdown` features of Vizia (they bring `BSL-1.0` crates beyond the allowed one and
