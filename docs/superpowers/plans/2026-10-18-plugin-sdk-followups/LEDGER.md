@@ -30,16 +30,16 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 | 10 | M15, M8 (HOME) | 2 | no | done | 3990b23 | one unreproduced CLI test flake seen once |
 | 11 | M8 (helper, bundled dir), P6 | 3 | no (advised before app-shell Task 25) | done | f141341 | dist walk-through ok |
 | 12 | M8 (confirm) | 4 | no | done | 9ea09a4 | |
-| 13 | M7 | 5 | no (advised before app-shell Task 32: new `PluginInfo` field) | pending | | |
+| 13 | M7 | 5 | no (advised before app-shell Task 32: new `PluginInfo` field) | done | f6deb89 | |
 | 14 | M5 | 6 | no | pending | | |
 | 15 | M4 | 4 | no | done | bfd1bd0 | |
 | 16 | M6 | 7 | no | pending | | |
 | 17 | I4 | 5 | no | done | 45689a0 | mutation check seen |
-| 18 | M17 (fuzz) | 6 | no | pending | | |
-| 19 | M17 (stress) | 6 | no | pending | | |
+| 18 | M17 (fuzz) | 6 | no | done | 8c2a2c6 | V6 answered: compressor recovers from NaN/inf bursts; plan test strengthened (block_len) |
+| 19 | M17 (stress) | 6 | no | done | cbf4290 | bench numbers taken under load; smoke test mutation-checked at merge |
 | 20 | M12 | 5 | no | done | 7cf90a4 | two mutation checks seen |
 | 21 | M13 | 7 | no | pending | | |
-| 22 | M14 | 6 | no | pending | | |
+| 22 | M14 | 6 | no | done | 4e3e657 | write-side assertion not exercised by the mutation |
 | 23 | M16 (drift) | 8 | no | pending | | |
 | 24 | M16 (record), P1, P5, closure | 9 | no | pending | | |
 
@@ -51,3 +51,4 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 - 2026-10-18 — Round 3 merged (Tasks 3, 4, 7, 11) at 919ee4d; merges clean (`apps/cli/tests/cli.rs` auto-merged); `mise run rs-check` green with no workers running. **Phase A (Tasks 1-3, the sub-project 4 gates) is done.** Workers saw load-related flakes on the shared target dir (`live::tests::a_starved_reader_is_exactly_one_underrun`, two CLI ledger tests) that passed on rerun; none reproduced in the clean gate.
 - 2026-10-18 — Round 4 merged (Tasks 5, 8, 12, 15) at 6da1e3f; `mise run rs-check` green with no workers running. Phase A review (195b615..893e539): no critical issues. Important: (1) CLI test `a_plugin_command_leaves_a_running_apps_ledger_entry_alone` lacks `--scan-helper` and depends on a pre-built helper; (2) Task 7's release-profile tests do not run in the gate (decision 7); (3) `locate` loads a third-party plugin even when its ledger claim fails (fails open). Items 1 and 3 plus minor findings (stale lease sweep, `FolderCatalog::crash` doc warning) go to the "R4 fixes" worker below; the other minors are accepted/logged: shutdown-in-Drop can wait up to LOCK_PATIENCE; `flags.flush.store(false)` after a successful run could drop a racing request; Lease needs flock support; a clean CLI shutdown clears `unverified`.
 - 2026-10-18 — Round 5 merged (Tasks 9, 17, 20 and the R4 fixes) at bb5dd30; `mise run rs-check` green with no workers running. R4 (3d4d6be, 0a0ee34): the CLI ledger test passes its own `--scan-helper` and asserts the unknown-plugin message; `locate` fails closed (`LocateError::Unusable`) when a third-party claim cannot be recorded; `open` sweeps stale lease files; `Lease::acquire` now takes the ledger lock so create+lock cannot interleave with the sweep (lock order: ledger lock, then non-blocking lease try_lock); `crash` doc warning. Task 9's worker skipped the behavioural red; the orchestrator removed the pre-check from `SlotControls::set_param` and `a_later_copy_that_cannot_take_the_change_stops_it_before_any_copy_moves` failed as it should (restored). Round-5 session-limit interruption: all four workers were relaunched from clean worktrees.
+- 2026-10-18 — Round 6 merged (Tasks 13, 18, 19, 22) at 17094f1; `mise run rs-check` green with no workers running. Orchestrator mutation check on Task 19's smoke test (plugins removed from the graph) failed as it should (`left: 0, right: 6`), file restored. Task 13's worker saw a stale-artifact compile error in the shared target that cleared on rerun. Tasks 14 and 21 now start; 16 follows 14.
