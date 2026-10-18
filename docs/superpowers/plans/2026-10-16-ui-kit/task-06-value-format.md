@@ -34,6 +34,10 @@ In `value/mod.rs` add `mod format;` (first in the list of `mod` lines, keeping t
 
 ```rust
 //! Text for values: the live status of a slider, a dial caption and accessibility text.
+//!
+//! Formatting is fixed C locale: `.` as the decimal separator, English unit strings, one space
+//! before the unit. Localisation is a non-goal (spec); do not "fix" this against a locale table —
+//! the tests pin the exact strings.
 
 #[cfg(test)]
 mod tests {
@@ -57,6 +61,9 @@ mod tests {
         assert_eq!(ValueFormat::Hz.format(999.4), "999 Hz");
         assert_eq!(ValueFormat::Hz.format(1000.0), "1.00 kHz");
         assert_eq!(ValueFormat::Hz.format(12_500.0), "12.50 kHz");
+        // Rounding happens after the threshold test: the boundary band renders rounded Hz.
+        assert_eq!(ValueFormat::Hz.format(999.6), "1000 Hz");
+        assert_eq!(ValueFormat::Hz.format(-1000.0), "-1.00 kHz");
     }
 
     #[test]
@@ -93,6 +100,10 @@ Replace everything above `#[cfg(test)]` in `format.rs` with:
 
 ```rust
 //! Text for values: the live status of a slider, a dial caption and accessibility text.
+//!
+//! Formatting is fixed C locale: `.` as the decimal separator, English unit strings, one space
+//! before the unit. Localisation is a non-goal (spec); do not "fix" this against a locale table —
+//! the tests pin the exact strings.
 
 /// How a plain value is shown.
 #[derive(Debug, Clone, PartialEq)]
@@ -102,14 +113,18 @@ pub enum ValueFormat {
         /// Digits after the decimal point.
         precision: u8,
     },
-    /// Hertz below 1000, kilohertz (two decimals) from 1000.
+    /// Hertz below 1000 with **zero** decimals, kilohertz (two decimals) from 1000.
+    ///
+    /// The zero-decimal rule means sub-1 Hz values render as `0 Hz`; a parameter that swings
+    /// below 1 Hz (an LFO rate, for example) should use
+    /// `Number { suffix: "Hz".into(), precision: 2 }` instead.
     Hz,
     /// Milliseconds, for example `10.0 ms`.
     Ms {
         /// Digits after the decimal point.
         precision: u8,
     },
-    /// A percentage in 0..100, for example `35 %`.
+    /// A percentage, for example `35 %`. Not clamped: callers supply a value in 0..100.
     Percent {
         /// Digits after the decimal point.
         precision: u8,
@@ -129,7 +144,9 @@ pub enum ValueFormat {
 }
 
 impl ValueFormat {
-    /// Formats `plain`.
+    /// Formats `plain`: the value rounded to the variant's precision, the unit appended after one
+    /// space. Inputs are expected to be finite; non-finite values render as `NaN`/`inf` text
+    /// rather than panicking, and nothing is clamped.
     pub fn format(&self, plain: f32) -> String {
         match self {
             Self::Db { precision } => format!("{} dB", fixed(plain, *precision)),
