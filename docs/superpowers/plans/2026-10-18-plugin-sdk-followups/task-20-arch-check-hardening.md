@@ -448,10 +448,12 @@ fn run_arch_check() -> ExitCode {
 Run: `cargo test -p xtask && cargo xtask arch-check` — Expected: PASS, `arch-check: ok`.
 
 Mutation checks (restore with `git checkout` afterwards):
-1. add `clack-host = "0.2"` to `crates/application/Cargo.toml` → `cargo xtask arch-check` must fail with
-   `infamous-application (Application) must not depend on clack-host`;
+1. add `clack-host = "0.2"` directly under the `[dependencies]` header of `crates/application/Cargo.toml`
+   (not at the end of the file: that lands inside `[lints]`, the manifest stops parsing and cargo fails
+   before arch-check runs) → `cargo xtask arch-check` must fail with
+   `infamous-application (Application) must not depend on clack-host: plugin formats are the adapters' business`;
 2. delete the `print_stdout = "deny"` line from `crates/adapters/engine/Cargo.toml` → it must report
-   `lint clippy.print_stdout is missing`.
+   `lint clippy.print_stdout is missing (the workspace sets "deny")`.
 
 - [ ] **Step 6: Gate and commit**
 

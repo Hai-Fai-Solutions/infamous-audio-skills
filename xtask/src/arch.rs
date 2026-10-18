@@ -86,6 +86,8 @@ pub struct Crate {
     pub dir: PathBuf,
     /// Names of dependencies that are referenced by path.
     pub path_deps: Vec<String>,
+    /// Names of every dependency, whatever its kind or source (crates.io, git or path).
+    pub dependencies: Vec<String>,
 }
 
 /// The crates of the workspace.
@@ -123,6 +125,15 @@ pub enum Violation {
         /// The unknown dependency.
         dependency: String,
     },
+    /// A crate below the adapters depends on a plugin-format crate (`clack-*`, `nice-plug*`).
+    ForbiddenExternal {
+        /// Depending crate.
+        krate: String,
+        /// Its layer.
+        layer: Layer,
+        /// The dependency.
+        dependency: String,
+    },
 }
 
 impl fmt::Display for Violation {
@@ -150,8 +161,29 @@ impl fmt::Display for Violation {
                     "{krate} has a path dependency on {dependency}, which is not a workspace member"
                 )
             }
+            Self::ForbiddenExternal {
+                krate,
+                layer,
+                dependency,
+            } => write!(
+                f,
+                "{krate} ({layer:?}) must not depend on {dependency}: plugin formats are the adapters' business"
+            ),
         }
     }
+}
+
+/// The layers whose crates must stay free of plugin-format libraries.
+fn knows_no_plugin_format(layer: Layer) -> bool {
+    matches!(
+        layer,
+        Layer::Units | Layer::Domain | Layer::Dsp | Layer::Mir | Layer::Application
+    )
+}
+
+/// CLAP host/plugin frameworks: `clack-*` (hosting) and `nice-plug*`/`nih-plug*` (plugins).
+fn is_plugin_format_crate(name: &str) -> bool {
+    name.starts_with("clack-") || name.starts_with("nice-plug") || name.starts_with("nih-plug")
 }
 
 /// Checks every crate's path dependencies against the layer table.
@@ -187,6 +219,17 @@ pub fn check(workspace: &Workspace) -> Vec<Violation> {
                     });
                 }
                 Some(Some(_)) => {}
+            }
+        }
+        if knows_no_plugin_format(from_layer) {
+            for dep in &krate.dependencies {
+                if is_plugin_format_crate(dep) {
+                    violations.push(Violation::ForbiddenExternal {
+                        krate: krate.name.clone(),
+                        layer: from_layer,
+                        dependency: dep.clone(),
+                    });
+                }
             }
         }
     }
@@ -241,10 +284,19 @@ pub fn parse_metadata(json: &[u8]) -> Result<Workspace, String> {
                     .collect()
             })
             .unwrap_or_default();
+        let dependencies = package["dependencies"]
+            .as_array()
+            .map(|deps| {
+                deps.iter()
+                    .filter_map(|d| d["name"].as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
         crates.push(Crate {
             name,
             dir,
             path_deps,
+            dependencies,
         });
     }
     Ok(Workspace { crates })
@@ -260,7 +312,64 @@ mod tests {
             name: name.to_owned(),
             dir: PathBuf::from(dir),
             path_deps: deps.iter().map(|d| (*d).to_owned()).collect(),
+            dependencies: deps.iter().map(|d| (*d).to_owned()).collect(),
         }
+    }
+
+    /// A crate with extra, non-path dependencies (crates.io names).
+    fn krate_using(name: &str, dir: &str, external: &[&str]) -> Crate {
+        Crate {
+            dependencies: external.iter().map(|d| (*d).to_owned()).collect(),
+            ..krate(name, dir, &[])
+        }
+    }
+
+    /// Review finding M12: the layers below the adapters know no plugin format.
+    #[test]
+    fn plugin_format_crates_are_forbidden_below_the_adapters() {
+        for (dir, layer) in [
+            ("crates/units", Layer::Units),
+            ("crates/domain", Layer::Domain),
+            ("crates/dsp", Layer::Dsp),
+            ("crates/mir", Layer::Mir),
+            ("crates/application", Layer::Application),
+        ] {
+            for dependency in [
+                "clack-host",
+                "clack-extensions",
+                "nice-plug",
+                "nice-plug-core",
+            ] {
+                let ws = Workspace {
+                    crates: vec![krate_using("lower", dir, &["serde", dependency])],
+                };
+                assert_eq!(
+                    check(&ws),
+                    vec![Violation::ForbiddenExternal {
+                        krate: "lower".to_owned(),
+                        layer,
+                        dependency: dependency.to_owned(),
+                    }],
+                    "{dir} depending on {dependency}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn adapters_the_sdk_and_plugins_may_use_plugin_format_crates() {
+        let ws = Workspace {
+            crates: vec![
+                krate_using(
+                    "engine",
+                    "crates/adapters/engine",
+                    &["clack-host", "clack-extensions"],
+                ),
+                krate_using("sdk", "crates/plugin-sdk", &["nice-plug"]),
+                krate_using("plugin", "plugins/compressor", &["nice-plug"]),
+            ],
+        };
+        assert_eq!(check(&ws), vec![]);
     }
 
     #[test]
@@ -473,5 +582,9 @@ mod tests {
         assert_eq!(ws.crates.len(), 1);
         assert_eq!(ws.crates[0].dir, PathBuf::from("crates/mir"));
         assert_eq!(ws.crates[0].path_deps, vec!["infamous-dsp".to_owned()]);
+        assert_eq!(
+            ws.crates[0].dependencies,
+            vec!["infamous-dsp".to_owned(), "serde_json".to_owned()]
+        );
     }
 }

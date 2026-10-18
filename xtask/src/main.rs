@@ -4,6 +4,7 @@
 #![allow(clippy::print_stdout)]
 
 mod arch;
+mod lints;
 mod package;
 
 use std::path::PathBuf;
@@ -56,21 +57,33 @@ fn run_dist() -> ExitCode {
 }
 
 fn run_arch_check() -> ExitCode {
-    match arch::load_workspace().map(|ws| arch::check(&ws)) {
-        Ok(violations) if violations.is_empty() => {
-            println!("arch-check: ok");
-            ExitCode::SUCCESS
-        }
-        Ok(violations) => {
-            for violation in &violations {
-                eprintln!("arch-check: {violation}");
-            }
-            ExitCode::FAILURE
-        }
+    let workspace = match arch::load_workspace() {
+        Ok(workspace) => workspace,
         Err(error) => {
             eprintln!("arch-check: {error}");
-            ExitCode::from(2)
+            return ExitCode::from(2);
         }
+    };
+    let mut problems: Vec<String> = arch::check(&workspace)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    match lints::check(&root, &workspace) {
+        Ok(found) => problems.extend(found),
+        Err(error) => {
+            eprintln!("arch-check: {error}");
+            return ExitCode::from(2);
+        }
+    }
+    if problems.is_empty() {
+        println!("arch-check: ok");
+        ExitCode::SUCCESS
+    } else {
+        for problem in &problems {
+            eprintln!("arch-check: {problem}");
+        }
+        ExitCode::FAILURE
     }
 }
 
