@@ -12,6 +12,7 @@ use infamous_application::{
 use infamous_domain::PluginId;
 
 use crate::layout::PluginDirs;
+use crate::ledger::{self, Lease};
 use crate::manifest::{MANIFEST_FILE, Manifest, ManifestEntry, hash_bundle};
 use crate::scanner::{BundleScanner, ScannedPlugin};
 use crate::state::CatalogState;
@@ -48,6 +49,8 @@ pub struct FolderCatalog {
     /// open and on `rescan`, which spawns the scan helpers but still never writes the
     /// state file. Only the inert read-only view for diagnostics commands sets this false.
     scans: bool,
+    /// Proof that this process is alive; `None` for the read-only catalogs, which own nothing.
+    lease: Option<Lease>,
     inner: Mutex<Inner>,
 }
 
@@ -199,17 +202,22 @@ impl FolderCatalog {
     /// Opens the catalog: reads the saved state, treats plugins that were active at the last
     /// (unclean) exit as crash suspects, and scans the folders.
     pub fn open(config: CatalogConfig, scanner: Box<dyn BundleScanner>) -> Result<Self, PortError> {
-        let mut state = CatalogState::load(&config.dirs.state_file);
-        // Until Task 3 records owners, nobody can vouch for an `active` entry: recover all of them.
-        state.recover_from_crash(&|_| false);
-        state
-            .save(&config.dirs.state_file)
-            .map_err(|e| io_error("cannot save the plugin state", e))?;
+        let state_file = config.dirs.state_file.clone();
+        // The lease comes first: nothing is claimed before it exists, and once it is locked
+        // every other process sees this one as alive.
+        let lease = Lease::acquire(&state_file)
+            .map_err(|e| io_error("cannot take the plugin ledger lease", e))?;
+        // Only entries whose owner is dead are crashes; a running app's entries stay (I2).
+        let (state, ()) = ledger::update(&state_file, |state| {
+            state.recover_from_crash(&|lease_id| ledger::owner_is_alive(&state_file, lease_id));
+        })
+        .map_err(|e| io_error("cannot save the plugin state", e))?;
         let catalog = Self {
             config,
             scanner,
             read_only: false,
             scans: true,
+            lease: Some(lease),
             inner: Mutex::new(Inner {
                 entries: Vec::new(),
                 state,
@@ -235,6 +243,7 @@ impl FolderCatalog {
             scanner,
             read_only: true,
             scans: false,
+            lease: None,
             inner: Mutex::new(Inner {
                 entries: Vec::new(),
                 state: CatalogState::default(),
@@ -260,6 +269,7 @@ impl FolderCatalog {
             scanner,
             read_only: true,
             scans: true,
+            lease: None,
             inner: Mutex::new(Inner {
                 entries: Vec::new(),
                 state,
@@ -269,22 +279,33 @@ impl FolderCatalog {
         catalog
     }
 
-    /// Records a clean exit: no plugin is any more active, and the state file was just
-    /// rewritten in a known-good shape, so a corrupt file's fail-closed flag is cleared.
-    /// Also done on drop.
+    /// Records a clean exit: this process no longer has any plugin loaded, and the state file is
+    /// rewritten in a known-good shape, so a corrupt file's fail-closed flag is cleared. Other
+    /// processes' claims are left alone. Also done on drop; the lease file goes last (when the
+    /// field drops), so no claim ever outlives its lease by design.
     pub fn shutdown(&self) {
-        if self.read_only {
+        let Some(lease) = &self.lease else {
             return;
-        }
+        };
+        let lease_id = lease.id().to_owned();
         let mut inner = self.lock();
-        if inner.state.active.is_empty() && !inner.state.unverified {
-            return;
-        }
-        inner.state.active.clear();
-        inner.state.unverified = false;
-        if let Err(error) = inner.state.save(&self.config.dirs.state_file) {
+        let released = self.update_state(&mut inner, |state| {
+            state.release(&lease_id);
+            state.unverified = false;
+        });
+        if let Err(error) = released {
             tracing::warn!(%error, "cannot save the plugin state at shutdown");
         }
+    }
+
+    /// Test support: behaves like a process that died. The lease lock is released but nothing
+    /// is cleaned up — the ledger keeps this catalog's claims, the lease file stays.
+    #[doc(hidden)]
+    pub fn crash(mut self) {
+        if let Some(lease) = self.lease.take() {
+            lease.abandon();
+        }
+        // `Drop` runs `shutdown`, which does nothing without a lease.
     }
 
     /// The error every mutating operation fails with on a read-only catalog.
@@ -302,11 +323,17 @@ impl FolderCatalog {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn save(&self, inner: &Inner) -> Result<(), PortError> {
-        inner
-            .state
-            .save(&self.config.dirs.state_file)
-            .map_err(|e| io_error("cannot save the plugin state", e))
+    /// Runs `change` on the state file as it is now, under the ledger lock, and adopts the
+    /// result as this catalog's view of the state.
+    fn update_state<R>(
+        &self,
+        inner: &mut Inner,
+        change: impl FnOnce(&mut CatalogState) -> R,
+    ) -> Result<R, PortError> {
+        let (state, result) = ledger::update(&self.config.dirs.state_file, change)
+            .map_err(|e| io_error("cannot save the plugin state", e))?;
+        inner.state = state;
+        Ok(result)
     }
 
     /// Rebuilds the entry list from the folders.
@@ -478,11 +505,20 @@ impl PluginLocator for FolderCatalog {
                 reason,
             });
         }
-        if third_party
-            && inner.state.active.insert(id.0.clone())
-            && let Err(error) = inner.state.save(&self.config.dirs.state_file)
-        {
-            tracing::warn!(%error, "cannot record the active plugin for crash detection");
+        if third_party && let Some(lease) = &self.lease {
+            let mine = inner
+                .state
+                .owners
+                .get(&id.0)
+                .is_some_and(|owners| owners.contains(lease.id()));
+            if !mine {
+                let (plugin, lease_id) = (id.0.clone(), lease.id().to_owned());
+                if let Err(error) =
+                    self.update_state(&mut inner, |state| state.claim(&plugin, &lease_id))
+                {
+                    tracing::warn!(%error, "cannot record the active plugin for crash detection");
+                }
+            }
         }
         Ok(location)
     }
@@ -502,6 +538,8 @@ impl PluginCatalog for FolderCatalog {
             ));
         }
         let mut inner = self.lock();
+        // Another process may have changed the state since this catalog last looked.
+        inner.state = CatalogState::load(&self.config.dirs.state_file);
         self.refresh(&mut inner);
         Ok(inner.entries.iter().map(|e| e.info.clone()).collect())
     }
@@ -559,8 +597,10 @@ impl PluginCatalog for FolderCatalog {
         let mut manifest = self.installed_manifest();
         manifest.plugins.retain(|e| e.file != name);
         self.write_installed_manifest(&manifest)?;
-        inner.state.enabled.remove(&id.0);
-        self.save(&inner)?;
+        let plugin = id.0.clone();
+        self.update_state(&mut inner, |state| {
+            state.enabled.remove(&plugin);
+        })?;
         self.refresh(&mut inner);
         Ok(())
     }
@@ -577,14 +617,21 @@ impl PluginCatalog for FolderCatalog {
             }
             _ => {}
         }
-        if enabled {
-            inner.state.enabled.insert(id.0.clone());
-            inner.state.suspects.remove(&id.0);
-        } else {
-            inner.state.enabled.remove(&id.0);
-            inner.state.active.remove(&id.0);
-        }
-        self.save(&inner)?;
+        let plugin = id.0.clone();
+        let lease_id = self.lease.as_ref().map(|lease| lease.id().to_owned());
+        self.update_state(&mut inner, |state| {
+            if enabled {
+                state.enabled.insert(plugin.clone());
+                state.suspects.remove(&plugin);
+            } else {
+                state.enabled.remove(&plugin);
+                // Only this process's own claim: a plugin the running app has loaded stays
+                // armed until the app exits.
+                if let Some(lease_id) = &lease_id {
+                    state.release_plugin(&plugin, lease_id);
+                }
+            }
+        })?;
         let status = if enabled {
             PluginStatus::Enabled
         } else {

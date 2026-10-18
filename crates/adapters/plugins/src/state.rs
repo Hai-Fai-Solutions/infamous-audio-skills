@@ -84,14 +84,6 @@ impl CatalogState {
     }
 }
 
-// Used by the catalog from Task 3 on; until then only the tests call the claim/release half.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the catalog starts claiming plugins in the next task"
-    )
-)]
 impl CatalogState {
     /// Records that the process holding `lease` has `plugin` loaded.
     pub fn claim(&mut self, plugin: &str, lease: &str) {
