@@ -5,7 +5,7 @@ first task that is not `done`.
 
 | Task | Status | Commit | Note |
 |---|---|---|---|
-| 0 repo-and-api-inventory | in-progress | | probes run; API-NOTES drafted; 3 extra unmaintained advisories flagged for U1/Task 2 |
+| 0 repo-and-api-inventory | done | 32a9d8b | 43/43 API checks PASS; licences BSL-1.0 only; 3 extra unmaintained advisories (RUSTSEC-2026-0370/71/72) need human acceptance at U1 |
 | 1 arch-check-rules | pending | | |
 | 2 licence-policy | pending | | Needs human decision U1 first |
 | 3 crate-skeleton | pending | | |
