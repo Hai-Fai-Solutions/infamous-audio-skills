@@ -40,7 +40,7 @@ spec builds on. Each sub-project gets its own spec → plan → implementation c
 | D10 | New clean project format plus a one-time importer for old projects | No legacy format in the new design; old projects stay untouched |
 | D11 | License: core and our plugins stay MIT; buy a license before accepting GPL; GPL only as a separately distributed, out-of-process add-on; `cargo-deny` blocks GPL crates in the core; MPL-2.0 allowed for unmodified dependencies | Keeps every distribution option open |
 | D12 | Third-party CLAP plugins: host written generically from day one; enabled only behind an experimental setting (sandboxed scan, crash list) until out-of-process hosting exists | Keeps M1 focused; adding support later is a switch, not a rewrite |
-| D13 | Plugin editors always open as floating windows, kept above the app with CLAP `set_transient()` | CLAP does not support embedding on Wayland; one behavior everywhere |
+| D13 | Plugin editors always open as floating windows, kept above the app with CLAP `set_transient()` | CLAP does not support embedding on Wayland; one behavior everywhere — **deferred**: no plugin editors are hosted for now (plugin SDK spec D14); if editors return, this is how they open. |
 | D14 | Bevy is not used for the UI | Cannot render inside a DAW plugin window; breaking release every 3–4 months; ECS conflicts with the layered architecture |
 
 ## Non-goals
@@ -228,7 +228,7 @@ files without conversion. The schema is versioned (`log.schema_version`) and cov
   (`rubato`) and stored as a raw f32 cache file; peaks come from the same pass. Reader threads
   prefetch from the cache into ring buffers; the audio thread only reads ring buffers.
 - **CLAP hosting** (moved to sub-project 2, see `2026-10-15-audio-engine-design.md`): lifecycle on the main thread, `process()` on the audio thread; parameter
-  changes as sample-accurate CLAP events; state through the CLAP state extension; latency
+  changes as CLAP events delivered at the start of the next block (block-granular, plugin SDK spec D10); state through the CLAP state extension; latency
   compensation across stems when a plugin reports latency. The host is generic (D12).
 - **Live warp:** a stretch node per stem (`timestretch` realtime engine) follows the tempo map.
 - **Export:** the same graph rendered faster than realtime as a job without a device, so export
@@ -272,8 +272,8 @@ Every expensive function splits into a cached expensive stage and an instant che
 
 - **Identity:** our plugins are standard CLAP plugins (`com.hai-fai.infamous.<name>`), one crate
   each under `plugins/`.
-- **Trust:** first-party plugins are verified by SHA-256 plus a signed manifest (pattern of the
-  existing separation installer). Third-party CLAP plugins: experimental setting only (D12),
+- **Trust:** first-party plugins are verified by SHA-256 against a manifest (the manifest is unsigned until distribution, sub-project 10; see the trust notes in
+  `crates/adapters/plugins/src/manifest.rs`). Third-party CLAP plugins: experimental setting only (D12),
   scanned in a helper process, with a crash list that asks before reloading a plugin that was
   active during a crash.
 - **Catalog states:** Available → Installed → Enabled/Disabled; uninstall returns to Available.
@@ -282,12 +282,11 @@ Every expensive function splits into a cached expensive stage and an instant che
   exist from M1.
 - **Locations:** app-managed folder (Linux `~/.local/share/infamous-audio/plugins`, macOS
   `~/Library/Application Support/infamous-audio/plugins`); optional link into `~/.clap` or
-  `~/Library/Audio/Plug-Ins/CLAP` for DAW use.
-- **Editors:** each plugin ships its own Vizia editor built from `ui-kit`, identical in the app and
-  in DAWs. Floating window, kept above the app (D13). Plugin-specific displays (gain-reduction
-  meter, curves) live inside the plugin. Fallback: a generic panel built from CLAP parameter
-  metadata with `ui-kit` controls, used when an editor cannot open, for plugins without an editor,
-  and for automation and MCP.
+  `~/Library/Audio/Plug-Ins/CLAP` for DAW use (the link into the DAW folders is not implemented; it belongs to distribution).
+- **Editors:** plugin GUIs are not hosted (plugin SDK spec D14). The app drives plugin parameters through
+  its own generic panel built from CLAP parameter metadata with `ui-kit` controls; the same metadata serves
+  automation and MCP. Plugin-specific displays (gain-reduction meter, curves) are app UI. A plugin editor
+  for use inside a DAW is a separate, later decision.
 - **Missing plugins:** a project keeps plugin id, version and state; a missing or disabled plugin
   leaves a placeholder slot that keeps its state and passes audio through. Uninstalling a plugin
   used by an open project warns.
