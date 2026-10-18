@@ -100,7 +100,7 @@ problem and Task 2 allowed it. Advisory findings are a stop-and-ask condition.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add Cargo.toml mise.toml crates/ui-kit
+git add Cargo.toml Cargo.lock mise.toml crates/ui-kit
 git commit -m "feat(ui-kit): add the crate skeleton with a headless feature split"
 ```
 
