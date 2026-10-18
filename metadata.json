@@ -1,0 +1,33 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M57SZZ17KC4QSYTD0VJ4DM5T",
+  "strategy": "manual-commit",
+  "branch": "fix/compressor-db-knee",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/dsp/src/compressor/mod.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 186636,
+    "cache_read_tokens": 370175,
+    "output_tokens": 1654,
+    "api_call_count": 3,
+    "subagent_tokens": {
+      "input_tokens": 18,
+      "cache_creation_tokens": 73114,
+      "cache_read_tokens": 491085,
+      "output_tokens": 6433,
+      "api_call_count": 9
+    }
+  }
+}
