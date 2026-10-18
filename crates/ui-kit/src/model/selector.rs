@@ -98,6 +98,11 @@ impl SelectorModel {
             SelectorInput::Previous => self.index.saturating_sub(1),
             SelectorInput::Pick(index) => index.min(last),
             SelectorInput::Scroll(notches) => {
+                // A non-finite notch count would poison the accumulator (NaN makes every
+                // later scroll truncate to zero) or overflow the index cast.
+                if !notches.is_finite() {
+                    return out;
+                }
                 self.scroll_accumulated += notches;
                 let whole = self.scroll_accumulated.trunc();
                 self.scroll_accumulated -= whole;
@@ -179,6 +184,23 @@ mod tests {
         assert!(selector.handle(SelectorInput::Scroll(0.5)).is_empty());
         assert_eq!(selector.index(), 0);
         assert_eq!(selector.handle(SelectorInput::Next).len(), 3);
+        assert_eq!(selector.index(), 1);
+    }
+
+    #[test]
+    fn non_finite_scrolls_are_ignored() {
+        let mut selector = presets();
+        assert!(selector.handle(SelectorInput::Scroll(f32::NAN)).is_empty());
+        assert!(
+            selector
+                .handle(SelectorInput::Scroll(f32::INFINITY))
+                .is_empty()
+        );
+        assert_eq!(selector.index(), 0);
+        // The accumulator survives: a real notch still does nothing on its own…
+        assert!(selector.handle(SelectorInput::Scroll(0.5)).is_empty());
+        // …and a second one steps exactly once, so NaN never poisoned the residue.
+        assert_eq!(selector.handle(SelectorInput::Scroll(0.5)).len(), 3);
         assert_eq!(selector.index(), 1);
     }
 }

@@ -439,7 +439,7 @@ Append to `crates/ui-kit/assets/themes/widgets.css`:
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 98 unit tests (95 + 3 slider) and 3 `theme_contract` tests.
+Expected: PASS: 99 unit tests (96 + 3 slider) and 3 `theme_contract` tests.
 
 - [ ] **Step 6: Gate and commit**
 

@@ -275,7 +275,7 @@ fn custom_properties(css: &str, definitions: bool) -> Vec<String> {
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS: 88 unit tests (86 + 2 theme) and 3 integration tests in `theme_contract`.
+Expected: PASS: 89 unit tests (87 + 2 theme) and 3 integration tests in `theme_contract`.
 
 - [ ] **Step 6: Gate and commit**
 
