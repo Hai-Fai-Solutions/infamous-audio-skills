@@ -1,0 +1,1 @@
+Subproject 4 needs to be planned. Please follow the pattern of subproject2: small tasks, that an llm with a smaller contextsize can execute in subagents.
