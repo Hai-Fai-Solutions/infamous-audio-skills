@@ -381,3 +381,48 @@ fn a_read_only_catalog_touches_neither_the_state_file_nor_the_folders() {
     let reopened = env.open(true);
     assert_eq!(status_of(&reopened, "tp"), PluginStatus::NeedsConfirmation);
 }
+
+/// The read-only *scanning* catalog behind `plugin list` and `plugin scan` shows the real
+/// entries — including their statuses, read from the ledger — but never recovers or
+/// rewrites that ledger: crash recovery belongs to the managing subcommands alone
+/// (final review Fix 2).
+#[test]
+fn a_read_only_scanning_catalog_lists_without_touching_the_ledger() {
+    let env = Env::new();
+    // The app is running right now: a third-party plugin is active in the ledger.
+    let ledger = env.dir.path().join("state/plugins-state.json");
+    fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+    let raw = br#"{"active": ["tp"], "enabled": ["tp"]}"#;
+    fs::write(&ledger, raw).unwrap();
+
+    let view =
+        FolderCatalog::open_read_only_scanning(env.config(true), Box::new(env.scanner.clone()));
+    // It scans the folders, so both bundles are listed, with the enabled set from the
+    // ledger applied — tp is enabled, fp has never been installed.
+    assert_eq!(view.list().len(), 2);
+    assert_eq!(status_of(&view, "tp"), PluginStatus::Enabled);
+    assert_eq!(status_of(&view, "fp"), PluginStatus::Available);
+    // `plugin scan` works on it: folders are re-read, new files show up.
+    fs::write(env.dir.path().join("third/late.clap"), b"x").unwrap();
+    let rescanned = view.rescan().unwrap();
+    assert!(rescanned.iter().any(|p| matches!(
+        &p.status,
+        PluginStatus::Broken { reason } if reason.contains("late.clap")
+    )));
+    // Managing operations stay refused: this catalog never writes anything.
+    assert!(view.install(&id("fp")).is_err());
+    assert!(view.uninstall(&id("fp")).is_err());
+    assert!(view.set_enabled(&id("fp"), true).is_err());
+    assert_eq!(
+        fs::read(&ledger).unwrap(),
+        raw,
+        "opening, scanning or dropping the view touched the ledger"
+    );
+    drop(view);
+    assert_eq!(fs::read(&ledger).unwrap(), raw, "dropping the view wrote");
+
+    // The managing catalog opened afterwards still recovers the ledger as before: active
+    // becomes a crash suspect, which is what arms the confirmation gate.
+    let managed = env.open(true);
+    assert_eq!(status_of(&managed, "tp"), PluginStatus::NeedsConfirmation);
+}

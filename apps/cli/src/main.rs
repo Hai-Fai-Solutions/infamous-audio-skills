@@ -92,6 +92,20 @@ enum PluginCommand {
 }
 
 impl PluginCommand {
+    /// True for the subcommands that manage the catalog: only they open it mutably (and
+    /// thereby recover the crash ledger). `list` and `scan` merely look, so they get the
+    /// read-only catalog and can run beside the running application without wiping its
+    /// `active` list or disarming the crash-confirmation gate (final review Fix 2).
+    fn manages_catalog(&self) -> bool {
+        matches!(
+            self,
+            Self::Install { .. }
+                | Self::Uninstall { .. }
+                | Self::Enable { .. }
+                | Self::Disable { .. }
+        )
+    }
+
     /// The application command this subcommand asks for.
     fn to_command(&self) -> Command {
         match self {
@@ -254,10 +268,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             .map(PathBuf::from)
             .as_deref(),
     );
-    // Only a plugin subcommand manages plugins: it opens the full catalog, which recovers
-    // the crash ledger and scans the plugin folders. Every other command gets a read-only
-    // view, so a `logs` command running beside the running application can neither wipe
-    // that application's crash list nor spawn scan helpers (review finding M5).
+    // Only a *managing* plugin subcommand (install, uninstall, enable, disable) opens the
+    // mutable catalog, which recovers the crash ledger and writes the state file. `plugin
+    // list` and `plugin scan` open the read-only scanning catalog: they see the real
+    // entries but never recover or rewrite the ledger, so they can run beside the running
+    // application without wiping its crash list (review finding M5, final review Fix 2).
+    // Every other command gets the inert read-only view, which neither touches the ledger
+    // nor spawns a scan helper.
     let catalog_config = CatalogConfig {
         bundled_dir: bundled,
         dirs,
@@ -265,7 +282,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     };
     let scanner = Box::new(ProcessScanner::new(exe_dir.join("infamous-plugin-scan")));
     let catalog = match &cli.command {
-        TopLevel::Plugin(_) => FolderCatalog::open(catalog_config, scanner)?,
+        TopLevel::Plugin(command) if command.manages_catalog() => {
+            FolderCatalog::open(catalog_config, scanner)?
+        }
+        TopLevel::Plugin(_) => FolderCatalog::open_read_only_scanning(catalog_config, scanner),
         TopLevel::Logs(_) => FolderCatalog::open_read_only(catalog_config, scanner),
     };
     let pipeline = Pipeline::new(RouterHandler::new(

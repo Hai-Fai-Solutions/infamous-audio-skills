@@ -200,39 +200,67 @@ fn log_commands_leave_the_plugin_crash_ledger_untouched() {
     );
 }
 
-/// The commands that *do* manage plugins keep the full semantics: opening the catalog
-/// recovers the ledger, so a plugin that was active at the last unclean exit becomes a
-/// crash suspect again (review finding M5: this must not be weakened).
+/// The plugin subcommands split into two kinds: only the ones that *manage* the catalog
+/// open it mutably and recover the crash ledger, so a plugin active at the last unclean
+/// exit becomes a crash suspect again (review finding M5: this must not be weakened).
+/// `list` and `scan` — precisely the commands someone runs beside the running
+/// application — open it read-only, so they can neither wipe that application's `active`
+/// list nor disarm the D6 crash-confirmation gate (final review Fix 2).
 #[test]
-fn plugin_commands_still_recover_the_crash_ledger() {
+fn only_mutating_plugin_commands_recover_the_crash_ledger() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let config = dir.path().join("config");
     std::fs::create_dir_all(&home).unwrap();
     let state_file = config.join("infamous-audio/plugins-state.json");
     std::fs::create_dir_all(state_file.parent().unwrap()).unwrap();
-    std::fs::write(
-        &state_file,
-        br#"{"active": ["com.example.running"], "enabled": ["com.example.running"]}"#,
-    )
-    .unwrap();
+    let ledger = br#"{"active": ["com.example.running"], "enabled": ["com.example.running"]}"#;
+    let run = |args: &[&str]| {
+        // Each phase starts from the same ledger, so one run's writes cannot mask another's.
+        std::fs::write(&state_file, ledger).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
+            .arg("--log-dir")
+            .arg(dir.path().join("logs"))
+            .args(args)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("XDG_DATA_HOME", dir.path().join("data"))
+            .output()
+            .unwrap()
+    };
 
-    let out = Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
-        .arg("--log-dir")
-        .arg(dir.path().join("logs"))
-        .args(["plugin", "list"])
-        .env("HOME", &home)
-        .env("XDG_CONFIG_HOME", &config)
-        .env("XDG_DATA_HOME", dir.path().join("data"))
-        .output()
-        .unwrap();
+    // `list` leaves the ledger byte-for-byte as it was: the running app's active list and
+    // its crash detection keep working.
+    let out = run(&["plugin", "list"]);
     assert!(
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    // The ledger recorded the plugin as active at an unclean exit: the managing command
-    // flags it as a crash suspect again, which is what arms the confirmation gate.
+    assert_eq!(
+        std::fs::read(&state_file).unwrap(),
+        ledger,
+        "`plugin list` rewrote the crash ledger"
+    );
+
+    // `scan` only rescans the folders; the ledger must come through untouched as well.
+    let out = run(&["plugin", "scan"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&state_file).unwrap(),
+        ledger,
+        "`plugin scan` rewrote the crash ledger"
+    );
+
+    // The managing subcommands keep the full semantics: opening the catalog recovers the
+    // ledger. `enable` reports an unknown plugin here (the test installs none), but the
+    // recovery happens when the mutable catalog opens, before the command body runs.
+    let out = run(&["plugin", "enable", "com.example.running"]);
+    assert_eq!(out.status.code(), Some(1));
     let state: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&state_file).unwrap()).unwrap();
     assert_eq!(state["active"], serde_json::json!([]), "{state}");

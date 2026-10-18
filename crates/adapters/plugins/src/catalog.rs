@@ -44,6 +44,10 @@ pub struct FolderCatalog {
     /// True when opened read-only: it then never touches the state file (no crash
     /// recovery, no save, no shutdown write) and refuses every mutation.
     read_only: bool,
+    /// True when this catalog answers scans: it refreshes the entries from the folders at
+    /// open and on `rescan`, which spawns the scan helpers but still never writes the
+    /// state file. Only the inert read-only view for diagnostics commands sets this false.
+    scans: bool,
     inner: Mutex<Inner>,
 }
 
@@ -197,6 +201,7 @@ impl FolderCatalog {
             config,
             scanner,
             read_only: false,
+            scans: true,
             inner: Mutex::new(Inner {
                 entries: Vec::new(),
                 state,
@@ -221,11 +226,39 @@ impl FolderCatalog {
             config,
             scanner,
             read_only: true,
+            scans: false,
             inner: Mutex::new(Inner {
                 entries: Vec::new(),
                 state: CatalogState::default(),
             }),
         }
+    }
+
+    /// Opens the catalog read-only for the commands that only *look*: `plugin list` and
+    /// `plugin scan`.
+    ///
+    /// The difference to [`Self::open_read_only`] is the scan: these commands must show
+    /// the real entries, so the folders are read (and scan helpers spawned, as a scan must
+    /// do), but the crash ledger is only *loaded* — never recovered or rewritten. Crash
+    /// recovery belongs to the process that manages plugins (`install`, `uninstall`,
+    /// `enable`, `disable`), which is what keeps a `plugin list` run beside the running
+    /// application from wiping that application's `active` list and disarming the D6
+    /// confirmation gate (final review Fix 2). Mutations stay refused and dropping the
+    /// catalog writes nothing.
+    pub fn open_read_only_scanning(config: CatalogConfig, scanner: Box<dyn BundleScanner>) -> Self {
+        let state = CatalogState::load(&config.dirs.state_file);
+        let catalog = Self {
+            config,
+            scanner,
+            read_only: true,
+            scans: true,
+            inner: Mutex::new(Inner {
+                entries: Vec::new(),
+                state,
+            }),
+        };
+        catalog.refresh(&mut catalog.lock());
+        catalog
     }
 
     /// Records a clean exit: no plugin is any more active, and the state file was just
@@ -394,7 +427,9 @@ fn find<'a>(inner: &'a Inner, id: &PluginId) -> Result<&'a Entry, PortError> {
 
 impl PluginLocator for FolderCatalog {
     fn locate(&self, id: &PluginId) -> Result<PluginLocation, LocateError> {
-        // A read-only catalog has no entries and must never record an active plugin.
+        // A read-only catalog never records an active plugin (that would write the state
+        // file), so it cannot be used as a loader at all — reporting NotInstalled keeps
+        // both the inert view and the `list`/`scan` view from loading anything.
         if self.read_only {
             return Err(LocateError::NotInstalled(id.clone()));
         }
@@ -451,7 +486,13 @@ impl PluginCatalog for FolderCatalog {
     }
 
     fn rescan(&self) -> Result<Vec<PluginInfo>, PortError> {
-        self.refuse_mutation()?;
+        // Rescanning only re-reads the folders — it never writes the state file — so the
+        // read-only scanning catalog answers it; the inert view (no scan ever) refuses.
+        if !self.scans {
+            return Err(port(
+                "the catalog was opened without scanning; plugin commands manage the catalog",
+            ));
+        }
         let mut inner = self.lock();
         self.refresh(&mut inner);
         Ok(inner.entries.iter().map(|e| e.info.clone()).collect())
