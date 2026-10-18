@@ -41,11 +41,29 @@ impl Manifest {
     pub const SCHEMA: u32 = 1;
 
     /// Reads `dir/manifest.json`; `None` when there is none.
+    ///
+    /// A manifest whose `schema` is not [`Self::SCHEMA`] is an error, never a document to
+    /// read under schema-1 semantics: a newer format could describe the folder differently
+    /// (different verification fields, different trust assumptions), so it fails closed —
+    /// the callers treat an unreadable manifest as "no manifest" and refuse the bundles.
+    /// The same rule the scan-report parser applies to foreign report schemas (L-1).
     pub fn read(dir: &Path) -> io::Result<Option<Self>> {
         match fs::read(dir.join(MANIFEST_FILE)) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+            Ok(bytes) => {
+                let manifest: Self = serde_json::from_slice(&bytes)
+                    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                if manifest.schema != Self::SCHEMA {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "manifest schema {} is not understood (expected {})",
+                            manifest.schema,
+                            Self::SCHEMA
+                        ),
+                    ));
+                }
+                Ok(Some(manifest))
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
@@ -152,5 +170,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(MANIFEST_FILE), b"{").unwrap();
         assert!(Manifest::read(dir.path()).is_err());
+    }
+
+    /// A manifest from a format this build does not understand must be rejected, not read
+    /// under schema-1 semantics — the same rule `parse_report` applies to scan reports
+    /// (final review L-1).
+    #[test]
+    fn a_manifest_from_a_foreign_schema_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join(MANIFEST_FILE),
+            br#"{"schema": 2, "plugins": [{"file": "x.clap", "sha256": "00", "id": "com.x", "version": "1"}]}"#,
+        )
+        .unwrap();
+        let error = Manifest::read(dir.path()).unwrap_err();
+        assert!(
+            error.to_string().contains("schema 2"),
+            "the error must name the rejected schema: {error}"
+        );
     }
 }
