@@ -5,4 +5,5 @@
 //! hosts implement `binding::ParamBinding` and the widgets drive it.
 
 pub mod binding;
+pub mod input;
 pub mod value;
