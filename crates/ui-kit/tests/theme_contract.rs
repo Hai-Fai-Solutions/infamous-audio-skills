@@ -29,13 +29,79 @@ fn every_token_the_widgets_use_is_defined_by_every_theme() {
 #[test]
 fn widget_css_contains_no_literal_colours() {
     for (number, line) in stripped_code(widgets_css()).lines().enumerate() {
-        let literal = line.contains('#')
-            || line.contains("rgb(")
-            || line.contains("rgba(")
-            || line.contains("hsl(")
-            || line.contains("oklch(");
-        assert!(!literal, "line {} has a literal colour: {line}", number + 1);
+        assert!(
+            !has_literal_colour(line),
+            "line {} has a literal colour: {line}",
+            number + 1
+        );
     }
+}
+
+/// Whether one comment-stripped line carries a literal colour in any form the contract tracks:
+/// a hex `#…`, a functional colour (`rgb(`, `rgba(`, `hsl(`, `hsla(`, `oklch(`, `color-mix(`),
+/// or a keyword colour as a whole word (see [`NAMED_COLOURS`]).
+fn has_literal_colour(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    lower.contains('#')
+        || lower.contains("rgb(")
+        || lower.contains("rgba(")
+        || lower.contains("hsl(")
+        || lower.contains("hsla(")
+        || lower.contains("oklch(")
+        || lower.contains("color-mix(")
+        || keyword_runs(line).any(|run| NAMED_COLOURS.contains(&run.as_str()))
+}
+
+#[test]
+fn other_colour_forms_are_caught() {
+    // Each form the hex/functional scan alone would miss.
+    assert!(detects(".x { color: white; }"));
+    assert!(detects(".x { color: hsla(0, 0%, 100%, 0.5); }"));
+    assert!(detects(
+        ".x { color: color-mix(in srgb, var(--ui-accent), var(--ui-panel)); }"
+    ));
+    assert!(detects(".x { background: transparent; }"));
+    // Word boundary: a colour keyword inside a class name is an identifier, not a literal.
+    assert!(!detects(
+        ".white-panel { background-color: var(--ui-surface); }"
+    ));
+    assert!(!detects(".transparent-panel { color: var(--ui-text); }"));
+}
+
+fn detects(css: &str) -> bool {
+    stripped_code(css).lines().any(has_literal_colour)
+}
+
+/// The CSS keyword colours the contract treats as literals: the 16 basic named colours plus
+/// `transparent`. The basic list is deliberate — obscure names (`LightGoldenrodYellow`) are out
+/// of scope; the hex and functional checks are the teeth.
+const NAMED_COLOURS: [&str; 17] = [
+    "aqua",
+    "black",
+    "blue",
+    "fuchsia",
+    "gray",
+    "green",
+    "lime",
+    "maroon",
+    "navy",
+    "olive",
+    "purple",
+    "red",
+    "silver",
+    "teal",
+    "transparent",
+    "white",
+    "yellow",
+];
+
+/// The alphanumeric runs of `code`, lower-cased. `-` stays inside a run, so the word boundary
+/// is CSS-shaped: a colour keyword glued to another word by a hyphen (`.white-panel`,
+/// `transparent-panel`) is an identifier, not the colour, while `color: white;` is caught.
+fn keyword_runs(code: &str) -> impl Iterator<Item = String> + '_ {
+    code.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|run| !run.is_empty())
+        .map(str::to_ascii_lowercase)
 }
 
 /// Strips `/* … */` comments across the whole stylesheet first, so a multi-line comment
@@ -65,6 +131,5 @@ fn comment_handling_is_robust() {
 }
 
 fn strips_and_detects(css: &str) -> bool {
-    let code = stripped_code(css);
-    code.contains('#') || code.contains("rgb(") || code.contains("hsl(")
+    stripped_code(css).lines().any(has_literal_colour)
 }

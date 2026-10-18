@@ -34,7 +34,10 @@ impl Harness {
 
 `install` adds both token sheets, `widgets.css`, then the optional user stylesheet, activates the
 theme class on the window root, and builds the `ThemeManager`. The user file is read from disk, so
-`ThemeEvent::Reload` (and F5 in a debug build) picks up edits; it is loaded last, so it wins.
+the composition root can bind any key (say F5 in a debug build) to `ThemeEvent::Reload` to pick up
+edits — the kit binds no keys itself; the user stylesheet is loaded last, so it wins. A `user_css`
+path that fails to load is ignored: nothing is logged (U14) and no error is returned, so the
+composition root should pass a path it has verified.
 
 Two Vizia facts this task depends on (both found by experiment on 2026-10-16):
 
@@ -277,8 +280,11 @@ use crate::theme::{ThemeId, widgets_css};
 ///
 /// Both token sets are always loaded; the active one is chosen by a class on the window root, so
 /// switching never has to remove a stylesheet. `user_css` is loaded last and can redefine tokens or
-/// restyle any `ui-` class; it is read from disk, so [`ThemeEvent::Reload`] (or F5 in a debug build)
-/// picks up edits.
+/// restyle any `ui-` class; it is read from disk, so the composition root can bind any key (say F5
+/// in a debug build) to [`ThemeEvent::Reload`] to pick up edits — the kit itself binds no keys.
+///
+/// A `user_css` path that fails to load is ignored: nothing is logged (U14) and no error is
+/// returned — the composition root should pass a path it has verified.
 pub fn install(cx: &mut Context, theme: ThemeId, user_css: Option<PathBuf>) {
     for id in ThemeId::ALL {
         cx.add_stylesheet(id.tokens()).ok();
@@ -347,7 +353,7 @@ impl Model for ThemeManager {
 - [ ] **Step 4: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 97 unit tests (94 + 3 gui theme) and 4 `theme_contract` tests.
+Expected: PASS: 99 unit tests (96 + 3 gui theme) and 5 `theme_contract` tests.
 `the_root_class_selects_which_token_set_a_widget_sees` is the proof for decision U13: a probe
 element styled `background-color: var(--ui-surface)` resolves to `#1b1d21` under the dark class and
 to `#f4f5f7` after `ThemeEvent::Select(ThemeId::Light)`.

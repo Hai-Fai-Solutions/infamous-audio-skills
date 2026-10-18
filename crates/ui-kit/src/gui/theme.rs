@@ -10,8 +10,11 @@ use crate::theme::{ThemeId, widgets_css};
 ///
 /// Both token sets are always loaded; the active one is chosen by a class on the window root, so
 /// switching never has to remove a stylesheet. `user_css` is loaded last and can redefine tokens or
-/// restyle any `ui-` class; it is read from disk, so [`ThemeEvent::Reload`] (or F5 in a debug build)
-/// picks up edits.
+/// restyle any `ui-` class; it is read from disk, so the composition root can bind any key (say F5
+/// in a debug build) to [`ThemeEvent::Reload`] to pick up edits — the kit itself binds no keys.
+///
+/// A `user_css` path that fails to load is ignored: nothing is logged (U14) and no error is
+/// returned — the composition root should pass a path it has verified.
 pub fn install(cx: &mut Context, theme: ThemeId, user_css: Option<PathBuf>) {
     for id in ThemeId::ALL {
         cx.add_stylesheet(id.tokens()).ok();
