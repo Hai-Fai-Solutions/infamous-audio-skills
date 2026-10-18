@@ -270,3 +270,45 @@ fn only_mutating_plugin_commands_recover_the_crash_ledger() {
         "{state}"
     );
 }
+
+/// `logs` has nothing to do with the plugin folders: a missing `HOME` (a service, a container)
+/// must not stop it as long as the log directory is given.
+#[test]
+fn logs_do_not_need_a_home_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
+        .arg("--log-dir")
+        .arg(dir.path())
+        .args(["logs", "settings"])
+        .env_remove("HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The plugin commands do need a home (that is where installed plugins and the ledger live)
+/// and say so instead of guessing.
+#[test]
+fn plugin_commands_say_why_they_need_a_home_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
+        .arg("--log-dir")
+        .arg(dir.path())
+        .args(["plugin", "list"])
+        .env_remove("HOME")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("HOME is not set"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
