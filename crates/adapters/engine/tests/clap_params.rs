@@ -16,16 +16,17 @@ use infamous_domain::{Channels, EffectKind, EffectSlot, PluginId, SlotId};
 use infamous_dsp::{Compressor, CompressorSettings};
 use infamous_units::{Db, SampleRate};
 use support::{
-    COMPRESSOR_ID, PathLocator, drive_until_sound, engine, graph, mono_stem, plugin_slot,
+    COMPRESSOR_ID, FIXTURE_ID, PathLocator, drive_until_sound, engine, graph, mono_stem,
+    plugin_slot,
 };
 
 const RATE: SampleRate = SampleRate(48_000);
 
-fn create() -> CreatedEffect {
+fn create_of(plugin: &str) -> CreatedEffect {
     let resolver = ClapEffectResolver::new(Arc::new(PathLocator::with_test_plugins()));
     let slot = EffectSlot {
         id: SlotId(1),
-        kind: EffectKind::clap(&PluginId(COMPRESSOR_ID.to_owned())),
+        kind: EffectKind::clap(&PluginId(plugin.to_owned())),
         bypassed: false,
         params: BTreeMap::new(),
         state: None,
@@ -37,6 +38,10 @@ fn create() -> CreatedEffect {
             channels: 1,
         })
         .unwrap()
+}
+
+fn create() -> CreatedEffect {
+    create_of(COMPRESSOR_ID)
 }
 
 fn named(control: &mut dyn EffectControl, name: &str) -> EffectParam {
@@ -199,4 +204,42 @@ fn the_plugin_owns_the_value_after_it_is_applied() {
         "the host is reporting its own value instead of the plugin's"
     );
     assert_eq!(after.text, "-12.0 dB");
+}
+
+/// Review finding M9: a stepped parameter takes whole steps only. A value between two steps is
+/// rounded to the nearer one (so `.6` goes up and `.4` goes down — floor or ceil alone would
+/// fail one of them), a value past the end is clamped first, and the control reports the
+/// value it will really apply, not the one it was given.
+#[test]
+fn a_stepped_parameter_rounds_to_a_whole_step_and_reports_the_plugins_own_value() {
+    let mut control = create_of(FIXTURE_ID).control.unwrap();
+    let latency = named(control.as_mut(), "Latency");
+    assert!(
+        latency.stepped,
+        "the fixture's integer parameter must be reported as stepped: {latency:?}"
+    );
+    // A step in the middle of the range, whatever the units.
+    let base = (latency.min + ((latency.max - latency.min) / 2.0).floor()).floor();
+
+    let up = control.set_param(latency.id, base + 0.6).unwrap();
+    assert_eq!(up.value, base + 1.0, "0.6 of a step must round up: {up:?}");
+    let down = control.set_param(latency.id, base + 0.4).unwrap();
+    assert_eq!(down.value, base, "0.4 of a step must round down: {down:?}");
+
+    let top = control.set_param(latency.id, latency.max + 10.0).unwrap();
+    assert_eq!(
+        top.value, latency.max,
+        "past the end clamps to the last step"
+    );
+    assert_eq!(top.value.fract(), 0.0);
+
+    // What the control reports and what a fresh listing reports agree.
+    assert_eq!(named(control.as_mut(), "Latency").value, latency.max);
+
+    // A continuous parameter of the same plugin is not rounded.
+    let gain = named(control.as_mut(), "Gain");
+    assert!(!gain.stepped);
+    let target = gain.min + (gain.max - gain.min) * 0.123_456;
+    let set = control.set_param(gain.id, target).unwrap();
+    assert!((set.value - target).abs() < 1e-9, "{set:?} vs {target}");
 }
