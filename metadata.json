@@ -1,0 +1,31 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M58D3GFJ9FWSP9P1WS9YDS4P",
+  "strategy": "manual-commit",
+  "branch": "fix/plugin-sdk-followups",
+  "checkpoints_count": 1,
+  "files_touched": null,
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 2295,
+    "cache_read_tokens": 410493,
+    "output_tokens": 537,
+    "api_call_count": 1,
+    "subagent_tokens": {
+      "input_tokens": 2,
+      "cache_creation_tokens": 375,
+      "cache_read_tokens": 74255,
+      "output_tokens": 26,
+      "api_call_count": 1
+    }
+  }
+}
