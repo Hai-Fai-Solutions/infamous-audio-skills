@@ -57,6 +57,13 @@ impl EffectControl for PlaceholderControl {
         Vec::new()
     }
 
+    fn check_param(&mut self, _id: u32, _value: f64) -> Result<(), ControlError> {
+        Err(ControlError(format!(
+            "{} is unavailable: {}",
+            self.plugin.0, self.reason
+        )))
+    }
+
     fn set_param(&mut self, _id: u32, _value: f64) -> Result<EffectParam, ControlError> {
         Err(ControlError(format!(
             "{} is unavailable: {}",

@@ -523,6 +523,13 @@ mod tests {
         fn params(&mut self) -> Vec<infamous_application::EffectParam> {
             Vec::new()
         }
+        fn check_param(
+            &mut self,
+            _id: u32,
+            _value: f64,
+        ) -> Result<(), crate::effect_control::ControlError> {
+            Err(crate::effect_control::ControlError("no params".into()))
+        }
         fn set_param(
             &mut self,
             _id: u32,
