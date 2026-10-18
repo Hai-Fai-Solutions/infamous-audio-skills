@@ -106,12 +106,36 @@ fn join_until(handle: thread::JoinHandle<Drained>, deadline: Instant) -> Option<
     }
 }
 
+/// True once the helper has exited. On Unix this **does not reap it**: `waitid` with `WNOWAIT`
+/// reports the exit and leaves the zombie in place, so the helper's pid cannot be handed to
+/// another process while the group it leads is still to be killed (review finding M4). The
+/// caller reaps with `child.wait()` after `kill_group`.
+#[cfg(unix)]
+fn has_exited(child: &mut Child) -> std::io::Result<bool> {
+    use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+
+    let pid = i32::try_from(child.id())
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or_else(|| std::io::Error::other("the helper has no valid process id"))?;
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+    waitid(WaitId::Pid(pid), options)
+        .map(|status| status.is_some())
+        .map_err(std::io::Error::from)
+}
+
+/// Without process groups there is no pid-reuse hazard to avoid: `try_wait` is enough.
+#[cfg(not(unix))]
+fn has_exited(child: &mut Child) -> std::io::Result<bool> {
+    child.try_wait().map(|status| status.is_some())
+}
+
 /// Kills every process in the process group `pgid`.
 ///
 /// `scan` puts the helper in its own process group, so the group reaches everything the
 /// bundle forked. The group id is captured when the helper is spawned — it must not be
-/// resolved from the child later: once `try_wait` has reaped the helper, the child is
-/// gone and the group id is the only handle left on its descendants. `rustix`'s API is
+/// resolved from the child later: the helper is reaped only after this kill, but the
+/// group id is the only handle on its descendants once it is. `rustix`'s API is
 /// safe; this crate forbids `unsafe`.
 #[cfg(unix)]
 fn kill_group(pgid: u32) {
@@ -166,20 +190,20 @@ impl BundleScanner for ProcessScanner {
         let stdout = child.stdout.take().map(drain);
         let stderr = child.stderr.take().map(drain);
         let deadline = Instant::now() + self.timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() >= deadline => {
+        loop {
+            match has_exited(&mut child) {
+                Ok(true) => break,
+                Ok(false) if Instant::now() >= deadline => {
                     stop(&mut child, pgid);
                     return Err(timed_out(self.timeout, "the helper did not exit"));
                 }
-                Ok(None) => thread::sleep(POLL_INTERVAL),
+                Ok(false) => thread::sleep(POLL_INTERVAL),
                 Err(e) => {
                     stop(&mut child, pgid);
                     return Err(ScanError(format!("cannot wait for the scan: {e}")));
                 }
             }
-        };
+        }
         // The helper is gone, but a forked descendant may still hold the pipes open:
         // joining without a deadline would block until every write end closes.
         let out = match stdout {
@@ -202,6 +226,10 @@ impl BundleScanner for ProcessScanner {
         // no `stop` call follows, and a descendant that did not hold the pipes — a
         // daemon the bundle forked before exiting cleanly — would outlive the scan.
         kill_group(pgid);
+        let status = match child.wait() {
+            Ok(status) => status,
+            Err(e) => return Err(ScanError(format!("cannot collect the scan result: {e}"))),
+        };
         if out.overflow || err.overflow {
             stop(&mut child, pgid);
             return Err(ScanError(format!(
@@ -229,6 +257,37 @@ mod tests {
     /// A scanner whose "helper" is `sh -c <script> sh <bundle>`.
     fn shell(script: &str) -> ProcessScanner {
         ProcessScanner::new("sh").with_leading_args(vec!["-c".into(), script.into(), "sh".into()])
+    }
+
+    /// Review finding M4: exit detection must leave the helper unreaped, so its pid stays
+    /// reserved until the group has been killed. `waitid(…NOWAIT)` again after `has_exited`
+    /// still finds the zombie; a reaping probe would give ECHILD here.
+    #[test]
+    fn the_group_is_killed_while_the_leader_is_still_unreaped() {
+        use rustix::process::{Pid, WaitId, WaitIdOptions, waitid};
+
+        let mut child = Command::new("sh")
+            .args(["-c", "exit 3"])
+            .spawn()
+            .expect("spawn sh");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !has_exited(&mut child).expect("probe the child") {
+            assert!(Instant::now() < deadline, "sh never exited");
+            thread::sleep(POLL_INTERVAL);
+        }
+
+        let pid = Pid::from_raw(i32::try_from(child.id()).expect("pid fits"))
+            .expect("a child has a valid pid");
+        let still_there = waitid(
+            WaitId::Pid(pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+        );
+        assert!(
+            matches!(still_there, Ok(Some(_))),
+            "the probe reaped the child; its pid could be reused before the group is killed: {still_there:?}"
+        );
+        // And the status is still there to collect.
+        assert_eq!(child.wait().expect("wait").code(), Some(3));
     }
 
     #[test]
