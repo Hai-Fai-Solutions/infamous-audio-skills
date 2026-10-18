@@ -1,0 +1,168 @@
+//! A choice between named options.
+
+use crate::input::{Effect, GestureTracker};
+use crate::value::Normalized;
+
+/// Options up to this many are drawn as segmented buttons; more use previous/next arrows.
+pub const SEGMENTED_MAX: usize = 5;
+
+/// A window event for a selector.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SelectorInput {
+    /// Next option (arrow right/up, next button).
+    Next,
+    /// Previous option (arrow left/down, previous button).
+    Previous,
+    /// Pick option `index` (click on a segment).
+    Pick(usize),
+    /// Scroll wheel, positive upwards, in notches (fractions accumulate).
+    Scroll(f32),
+}
+
+/// State of one selector. The normalised value of option `i` is `i / (len - 1)`.
+#[derive(Debug)]
+pub struct SelectorModel {
+    options: Vec<String>,
+    index: usize,
+    scroll_accumulated: f32,
+    enabled: bool,
+    gesture: GestureTracker,
+}
+
+impl SelectorModel {
+    /// A selector over `options` (at least two) starting at `index`; `None` for fewer than two.
+    pub fn new(options: Vec<String>, index: usize) -> Option<Self> {
+        if options.len() < 2 {
+            return None;
+        }
+        let index = index.min(options.len() - 1);
+        Some(Self {
+            options,
+            index,
+            scroll_accumulated: 0.0,
+            enabled: true,
+            gesture: GestureTracker::default(),
+        })
+    }
+
+    /// All option labels.
+    pub fn options(&self) -> &[String] {
+        &self.options
+    }
+
+    /// The selected index.
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    /// The selected label.
+    pub fn label(&self) -> &str {
+        &self.options[self.index]
+    }
+
+    /// True when the options fit a segmented control.
+    pub fn is_segmented(&self) -> bool {
+        self.options.len() <= SEGMENTED_MAX
+    }
+
+    /// The normalised value of option `index`.
+    pub fn normalized_of(&self, index: usize) -> Normalized {
+        Normalized::new(index as f32 / (self.options.len() - 1) as f32)
+    }
+
+    /// Takes a value from the host.
+    pub fn set_host_value(&mut self, value: Normalized) {
+        let last = (self.options.len() - 1) as f32;
+        self.index = (value.get() * last).round() as usize;
+    }
+
+    /// Enables or disables input.
+    pub fn set_enabled(&mut self, enabled: bool) {
+        self.enabled = enabled;
+    }
+
+    /// True when the selector accepts input.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Handles one input as a complete gesture when the selection changes.
+    pub fn handle(&mut self, input: SelectorInput) -> Vec<Effect> {
+        let mut out = Vec::new();
+        if !self.enabled {
+            return out;
+        }
+        let last = self.options.len() - 1;
+        let target = match input {
+            SelectorInput::Next => (self.index + 1).min(last),
+            SelectorInput::Previous => self.index.saturating_sub(1),
+            SelectorInput::Pick(index) => index.min(last),
+            SelectorInput::Scroll(notches) => {
+                self.scroll_accumulated += notches;
+                let whole = self.scroll_accumulated.trunc();
+                self.scroll_accumulated -= whole;
+                (self.index as i64 + whole as i64).clamp(0, last as i64) as usize
+            }
+        };
+        if target != self.index {
+            self.index = target;
+            self.gesture.complete(self.normalized_of(target), &mut out);
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn presets() -> SelectorModel {
+        let names = ["Off", "Drums", "Bass", "Vocals", "Guitar", "Master", "Auto"];
+        SelectorModel::new(names.iter().map(|s| (*s).to_owned()).collect(), 0).unwrap()
+    }
+
+    #[test]
+    fn fewer_than_two_options_is_refused() {
+        assert!(SelectorModel::new(vec!["Only".to_owned()], 0).is_none());
+    }
+
+    #[test]
+    fn next_and_previous_stop_at_the_ends_without_empty_gestures() {
+        let mut selector = presets();
+        assert!(selector.handle(SelectorInput::Previous).is_empty());
+        let next = selector.handle(SelectorInput::Next);
+        assert_eq!(next.len(), 3);
+        assert_eq!(selector.label(), "Drums");
+        selector.handle(SelectorInput::Pick(6));
+        assert!(selector.handle(SelectorInput::Next).is_empty());
+    }
+
+    #[test]
+    fn picking_sends_the_normalised_index() {
+        let mut selector = presets();
+        let effects = selector.handle(SelectorInput::Pick(3));
+        assert_eq!(effects[1], Effect::Set(Normalized::new(0.5)));
+    }
+
+    #[test]
+    fn scroll_accumulates_fractions() {
+        let mut selector = presets();
+        assert!(selector.handle(SelectorInput::Scroll(0.5)).is_empty());
+        assert_eq!(selector.handle(SelectorInput::Scroll(0.5)).len(), 3);
+        assert_eq!(selector.index(), 1);
+    }
+
+    #[test]
+    fn host_values_select_the_nearest_option() {
+        let mut selector = presets();
+        selector.set_host_value(Normalized::new(1.0));
+        assert_eq!(selector.label(), "Auto");
+    }
+
+    #[test]
+    fn five_options_are_segmented_and_seven_are_not() {
+        let five = SelectorModel::new((0..5).map(|i| i.to_string()).collect(), 0).unwrap();
+        assert!(five.is_segmented());
+        assert!(!presets().is_segmented());
+    }
+}
