@@ -266,7 +266,7 @@ section (before `/* Dial */`):
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 115 unit tests (113 + 1 layout + 1 panel) and 6 `theme_contract` tests.
+Expected: PASS: 116 unit tests (114 + 1 layout + 1 panel) and 6 `theme_contract` tests.
 
 - [ ] **Step 6: Gate and commit**
 

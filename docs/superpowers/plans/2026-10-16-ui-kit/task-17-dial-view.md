@@ -123,6 +123,24 @@ mod tests {
     }
 
     #[test]
+    fn a_recent_scroll_is_not_closed_by_a_sync_tick() {
+        let mut harness = Harness::new();
+        let binding = wet();
+        let dial = Dial::new(harness.cx(), Controller::new(binding.clone())).entity();
+        harness.send(dial, WindowEvent::MouseScroll(0.0, 1.0));
+        // The wheel was just used, so `last_scroll` is fresh: a tick arriving before
+        // `SCROLL_IDLE` has elapsed must leave the gesture open (the positive half — a tick
+        // *after* the idle window — is covered by `scrolling_opens_a_gesture_that_the_idle_event_closes`
+        // through `DialEvent::ScrollIdle`, since the harness has no clock).
+        harness.sync();
+        assert_eq!(
+            binding.calls().last(),
+            Some(&BindingCall::Set(Normalized::new(0.51))),
+            "a tick must not end a scroll gesture that is still open"
+        );
+    }
+
+    #[test]
     fn a_sync_tick_follows_the_host_value() {
         let mut harness = Harness::new();
         let binding = wet();
@@ -231,10 +249,13 @@ impl Dial {
             Label::new(cx, text).class("ui-dial-value").hoverable(false);
         })
         .class("ui-dial")
+        // Deliberate theming hook: themes may style `.ui-dial.stepped`, but v1 ships no rule.
         .toggle_class("stepped", ticks > 1)
         .navigable(true)
         .role(Role::Slider)
         .name(name)
+        // Percent of range (position × 100), not the plain value; the real unit travels in
+        // `text_value`.
         .numeric_value(position.map(|p| f64::from(*p) * 100.0))
         .text_value(text)
     }
@@ -245,9 +266,20 @@ impl Dial {
         self.refresh();
     }
 
+    /// Pushes the model into the drawing/accessibility signals.
+    ///
+    /// Compare-then-set: `Signal::set` has no equality short-circuit, and the sync tick runs
+    /// 30 times a second, so an unconditional write would re-run every binding 30×/s while
+    /// the dial sits idle.
     fn refresh(&self) {
-        self.position.set(self.model.position().get());
-        self.text.set(self.model.text());
+        let p = self.model.position().get();
+        if self.position.get() != p {
+            self.position.set(p);
+        }
+        let t = self.model.text();
+        if self.text.get() != t {
+            self.text.set(t);
+        }
     }
 
     fn sync(&mut self) {
@@ -282,6 +314,9 @@ impl View for Dial {
             self.controller.apply(&effects);
             match window_event {
                 WindowEvent::MouseDown(MouseButton::Left) => {
+                    // A press starts a fresh gesture; drop any wheel residue so the next
+                    // sync tick cannot inject a zombie ScrollIdle into it.
+                    self.last_scroll = None;
                     cx.capture();
                     cx.focus_with_visibility(false);
                     self.input(DialInput::PointerDown {
@@ -384,7 +419,7 @@ Append this section to `crates/ui-kit/assets/themes/widgets.css`:
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 104 unit tests (99 + 5 dial) and 5 `theme_contract` tests (the new rules use only
+Expected: PASS: 105 unit tests (99 + 6 dial) and 5 `theme_contract` tests (the new rules use only
 defined tokens and no literal colour).
 
 Pointer positions need layout, which the harness does not run, so drag-by-pixel behaviour is covered
