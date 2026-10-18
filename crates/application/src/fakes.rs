@@ -859,6 +859,7 @@ mod plugin_catalog_tests {
             features: vec![],
             origin: PluginOrigin::FirstParty,
             status,
+            update_available: None,
         }
     }
 

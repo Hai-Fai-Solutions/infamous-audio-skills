@@ -28,6 +28,7 @@ pub struct CatalogConfig {
     pub allow_third_party: bool,
 }
 
+#[derive(Clone)]
 struct Entry {
     info: PluginInfo,
     path: PathBuf,
@@ -35,6 +36,9 @@ struct Entry {
 
 struct Inner {
     entries: Vec<Entry>,
+    /// The bundled (not installed) first-party entries of the last refresh: where an upgrade
+    /// copies from, even though the installed twin shadows them in `entries`.
+    bundled: Vec<Entry>,
     state: CatalogState,
 }
 
@@ -142,6 +146,7 @@ fn info_from(scanned: ScannedPlugin, origin: PluginOrigin, status: PluginStatus)
         features: scanned.features,
         origin,
         status,
+        update_available: None,
     }
 }
 
@@ -156,6 +161,7 @@ fn broken(bundle: &Path, origin: PluginOrigin, reason: String) -> Entry {
             features: Vec::new(),
             origin,
             status: PluginStatus::Broken { reason },
+            update_available: None,
         },
         path: bundle.to_path_buf(),
     }
@@ -180,6 +186,60 @@ fn remove_tree(path: &Path) -> io::Result<()> {
     } else {
         fs::remove_file(path)
     }
+}
+
+/// The name a bundle is parked under while its replacement moves in.
+fn backup_path(target: &Path) -> PathBuf {
+    let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(".old");
+    target.with_file_name(name)
+}
+
+/// Puts the verified copy at `partial` in place of `target` without ever leaving the user
+/// without a plugin: the old bundle is renamed aside first and removed only after the new one
+/// is in place; when moving the new one fails the old one is put back (review finding M7).
+/// A crash between the two renames leaves `<name>.old` and no `<name>` — the plugin reads as
+/// available again and installing it once more repairs that.
+fn replace_bundle(partial: &Path, target: &Path) -> io::Result<()> {
+    let backup = backup_path(target);
+    let _ = remove_tree(&backup); // a leftover of an earlier interrupted install
+    let had_old = target.exists();
+    if had_old {
+        fs::rename(target, &backup)?;
+    }
+    match fs::rename(partial, target) {
+        Ok(()) => {
+            if had_old {
+                let _ = remove_tree(&backup);
+            }
+            Ok(())
+        }
+        Err(error) => {
+            if had_old {
+                let _ = fs::rename(&backup, target);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// The numeric parts of a dotted version; anything after `-` or `+` is ignored.
+fn version_parts(version: &str) -> Option<Vec<u64>> {
+    let core = version.split(['-', '+']).next()?;
+    core.split('.').map(|part| part.parse().ok()).collect()
+}
+
+/// True when `candidate` is a strictly newer dotted-number version than `installed`; a version
+/// that cannot be read never wins (no spurious upgrade offers).
+fn version_is_newer(candidate: &str, installed: &str) -> bool {
+    let (Some(mut new), Some(mut old)) = (version_parts(candidate), version_parts(installed))
+    else {
+        return false;
+    };
+    let length = new.len().max(old.len());
+    new.resize(length, 0);
+    old.resize(length, 0);
+    new > old
 }
 
 /// The temporary file [`FolderCatalog::write_installed_manifest`] renames into place.
@@ -222,6 +282,7 @@ impl FolderCatalog {
             lease: Some(lease),
             inner: Mutex::new(Inner {
                 entries: Vec::new(),
+                bundled: Vec::new(),
                 state,
             }),
         };
@@ -248,6 +309,7 @@ impl FolderCatalog {
             lease: None,
             inner: Mutex::new(Inner {
                 entries: Vec::new(),
+                bundled: Vec::new(),
                 state: CatalogState::default(),
             }),
         }
@@ -274,6 +336,7 @@ impl FolderCatalog {
             lease: None,
             inner: Mutex::new(Inner {
                 entries: Vec::new(),
+                bundled: Vec::new(),
                 state,
             }),
         };
@@ -345,15 +408,30 @@ impl FolderCatalog {
 
     /// Rebuilds the entry list from the folders.
     fn refresh(&self, inner: &mut Inner) {
-        let mut entries: Vec<Entry> = Vec::new();
-        let installed = self.first_party(&self.config.dirs.managed, true, &inner.state);
+        let mut installed = self.first_party(&self.config.dirs.managed, true, &inner.state);
         let available = self.first_party(&self.config.bundled_dir, false, &inner.state);
+        // An installed plugin whose bundled twin is newer is not hidden by it, but says so.
+        for entry in &mut installed {
+            entry.info.update_available = available
+                .iter()
+                .find(|bundled| {
+                    bundled.info.id == entry.info.id
+                        && bundled.info.status == PluginStatus::Available
+                        && version_is_newer(&bundled.info.version, &entry.info.version)
+                })
+                .map(|bundled| bundled.info.version.clone());
+        }
         let third_party = if self.config.allow_third_party {
             self.third_party(&inner.state)
         } else {
             Vec::new()
         };
-        for entry in installed.into_iter().chain(available).chain(third_party) {
+        let mut entries: Vec<Entry> = Vec::new();
+        for entry in installed
+            .into_iter()
+            .chain(available.iter().cloned())
+            .chain(third_party)
+        {
             if entries.iter().any(|e| e.info.id == entry.info.id) {
                 tracing::debug!(id = %entry.info.id.0, "ignoring a second plugin with the same id");
             } else {
@@ -362,6 +440,7 @@ impl FolderCatalog {
         }
         entries.sort_by(|a, b| a.info.name.cmp(&b.info.name));
         inner.entries = entries;
+        inner.bundled = available;
     }
 
     fn first_party(&self, dir: &Path, installed: bool, state: &CatalogState) -> Vec<Entry> {
@@ -563,12 +642,23 @@ impl PluginCatalog for FolderCatalog {
         self.refuse_mutation()?;
         let mut inner = self.lock();
         let entry = find(&inner, id)?;
-        if entry.info.origin != PluginOrigin::FirstParty
-            || entry.info.status != PluginStatus::Available
-        {
+        let upgrade = entry.info.update_available.is_some();
+        let installable = entry.info.origin == PluginOrigin::FirstParty
+            && (entry.info.status == PluginStatus::Available || upgrade);
+        if !installable {
             return Err(port(format!("{} is not available for installation", id.0)));
         }
-        let source = entry.path.clone();
+        // An upgrade copies from the bundled twin; the installed entry shadows it in the list.
+        let source = if upgrade {
+            inner
+                .bundled
+                .iter()
+                .find(|bundled| &bundled.info.id == id)
+                .map(|bundled| bundled.path.clone())
+                .ok_or_else(|| port("the bundled copy is gone; scan again"))?
+        } else {
+            entry.path.clone()
+        };
         let name = file_name(&source);
         let bundled = Manifest::read(&self.config.bundled_dir)
             .map_err(|e| io_error("cannot read the bundled manifest", e))?
@@ -588,8 +678,10 @@ impl PluginCatalog for FolderCatalog {
                 "the copy does not match the manifest; nothing was installed",
             ));
         }
-        let _ = remove_tree(&target);
-        fs::rename(&partial, &target).map_err(|e| io_error("cannot install the plugin", e))?;
+        if let Err(error) = replace_bundle(&partial, &target) {
+            let _ = remove_tree(&partial);
+            return Err(io_error("cannot install the plugin", error));
+        }
 
         let mut manifest = self.installed_manifest();
         manifest.plugins.retain(|e| e.file != name);
@@ -679,5 +771,72 @@ mod tests {
             temporary_manifest(dir),
             dir.join(format!("{MANIFEST_FILE}.tmp"))
         );
+    }
+
+    #[test]
+    fn replacing_a_bundle_swaps_it_and_leaves_no_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("p.clap");
+        let partial = dir.path().join("p.clap.partial");
+        fs::write(&target, b"old").unwrap();
+        fs::write(&partial, b"new").unwrap();
+        replace_bundle(&partial, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert!(!partial.exists());
+        assert!(
+            !dir.path().join("p.clap.old").exists(),
+            "the backup must go"
+        );
+    }
+
+    #[test]
+    fn replacing_a_directory_bundle_swaps_the_whole_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("p.clap");
+        let partial = dir.path().join("p.clap.partial");
+        fs::create_dir_all(target.join("Contents")).unwrap();
+        fs::write(target.join("Contents/old"), b"old").unwrap();
+        fs::create_dir_all(partial.join("Contents")).unwrap();
+        fs::write(partial.join("Contents/new"), b"new").unwrap();
+        replace_bundle(&partial, &target).unwrap();
+        assert!(target.join("Contents/new").exists());
+        assert!(!target.join("Contents/old").exists());
+        assert!(!dir.path().join("p.clap.old").exists());
+    }
+
+    /// Review finding M7: the old plugin must survive an install that fails half way. The new
+    /// bundle is missing here, so moving it into place fails *after* the old one was set aside.
+    #[test]
+    fn a_failing_replace_keeps_the_old_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("p.clap");
+        fs::write(&target, b"old").unwrap();
+        let missing = dir.path().join("p.clap.partial");
+        assert!(replace_bundle(&missing, &target).is_err());
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            b"old",
+            "the installed plugin was lost"
+        );
+        assert!(!dir.path().join("p.clap.old").exists());
+    }
+
+    #[test]
+    fn versions_compare_numerically_and_unreadable_ones_never_win() {
+        assert!(version_is_newer("1.10.0", "1.9.0"));
+        assert!(version_is_newer("2.0.0", "1.99.99"));
+        assert!(version_is_newer("1.0.1", "1.0"));
+        assert!(
+            !version_is_newer("1.0", "1.0.0"),
+            "missing parts count as zero"
+        );
+        assert!(!version_is_newer("1.0.0", "1.0.0"));
+        assert!(!version_is_newer("0.9.0", "1.0.0"));
+        assert!(
+            version_is_newer("1.2.0-beta", "1.1.0"),
+            "a suffix after - or + is ignored"
+        );
+        assert!(!version_is_newer("garbage", "1.0.0"));
+        assert!(!version_is_newer("1.0.0", ""));
     }
 }

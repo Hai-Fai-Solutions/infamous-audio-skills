@@ -75,6 +75,7 @@ mod tests {
             features: Vec::new(),
             origin: PluginOrigin::FirstParty,
             status,
+            update_available: None,
         }
     }
 

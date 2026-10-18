@@ -52,6 +52,9 @@ pub struct PluginInfo {
     pub origin: PluginOrigin,
     /// Life-cycle state.
     pub status: PluginStatus,
+    /// For an installed first-party plugin: the version of the newer bundled copy, if the app
+    /// ships one. `install` upgrades to it.
+    pub update_available: Option<String>,
 }
 
 /// The file to load for a plugin.
