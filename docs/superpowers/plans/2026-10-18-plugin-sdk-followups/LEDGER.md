@@ -56,3 +56,4 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 - 2026-10-18 — Task 16 merged at d0eac3f; `mise run rs-check` green. Remaining: 23, 24 (documents).
 - 2026-10-18 — Task 23 merged; gate green. clap-validator is not installed here, so the fuzz attribution in mise.toml says "per the 2026-10-17 ledger entry; not re-run". Remaining: 24.
 - 2026-10-18 — Task 24 merged; all 25 tasks (0-24) and the R4 fixes are on fix/plugin-sdk-followups. Final gate below.
+- 2026-10-18 — Post-plan decisions applied: decision 7 (release-profile block-contract tests run in CI, `fe4310b`, `mise run rs-test-release`) and decision 8 (a restart that leaves a placeholder is `PluginRestartFailed`, `c0fcf67`, merged at e119b84). Gate green before the merge into design/rust-rewrite.

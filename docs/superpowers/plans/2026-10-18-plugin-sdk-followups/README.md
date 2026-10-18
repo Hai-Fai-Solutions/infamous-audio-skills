@@ -233,10 +233,12 @@ Each task states the default it implements; none blocks starting. Please confirm
 7. **M2 — release-profile tests in CI** (Task 7). The release twins of two `should_panic` tests only run with
    `cargo test --release`; they are not part of `mise run rs-check`. Default: run by hand in the task. Say if
    CI should run `cargo test --release -p infamous-adapter-engine --test clap_effect`.
+   **Decided 2026-10-18: yes** — CI runs it (`fe4310b`); `mise run rs-test-release` runs it locally; it stays out of `rs-check`.
 8. **M3 — a restart that turns a plugin into a placeholder** (Task 4). With the real resolver a failed plugin
    start never fails the build, so a rebuild can silently replace a working plugin with a pass-through and the
    engine still says `PluginRestarted`. Default: not changed (recorded in the spec's "Known gaps"). Say if it
-   should become `PluginRestartFailed`.
+   should become `PluginRestartFailed`. **Decided 2026-10-18: yes** — it is now reported as
+   `PluginRestartFailed` (`c0fcf67`).
 
 ## Review Focus
 
