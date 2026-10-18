@@ -18,16 +18,16 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 | Task | Finding | Round | Gates 4 | Status | Commit | Note |
 |---|---|---|---|---|---|---|
 | 0 | inventory, branch | 1 | – | done | cb6326f | V1-V5,V7,V10 confirmed; V6/V9 carried forward |
-| 1 | I1 | 2 | **yes** | pending | | |
-| 2 | I2 (ledger primitives) | 2 | **yes** | pending | | |
+| 1 | I1 | 2 | **yes** | done | f99b776 | |
+| 2 | I2 (ledger primitives) | 2 | **yes** | done | 1f3eb98 | |
 | 3 | I2 (catalog, CLI test) | 3 | **yes** | pending | | |
 | 4 | M3 | 3 | no (advised before app-shell Tasks 13 and 15: new `EngineEvent` variant) | pending | | |
 | 5 | M1 | 4 | no (advised before app-shell Tasks 15 and 26: new `EngineHealth` field) | pending | | |
-| 6 | I3 | 2 | no | pending | | |
+| 6 | I3 | 2 | no | done | fe36ed3 | manual third-party-editor check not exercised |
 | 7 | M2 | 3 | no | pending | | |
 | 8 | M9 | 4 | no | pending | | |
 | 9 | M10 | 5 | no (advised before app-shell Task 31) | pending | | |
-| 10 | M15, M8 (HOME) | 2 | no | pending | | |
+| 10 | M15, M8 (HOME) | 2 | no | done | 3990b23 | one unreproduced CLI test flake seen once |
 | 11 | M8 (helper, bundled dir), P6 | 3 | no (advised before app-shell Task 25) | pending | | |
 | 12 | M8 (confirm) | 4 | no | pending | | |
 | 13 | M7 | 5 | no (advised before app-shell Task 32: new `PluginInfo` field) | pending | | |
@@ -47,3 +47,4 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 
 (append below: `- <date> — Task N <status> at <commit>: <note>`)
 - 2026-10-18 — Task 0 done at cb6326f: probes confirmed (V6 needs Task 18, V8 out of scope); inventory row for the fixture Gain corrected. Baseline rs-check green.
+- 2026-10-18 — Round 2 merged (Tasks 1, 2, 6, 10) at 2059113; `mise run rs-check` green after the four merges (gated once, files disjoint). Task 6: manual third-party-editor check not exercised (no such plugin available). Task 10: `logs_do_not_need_a_home_directory` failed once on a first run, not reproduced (suspected stale binary); watch it.
