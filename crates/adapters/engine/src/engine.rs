@@ -41,6 +41,11 @@ const MAX_DEVICE_BLOCK: usize = 8_192;
 /// latency from `process` on *every* block: without it, every poll would re-instantiate
 /// the whole chain, crossfade, churn the graveyard and re-activate the plugin on the main
 /// thread, forever (review finding M3).
+///
+/// A request the budget refuses is **deferred, not dropped**: it stays
+/// [`RestartBudget::pending`] and is retried as soon as the window allows, so a
+/// legitimate fourth change in one window (a dragged stepped lookahead knob) is applied
+/// late rather than never (Review Focus 5, final review Fix 1).
 const MAX_RESTART_REBUILDS: u32 = 3;
 
 /// How long a slot's restart-rebuild budget lasts; afterwards a rebuild is allowed again,
@@ -49,12 +54,18 @@ const RESTART_WINDOW: Duration = Duration::from_secs(10);
 
 /// How many restart rebuilds a slot used in the current [`RESTART_WINDOW`].
 struct RestartBudget {
-    /// Rebuilds allowed and used since the window opened.
+    /// Rebuilds allowed and used since the window opened. Only a rebuild that was actually
+    /// *delivered* keeps its charge: a refusal never charges, and an attempt that bails on
+    /// the message ring refunds itself.
     rebuilt: u32,
     /// When the current window opened.
     window: Instant,
     /// Whether the refusal has already been warned about in this window.
     warned: bool,
+    /// A restart request that was refused (or whose rebuild could not be delivered) and
+    /// must be retried instead of lost: the control already consumed the request, so this
+    /// bit is the only place it still exists until a poll picks it up again.
+    pending: bool,
 }
 
 /// Engine settings.
@@ -204,7 +215,10 @@ fn port(e: impl std::fmt::Display) -> PortError {
 ///
 /// A slot that keeps asking is bounded to [`MAX_RESTART_REBUILDS`] rebuilds per
 /// [`RESTART_WINDOW`], so a plugin announcing a new latency on every block cannot keep the
-/// main thread rebuilding forever (review finding M3).
+/// main thread rebuilding forever (review finding M3). The bound never loses a request:
+/// a refused slot stays `pending` and joins the candidates of the following polls until
+/// the window allows its rebuild, and an attempt that bails on the message ring refunds
+/// its budget charge and stays `pending` too (Review Focus 5, final review Fix 1).
 fn rebuild_restarted(
     running: &mut Running,
     registry: &EffectRegistry,
@@ -214,9 +228,17 @@ fn rebuild_restarted(
     // Bound the rebuilds per slot (M3, see `MAX_RESTART_REBUILDS`): a plugin announcing a
     // new latency on every block must not rebuild the chain on every poll forever. Each
     // slot gets its budget of rebuilds per window; the first refusal in a window is
-    // warned about, and one window's worth of changes always gets through.
+    // warned about, and one window's worth of changes always gets through. Deferred
+    // requests from earlier refusals join the fresh ones here — this function is also
+    // called for them alone, when a poll sees nothing new from any control.
     let now = Instant::now();
-    let allowed: Vec<SlotId> = restarts
+    let mut candidates: Vec<SlotId> = restarts.to_vec();
+    for (&slot, budget) in &running.restart_budget {
+        if budget.pending && !candidates.contains(&slot) {
+            candidates.push(slot);
+        }
+    }
+    let allowed: Vec<SlotId> = candidates
         .iter()
         .copied()
         .filter(|slot| {
@@ -227,12 +249,17 @@ fn rebuild_restarted(
                     rebuilt: 0,
                     window: now,
                     warned: false,
+                    pending: false,
                 });
             if now.duration_since(budget.window) >= RESTART_WINDOW {
+                // A new window re-opens the budget. A pending request rides along: this
+                // reset is exactly what it was waiting for.
+                let pending = budget.pending;
                 *budget = RestartBudget {
                     rebuilt: 0,
                     window: now,
                     warned: false,
+                    pending,
                 };
             }
             if budget.rebuilt >= MAX_RESTART_REBUILDS {
@@ -240,12 +267,18 @@ fn rebuild_restarted(
                     budget.warned = true;
                     tracing::warn!(
                         slot = slot.0,
-                        "a plugin keeps asking to be restarted; its rebuilds are ignored for now"
+                        "a plugin keeps asking to be restarted; its rebuilds are deferred \
+                         until the restart window allows them again"
                     );
                 }
+                // Deferred, not dropped: the control consumed the request when it
+                // reported it, so refusing it here without this bit would lose the
+                // change until the plugin happens to announce again (Fix 1).
+                budget.pending = true;
                 return false;
             }
             budget.rebuilt += 1;
+            budget.pending = false;
             true
         })
         .collect();
@@ -416,6 +449,16 @@ fn rebuild_restarted(
         // instance may only be destroyed by its main-thread control once its audio half is
         // gone (the drop-order contract, review finding M2).
         drop(messages);
+        // Nothing was delivered, so nothing was rebuilt: every slot charged above gets its
+        // budget back and stays pending, so the attempt is retried instead of silently
+        // eating the budget — three bails must not exhaust a healthy plugin's window
+        // (Review Focus 5, final review Fix 1).
+        for &slot in restarts {
+            if let Some(budget) = running.restart_budget.get_mut(&slot) {
+                budget.rebuilt = budget.rebuilt.saturating_sub(1);
+                budget.pending = true;
+            }
+        }
         return;
     }
     for message in messages {
@@ -862,7 +905,10 @@ impl<B: AudioBackend> NativeEngine<B> {
                     }
                 }
             }
-            if !restarts.is_empty() {
+            if !restarts.is_empty() || running.restart_budget.values().any(|b| b.pending) {
+                // Deferred requests are retried here even when no control reports anything
+                // new: the refusal (or a delivery bail) is the only trace the request has
+                // left, and dropping it would leave a latency change silently wrong.
                 rebuild_restarted(running, &self.registry, &restarts, &mut events);
             }
             if running.lost.load(Ordering::Relaxed) {
@@ -1156,7 +1202,7 @@ mod tests {
     /// of each instance are dropped.
     mod restart_fakes {
         use std::sync::Mutex;
-        use std::sync::atomic::AtomicU32;
+        use std::sync::atomic::{AtomicBool, AtomicU32};
 
         use infamous_application::EffectParam;
         use infamous_dsp::{AudioEffect, ChannelSupport};
@@ -1172,7 +1218,11 @@ mod tests {
             pub latency: Arc<AtomicU32>,
             pub save_state: Result<Vec<u8>, String>,
             pub params: Vec<EffectParam>,
+            /// Announce a restart on *every* poll: the flapping, hostile plugin.
             pub request_restart: bool,
+            /// A one-shot restart announcement, consumed by the first `poll` that sees it —
+            /// exactly how the real control consumes `flags.restart`.
+            pub restart_once: Arc<AtomicBool>,
             /// `(instance id, "effect" | "control")` in drop order.
             pub drops: Arc<Mutex<Vec<(u32, &'static str)>>>,
             /// The slot of every creation, in order.
@@ -1186,6 +1236,7 @@ mod tests {
                     save_state: Ok(vec![1]),
                     params: Vec::new(),
                     request_restart: false,
+                    restart_once: Arc::new(AtomicBool::new(false)),
                     drops: Arc::default(),
                     created: Arc::default(),
                 }
@@ -1277,6 +1328,11 @@ mod tests {
             }
             fn poll(&mut self) -> Vec<ControlEvent> {
                 if self.plugin.request_restart {
+                    return vec![ControlEvent::RestartRequested];
+                }
+                // Like the real `ClapControl::poll`, which consumes `flags.restart` with a
+                // swap: once polled, the request exists nowhere unless the engine re-arms it.
+                if self.plugin.restart_once.swap(false, Ordering::Relaxed) {
                     vec![ControlEvent::RestartRequested]
                 } else {
                     Vec::new()
@@ -1295,12 +1351,23 @@ mod tests {
 
     /// An engine over one mono stem whose insert slot 1 resolves through `plugin`.
     fn fake_engine(plugin: FakePlugin) -> NativeEngine<FakeBackend> {
+        fake_engine_with_backend(plugin).0
+    }
+
+    /// [`fake_engine`] plus its backend, for tests that drive the device callback themselves
+    /// (to drain the message ring, for example).
+    fn fake_engine_with_backend(plugin: FakePlugin) -> (NativeEngine<FakeBackend>, FakeBackend) {
         let backend = FakeBackend::new(vec![48_000], 48_000);
         let opener: Arc<dyn SourceOpener> =
             Arc::new(opener(vec![("a", Channels::Mono, vec![0.2; 10_000])]));
         let mut registry = EffectRegistry::with_builtin();
         registry.register_resolver("fake:", Arc::new(FakeResolver(plugin)));
-        let mut e = NativeEngine::new(EngineConfig::default(), Arc::new(registry), opener, backend);
+        let mut e = NativeEngine::new(
+            EngineConfig::default(),
+            Arc::new(registry),
+            opener,
+            backend.clone(),
+        );
         let mut spec = one_stem(10_000);
         spec.stems[0].insert_slots = vec![EffectSlot {
             id: SlotId(1),
@@ -1310,7 +1377,7 @@ mod tests {
             params: BTreeMap::new(),
         }];
         e.load(&spec).unwrap();
-        e
+        (e, backend)
     }
 
     /// A plugin that cannot be snapshotted — its `save_state` fails, exactly as for a CLAP
@@ -1448,6 +1515,137 @@ mod tests {
             1 + MAX_RESTART_REBUILDS as usize,
             "the flapping plugin kept the engine instantiating new instances"
         );
+        // The cap defers instead of dropping: the last refused request is kept pending, so
+        // a legitimate change cannot be lost with it (final review Fix 1).
+        {
+            let budget = e
+                .running
+                .as_ref()
+                .unwrap()
+                .restart_budget
+                .get(&SlotId(1))
+                .expect("the flapping slot has a budget");
+            assert!(
+                budget.pending,
+                "a refused restart must be deferred, not dropped"
+            );
+        }
+        // And once the window allows rebuilds again, the deferred request goes through —
+        // the budget refills instead of the plugin staying dead until it re-announces.
+        rewind_restart_window(&mut e);
+        let events = e.poll();
+        assert!(
+            events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "the deferred restart was not applied when the window reset: {events:?}"
+        );
+        assert_eq!(
+            created.lock().unwrap().len(),
+            1 + MAX_RESTART_REBUILDS as usize + 1,
+            "the window reset did not resume the bounded rebuilds"
+        );
+    }
+
+    /// A legitimate latency change that arrives while the budget is spent — the fourth
+    /// change inside one window, as when a stepped lookahead knob is dragged — must be
+    /// deferred, not dropped: the control already consumed the request, so unless the
+    /// engine re-arms it, the knob stays dead until the plugin happens to announce again
+    /// (Review Focus 5: a latency change is never silently wrong).
+    #[test]
+    fn a_latency_change_after_the_budget_is_exhausted_is_applied_once_the_window_allows() {
+        let plugin = FakePlugin::new();
+        let announce = Arc::clone(&plugin.restart_once);
+        let created = Arc::clone(&plugin.created);
+        let mut e = fake_engine(plugin);
+        // Three legitimate changes in a row: each is announced once and rebuilt.
+        for change in 0..MAX_RESTART_REBUILDS {
+            announce.store(true, Ordering::Relaxed);
+            let events = e.poll();
+            assert!(
+                events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+                "change {change} was not rebuilt: {events:?}"
+            );
+        }
+        // The fourth arrives inside the same window: the budget refuses it. The request is
+        // consumed by this poll, so nothing outside the engine still holds it.
+        announce.store(true, Ordering::Relaxed);
+        let events = e.poll();
+        assert!(
+            !events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "the cap must still hold inside the window: {events:?}"
+        );
+        // The window passes (simulated instead of sleeping ten seconds). No new
+        // announcement arrives: the deferred request alone must produce the rebuild.
+        rewind_restart_window(&mut e);
+        let events = e.poll();
+        assert!(
+            events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "the refused restart was dropped instead of deferred: {events:?}"
+        );
+        assert_eq!(
+            created.lock().unwrap().len(),
+            1 + MAX_RESTART_REBUILDS as usize + 1,
+            "the legitimate change after the window was never applied"
+        );
+    }
+
+    /// A rebuild whose messages cannot fit into the message ring never reaches the audio
+    /// thread — it must not charge the restart budget either, or three bailed attempts
+    /// would exhaust the budget of a healthy plugin and its latency change would be lost
+    /// (Review Focus 5).
+    #[test]
+    fn a_rebuild_that_bails_on_capacity_does_not_consume_the_restart_budget() {
+        let plugin = FakePlugin::new();
+        let announce = Arc::clone(&plugin.restart_once);
+        let (mut e, backend) = fake_engine_with_backend(plugin);
+        let capacity = e.running.as_ref().unwrap().messages.slots();
+        // Fill the message ring to the brim: no rebuild message can be pushed.
+        while e.set_loop(None).is_ok() {}
+        assert_eq!(
+            e.running.as_ref().unwrap().messages.slots(),
+            0,
+            "the message ring must be full for this test"
+        );
+        // More attempts than the whole budget: every one bails on capacity.
+        for attempt in 0..MAX_RESTART_REBUILDS + 1 {
+            announce.store(true, Ordering::Relaxed);
+            let events = e.poll();
+            assert!(
+                !events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+                "attempt {attempt} claimed success although nothing was delivered: {events:?}"
+            );
+        }
+        assert_eq!(
+            e.running.as_ref().unwrap().restart_budget[&SlotId(1)].rebuilt,
+            0,
+            "bailed attempts consumed the restart budget"
+        );
+        // The audio callback drains the ring; the next attempt must go through — it could
+        // only be refused if the bails had spent the budget.
+        assert!(
+            wait_until(|| {
+                backend.drive(256);
+                e.running.as_ref().unwrap().messages.slots() == capacity
+            }),
+            "the message ring never drained"
+        );
+        announce.store(true, Ordering::Relaxed);
+        let events = e.poll();
+        assert!(
+            events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "the restart after the ring drained was refused although the bails must not \
+             consume the budget: {events:?}"
+        );
+    }
+
+    /// Simulates [`RESTART_WINDOW`] having passed for slot 1, so the tests do not sleep
+    /// ten seconds to watch a window-based budget reset.
+    fn rewind_restart_window(e: &mut NativeEngine<FakeBackend>) {
+        let running = e.running.as_mut().expect("a graph is loaded");
+        let budget = running
+            .restart_budget
+            .get_mut(&SlotId(1))
+            .expect("the restarted slot has a budget");
+        budget.window = Instant::now() - RESTART_WINDOW;
     }
 
     #[test]
