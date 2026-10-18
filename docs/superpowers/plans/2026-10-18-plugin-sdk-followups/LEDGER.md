@@ -33,7 +33,7 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 | 13 | M7 | 5 | no (advised before app-shell Task 32: new `PluginInfo` field) | done | f6deb89 | |
 | 14 | M5 | 6 | no | done | 826c338 | bound pinned by a peak-concurrency test after the worker's mutation showed the first test did not catch an unbounded spawn |
 | 15 | M4 | 4 | no | done | bfd1bd0 | |
-| 16 | M6 | 7 | no | pending | | |
+| 16 | M6 | 7 | no | done | 6d7ad48 | plan's 2^40 claim was wrong (ELOOP aborts the walk); canonicalize step in install untested |
 | 17 | I4 | 5 | no | done | 45689a0 | mutation check seen |
 | 18 | M17 (fuzz) | 6 | no | done | 8c2a2c6 | V6 answered: compressor recovers from NaN/inf bursts; plan test strengthened (block_len) |
 | 19 | M17 (stress) | 6 | no | done | cbf4290 | bench numbers taken under load; smoke test mutation-checked at merge |
@@ -53,3 +53,4 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 - 2026-10-18 — Round 5 merged (Tasks 9, 17, 20 and the R4 fixes) at bb5dd30; `mise run rs-check` green with no workers running. R4 (3d4d6be, 0a0ee34): the CLI ledger test passes its own `--scan-helper` and asserts the unknown-plugin message; `locate` fails closed (`LocateError::Unusable`) when a third-party claim cannot be recorded; `open` sweeps stale lease files; `Lease::acquire` now takes the ledger lock so create+lock cannot interleave with the sweep (lock order: ledger lock, then non-blocking lease try_lock); `crash` doc warning. Task 9's worker skipped the behavioural red; the orchestrator removed the pre-check from `SlotControls::set_param` and `a_later_copy_that_cannot_take_the_change_stops_it_before_any_copy_moves` failed as it should (restored). Round-5 session-limit interruption: all four workers were relaunched from clean worktrees.
 - 2026-10-18 — Round 6 merged (Tasks 13, 18, 19, 22) at 17094f1; `mise run rs-check` green with no workers running. Orchestrator mutation check on Task 19's smoke test (plugins removed from the graph) failed as it should (`left: 0, right: 6`), file restored. Task 13's worker saw a stale-artifact compile error in the shared target that cleared on rerun. Tasks 14 and 21 now start; 16 follows 14.
 - 2026-10-18 — Round 7a merged (Tasks 14, 21) at cf81e62. `tests/catalog.rs` conflicted (both append tests); resolved by keeping both sides — the first resolution committed a misplaced `}` and was amended before the gate (the gate was never run on the broken commit). `mise run rs-check` green with no workers running. Remaining: 16, then 23, then 24.
+- 2026-10-18 — Task 16 merged at d0eac3f; `mise run rs-check` green. Remaining: 23, 24 (documents).
