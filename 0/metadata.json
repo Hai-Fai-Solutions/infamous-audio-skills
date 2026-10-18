@@ -1,0 +1,61 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M57G0MA5PQ328YXQTH6PBEYV",
+  "session_id": "dda6ea42-26ff-4055-a764-2d0820905842",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-18T12:33:06.162910036Z",
+  "branch": "feat/ui-kit",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "ARCHITECTURE.md",
+    "docs/superpowers/plans/2026-10-16-ui-kit/task-01-arch-check-rules.md",
+    "xtask/src/arch.rs"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "98bfd0195bba",
+  "checkpoint_transcript_start": 591,
+  "transcript_lines_at_start": 591,
+  "compact_transcript_start": 77,
+  "token_usage": {
+    "input_tokens": 38,
+    "cache_creation_tokens": 131663,
+    "cache_read_tokens": 9823766,
+    "output_tokens": 107895,
+    "api_call_count": 19
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_019r8qMc9DD5ivgvLZY6EMjM",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:writing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "e6f20f8078fa",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 30,
+        "end": 31,
+        "entry_ids": [
+          "a99fe726-dd95-4bfa-b6ae-d35faed49b15"
+        ],
+        "tool_use_id": "toolu_019r8qMc9DD5ivgvLZY6EMjM"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_019r8qMc9DD5ivgvLZY6EMjM"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    }
+  ]
+}
