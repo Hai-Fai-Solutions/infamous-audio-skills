@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01YB55HsbfKvaHEZaBRzhrTo",
+  "agent_id": "a750e6adcbac633c9",
+  "subagent_type": "general-purpose",
+  "task_description": "Follow-ups Task 1: device recovery",
+  "token_usage": {
+    "input_tokens": 28,
+    "cache_creation_tokens": 77306,
+    "cache_read_tokens": 847594,
+    "output_tokens": 184,
+    "api_call_count": 14
+  },
+  "started_at": "2026-10-18T18:55:46.281815596+02:00",
+  "completed_at": "2026-10-18T18:59:28.51177857+02:00"
+}
