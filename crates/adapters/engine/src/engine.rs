@@ -989,6 +989,21 @@ fn compensation(latencies: &HashMap<StemId, u32>) -> HashMap<StemId, u32> {
 }
 
 /// True when both specs describe the same effect chain, so the compiled latency is the same.
+///
+/// Whole `EffectSlot`s are compared, `params` and `state` included — and that is where M4's
+/// parameter carry-over stops (final review L-2, document-only): a restart rebuild writes a
+/// slot's current `state`/`params` into the local clone of `running.spec` it compiles from
+/// and thereby into the rebuilt *instances*, but never back into `running.spec`, and the
+/// caller's spec predates the carry-over even more. The first `apply_diff` that
+/// re-compiles this stem — for any reason: a bypass toggled, a slot added or removed, an
+/// edited parameter — re-creates every plugin in it from the caller's snapshot, silently
+/// reverting the carried values. It bites whenever the caller's spec predates a
+/// carry-over, which is every caller today: the fix needs sub-project 4's app shell to
+/// consume `EngineEvent::PluginRestarted` (and `EngineEvent::PluginStateChanged`) and
+/// write the refreshed values back into the project, so callers stop being stale. Writing
+/// the carried values into `running.spec` would not fix it either: `same_effects` would
+/// then see the stale caller as unequal and rebuild anyway — only a caller that is no
+/// longer stale keeps the carried values.
 fn same_effects(a: &StemSpec, b: &StemSpec) -> bool {
     a.channels == b.channels && a.input_slots == b.input_slots && a.insert_slots == b.insert_slots
 }
