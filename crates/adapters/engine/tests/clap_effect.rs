@@ -156,6 +156,7 @@ fn the_control_reports_the_plugin_name_and_latency() {
 /// The block contract is checked in debug builds (review finding P9): a block above
 /// `MAX_FRAMES` is a bug worth catching, not something to truncate silently. In release the
 /// same path returns early, so a too-large block is still never handed over truncated.
+#[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "the engine must never hand a hosted plugin more than")]
 fn a_block_larger_than_the_plugin_limit_is_a_bug_not_a_truncation() {
@@ -167,6 +168,7 @@ fn a_block_larger_than_the_plugin_limit_is_a_bug_not_a_truncation() {
 
 /// A plugin is built for one channel layout; being handed another is a bug (it used to be a
 /// silent no-op), caught in debug builds and returned early in release (P9).
+#[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "a hosted plugin is built for a fixed channel layout")]
 fn a_channel_count_the_plugin_was_not_built_for_is_a_bug_not_a_no_op() {
@@ -174,4 +176,51 @@ fn a_channel_count_the_plugin_was_not_built_for_is_a_bug_not_a_no_op() {
     let mut hosted = resolver().create(&request(&slot, 1)).unwrap().effect;
     let (mut l, mut r) = (vec![0.0_f32; 8], vec![0.0_f32; 8]);
     hosted.process(&mut [&mut l, &mut r]);
+}
+
+/// Release builds (`cargo test --release`): the same two violations are not silent any more.
+/// The block passes through untouched and each violation is counted for `poll` to report (M2).
+#[cfg(not(debug_assertions))]
+mod release_contract {
+    use infamous_adapter_engine::{ControlEvent, CreatedEffect, EffectResolver};
+
+    use super::{COMPRESSOR_ID, request, resolver, slot};
+
+    #[test]
+    fn a_block_larger_than_the_plugin_limit_is_counted_and_passed_through_in_release() {
+        let slot = slot(COMPRESSOR_ID);
+        let CreatedEffect {
+            mut effect,
+            control,
+        } = resolver().create(&request(&slot, 2)).unwrap();
+        let mut control = control.unwrap();
+        let (mut l, mut r) = (vec![0.25_f32; 4_097], vec![-0.25_f32; 4_097]);
+        effect.process(&mut [&mut l, &mut r]);
+        assert!(l.iter().all(|v| *v == 0.25) && r.iter().all(|v| *v == -0.25));
+        assert!(
+            control
+                .poll()
+                .contains(&ControlEvent::ProcessFailed { count: 1 }),
+            "the violation was ignored"
+        );
+    }
+
+    #[test]
+    fn a_channel_count_the_plugin_was_not_built_for_is_counted_in_release() {
+        let slot = slot(COMPRESSOR_ID);
+        let CreatedEffect {
+            mut effect,
+            control,
+        } = resolver().create(&request(&slot, 1)).unwrap();
+        let mut control = control.unwrap();
+        let (mut l, mut r) = (vec![0.25_f32; 8], vec![0.25_f32; 8]);
+        effect.process(&mut [&mut l, &mut r]);
+        assert!(l.iter().all(|v| *v == 0.25));
+        assert!(
+            control
+                .poll()
+                .contains(&ControlEvent::ProcessFailed { count: 1 }),
+            "the violation was ignored"
+        );
+    }
 }
