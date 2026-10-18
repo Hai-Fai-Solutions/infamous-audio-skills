@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01YPV74B3MDDYU9P86E9Gat3",
+  "agent_id": "a51ab15397a4696aa",
+  "subagent_type": "general-purpose",
+  "task_description": "Review sub-project 2 vs plan",
+  "token_usage": {
+    "input_tokens": 110,
+    "cache_creation_tokens": 461334,
+    "cache_read_tokens": 8716158,
+    "output_tokens": 1001,
+    "api_call_count": 55
+  },
+  "started_at": "2026-10-18T14:46:28.107459261+02:00",
+  "completed_at": "2026-10-18T15:02:36.971310508+02:00"
+}
