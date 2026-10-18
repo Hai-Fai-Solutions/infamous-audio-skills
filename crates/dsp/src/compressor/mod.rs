@@ -1,8 +1,9 @@
-//! A VCA feed-forward compressor, level-compatible with infamous-audio v0.11.0.
+//! A VCA feed-forward compressor with a soft knee measured in dB.
 //!
-//! The gain computer reproduces the v0.11.0 curve ("curve V1") exactly, including its soft knee
-//! that is computed on the linear envelope instead of in dB. Keep it that way: the golden tests
-//! compare against v0.11.0 output. A corrected curve would be a new, versioned option.
+//! The gain computer is the standard static curve (Giannoulis, Massberg and Reiss, 2012): a 6 dB
+//! knee centred on the threshold, linear in dB above it. The detector, the attack/release
+//! smoothing and the factory presets are those of infamous-audio v0.11.0; its gain curve was not
+//! kept, because it measured the knee in linear amplitude and so never reached the set ratio.
 
 mod preset;
 mod settings;
@@ -19,8 +20,10 @@ use infamous_units::{Milliseconds, SampleRate};
 use crate::effect::{AudioEffect, ChannelSupport};
 use crate::ramp::Ramp;
 
-/// Width of the soft knee on each side of the threshold (linear amplitude, as in v0.11.0).
-const KNEE_WIDTH: f32 = 3.0;
+/// Width of the soft knee, centred on the threshold, in dB.
+const KNEE_WIDTH_DB: f32 = 6.0;
+/// Envelope values below this count as silence (-180 dB), so `log10` never sees zero.
+const SILENCE: f32 = 1.0e-9;
 /// Ramp time for the makeup gain and the wet amount.
 const SMOOTHING_MS: f32 = 5.0;
 
@@ -37,7 +40,6 @@ pub struct Compressor {
     settings: CompressorSettings,
     attack_coef: f32,
     release_coef: f32,
-    threshold_lin: f32,
     makeup: Ramp,
     wet: Ramp,
     envelope: f32,
@@ -52,7 +54,6 @@ impl Compressor {
             settings: s,
             attack_coef: smoothing_coefficient(s.attack, rate),
             release_coef: smoothing_coefficient(s.release, rate),
-            threshold_lin: 10.0_f32.powf(s.threshold.0 / 20.0),
             makeup: Ramp::new(10.0_f32.powf(s.makeup.0 / 20.0)),
             wet: Ramp::new(s.wet_pct / 100.0),
             envelope: 0.0,
@@ -70,33 +71,35 @@ impl Compressor {
         let frames = (SMOOTHING_MS / 1000.0 * self.rate.0 as f32) as u32;
         self.attack_coef = smoothing_coefficient(s.attack, self.rate);
         self.release_coef = smoothing_coefficient(s.release, self.rate);
-        self.threshold_lin = 10.0_f32.powf(s.threshold.0 / 20.0);
         self.makeup
             .set_target(10.0_f32.powf(s.makeup.0 / 20.0), frames);
         self.wet.set_target(s.wet_pct / 100.0, frames);
         self.settings = s;
     }
 
-    /// Linear gain for an envelope value (the v0.11.0 curve).
-    fn gain(&self, envelope: f32) -> f32 {
-        let ratio = self.settings.ratio;
-        let threshold = self.threshold_lin;
-        let exponent = if envelope >= threshold + KNEE_WIDTH {
-            let db_above = 20.0 * (envelope / threshold).log10();
-            ((db_above / ratio) - db_above) / 20.0
-        } else if envelope >= threshold - KNEE_WIDTH {
-            let t = (envelope - (threshold - KNEE_WIDTH)) / (2.0 * KNEE_WIDTH);
-            let db_full = if envelope >= threshold {
-                let db_above = 20.0 * (envelope / threshold).log10();
-                (db_above / ratio) - db_above
-            } else {
-                0.0
-            };
-            t * db_full / 20.0
-        } else {
+    /// Gain reduction in dB (zero or negative) for a detector level of `level_db`.
+    fn reduction_db(&self, level_db: f32) -> f32 {
+        let slope = 1.0 / self.settings.ratio - 1.0;
+        let over = level_db - self.settings.threshold.0;
+        if 2.0 * over < -KNEE_WIDTH_DB {
             0.0
-        };
-        10.0_f32.powf(exponent)
+        } else if 2.0 * over.abs() <= KNEE_WIDTH_DB {
+            let into_knee = over + KNEE_WIDTH_DB / 2.0;
+            slope * into_knee * into_knee / (2.0 * KNEE_WIDTH_DB)
+        } else {
+            slope * over
+        }
+    }
+
+    /// Linear gain for an envelope value.
+    fn gain(&self, envelope: f32) -> f32 {
+        let level_db = 20.0 * envelope.max(SILENCE).log10();
+        let reduction = self.reduction_db(level_db);
+        if reduction == 0.0 {
+            1.0
+        } else {
+            10.0_f32.powf(reduction / 20.0)
+        }
     }
 
     /// Updates the envelope with `level` and returns `(gain, makeup, wet)` for this frame.
@@ -158,53 +161,6 @@ mod tests {
     use super::*;
     use infamous_units::Db;
 
-    /// The v0.11.0 algorithm, verbatim apart from the range asserts.
-    fn legacy(samples: &[f32], p: &CompressorSettings, sample_rate: u32) -> Vec<f32> {
-        fn coef(time_ms: f32, sample_rate: u32) -> f32 {
-            let rc = (time_ms / 1000.0) * sample_rate as f32;
-            if rc <= 0.0 { 0.0 } else { (-1.0 / rc).exp() }
-        }
-        let attack_coef = coef(p.attack.0, sample_rate);
-        let release_coef = coef(p.release.0, sample_rate);
-        let threshold_lin = 10.0_f32.powf(p.threshold.0 / 20.0);
-        let knee_width = 3.0;
-        let wet = p.wet_pct / 100.0;
-        let dry = 1.0 - wet;
-        let mut envelope = 0.0_f32;
-        let mut output = Vec::with_capacity(samples.len());
-        for &sample in samples {
-            let abs = sample.abs();
-            let target = if abs > envelope {
-                attack_coef
-            } else {
-                release_coef
-            };
-            envelope = envelope * target + abs * (1.0 - target);
-            let gain_db = if envelope >= threshold_lin + knee_width {
-                let db_above = 20.0 * (envelope / threshold_lin).log10();
-                let reduced = db_above / p.ratio;
-                (reduced - db_above) / 20.0
-            } else if envelope >= threshold_lin - knee_width {
-                let t = (envelope - (threshold_lin - knee_width)) / (2.0 * knee_width);
-                let db_full = if envelope >= threshold_lin {
-                    let db_above = 20.0 * (envelope / threshold_lin).log10();
-                    (db_above / p.ratio) - db_above
-                } else {
-                    0.0
-                };
-                t * db_full / 20.0
-            } else {
-                0.0
-            };
-            let gain_lin = 10.0_f32.powf(gain_db);
-            let compressed = sample * gain_lin;
-            let makeup = 10.0_f32.powf(p.makeup.0 / 20.0);
-            let compressed = compressed * makeup;
-            output.push(dry * sample + wet * compressed);
-        }
-        output
-    }
-
     fn noise(len: usize, seed: u32) -> Vec<f32> {
         let mut state = seed;
         (0..len)
@@ -226,13 +182,116 @@ mod tests {
         }
     }
 
+    /// A fast-attack compressor with no makeup, fully wet, for measuring the static curve.
+    fn at(threshold_db: f32, ratio: f32) -> Compressor {
+        Compressor::new(
+            SampleRate(48_000),
+            CompressorSettings {
+                threshold: Db(threshold_db),
+                ratio,
+                attack: Milliseconds(0.1),
+                release: Milliseconds(100.0),
+                makeup: Db(0.0),
+                wet_pct: 100.0,
+            },
+        )
+    }
+
     #[test]
-    fn mono_output_is_bit_identical_to_v0_11_0() {
-        let input = noise(48_000, 7);
-        let expected = legacy(&input, &settings(), 48_000);
-        let mut actual = input;
-        Compressor::new(SampleRate(48_000), settings()).process_mono(&mut actual);
-        assert_eq!(actual, expected);
+    fn the_curve_is_the_standard_db_soft_knee() {
+        let c = at(-12.0, 4.0);
+        // (level in dB, expected gain reduction in dB): below the knee, both edges, the
+        // threshold itself, and well above the knee.
+        for (level, expected) in [
+            (-30.0, 0.0),
+            (-15.0, 0.0),
+            (-12.0, -0.5625),
+            (-9.0, -2.25),
+            (-6.0, -4.5),
+            (0.0, -9.0),
+        ] {
+            let got = c.reduction_db(level);
+            assert!(
+                (got - expected).abs() < 1e-4,
+                "{level} dB: got {got}, expected {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_curve_is_continuous_through_both_knee_edges() {
+        for ratio in [1.5_f32, 4.0, 20.0] {
+            let c = at(-12.0, ratio);
+            let mut previous = c.reduction_db(-40.0);
+            let mut level = -39.99_f32;
+            while level < 6.0 {
+                let now = c.reduction_db(level);
+                assert!(
+                    (now - previous).abs() < 0.011,
+                    "ratio {ratio}: jump {previous} -> {now} at {level} dB"
+                );
+                previous = now;
+                level += 0.01;
+            }
+        }
+    }
+
+    #[test]
+    fn a_louder_input_is_never_quieter_at_the_output() {
+        let c = at(-18.0, 8.0);
+        let mut last = f32::NEG_INFINITY;
+        let mut level = -60.0_f32;
+        while level <= 6.0 {
+            let out = level + c.reduction_db(level);
+            assert!(out >= last - 1e-5, "output fell at {level} dB");
+            last = out;
+            level += 0.05;
+        }
+    }
+
+    #[test]
+    fn a_ratio_of_one_never_reduces_gain() {
+        let c = at(-20.0, 1.0);
+        for level in [-60.0, -20.0, -10.0, 0.0, 6.0] {
+            assert_eq!(c.reduction_db(level), 0.0, "{level} dB");
+        }
+    }
+
+    #[test]
+    fn a_zero_envelope_has_unity_gain() {
+        let c = at(-60.0, 20.0);
+        assert_eq!(c.gain(0.0), 1.0);
+        assert!(c.gain(f32::MIN_POSITIVE).is_finite());
+    }
+
+    #[test]
+    fn a_signal_above_the_knee_comes_out_one_ratio_th_over() {
+        // 0.5 is about -6.02 dB, i.e. about 5.98 dB over a -12 dB threshold: past the knee
+        // (+3 dB), so a 4:1 compressor leaves it about 1.49 dB over.
+        let mut c = at(-12.0, 4.0);
+        let mut block = vec![0.5_f32; 48_000];
+        c.process_mono(&mut block);
+        let in_over = 20.0 * 0.5_f32.log10() + 12.0;
+        let out_over = 20.0 * block[47_999].log10() + 12.0;
+        assert!(
+            (out_over - in_over / 4.0).abs() < 0.01,
+            "{out_over} dB over, expected {}",
+            in_over / 4.0
+        );
+    }
+
+    #[test]
+    fn output_is_finite_and_bounded_for_threshold_and_ratio_extremes() {
+        for threshold in [0.0_f32, -60.0] {
+            for ratio in [1.0_f32, 20.0] {
+                let mut out = noise(10_000, 13);
+                at(threshold, ratio).process_mono(&mut out);
+                assert!(
+                    out.iter().all(|v| v.is_finite() && v.abs() <= 1.0),
+                    "threshold {threshold}, ratio {ratio}"
+                );
+            }
+        }
     }
 
     #[test]
