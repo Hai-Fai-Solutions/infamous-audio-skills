@@ -7,10 +7,11 @@
 
 **The gaps (review M6).**
 1. `hash_directory` (`manifest.rs`) and `copy_tree` (`catalog.rs`) follow symlinks (`path.is_dir()` is
-   true for a link to a directory). A macOS-style bundle directory containing `a -> .` and `b -> .`
-   makes the walk visit 2⁴⁰ paths before the OS gives up with `ELOOP`; one link `loop -> .` makes it fail
-   after 40 levels with "Too many levels of symbolic links" and, in `install`, leave a half-built
-   `.partial` tree. A link to somewhere else (`x -> /home/me`) is hashed and *copied into the plugin folder*,
+   true for a link to a directory). A macOS-style bundle directory containing a link `loop -> .`
+   makes the walk fail after 40 levels with "Too many levels of symbolic links" (`ELOOP`) and, in
+   `install`, leave a half-built `.partial` tree. (Verified: several cyclic links do *not* explode the
+   walk exponentially: the first `ELOOP` propagates through `?` and aborts at once, 0.00 s with
+   `a`, `b`, `c` all `-> .`. The failure is an error, not a hang.) A link to somewhere else (`x -> /home/me`) is hashed and *copied into the plugin folder*,
    contents and all.
 2. Two limits of the trust model were never written down where the code lives.
 
@@ -71,8 +72,7 @@
         assert_ne!(hash_bundle(&bundle).unwrap(), first);
     }
 
-    /// The exponential case: with the walk following links this visits 2^40 paths. Run only after
-    /// the fix (see Step 2).
+    /// Several links back to the bundle: the walk must stay linear in the bundle's real size.
     #[cfg(unix)]
     #[test]
     fn several_cyclic_links_do_not_explode_the_walk() {
@@ -153,7 +153,8 @@
 
 - [ ] **Step 2: Run to verify they fail**
 
-Run (the exponential test is excluded on purpose; do not run it before the fix):
+Run (`several_cyclic_links_do_not_explode_the_walk` is excluded: on the old code it fails at once with
+`ELOOP`, it is not a hang, so it is not a red for "explosion" but a regression guard):
 `cargo test -p infamous-adapter-plugins --lib -- regular_trees a_symlink_to_the_bundle what_a_link absurdly copying_keeps copying_a_plain`
 
 Expected: `regular_trees_hash_exactly_as_before` PASSES (the pin: it must be green before *and* after);
@@ -161,7 +162,9 @@ Expected: `regular_trees_hash_exactly_as_before` PASSES (the pin: it must be gre
 `what_a_link_points_at_outside_the_bundle_is_not_read` FAILS (the hash changed with the outside file);
 `an_absurdly_deep_tree_is_an_error_not_a_long_walk` FAILS (`unwrap_err` on an `Ok`);
 `copying_keeps_a_symlink_a_symlink…` FAILS to compile (`copy_tree` takes two arguments). Add the `depth`
-parameter first to see its runtime failure (the copy follows the link and errors with ELOOP).
+parameter first (unused, `_depth`) to see its runtime failure (the copy follows the link and errors with
+ELOOP). Mutation checks observed: following links again in `hash_directory` fails three manifest tests;
+removing the depth guard fails the deep-tree test; copying links as content fails the copy test.
 
 - [ ] **Step 3: Implement**
 
