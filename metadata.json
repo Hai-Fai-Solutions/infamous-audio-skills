@@ -1,0 +1,33 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M58D1TBZFS7TJ0SA2SVNVD5K",
+  "strategy": "manual-commit",
+  "branch": "fix/plugin-sdk-followups-task-16",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-16-symlink-safety-and-trust-docs.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 3770,
+    "cache_read_tokens": 814914,
+    "output_tokens": 2236,
+    "api_call_count": 2,
+    "subagent_tokens": {
+      "input_tokens": 20,
+      "cache_creation_tokens": 56103,
+      "cache_read_tokens": 579669,
+      "output_tokens": 117,
+      "api_call_count": 10
+    }
+  }
+}
