@@ -22,17 +22,17 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 | 2 | I2 (ledger primitives) | 2 | **yes** | done | 1f3eb98 | |
 | 3 | I2 (catalog, CLI test) | 3 | **yes** | done | 9d2318f | |
 | 4 | M3 | 3 | no (advised before app-shell Tasks 13 and 15: new `EngineEvent` variant) | done | d69bd47 | |
-| 5 | M1 | 4 | no (advised before app-shell Tasks 15 and 26: new `EngineHealth` field) | pending | | |
+| 5 | M1 | 4 | no (advised before app-shell Tasks 15 and 26: new `EngineHealth` field) | done | db43860 | |
 | 6 | I3 | 2 | no | done | fe36ed3 | manual third-party-editor check not exercised |
 | 7 | M2 | 3 | no | done | de49afc | release twins run by hand |
-| 8 | M9 | 4 | no | pending | | |
+| 8 | M9 | 4 | no | done | 9e81b92 | mutation check seen |
 | 9 | M10 | 5 | no (advised before app-shell Task 31) | pending | | |
 | 10 | M15, M8 (HOME) | 2 | no | done | 3990b23 | one unreproduced CLI test flake seen once |
 | 11 | M8 (helper, bundled dir), P6 | 3 | no (advised before app-shell Task 25) | done | f141341 | dist walk-through ok |
-| 12 | M8 (confirm) | 4 | no | pending | | |
+| 12 | M8 (confirm) | 4 | no | done | 9ea09a4 | |
 | 13 | M7 | 5 | no (advised before app-shell Task 32: new `PluginInfo` field) | pending | | |
 | 14 | M5 | 6 | no | pending | | |
-| 15 | M4 | 4 | no | pending | | |
+| 15 | M4 | 4 | no | done | bfd1bd0 | |
 | 16 | M6 | 7 | no | pending | | |
 | 17 | I4 | 5 | no | pending | | |
 | 18 | M17 (fuzz) | 6 | no | pending | | |
@@ -49,3 +49,4 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 - 2026-10-18 — Task 0 done at cb6326f: probes confirmed (V6 needs Task 18, V8 out of scope); inventory row for the fixture Gain corrected. Baseline rs-check green.
 - 2026-10-18 — Round 2 merged (Tasks 1, 2, 6, 10) at 2059113; `mise run rs-check` green after the four merges (gated once, files disjoint). Task 6: manual third-party-editor check not exercised (no such plugin available). Task 10: `logs_do_not_need_a_home_directory` failed once on a first run, not reproduced (suspected stale binary); watch it.
 - 2026-10-18 — Round 3 merged (Tasks 3, 4, 7, 11) at 919ee4d; merges clean (`apps/cli/tests/cli.rs` auto-merged); `mise run rs-check` green with no workers running. **Phase A (Tasks 1-3, the sub-project 4 gates) is done.** Workers saw load-related flakes on the shared target dir (`live::tests::a_starved_reader_is_exactly_one_underrun`, two CLI ledger tests) that passed on rerun; none reproduced in the clean gate.
+- 2026-10-18 — Round 4 merged (Tasks 5, 8, 12, 15) at 6da1e3f; `mise run rs-check` green with no workers running. Phase A review (195b615..893e539): no critical issues. Important: (1) CLI test `a_plugin_command_leaves_a_running_apps_ledger_entry_alone` lacks `--scan-helper` and depends on a pre-built helper; (2) Task 7's release-profile tests do not run in the gate (decision 7); (3) `locate` loads a third-party plugin even when its ledger claim fails (fails open). Items 1 and 3 plus minor findings (stale lease sweep, `FolderCatalog::crash` doc warning) go to the "R4 fixes" worker below; the other minors are accepted/logged: shutdown-in-Drop can wait up to LOCK_PATIENCE; `flags.flush.store(false)` after a successful run could drop a racing request; Lease needs flock support; a clean CLI shutdown clears `unverified`.
