@@ -345,3 +345,17 @@ fn a_missing_plugin_keeps_its_saved_state_through_device_recovery() {
     e.poll();
     assert_eq!(e.effect_state(SlotId(1)).unwrap().as_bytes(), &[9, 9, 9]);
 }
+
+#[test]
+fn a_plugin_process_failure_reaches_engine_health() {
+    let backend = backend();
+    let mut e = plugin_engine(FIXTURE_ID, &backend, 400_000);
+    let fail = param_id(&mut e, SlotId(1), "Fail");
+    e.set_effect_param(SlotId(1), fail, 1.0).unwrap();
+    e.play().unwrap();
+    wait_until_failures_are_reported(&mut e, &backend, 1);
+    assert!(
+        e.health().plugin_failures >= 1,
+        "the failure was reported as an event but not in health"
+    );
+}

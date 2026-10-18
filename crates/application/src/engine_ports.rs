@@ -17,6 +17,9 @@ pub struct EngineHealth {
     pub underruns: u64,
     /// Source reads that failed; the affected stems stay silent.
     pub read_errors: u64,
+    /// Plugin `process` calls that failed since the current audio stream started; the block
+    /// passed through unchanged each time. As fresh as the engine's last `poll`.
+    pub plugin_failures: u64,
     /// Engine (project) sample rate.
     pub sample_rate: SampleRate,
     /// Device buffer size in frames.

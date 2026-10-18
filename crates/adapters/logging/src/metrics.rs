@@ -16,6 +16,7 @@ pub struct OtelMetrics {
     xruns: Gauge<u64>,
     underruns: Gauge<u64>,
     read_errors: Gauge<u64>,
+    plugin_failures: Gauge<u64>,
     buffer_frames: Gauge<u64>,
     sample_rate: Gauge<u64>,
     resampling: Gauge<u64>,
@@ -38,6 +39,7 @@ impl OtelMetrics {
             xruns: meter.u64_gauge("audio.xruns").build(),
             underruns: meter.u64_gauge("audio.underruns").build(),
             read_errors: meter.u64_gauge("audio.read_errors").build(),
+            plugin_failures: meter.u64_gauge("audio.plugin_failures").build(),
             buffer_frames: meter.u64_gauge("audio.buffer_frames").build(),
             sample_rate: meter.u64_gauge("audio.sample_rate").build(),
             resampling: meter.u64_gauge("audio.resampling").build(),
@@ -58,6 +60,7 @@ impl Metrics for OtelMetrics {
     fn record_engine(&self, health: &EngineHealth) {
         self.dsp_load.record(f64::from(health.dsp_load), &[]);
         self.xruns.record(health.xruns, &[]);
+        self.plugin_failures.record(health.plugin_failures, &[]);
         self.underruns.record(health.underruns, &[]);
         self.read_errors.record(health.read_errors, &[]);
         self.buffer_frames
@@ -111,6 +114,7 @@ mod tests {
             xruns: 2,
             underruns: 1,
             read_errors: 3,
+            plugin_failures: 4,
             sample_rate: SampleRate(48_000),
             buffer_frames: 256,
             resampling: true,
@@ -131,6 +135,7 @@ mod tests {
             "audio.xruns",
             "audio.underruns",
             "audio.read_errors",
+            "audio.plugin_failures",
             "audio.resampling",
         ] {
             assert!(
