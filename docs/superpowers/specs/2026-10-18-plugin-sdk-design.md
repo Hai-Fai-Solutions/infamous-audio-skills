@@ -85,8 +85,9 @@ Accepted and documented rather than fixed:
 
 Residual by design: block-granular automation (D10), in-process hosting (D13), an unsigned manifest and
 the TOCTOU window before `dlopen` (trust notes in `manifest.rs`), a parameter edit made within the last
-audio block before a device loss (Task 1), and a restart that turns a plugin into a placeholder is still
-reported as a restart (Task 4; the user did not ask for a change).
+audio block before a device loss (Task 1). (A restart that turns a plugin into a pass-through placeholder
+was reported as a restart; since decision 8 / M3, in this commit, it is reported as `PluginRestartFailed`
+and the placeholder chain keeps running.)
 
 ## Out of scope
 
