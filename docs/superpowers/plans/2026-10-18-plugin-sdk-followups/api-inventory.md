@@ -27,7 +27,7 @@ rule) and note it in the ledger.
 | `EffectControl` trait: `available, name, latency, params, set_param, save_state, poll, in_use(default false)`; `SlotControls { copies: Vec<Box<dyn EffectControl>> }` with `primary()`, `set_param` (primary applies first, then the rest), `poll`, `in_use` | `engine/src/effect_control.rs` | 9 |
 | `ClapControl::set_param` validates through `find`, clamps to `[min,max]`, rounds when `stepped`, pushes `ParamChange{id,value}` on the `rtrb::Producer`, records `pending` | `clap/control.rs` | 8, 9 |
 | `PlaceholderControl::set_param` always returns `Err("<id> is unavailable: <reason>")` | `clap/placeholder.rs` | 9 |
-| Fixture plugin params: `Gain` (float dB), `Latency` (`IntParam` 0..=4096), `Fail` (`BoolParam`), `Emit` (`IntParam` 0..=8192) | `plugins/test-fixture/src/lib.rs` | 8, 18, 19 |
+| Fixture plugin params: `Gain` (dB in the plugin, −60..24; the host lists it normalized 0..1), `Latency` (`IntParam` 0..=4096), `Fail` (`BoolParam`), `Emit` (`IntParam` 0..=8192) | `plugins/test-fixture/src/lib.rs` | 8, 18, 19 |
 | Test support: `plugin_library`, `compressor()`, `fixture()`, `PathLocator::with_test_plugins()`, `COMPRESSOR_ID`, `FIXTURE_ID`, `engine(sources,&backend)`, `mono_stem`, `graph`, `plugin_slot`, `drive_until_sound`, `RATE`; the file carries an inner `#![allow(dead_code, …)]` | `engine/tests/support/mod.rs` | 1, 8, 18, 19 |
 | `FakeBackend::{new(rates, default), clone, drive(frames), lose_device(), refuse_next_open(), opened_requests()}` | `engine/src/lib.rs` re-export, `testing`/backend module | 1, 4 |
 | Unit-test fakes `restart_fakes::{FakePlugin{latency,save_state,params,request_restart,restart_once,drops,created}, FakeResolver, effect_param, effect_param_in}`, `fake_engine(plugin)`, `fake_engine_with_backend(plugin)`; resolver registered under `"fake:"`, slot kind `"fake:thing"`, slot id 1 | `engine.rs` tests ~1214–1404 | 1, 4 |
@@ -105,3 +105,20 @@ machine that executes the plan, and answers V7, V10 for the first time (V3 was p
 - V6: the compressor does not panic and **recovers** from a block of `NaN`, `±inf` and `f32::MAX` (Task 18's plugin-level test is green on a scratch copy of the tree; its conditional fix is not needed today). Likewise `InfamousCompressor::run` allocates nothing (Task 17's test is green, and aborts under a deliberate `vec!` mutation).
 - V3: the fixture's `Latency` is reported as `EffectParam { id: 2100907262, name: "Latency", module: "", min: 0.0, max: 4096.0, default: 0.0, value: 0.0, text: "0", stepped: true }` — plain integer units (Task 8's test passes; with the rounding removed from `ClapControl::set_param` it fails at `0.6 of a step must round up`).
 - V7, V10: open until Task 0 runs (V7 was exercised by hand on the scratch copy: `cargo xtask dist --profile dev` leaves the CLI, the helper, the bundle and `manifest.json` in `target/debug/`, and `plugin list` then shows the compressor).
+
+### Task 0 run (branch `fix/plugin-sdk-followups`, one line per V-row)
+
+- V1: confirmed — `File::lock`/`try_lock`/`TryLockError::{WouldBlock, Error}` compile on rustc 1.99.0 (mise); two separate opens of one path give `WouldBlock`, released when the first handle drops — `lock_probe.rs` in the scratchpad, run under the repo's pinned toolchain.
+- V2: confirmed — `rtrb-0.3.5` `Producer::slots()` (lib.rs:367) = `capacity - distance(head, cached_tail)`, i.e. the free count — read from source.
+- V3: confirmed — `Latency`: `stepped: true, min: 0.0, max: 4096.0, value: 0.0, text "0"` (plain integers) — fixture probe printed on this branch.
+- V4: confirmed — `rustix-1.1.5` `src/process/wait.rs`: `pub fn waitid` (line 488), `WaitId::Pid(Pid)` (line 390), `WaitIdOptions::{EXITED, NOHANG, NOWAIT}` (lines 54–67); the workspace enables rustix's `process` feature (`Cargo.toml:54`).
+- V5: confirmed — `nice-plug-0.4.2` `wrapper/clap/wrapper.rs:883` is the only `request_flush` call, reached from `queue_parameter_event` (line 877) — read from source.
+- V6: not re-run here (it needs Task 18's plugin-level test, which does not exist yet); the second-pass answer stands, unverified on this branch.
+- V7: confirmed — `cargo build --profile dev -p infamous-adapter-engine -p infamous-cli --bin infamous-plugin-scan --bin infamous-audio` succeeds and leaves both binaries in `target/debug/`; `cargo build -p infamous-cli` alone, with the helper deleted first, does not recreate `infamous-plugin-scan`.
+- V8: out of scope (documented limit; not probed).
+- V9: holds by construction (single producer, `!Send` control, consumer only frees slots) — reasoning only, as the plan states.
+- V10: confirmed — baseline `mise run rs-check` is green on `b20ee65` (exit 0; advisories, bans, licenses, sources ok).
+
+### Plan corrections made
+
+- Section 1, row "Fixture plugin params": the row said `Gain` is float dB. The plugin does define it in dB, but the host listing reports it normalized to `min: 0.0, max: 1.0` (default `0.714…`) with dB text (`"0.0 dB"`), `stepped: false`. Task 8 works on `min`/`max` and is unaffected; the row now says both.
