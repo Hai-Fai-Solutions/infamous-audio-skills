@@ -57,6 +57,7 @@ fn stepped_drag_moves_one_step_per_24_pixels() {
         fine: false,
     });
     assert_eq!(sets(&back).len(), 1);
+    assert!((sets(&back)[0] - 2.0 / 9.0).abs() < 1e-6);
     assert_eq!(
         dial.plain(),
         3.0,
