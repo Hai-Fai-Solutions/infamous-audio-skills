@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01WQZkfifuq2HWr672vqgZfB",
+  "agent_id": "a454dc57f4f6ff5a6",
+  "subagent_type": "general-purpose",
+  "task_description": "Follow-ups Task 22: scan-report contract",
+  "token_usage": {
+    "input_tokens": 36,
+    "cache_creation_tokens": 56426,
+    "cache_read_tokens": 1080456,
+    "output_tokens": 661,
+    "api_call_count": 18
+  },
+  "started_at": "2026-10-18T22:46:50.598643365+02:00",
+  "completed_at": "2026-10-18T22:50:03.18646938+02:00"
+}
