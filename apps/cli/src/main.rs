@@ -15,7 +15,9 @@ use clap::{Args, Parser, Subcommand};
 use infamous_adapter_logging::{
     FileLogStore, LoggingConfig, LoggingStatus, OtelMetrics, StaticFields, TelemetrySettings, build,
 };
-use infamous_adapter_plugins::{CatalogConfig, FolderCatalog, PluginDirs, ProcessScanner};
+use infamous_adapter_plugins::{
+    CatalogConfig, FolderCatalog, MANIFEST_FILE, PluginDirs, ProcessScanner,
+};
 use infamous_application::{
     AppError, Application, Clock, Command, CommandHandler, CommandId, DiagnosticsHandler, Event,
     LogLevel, LogQuery, LogSettings, MetricsMiddleware, Pipeline, PluginHandler, PluginStatus,
@@ -38,6 +40,9 @@ struct Cli {
     /// Folder holding the first-party `.clap` bundles and their manifest.
     #[arg(long, global = true)]
     bundled_plugins: Option<PathBuf>,
+    /// The scan helper to run (default: `infamous-plugin-scan` next to this executable).
+    #[arg(long, global = true)]
+    scan_helper: Option<PathBuf>,
     /// Also list and load third-party plugins from the system folders (experimental).
     #[arg(long, global = true)]
     allow_third_party: bool,
@@ -219,16 +224,57 @@ fn main() -> ExitCode {
     }
 }
 
+/// Where the CLI finds the first-party bundles and the scan helper (review finding M8).
+///
+/// The contract, shared with the desktop app: the helper is `<exe_dir>/infamous-plugin-scan`;
+/// the bundles are in `<exe_dir>/plugins/`, or, the layout `cargo xtask dist` leaves in
+/// `target/<profile>/`, in `<exe_dir>` itself when that holds a `manifest.json`. An explicit
+/// `--bundled-plugins` folder beats both.
+struct PluginLayout {
+    bundled_dir: PathBuf,
+    helper: PathBuf,
+}
+
+/// The file name of the scan helper on this platform.
+fn helper_file_name() -> String {
+    format!("infamous-plugin-scan{}", std::env::consts::EXE_SUFFIX)
+}
+
+fn resolve_layout(exe_dir: &Path, bundled_override: Option<&Path>) -> PluginLayout {
+    let shipped = exe_dir.join("plugins");
+    let bundled_dir = match bundled_override {
+        Some(dir) => dir.to_path_buf(),
+        None if shipped.is_dir() => shipped,
+        None if exe_dir.join(MANIFEST_FILE).is_file() => exe_dir.to_path_buf(),
+        None => shipped,
+    };
+    PluginLayout {
+        bundled_dir,
+        helper: exe_dir.join(helper_file_name()),
+    }
+}
+
+/// The plugin commands scan bundles through the helper process; without it every bundle would
+/// be listed as broken, which hides the actual problem.
+fn ensure_helper(layout: &PluginLayout) -> anyhow::Result<()> {
+    if layout.helper.is_file() {
+        return Ok(());
+    }
+    bail!(
+        "the plugin scan helper is missing: {} does not exist. Build it next to the CLI with \
+         `cargo xtask dist` (or `cargo build -p infamous-adapter-engine --bin infamous-plugin-scan`).",
+        layout.helper.display()
+    )
+}
+
 /// Where the catalog looks. Only the `plugin` commands read the plugin folders, so only they need
 /// a home directory; the `logs` commands get the inert read-only catalog, which is never asked
 /// anything, and therefore empty folders.
 fn catalog_config(
     command: &TopLevel,
-    bundled: Option<&Path>,
+    bundled_dir: PathBuf,
     allow_third_party: bool,
-    exe_dir: &Path,
 ) -> anyhow::Result<CatalogConfig> {
-    let bundled_dir = bundled.map_or_else(|| exe_dir.join("plugins"), Path::to_path_buf);
     let dirs = match command {
         TopLevel::Plugin(_) => {
             let home = std::env::var("HOME")
@@ -259,7 +305,7 @@ fn catalog_config(
     })
 }
 
-fn run(cli: Cli) -> anyhow::Result<()> {
+fn run(mut cli: Cli) -> anyhow::Result<()> {
     let directory = match cli.log_dir {
         Some(dir) => dir,
         None => default_log_dir()?,
@@ -297,13 +343,19 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     // application without wiping its crash list (review finding M5, final review Fix 2).
     // Every other command gets the inert read-only view, which neither touches the ledger
     // nor spawns a scan helper.
+    let mut layout = resolve_layout(&exe_dir, cli.bundled_plugins.as_deref());
+    if let Some(helper) = cli.scan_helper.take() {
+        layout.helper = helper;
+    }
     let catalog_config = catalog_config(
         &cli.command,
-        cli.bundled_plugins.as_deref(),
+        layout.bundled_dir.clone(),
         cli.allow_third_party,
-        &exe_dir,
     )?;
-    let scanner = Box::new(ProcessScanner::new(exe_dir.join("infamous-plugin-scan")));
+    if matches!(cli.command, TopLevel::Plugin(_)) {
+        ensure_helper(&layout)?;
+    }
+    let scanner = Box::new(ProcessScanner::new(layout.helper.clone()));
     let catalog = match &cli.command {
         TopLevel::Plugin(command) if command.manages_catalog() => {
             FolderCatalog::open(catalog_config, scanner)?
@@ -438,6 +490,65 @@ fn status_text(status: &PluginStatus) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shipped_layout_keeps_the_bundles_in_a_plugins_folder() {
+        let exe_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(exe_dir.path().join("plugins")).unwrap();
+        let layout = resolve_layout(exe_dir.path(), None);
+        assert_eq!(layout.bundled_dir, exe_dir.path().join("plugins"));
+        assert_eq!(layout.helper, exe_dir.path().join(helper_file_name()));
+    }
+
+    /// `cargo xtask dist` leaves bundles and `manifest.json` next to the binaries.
+    #[test]
+    fn the_cargo_layout_uses_the_executable_folder_when_it_holds_a_manifest() {
+        let exe_dir = tempfile::tempdir().unwrap();
+        std::fs::write(exe_dir.path().join(MANIFEST_FILE), b"{}").unwrap();
+        let layout = resolve_layout(exe_dir.path(), None);
+        assert_eq!(layout.bundled_dir, exe_dir.path());
+    }
+
+    #[test]
+    fn a_plugins_folder_wins_over_a_manifest_next_to_the_binary() {
+        let exe_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(exe_dir.path().join("plugins")).unwrap();
+        std::fs::write(exe_dir.path().join(MANIFEST_FILE), b"{}").unwrap();
+        assert_eq!(
+            resolve_layout(exe_dir.path(), None).bundled_dir,
+            exe_dir.path().join("plugins")
+        );
+    }
+
+    #[test]
+    fn an_explicit_folder_beats_every_guess() {
+        let exe_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(exe_dir.path().join("plugins")).unwrap();
+        let layout = resolve_layout(exe_dir.path(), Some(Path::new("/opt/plugins")));
+        assert_eq!(layout.bundled_dir, PathBuf::from("/opt/plugins"));
+    }
+
+    #[test]
+    fn nothing_found_defaults_to_the_plugins_folder_and_lists_nothing() {
+        let exe_dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            resolve_layout(exe_dir.path(), None).bundled_dir,
+            exe_dir.path().join("plugins")
+        );
+    }
+
+    /// Review finding M8: without the helper every plugin used to show up as broken.
+    #[test]
+    fn a_missing_helper_is_explained_with_the_command_that_builds_it() {
+        let exe_dir = tempfile::tempdir().unwrap();
+        let layout = resolve_layout(exe_dir.path(), None);
+        let error = ensure_helper(&layout).unwrap_err().to_string();
+        assert!(error.contains(&helper_file_name()), "{error}");
+        assert!(error.contains("cargo xtask dist"), "{error}");
+
+        std::fs::write(&layout.helper, b"").unwrap();
+        assert!(ensure_helper(&layout).is_ok());
+    }
 
     #[test]
     fn linux_uses_xdg_state_home_when_absolute() {
