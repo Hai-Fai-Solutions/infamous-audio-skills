@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01BifoUsj7NFt7MkY2VLsyw7",
+  "agent_id": "a6d15e160b1e94175",
+  "subagent_type": "general-purpose",
+  "task_description": "M3: placeholder restart is a failure",
+  "token_usage": {
+    "input_tokens": 28,
+    "cache_creation_tokens": 75468,
+    "cache_read_tokens": 841533,
+    "output_tokens": 252,
+    "api_call_count": 14
+  },
+  "started_at": "2026-10-18T23:30:57.678274089+02:00",
+  "completed_at": "2026-10-18T23:33:31.83465314+02:00"
+}
