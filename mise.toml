@@ -48,8 +48,13 @@ run = [
     # `fail` knob makes process() return CLAP_PROCESS_ERROR, and its `latency` knob
     # re-announces latency from process() (Task 8's contract, which the host tests rely on).
     # The parameter-randomisation suites premise that every parameter value keeps processing
-    # fine, so they cannot pass for that bundle by design; they are dropped FOR THE FIXTURE
-    # ONLY. The compressor line above still runs them.
+    # fine, so they cannot pass for that bundle by design; six suites are therefore dropped
+    # FOR THE FIXTURE ONLY (the compressor line above still runs them all). Of those six:
+    # 2 fail from the `fail` knob — a set `fail` makes process() return CLAP_PROCESS_ERROR
+    # by design; 3 fail because the fixture calls clap_host_latency::changed from process(),
+    # which CLAP restricts to the main thread while the plugin is being activated (fixture
+    # design, not a regression); and 1 — param-fuzz-basic — crashed clap-validator itself
+    # on stale temp state, a validator artifact rather than a fixture failure.
     "clap-validator validate target/release/infamous-test-fixture.clap --exclude '^param-fuzz-' --exclude '^param-set-(events|no-cookies)$'",
 ]
 
