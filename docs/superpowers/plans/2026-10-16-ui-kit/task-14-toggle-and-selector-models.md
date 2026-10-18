@@ -186,6 +186,28 @@ mod tests {
         assert_eq!(selector.handle(SelectorInput::Scroll(0.5)).len(), 3);
         assert_eq!(selector.index(), 1);
     }
+
+    #[test]
+    fn huge_scrolls_clamp_to_the_ends_without_overflowing() {
+        let mut selector = presets();
+        selector.handle(SelectorInput::Pick(3));
+        assert_eq!(selector.handle(SelectorInput::Scroll(1e30)).len(), 3);
+        assert_eq!(
+            selector.index(),
+            6,
+            "a huge scroll clamps to the last option"
+        );
+        assert_eq!(selector.handle(SelectorInput::Scroll(-1e30)).len(), 3);
+        assert_eq!(
+            selector.index(),
+            0,
+            "a huge negative scroll clamps to the first"
+        );
+        // The accumulator drained: a fresh half notch is just half a notch.
+        assert!(selector.handle(SelectorInput::Scroll(0.5)).is_empty());
+        assert_eq!(selector.handle(SelectorInput::Scroll(0.5)).len(), 3);
+        assert_eq!(selector.index(), 1);
+    }
 }
 ```
 
@@ -378,14 +400,17 @@ impl SelectorModel {
             SelectorInput::Pick(index) => index.min(last),
             SelectorInput::Scroll(notches) => {
                 // A non-finite notch count would poison the accumulator (NaN makes every
-                // later scroll truncate to zero) or overflow the index cast.
+                // later scroll truncate to zero), and a huge finite one saturates the i64
+                // cast, so the index add must saturate rather than overflow.
                 if !notches.is_finite() {
                     return out;
                 }
                 self.scroll_accumulated += notches;
                 let whole = self.scroll_accumulated.trunc();
                 self.scroll_accumulated -= whole;
-                (self.index as i64 + whole as i64).clamp(0, last as i64) as usize
+                (self.index as i64)
+                    .saturating_add(whole as i64)
+                    .clamp(0, last as i64) as usize
             }
         };
         if target != self.index {
@@ -400,7 +425,7 @@ impl SelectorModel {
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 87 tests (76 + 3 toggle + 8 selector). The headless core is complete.
+Expected: PASS, 92 tests (80 + 3 toggle + 9 selector). The headless core is complete.
 
 - [ ] **Step 6: Gate and commit**
 

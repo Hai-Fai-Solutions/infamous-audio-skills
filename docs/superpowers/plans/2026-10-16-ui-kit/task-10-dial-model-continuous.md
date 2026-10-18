@@ -147,6 +147,28 @@ mod tests {
     }
 
     #[test]
+    fn scroll_idle_does_not_end_a_gesture_a_press_has_opened() {
+        let mut dial = continuous();
+        let mut all = dial.handle(DialInput::Scroll {
+            notches: 1.0,
+            fine: false,
+        });
+        assert_eq!(all, vec![Effect::Begin, Effect::Set(n(0.51))]);
+        all.extend(dial.handle(DialInput::PointerDown { y: 100.0 }));
+        assert_eq!(
+            dial.handle(DialInput::ScrollIdle),
+            vec![],
+            "the wheel idle must not end the press's drag"
+        );
+        all.extend(dial.handle(DialInput::PointerUp));
+        assert_eq!(
+            all,
+            vec![Effect::Begin, Effect::Set(n(0.51)), Effect::End],
+            "one physical drag is one Begin..End pair"
+        );
+    }
+
+    #[test]
     fn keys_are_complete_gestures_and_clamp_silently() {
         let mut dial = continuous();
         let up = dial.handle(DialInput::Key {
@@ -619,7 +641,7 @@ impl DialModel {
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 51 tests (40 + 11 dial).
+Expected: PASS, 52 tests (40 + 12 dial).
 
 - [ ] **Step 6: Gate and commit**
 

@@ -505,4 +505,50 @@ mod tests {
         all.extend(slider.handle(SliderInput::PointerUp));
         assert_eq!(all, vec![Effect::Begin, Effect::End]);
     }
+
+    #[test]
+    fn a_double_click_at_the_default_is_an_empty_gesture() {
+        let mut slider = threshold();
+        slider.handle(SliderInput::PointerDown {
+            fraction: 0.8,
+            fine: false,
+        });
+        slider.handle(SliderInput::PointerUp);
+        slider.set_host_value(n(0.5));
+        assert_eq!(
+            slider.handle(SliderInput::DoubleClick),
+            vec![],
+            "a double click that resets nothing emits no empty gesture"
+        );
+    }
+
+    #[test]
+    fn scroll_idle_does_not_end_a_gesture_a_press_has_opened() {
+        let mut slider = threshold();
+        let mut all = slider.handle(SliderInput::Scroll {
+            notches: 1.0,
+            fine: false,
+        });
+        assert_eq!(all, vec![Effect::Begin, Effect::Set(n(0.51))]);
+        all.extend(slider.handle(SliderInput::PointerDown {
+            fraction: 0.6,
+            fine: false,
+        }));
+        assert_eq!(
+            slider.handle(SliderInput::ScrollIdle),
+            vec![],
+            "the wheel idle must not end the press's drag"
+        );
+        all.extend(slider.handle(SliderInput::PointerUp));
+        assert_eq!(
+            all,
+            vec![
+                Effect::Begin,
+                Effect::Set(n(0.51)),
+                Effect::Set(n(0.6)),
+                Effect::End
+            ],
+            "one physical drag is one Begin..End pair"
+        );
+    }
 }

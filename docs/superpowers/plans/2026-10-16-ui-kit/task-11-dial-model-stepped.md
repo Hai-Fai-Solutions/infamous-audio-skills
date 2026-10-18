@@ -191,6 +191,27 @@ fn stepped_double_click_goes_to_the_nearest_step_of_the_default() {
     let effects = dial.handle(DialInput::DoubleClick);
     assert!((sets(&effects)[0] - 2.0 / 9.0).abs() < 1e-6);
 }
+
+#[test]
+fn disabling_clears_the_pending_scroll_residue() {
+    let mut dial = stepped();
+    let first = dial.handle(DialInput::Scroll {
+        notches: 0.75,
+        fine: false,
+    });
+    assert!(first.is_empty(), "0.75 notches is below one step");
+    assert_eq!(dial.set_enabled(false), vec![]);
+    dial.set_enabled(true);
+    let second = dial.handle(DialInput::Scroll {
+        notches: 0.75,
+        fine: false,
+    });
+    assert!(
+        second.is_empty(),
+        "the residue was cleared across the disable"
+    );
+    assert_eq!(dial.plain(), 3.0);
+}
 ```
 
 In `input/dial/mod.rs`, append at the very end of the file (after the closing brace of
@@ -352,7 +373,7 @@ In `input/dial/mod.rs` make these four edits.
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 57 tests (51 + 6 stepped).
+Expected: PASS, 59 tests (52 + 7 stepped).
 
 - [ ] **Step 6: Gate and commit**
 
