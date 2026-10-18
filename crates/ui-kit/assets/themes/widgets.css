@@ -55,3 +55,63 @@
     color: var(--ui-text);
     font-size: 12px;
 }
+
+/* Labeled slider */
+.ui-labeled-slider {
+    layout-type: column;
+    gap: 4px;
+    width: 220px;
+    height: auto;
+}
+.ui-slider-head {
+    layout-type: row;
+    width: 100%;
+    height: auto;
+}
+.ui-slider-title {
+    color: var(--ui-text);
+    font-size: 13px;
+    width: 1s;
+}
+.ui-slider-status {
+    color: var(--ui-accent);
+    font-size: 13px;
+}
+.ui-slider-margins {
+    layout-type: row;
+    width: 100%;
+    height: auto;
+}
+.ui-slider-margin-left,
+.ui-slider-margin-right {
+    color: var(--ui-text-dim);
+    font-size: 11px;
+    width: 1s;
+}
+.ui-slider-margin-right {
+    text-align: right;
+}
+.ui-slider-track {
+    width: 100%;
+    height: 18px;
+    background-color: var(--ui-track);
+    corner-radius: 4px;
+}
+.ui-slider-track:focus-visible {
+    outline-width: 2px;
+    outline-color: var(--ui-focus);
+}
+.ui-slider-track:disabled {
+    opacity: 0.4;
+}
+.ui-slider-fill {
+    background-color: var(--ui-accent-dim);
+    corner-radius: 4px;
+    height: 100%;
+}
+.ui-slider-thumb {
+    background-color: var(--ui-thumb);
+    corner-radius: 4px;
+    width: 8px;
+    height: 100%;
+}

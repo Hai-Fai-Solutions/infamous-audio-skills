@@ -237,6 +237,8 @@ impl SliderTrack {
         .navigable(true)
         .role(Role::Slider)
         .name(name)
+        // Percent of range (position × 100), not the plain value; the real unit travels in
+        // `text_value`.
         .numeric_value(position.map(|p| f64::from(*p) * 100.0))
         .text_value(status)
     }
@@ -247,9 +249,20 @@ impl SliderTrack {
         self.refresh();
     }
 
+    /// Pushes the model into the drawing/accessibility signals.
+    ///
+    /// Compare-then-set: `Signal::set` has no equality short-circuit, and the sync tick runs
+    /// 30 times a second, so an unconditional write would re-run every binding 30×/s while
+    /// the slider sits idle.
     fn refresh(&self) {
-        self.signals.position.set(self.model.value().get());
-        self.signals.status.set(self.model.status());
+        let p = self.model.value().get();
+        if self.signals.position.get() != p {
+            self.signals.position.set(p);
+        }
+        let t = self.model.status();
+        if self.signals.status.get() != t {
+            self.signals.status.set(t);
+        }
     }
 
     fn fraction(&self, cx: &EventContext, x: f32, y: f32) -> f32 {
@@ -292,6 +305,9 @@ impl View for SliderTrack {
             self.controller.apply(&effects);
             match window_event {
                 WindowEvent::MouseDown(MouseButton::Left) => {
+                    // A press starts a fresh gesture; drop any wheel residue so the next
+                    // sync tick cannot inject a zombie ScrollIdle into it.
+                    self.last_scroll = None;
                     cx.capture();
                     cx.focus_with_visibility(false);
                     let (x, y) = (cx.mouse().cursor_x, cx.mouse().cursor_y);
