@@ -268,7 +268,7 @@ impl MeterBallistics {
 - [ ] **Step 4: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 70 tests (64 + 6 meter).
+Expected: PASS, 75 tests (69 + 6 meter).
 
 - [ ] **Step 5: Gate and commit**
 
