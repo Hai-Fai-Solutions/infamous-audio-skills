@@ -210,6 +210,8 @@ impl FolderCatalog {
         // Only entries whose owner is dead are crashes; a running app's entries stay (I2).
         let (state, ()) = ledger::update(&state_file, |state| {
             state.recover_from_crash(&|lease_id| ledger::owner_is_alive(&state_file, lease_id));
+            // Leases of processes that died before claiming anything are in no entry.
+            ledger::sweep_stale_leases(&state_file, lease.id());
         })
         .map_err(|e| io_error("cannot save the plugin state", e))?;
         let catalog = Self {
@@ -300,6 +302,11 @@ impl FolderCatalog {
 
     /// Test support: behaves like a process that died. The lease lock is released but nothing
     /// is cleaned up — the ledger keeps this catalog's claims, the lease file stays.
+    ///
+    /// # Warning
+    ///
+    /// This abandons the lease without any cleanup. It exists only for tests that simulate a
+    /// crash; never call it from production code.
     #[doc(hidden)]
     pub fn crash(mut self) {
         if let Some(lease) = self.lease.take() {
@@ -513,10 +520,18 @@ impl PluginLocator for FolderCatalog {
                 .is_some_and(|owners| owners.contains(lease.id()));
             if !mine {
                 let (plugin, lease_id) = (id.0.clone(), lease.id().to_owned());
+                // Fail closed: without the claim a crash in this plugin would go unnoticed.
                 if let Err(error) =
                     self.update_state(&mut inner, |state| state.claim(&plugin, &lease_id))
                 {
-                    tracing::warn!(%error, "cannot record the active plugin for crash detection");
+                    tracing::warn!(%error, plugin = %plugin, "cannot record the active plugin for crash detection");
+                    return Err(LocateError::Unusable {
+                        id: id.clone(),
+                        reason: format!(
+                            "it cannot be recorded for crash detection, so it is not loaded: {}",
+                            error.0
+                        ),
+                    });
                 }
             }
         }

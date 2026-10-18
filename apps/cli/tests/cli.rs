@@ -296,6 +296,8 @@ fn a_plugin_command_leaves_a_running_apps_ledger_entry_alone() {
         Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
             .arg("--log-dir")
             .arg(dir.path().join("logs"))
+            .arg("--scan-helper")
+            .arg(env!("CARGO_BIN_EXE_infamous-audio"))
             .args(args)
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", &config)
@@ -317,6 +319,11 @@ fn a_plugin_command_leaves_a_running_apps_ledger_entry_alone() {
     app.lock().unwrap();
     let out = run(&["plugin", "enable", "com.example.running"]);
     assert_eq!(out.status.code(), Some(1), "an unknown plugin is reported");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("unknown plugin") && !stderr.contains("scan helper"),
+        "the failure must be the unknown plugin, not the helper: {stderr}"
+    );
     let state = read_state();
     assert_eq!(
         state["active"],

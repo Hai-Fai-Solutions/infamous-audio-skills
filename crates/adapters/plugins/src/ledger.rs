@@ -134,6 +134,30 @@ pub(crate) fn owner_is_alive(state_file: &Path, lease_id: &str) -> bool {
     }
 }
 
+/// Deletes the lease files nobody holds, except `keep` (the caller's own lease).
+///
+/// A process killed before it claimed anything leaves its file behind, and no ledger entry
+/// names it, so [`owner_is_alive`] never looks at it. A lock we can take means the owner is
+/// gone; a held lock or any failure leaves the file alone. Call it under the ledger lock.
+pub(crate) fn sweep_stale_leases(state_file: &Path, keep: &str) {
+    let Ok(entries) = fs::read_dir(leases_dir(state_file)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name() == keep {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(file) = OpenOptions::new().write(true).open(&path) else {
+            continue;
+        };
+        if file.try_lock().is_ok() {
+            drop(file);
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 /// Loads the state **as it is now**, applies `change`, saves, and returns the new state with
 /// the closure's result — all under the ledger lock, waiting at most [`LOCK_PATIENCE`].
 pub(crate) fn update<R>(
