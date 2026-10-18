@@ -1,0 +1,25 @@
+Subproject 4 needs to be planned. Please follow the pattern of subproject2: small tasks, that an llm with a smaller contextsize can execute in subagents.
+
+---
+
+please also handle parallelity of tasks to be executed
+
+---
+
+why drop rmcp? we will needit later?
+
+---
+
+lets add it now
+
+---
+
+for the cache question: i would preffer per project caches. easier to copy and move then?
+
+---
+
+all commited and pushed?
+
+---
+
+yes
