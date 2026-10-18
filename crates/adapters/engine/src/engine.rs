@@ -180,6 +180,8 @@ struct Running {
     seen_underruns: u64,
     seen_read_errors: u64,
     seen_xruns: u64,
+    /// Failed plugin `process` calls since this stream started, summed over `poll`s.
+    plugin_failures: u64,
     /// The leaked count last written to the log, so a steady count is logged once.
     logged_leaked: u64,
     last_warn: Instant,
@@ -688,6 +690,7 @@ impl<B: AudioBackend> NativeEngine<B> {
             seen_underruns: 0,
             seen_read_errors: 0,
             seen_xruns: 0,
+            plugin_failures: 0,
             logged_leaked: 0,
             last_warn: Instant::now(),
             controls,
@@ -950,6 +953,7 @@ impl<B: AudioBackend> NativeEngine<B> {
                             events.push(EngineEvent::PluginStateChanged { slot });
                         }
                         ControlEvent::ProcessFailed { count } => {
+                            running.plugin_failures = running.plugin_failures.saturating_add(count);
                             events.push(EngineEvent::PluginProcessFailures { slot, count });
                         }
                         ControlEvent::RestartRequested => restarts.push(slot),
@@ -1223,6 +1227,7 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
                     xruns: r.shared.xruns.load(Ordering::Relaxed),
                     underruns: r.shared.underruns.load(Ordering::Relaxed),
                     read_errors: r.shared.read_errors.load(Ordering::Relaxed),
+                    plugin_failures: r.plugin_failures,
                     sample_rate: r.spec.sample_rate,
                     buffer_frames: r.device.buffer_frames,
                     resampling: r.resampling,
@@ -1235,6 +1240,7 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
                 xruns: 0,
                 underruns: 0,
                 read_errors: 0,
+                plugin_failures: 0,
                 sample_rate: SampleRate(0),
                 buffer_frames: self.config.buffer_frames,
                 resampling: false,
@@ -1288,7 +1294,7 @@ mod tests {
     /// of each instance are dropped.
     mod restart_fakes {
         use std::sync::Mutex;
-        use std::sync::atomic::{AtomicBool, AtomicU32};
+        use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 
         use infamous_application::EffectParam;
         use infamous_dsp::{AudioEffect, ChannelSupport};
@@ -1315,6 +1321,8 @@ mod tests {
             pub created: Arc<Mutex<Vec<EffectSlot>>>,
             /// While set, the resolver refuses to create effects: how a rebuild fails.
             pub fail_creations: Arc<AtomicBool>,
+            /// Process failures the next control `poll` reports (then reset to 0).
+            pub process_failures: Arc<AtomicU64>,
         }
 
         impl FakePlugin {
@@ -1328,6 +1336,7 @@ mod tests {
                     drops: Arc::default(),
                     created: Arc::default(),
                     fail_creations: Arc::new(AtomicBool::new(false)),
+                    process_failures: Arc::new(AtomicU64::new(0)),
                 }
             }
         }
@@ -1427,6 +1436,10 @@ mod tests {
                 self.plugin.save_state.clone().map_err(ControlError)
             }
             fn poll(&mut self) -> Vec<ControlEvent> {
+                let failed = self.plugin.process_failures.swap(0, Ordering::Relaxed);
+                if failed > 0 {
+                    return vec![ControlEvent::ProcessFailed { count: failed }];
+                }
                 if self.plugin.request_restart {
                     return vec![ControlEvent::RestartRequested];
                 }
@@ -1448,6 +1461,30 @@ mod tests {
     }
 
     use restart_fakes::{FakePlugin, FakeResolver};
+
+    /// Review finding M1: failures were events only; health must carry the running total.
+    #[test]
+    fn plugin_process_failures_add_up_in_engine_health() {
+        let plugin = FakePlugin::new();
+        let failures = Arc::clone(&plugin.process_failures);
+        let mut e = fake_engine(plugin);
+        assert_eq!(e.health().plugin_failures, 0);
+
+        failures.store(3, Ordering::Relaxed);
+        let events = e.poll();
+        assert!(
+            events.contains(&EngineEvent::PluginProcessFailures {
+                slot: SlotId(1),
+                count: 3
+            }),
+            "{events:?}"
+        );
+        assert_eq!(e.health().plugin_failures, 3);
+
+        failures.store(2, Ordering::Relaxed);
+        e.poll();
+        assert_eq!(e.health().plugin_failures, 5, "the total must accumulate");
+    }
 
     /// An engine over one mono stem whose insert slot 1 resolves through `plugin`.
     fn fake_engine(plugin: FakePlugin) -> NativeEngine<FakeBackend> {
