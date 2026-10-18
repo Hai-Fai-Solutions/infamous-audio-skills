@@ -513,3 +513,57 @@ fn disabling_from_another_catalog_keeps_the_running_catalogs_claim() {
     let reopened = env.open(true);
     assert_eq!(status_of(&reopened, "tp"), PluginStatus::NeedsConfirmation);
 }
+
+/// The ledger claim is what makes a crash detectable, so a third-party plugin whose claim
+/// cannot be recorded must not load; first-party plugins never need a claim.
+#[cfg(unix)]
+#[test]
+fn a_third_party_plugin_whose_claim_cannot_be_recorded_does_not_load() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Env::new();
+    let catalog = env.open(true);
+    catalog.set_enabled(&id("tp"), true).unwrap();
+    catalog.install(&id("fp")).unwrap();
+    catalog.set_enabled(&id("fp"), true).unwrap();
+
+    // The state folder stops accepting writes: the claim cannot be saved.
+    let state_dir = env.dir.path().join("state");
+    fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let third = catalog.locate(&id("tp"));
+    let first = catalog.locate(&id("fp"));
+    fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+    match third {
+        Err(LocateError::Unusable { id, reason }) => {
+            assert_eq!(id.0, "tp");
+            assert!(reason.contains("crash"), "{reason}");
+        }
+        other => panic!("expected the load to be refused, got {other:?}"),
+    }
+    assert!(first.is_ok(), "first-party plugins keep loading: {first:?}");
+}
+
+/// A process killed before it claimed anything leaves its lease file; the next managing
+/// open sweeps it, but never a lease somebody still holds.
+#[test]
+fn opening_a_catalog_sweeps_stale_lease_files_but_not_held_ones() {
+    let env = Env::new();
+    let running = env.open(true);
+    let leases = env.dir.path().join("state/plugins-state.leases");
+    let held: Vec<_> = fs::read_dir(&leases)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(held.len(), 1);
+    let stale = leases.join("1234-abcd-0");
+    fs::write(&stale, b"pid 1234").unwrap();
+
+    let second = env.open(true);
+
+    assert!(!stale.exists(), "the stale lease file was not swept");
+    assert!(held[0].exists(), "a held lease was swept");
+    let own = fs::read_dir(&leases).unwrap().count();
+    assert_eq!(own, 2, "the new catalog keeps its own lease");
+    drop((running, second));
+}

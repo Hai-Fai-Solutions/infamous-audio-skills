@@ -55,7 +55,15 @@ impl Lease {
     /// `<pid>-<nanoseconds since the epoch in hex>-<counter>`, unique across processes that
     /// run at the same time and across catalogs of one process.
     pub fn acquire(state_file: &Path) -> io::Result<Self> {
+        Self::acquire_within(state_file, LOCK_PATIENCE)
+    }
+
+    /// [`Self::acquire`] with an explicit patience for the ledger lock.
+    pub fn acquire_within(state_file: &Path, patience: Duration) -> io::Result<Self> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
+        // Create-and-lock happens under the ledger lock, which the stale-lease sweep also
+        // holds: it can never see the file between "created" and "locked" and delete it.
+        let _ledger = lock_ledger(state_file, patience)?;
         let dir = leases_dir(state_file);
         fs::create_dir_all(&dir)?;
         let nanos = SystemTime::now()
@@ -134,6 +142,30 @@ pub(crate) fn owner_is_alive(state_file: &Path, lease_id: &str) -> bool {
     }
 }
 
+/// Deletes the lease files nobody holds, except `keep` (the caller's own lease).
+///
+/// A process killed before it claimed anything leaves its file behind, and no ledger entry
+/// names it, so [`owner_is_alive`] never looks at it. A lock we can take means the owner is
+/// gone; a held lock or any failure leaves the file alone. Call it under the ledger lock.
+pub(crate) fn sweep_stale_leases(state_file: &Path, keep: &str) {
+    let Ok(entries) = fs::read_dir(leases_dir(state_file)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_name() == keep {
+            continue;
+        }
+        let path = entry.path();
+        let Ok(file) = OpenOptions::new().write(true).open(&path) else {
+            continue;
+        };
+        if file.try_lock().is_ok() {
+            drop(file);
+            let _ = fs::remove_file(&path);
+        }
+    }
+}
+
 /// Loads the state **as it is now**, applies `change`, saves, and returns the new state with
 /// the closure's result — all under the ledger lock, waiting at most [`LOCK_PATIENCE`].
 pub(crate) fn update<R>(
@@ -143,12 +175,13 @@ pub(crate) fn update<R>(
     update_within(state_file, LOCK_PATIENCE, change)
 }
 
-/// [`update`] with an explicit patience, so a test can see the time-out without waiting.
-pub(crate) fn update_within<R>(
-    state_file: &Path,
-    patience: Duration,
-    change: impl FnOnce(&mut CatalogState) -> R,
-) -> io::Result<(CatalogState, R)> {
+/// Takes the ledger lock, waiting at most `patience`; dropping the returned file releases it.
+///
+/// Lock order, everywhere: the ledger lock first, then at most a *non-blocking* `try_lock` on a
+/// lease file (or the fresh, uncontended lock of a lease being created). Nothing blocks on a
+/// lease lock, and nothing takes the ledger lock while a lease is mid-creation, so the two
+/// cannot deadlock.
+fn lock_ledger(state_file: &Path, patience: Duration) -> io::Result<File> {
     if let Some(parent) = state_file.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -161,7 +194,7 @@ pub(crate) fn update_within<R>(
     let deadline = Instant::now() + patience;
     loop {
         match guard.try_lock() {
-            Ok(()) => break,
+            Ok(()) => return Ok(guard),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => thread::sleep(LOCK_POLL),
             Err(TryLockError::WouldBlock) => {
                 return Err(io::Error::new(
@@ -172,10 +205,19 @@ pub(crate) fn update_within<R>(
             Err(TryLockError::Error(error)) => return Err(error),
         }
     }
+}
+
+/// [`update`] with an explicit patience, so a test can see the time-out without waiting.
+pub(crate) fn update_within<R>(
+    state_file: &Path,
+    patience: Duration,
+    change: impl FnOnce(&mut CatalogState) -> R,
+) -> io::Result<(CatalogState, R)> {
+    let _guard = lock_ledger(state_file, patience)?;
     let mut state = CatalogState::load(state_file);
     let result = change(&mut state);
     state.save(state_file)?;
-    // `guard` closes here, which releases the lock.
+    // `_guard` closes here, which releases the lock.
     Ok((state, result))
 }
 
@@ -318,5 +360,22 @@ mod tests {
         holder.lock().unwrap();
         let error = update_within(&path, std::time::Duration::from_millis(50), |_| ()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+    }
+
+    #[test]
+    fn a_lease_is_only_created_while_the_ledger_lock_is_free() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = state_file(&dir);
+        // Whoever holds the ledger lock (a sweep, a recovery) must never see a lease file that
+        // exists but is not yet locked, so creating one has to wait for that lock.
+        let guard = lock_ledger(&path, Duration::from_millis(50)).unwrap();
+        let error = Lease::acquire_within(&path, Duration::from_millis(50))
+            .err()
+            .expect("the lease must wait for the ledger lock");
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
+        let created = fs::read_dir(leases_dir(&path)).map_or(0, Iterator::count);
+        assert_eq!(created, 0, "a lease file appeared under the ledger lock");
+        drop(guard);
+        assert!(Lease::acquire(&path).is_ok());
     }
 }
