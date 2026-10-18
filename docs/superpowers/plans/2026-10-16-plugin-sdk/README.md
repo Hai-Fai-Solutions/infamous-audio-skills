@@ -20,7 +20,8 @@ bundle that crashes cannot take the app down.
 plugins), `clap-validator` (CI conformance).
 
 **Spec:** design decisions are recorded in [`shared-constraints.md`](shared-constraints.md).
-The dedicated spec document is **still owed** — see "Known follow-ups" there.
+The dedicated spec was written after execution:
+[`../../specs/2026-10-18-plugin-sdk-design.md`](../../specs/2026-10-18-plugin-sdk-design.md).
 
 **Review:** [`../../reviews/2026-10-16-subproject-2-plugin-sdk-review.md`](../../reviews/2026-10-16-subproject-2-plugin-sdk-review.md)
 (fix tasks G1–G12 are folded into this plan).

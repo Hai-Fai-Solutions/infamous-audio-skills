@@ -11,8 +11,5 @@ publish.workspace = true
 ebur128.workspace = true
 infamous-units.workspace = true
 
-[dev-dependencies]
-sha2.workspace = true
-
 [lints]
 workspace = true

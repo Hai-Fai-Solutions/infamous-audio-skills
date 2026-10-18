@@ -20,6 +20,9 @@ pub(super) struct Flags {
     pub callback: AtomicBool,
     /// The plugin's state changed on its own.
     pub state_dirty: AtomicBool,
+    /// The plugin asked for a parameter flush (`request_flush`): it has parameter output events
+    /// but expects no `process` call. Consumed by `ClapEffect::flush_params`.
+    pub flush: AtomicBool,
     /// Number of `process` calls that failed so far.
     pub failures: AtomicU64,
     /// Parameter changes dropped because their id was not a valid CLAP id.
@@ -47,7 +50,9 @@ impl<'a> SharedHandler<'a> for HostShared {
 
 impl HostParamsImplShared for HostShared {
     fn request_flush(&self) {
-        // Parameter events are delivered with every `process` call.
+        // Answered by the audio thread: `process` gives the plugin its output opportunity
+        // every block, and `ClapEffect::flush_params` runs a flush while the engine is paused.
+        self.flags.flush.store(true, Ordering::Release);
     }
 }
 
@@ -98,5 +103,22 @@ impl HostHandlers for Host {
             .register::<HostLatency>()
             .register::<HostParams>()
             .register::<HostState>();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Review finding I3: a plugin's request for a parameter flush used to vanish.
+    #[test]
+    fn request_flush_raises_the_flag_for_the_audio_thread() {
+        let flags = Arc::new(Flags::default());
+        let shared = HostShared {
+            flags: Arc::clone(&flags),
+        };
+        assert!(!flags.flush.load(Ordering::Acquire));
+        shared.request_flush();
+        assert!(flags.flush.load(Ordering::Acquire));
     }
 }

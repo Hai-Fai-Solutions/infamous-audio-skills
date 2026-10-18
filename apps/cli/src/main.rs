@@ -15,11 +15,13 @@ use clap::{Args, Parser, Subcommand};
 use infamous_adapter_logging::{
     FileLogStore, LoggingConfig, LoggingStatus, OtelMetrics, StaticFields, TelemetrySettings, build,
 };
-use infamous_adapter_plugins::{CatalogConfig, FolderCatalog, PluginDirs, ProcessScanner};
+use infamous_adapter_plugins::{
+    CatalogConfig, FolderCatalog, MANIFEST_FILE, PluginDirs, ProcessScanner,
+};
 use infamous_application::{
     AppError, Application, Clock, Command, CommandHandler, CommandId, DiagnosticsHandler, Event,
-    LogLevel, LogQuery, LogSettings, MetricsMiddleware, Pipeline, PluginHandler, PluginStatus,
-    RouterHandler, TracingMiddleware,
+    LogLevel, LogQuery, LogSettings, MetricsMiddleware, Pipeline, PluginHandler, PluginInfo,
+    PluginStatus, RouterHandler, TracingMiddleware,
 };
 use infamous_domain::PluginId;
 
@@ -38,6 +40,9 @@ struct Cli {
     /// Folder holding the first-party `.clap` bundles and their manifest.
     #[arg(long, global = true)]
     bundled_plugins: Option<PathBuf>,
+    /// The scan helper to run (default: `infamous-plugin-scan` next to this executable).
+    #[arg(long, global = true)]
+    scan_helper: Option<PathBuf>,
     /// Also list and load third-party plugins from the system folders (experimental).
     #[arg(long, global = true)]
     allow_third_party: bool,
@@ -83,6 +88,9 @@ enum PluginCommand {
     Enable {
         /// CLAP id of the plugin.
         id: String,
+        /// Confirm a plugin that was loaded when the application last crashed.
+        #[arg(long)]
+        yes: bool,
     },
     /// Disable an installed plugin.
     Disable {
@@ -113,7 +121,7 @@ impl PluginCommand {
             Self::Scan => Command::RescanPlugins,
             Self::Install { id } => Command::InstallPlugin(PluginId(id.clone())),
             Self::Uninstall { id } => Command::UninstallPlugin(PluginId(id.clone())),
-            Self::Enable { id } => Command::SetPluginEnabled {
+            Self::Enable { id, .. } => Command::SetPluginEnabled {
                 id: PluginId(id.clone()),
                 enabled: true,
             },
@@ -219,7 +227,88 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> anyhow::Result<()> {
+/// Where the CLI finds the first-party bundles and the scan helper (review finding M8).
+///
+/// The contract, shared with the desktop app: the helper is `<exe_dir>/infamous-plugin-scan`;
+/// the bundles are in `<exe_dir>/plugins/`, or, the layout `cargo xtask dist` leaves in
+/// `target/<profile>/`, in `<exe_dir>` itself when that holds a `manifest.json`. An explicit
+/// `--bundled-plugins` folder beats both.
+struct PluginLayout {
+    bundled_dir: PathBuf,
+    helper: PathBuf,
+}
+
+/// The file name of the scan helper on this platform.
+fn helper_file_name() -> String {
+    format!("infamous-plugin-scan{}", std::env::consts::EXE_SUFFIX)
+}
+
+fn resolve_layout(exe_dir: &Path, bundled_override: Option<&Path>) -> PluginLayout {
+    let shipped = exe_dir.join("plugins");
+    let bundled_dir = match bundled_override {
+        Some(dir) => dir.to_path_buf(),
+        None if shipped.is_dir() => shipped,
+        None if exe_dir.join(MANIFEST_FILE).is_file() => exe_dir.to_path_buf(),
+        None => shipped,
+    };
+    PluginLayout {
+        bundled_dir,
+        helper: exe_dir.join(helper_file_name()),
+    }
+}
+
+/// The plugin commands scan bundles through the helper process; without it every bundle would
+/// be listed as broken, which hides the actual problem.
+fn ensure_helper(layout: &PluginLayout) -> anyhow::Result<()> {
+    if layout.helper.is_file() {
+        return Ok(());
+    }
+    bail!(
+        "the plugin scan helper is missing: {} does not exist. Build it next to the CLI with \
+         `cargo xtask dist` (or `cargo build -p infamous-adapter-engine --bin infamous-plugin-scan`).",
+        layout.helper.display()
+    )
+}
+
+/// Where the catalog looks. Only the `plugin` commands read the plugin folders, so only they need
+/// a home directory; the `logs` commands get the inert read-only catalog, which is never asked
+/// anything, and therefore empty folders.
+fn catalog_config(
+    command: &TopLevel,
+    bundled_dir: PathBuf,
+    allow_third_party: bool,
+) -> anyhow::Result<CatalogConfig> {
+    let dirs = match command {
+        TopLevel::Plugin(_) => {
+            let home = std::env::var("HOME")
+                .ok()
+                .filter(|value| !value.is_empty())
+                .context("cannot determine the home directory (HOME is not set)")?;
+            PluginDirs::for_os(
+                std::env::consts::OS,
+                Path::new(&home),
+                std::env::var_os("XDG_DATA_HOME")
+                    .map(PathBuf::from)
+                    .as_deref(),
+                std::env::var_os("XDG_CONFIG_HOME")
+                    .map(PathBuf::from)
+                    .as_deref(),
+            )?
+        }
+        TopLevel::Logs(_) => PluginDirs {
+            managed: PathBuf::new(),
+            state_file: PathBuf::new(),
+            third_party: Vec::new(),
+        },
+    };
+    Ok(CatalogConfig {
+        bundled_dir,
+        dirs,
+        allow_third_party,
+    })
+}
+
+fn run(mut cli: Cli) -> anyhow::Result<()> {
     let directory = match cli.log_dir {
         Some(dir) => dir,
         None => default_log_dir()?,
@@ -250,24 +339,6 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         .parent()
         .map(Path::to_path_buf)
         .context("the executable path has no parent directory")?;
-    let bundled = cli
-        .bundled_plugins
-        .clone()
-        .unwrap_or_else(|| exe_dir.join("plugins"));
-    let home = std::env::var("HOME")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .context("cannot determine the home directory (HOME is not set)")?;
-    let dirs = PluginDirs::for_os(
-        std::env::consts::OS,
-        Path::new(&home),
-        std::env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .as_deref(),
-        std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .as_deref(),
-    );
     // Only a *managing* plugin subcommand (install, uninstall, enable, disable) opens the
     // mutable catalog, which recovers the crash ledger and writes the state file. `plugin
     // list` and `plugin scan` open the read-only scanning catalog: they see the real
@@ -275,12 +346,19 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     // application without wiping its crash list (review finding M5, final review Fix 2).
     // Every other command gets the inert read-only view, which neither touches the ledger
     // nor spawns a scan helper.
-    let catalog_config = CatalogConfig {
-        bundled_dir: bundled,
-        dirs,
-        allow_third_party: cli.allow_third_party,
-    };
-    let scanner = Box::new(ProcessScanner::new(exe_dir.join("infamous-plugin-scan")));
+    let mut layout = resolve_layout(&exe_dir, cli.bundled_plugins.as_deref());
+    if let Some(helper) = cli.scan_helper.take() {
+        layout.helper = helper;
+    }
+    let catalog_config = catalog_config(
+        &cli.command,
+        layout.bundled_dir.clone(),
+        cli.allow_third_party,
+    )?;
+    if matches!(cli.command, TopLevel::Plugin(_)) {
+        ensure_helper(&layout)?;
+    }
+    let scanner = Box::new(ProcessScanner::new(layout.helper.clone()));
     let catalog = match &cli.command {
         TopLevel::Plugin(command) if command.manages_catalog() => {
             FolderCatalog::open(catalog_config, scanner)?
@@ -377,17 +455,14 @@ fn show_settings(app: &mut Application, status: &LoggingStatus) -> anyhow::Resul
 }
 
 fn plugins(app: &mut Application, command: PluginCommand) -> anyhow::Result<()> {
+    if let PluginCommand::Enable { id, yes: false } = &command {
+        refuse_unconfirmed_suspect(app, id)?;
+    }
     for event in app.execute(command.to_command())? {
         match event {
             Event::PluginsListed(list) | Event::PluginsRescanned(list) => {
                 for plugin in list {
-                    println!(
-                        "{}  {}  {} {}",
-                        plugin.id.0,
-                        status_text(&plugin.status),
-                        plugin.name,
-                        plugin.version
-                    );
+                    println!("{}", plugin_line(&plugin));
                 }
             }
             Event::PluginInstalled(id) => println!("installed {}", id.0),
@@ -399,6 +474,41 @@ fn plugins(app: &mut Application, command: PluginCommand) -> anyhow::Result<()> 
         }
     }
     Ok(())
+}
+
+/// Enabling a crash suspect is the confirmation that it may load again (the catalog's contract),
+/// so it must be asked for explicitly with `--yes`.
+fn refuse_unconfirmed_suspect(app: &mut Application, id: &str) -> anyhow::Result<()> {
+    for event in app.execute(Command::ListPlugins)? {
+        if let Event::PluginsListed(list) = event
+            && let Some(plugin) = list.iter().find(|plugin| plugin.id.0 == id)
+            && plugin.status == PluginStatus::NeedsConfirmation
+        {
+            bail!(
+                "{id} was loaded when the application last crashed. Enabling it loads it again. \
+                 If you are sure, run `infamous-audio plugin enable {id} --yes`."
+            );
+        }
+    }
+    Ok(())
+}
+
+/// One line of `plugin list`.
+fn plugin_line(plugin: &PluginInfo) -> String {
+    let mut line = format!(
+        "{}  {}  {} {}",
+        plugin.id.0,
+        status_text(&plugin.status),
+        plugin.name,
+        plugin.version
+    );
+    if let Some(newer) = &plugin.update_available {
+        line.push_str(&format!(
+            "  (update to {newer}: infamous-audio plugin install {})",
+            plugin.id.0
+        ));
+    }
+    line
 }
 
 /// One word (plus a reason) for a catalog status.
@@ -415,6 +525,86 @@ fn status_text(status: &PluginStatus) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_available_update_is_shown_in_the_plugin_list() {
+        let mut plugin = PluginInfo {
+            id: PluginId("com.example.a".into()),
+            name: "A".into(),
+            vendor: String::new(),
+            version: "1.0.0".into(),
+            description: None,
+            features: Vec::new(),
+            origin: infamous_application::PluginOrigin::FirstParty,
+            status: PluginStatus::Enabled,
+            update_available: None,
+        };
+        assert_eq!(plugin_line(&plugin), "com.example.a  enabled  A 1.0.0");
+        plugin.update_available = Some("1.1.0".into());
+        assert_eq!(
+            plugin_line(&plugin),
+            "com.example.a  enabled  A 1.0.0  (update to 1.1.0: infamous-audio plugin install com.example.a)"
+        );
+    }
+
+    #[test]
+    fn the_shipped_layout_keeps_the_bundles_in_a_plugins_folder() {
+        let exe_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(exe_dir.path().join("plugins")).unwrap();
+        let layout = resolve_layout(exe_dir.path(), None);
+        assert_eq!(layout.bundled_dir, exe_dir.path().join("plugins"));
+        assert_eq!(layout.helper, exe_dir.path().join(helper_file_name()));
+    }
+
+    /// `cargo xtask dist` leaves bundles and `manifest.json` next to the binaries.
+    #[test]
+    fn the_cargo_layout_uses_the_executable_folder_when_it_holds_a_manifest() {
+        let exe_dir = tempfile::tempdir().unwrap();
+        std::fs::write(exe_dir.path().join(MANIFEST_FILE), b"{}").unwrap();
+        let layout = resolve_layout(exe_dir.path(), None);
+        assert_eq!(layout.bundled_dir, exe_dir.path());
+    }
+
+    #[test]
+    fn a_plugins_folder_wins_over_a_manifest_next_to_the_binary() {
+        let exe_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(exe_dir.path().join("plugins")).unwrap();
+        std::fs::write(exe_dir.path().join(MANIFEST_FILE), b"{}").unwrap();
+        assert_eq!(
+            resolve_layout(exe_dir.path(), None).bundled_dir,
+            exe_dir.path().join("plugins")
+        );
+    }
+
+    #[test]
+    fn an_explicit_folder_beats_every_guess() {
+        let exe_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(exe_dir.path().join("plugins")).unwrap();
+        let layout = resolve_layout(exe_dir.path(), Some(Path::new("/opt/plugins")));
+        assert_eq!(layout.bundled_dir, PathBuf::from("/opt/plugins"));
+    }
+
+    #[test]
+    fn nothing_found_defaults_to_the_plugins_folder_and_lists_nothing() {
+        let exe_dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            resolve_layout(exe_dir.path(), None).bundled_dir,
+            exe_dir.path().join("plugins")
+        );
+    }
+
+    /// Review finding M8: without the helper every plugin used to show up as broken.
+    #[test]
+    fn a_missing_helper_is_explained_with_the_command_that_builds_it() {
+        let exe_dir = tempfile::tempdir().unwrap();
+        let layout = resolve_layout(exe_dir.path(), None);
+        let error = ensure_helper(&layout).unwrap_err().to_string();
+        assert!(error.contains(&helper_file_name()), "{error}");
+        assert!(error.contains("cargo xtask dist"), "{error}");
+
+        std::fs::write(&layout.helper, b"").unwrap();
+        assert!(ensure_helper(&layout).is_ok());
+    }
 
     #[test]
     fn linux_uses_xdg_state_home_when_absolute() {
@@ -483,5 +673,29 @@ mod tests {
             plugin_command(&["disable", "com.example.a"]),
             Command::SetPluginEnabled { id, enabled: false }
         );
+    }
+
+    #[test]
+    fn enable_takes_an_optional_yes_flag() {
+        let parse = |args: &[&str]| {
+            let line = ["infamous-audio", "plugin"]
+                .into_iter()
+                .chain(args.iter().copied());
+            match Cli::try_parse_from(line)
+                .expect("the command line parses")
+                .command
+            {
+                TopLevel::Plugin(command) => command,
+                TopLevel::Logs(_) => panic!("expected the plugin subcommand"),
+            }
+        };
+        assert!(matches!(
+            parse(&["enable", "a"]),
+            PluginCommand::Enable { yes: false, .. }
+        ));
+        assert!(matches!(
+            parse(&["enable", "a", "--yes"]),
+            PluginCommand::Enable { yes: true, .. }
+        ));
     }
 }

@@ -40,12 +40,7 @@ jobs:
       contents: read
 
     steps:
-      # fetch-depth 0, not the default shallow no-tags clone: the golden-fixture provenance
-      # test (`crates/dsp/tests/golden_compressor.rs`) resolves the annotated tag v0.11.0 and
-      # the commit behind the committed fixtures, neither of which a depth-1 clone has.
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Audio development headers (Linux)
         if: runner.os == 'Linux'
@@ -66,6 +61,11 @@ jobs:
       - name: Test
         run: cargo test --workspace --all-features
 
+      # The release twins of the block-contract tests only exist without debug assertions
+      # (`cfg(not(debug_assertions))`), so the debug run above never executes them.
+      - name: Test (release block contract)
+        run: cargo test --release -p infamous-adapter-engine --test clap_effect
+
       - name: Architecture rules
         run: cargo xtask arch-check
 
@@ -77,14 +77,11 @@ jobs:
       contents: read
 
     steps:
-      # The default shallow clone is deliberate, unlike the `rust` job's fetch-depth 0: that
-      # job runs `cargo test`, whose golden-fixture provenance test resolves the v0.11.0 tag,
-      # while nothing here builds a test target. `package-plugins --include-test-fixtures`
-      # is a plain `cargo build` of the two plugin crates — the default packages only the
-      # compressor; the flag is how this job obtains the test fixture, which release
-      # packaging never ships — the tag-resolving test lives in `crates/dsp/tests/` (never
-      # compiled by `cargo build`, and no build script in the dependency closure touches git),
-      # and `clap-validator` only loads the packaged bundles. No tags or history are needed.
+      # The default shallow clone is enough: nothing here needs tags or history.
+      # `package-plugins --include-test-fixtures` is a plain `cargo build` of the two plugin
+      # crates; the default packages only the compressor, and the flag is how this job obtains
+      # the test fixture, which release packaging never ships. `clap-validator` only loads the
+      # packaged bundles.
       - uses: actions/checkout@v4
 
       - name: Audio development headers

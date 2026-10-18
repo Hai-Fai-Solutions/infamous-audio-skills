@@ -71,28 +71,39 @@ exist yet. Each is a candidate for "Decisions needing the user" if you disagree.
 
 ## Review Focus
 
+Test names were corrected on 2026-10-18 (conformance review M16); the renamed-or-missing ones are listed in the follow-ups plan's Task 23.
+
 1. **A hostile, broken or hung `.clap` bundle** → scanning returns a typed error, the helper is
    killed at the timeout, and the application keeps running. Nothing panics, nothing blocks
-   indefinitely. Tests: Task 11 `a_broken_bundle_is_reported_not_fatal`, Task 12
-   `a_hanging_helper_is_killed_and_the_scan_fails`, `a_crashing_helper_does_not_take_the_app_down`.
+   indefinitely. Tests: catalog `a_bundle_that_cannot_be_scanned_is_listed_as_broken`;
+   `ProcessScanner` (`process_scanner.rs`) `a_hanging_helper_is_killed_after_the_timeout`,
+   `a_crashing_helper_is_an_error_not_a_crash`.
 2. **A plugin that fails during `process`** → the block passes through unchanged, the failure is
-   counted, and the failure surfaces in health rather than as silence nobody notices. Test: Task 19
-   `a_process_failure_reaches_engine_health`.
+   counted, and the failure surfaces in health rather than as silence nobody notices. Tests: engine
+   `a_failing_plugin_passes_audio_through_and_reports_the_failure_once` (`clap_lifecycle.rs`),
+   `repeated_process_failures_are_counted_and_reported_once_per_batch` (`clap_engine.rs`); in health:
+   `a_plugin_process_failure_reaches_engine_health` (follow-ups Task 5).
 3. **Nothing allocates, locks or logs on the audio thread** → `assert_no_alloc` around a real
-   process call, including the path where the parameter queue is full. Tests: Task 14
-   `processing_a_block_allocates_nothing`, Task 19
-   `a_full_parameter_queue_does_not_allocate`.
+   process call, including the path where the parameter queue is full. Tests (`clap_realtime.rs`,
+   host wrapper only): `processing_with_parameter_changes_never_allocates`,
+   `a_failing_plugin_does_not_allocate_either`, `a_plugin_flooding_output_events_does_not_allocate`,
+   `flushing_changes_while_not_processing_never_allocates`; full queue:
+   `a_change_that_does_not_fit_is_left_in_the_queue` (`clap/effect.rs`); the plugin's own code:
+   `processing_a_block_allocates_nothing` in `plugins/compressor/src/plugin.rs` (follow-ups Task 17).
 4. **The plugin's own view of a parameter wins** → a value set by the plugin's editor, by a preset
-   load or by `state_dirty` is what the host reports, never a stale optimistic value. Test: Task 19
-   `a_value_set_by_the_plugin_replaces_the_pending_one`.
+   load or by `state_dirty` is what the host reports, never a stale optimistic value. Test:
+   `the_plugin_owns_the_value_after_it_is_applied` (`clap_params.rs`).
 5. **A latency change is never silently wrong** → a plugin that raises `request_restart` is
-   rebuilt with its state carried over and the PDC recomputed. Test: Task 19
-   `a_plugin_that_requests_a_restart_is_rebuilt_with_its_state`.
+   rebuilt with its state carried over and the PDC recomputed. Tests:
+   `a_restart_request_rebuilds_the_slot_and_keeps_its_state` (`clap_engine.rs`),
+   `a_rebuild_that_cannot_snapshot_carries_the_current_parameters` (`engine.rs`).
 6. **First-party verification actually verifies** → a manifest whose hash does not match the file
-   on disk is rejected, not warned about. Test: Task 11
-   `a_first_party_plugin_whose_hash_does_not_match_is_rejected`.
+   on disk is rejected, not warned about. Tests (catalog):
+   `a_bundle_that_does_not_match_the_manifest_is_broken_and_cannot_be_installed`,
+   `an_installed_copy_that_changed_is_broken`, `a_bundle_that_changes_after_the_scan_is_refused_by_locate`.
 7. **State round-trips through a real plugin** → save, drop the instance, reload, and the audible
-   result is the same. Test: Task 15 `saved_state_restores_the_plugin`.
+   result is the same. Test: `a_saved_state_restores_the_parameters_in_a_new_instance`
+   (`clap_state.rs`).
 
 ## File Structure
 
@@ -140,9 +151,7 @@ ARCHITECTURE.md                                   the layer and main-thread rule
 
 ## Known follow-ups (not part of this plan)
 
-- **The dedicated spec document.** `docs/superpowers/specs/<date>-plugin-sdk-design.md` is still
-  owed; the decisions above are its content in outline. Write it once the plan has been executed
-  and the decisions are confirmed by working code.
+- **The dedicated spec document** — written: `docs/superpowers/specs/2026-10-18-plugin-sdk-design.md`.
 - **Plugin GUIs.** No editor is hosted. `nice-plug`'s editor support and sub-project 3's `ui-kit`
   meet later; a plugin's parameters are driven through the app's own controls.
 - **`audio-port-config`, MIDI, note and state-extension negotiation beyond what Tasks 13 and 14

@@ -4,6 +4,7 @@
 #![allow(clippy::print_stdout)]
 
 mod arch;
+mod lints;
 mod package;
 
 use std::path::PathBuf;
@@ -14,33 +15,75 @@ fn main() -> ExitCode {
     match command.as_deref() {
         Some("arch-check") => run_arch_check(),
         Some("package-plugins") => run_package_plugins(),
+        Some("dist") => run_dist(),
         _ => {
             eprintln!("usage: cargo xtask arch-check");
             eprintln!(
                 "       cargo xtask package-plugins [--profile <name>] [--out <dir>] \
                  [--include-test-fixtures]"
             );
+            eprintln!("       cargo xtask dist [--profile <name>]");
             ExitCode::from(2)
         }
     }
 }
 
-fn run_arch_check() -> ExitCode {
-    match arch::load_workspace().map(|ws| arch::check(&ws)) {
-        Ok(violations) if violations.is_empty() => {
-            println!("arch-check: ok");
+/// `cargo xtask dist [--profile <name>]`: the shippable plugins plus the scan helper and the CLI,
+/// all in `target/<profile>/`, so `target/<profile>/infamous-audio plugin list` works.
+fn run_dist() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(2).collect();
+    let profile = match args.as_slice() {
+        [] => "release".to_owned(),
+        [flag, value] if flag == "--profile" => value.clone(),
+        _ => {
+            eprintln!("usage: cargo xtask dist [--profile <name>]");
+            return ExitCode::from(2);
+        }
+    };
+    let result = package::package_plugins(&profile, None, false)
+        .and_then(|bundles| package::build_tools(&profile).map(|()| bundles));
+    match result {
+        Ok(bundles) => {
+            for bundle in &bundles {
+                println!("packaged {}", bundle.display());
+            }
             ExitCode::SUCCESS
         }
-        Ok(violations) => {
-            for violation in &violations {
-                eprintln!("arch-check: {violation}");
-            }
+        Err(error) => {
+            eprintln!("dist: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn run_arch_check() -> ExitCode {
+    let workspace = match arch::load_workspace() {
+        Ok(workspace) => workspace,
         Err(error) => {
             eprintln!("arch-check: {error}");
-            ExitCode::from(2)
+            return ExitCode::from(2);
         }
+    };
+    let mut problems: Vec<String> = arch::check(&workspace)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    match lints::check(&root, &workspace) {
+        Ok(found) => problems.extend(found),
+        Err(error) => {
+            eprintln!("arch-check: {error}");
+            return ExitCode::from(2);
+        }
+    }
+    if problems.is_empty() {
+        println!("arch-check: ok");
+        ExitCode::SUCCESS
+    } else {
+        for problem in &problems {
+            eprintln!("arch-check: {problem}");
+        }
+        ExitCode::FAILURE
     }
 }
 

@@ -3,7 +3,7 @@
 // The helper below is not a `#[test]`, so `clippy.toml` does not exempt its `unwrap`.
 #![allow(clippy::unwrap_used)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn run_cli(log_dir: &Path, args: &[&str]) -> Output {
@@ -206,6 +206,10 @@ fn log_commands_leave_the_plugin_crash_ledger_untouched() {
 /// `list` and `scan` — precisely the commands someone runs beside the running
 /// application — open it read-only, so they can neither wipe that application's `active`
 /// list nor disarm the D6 crash-confirmation gate (final review Fix 2).
+/// The managing subcommands keep the full semantics for an entry nobody can vouch for: this
+/// ledger names no owner (a file written before owners existed), so opening the catalog recovers
+/// it. An entry whose owner is alive is *not* recovered — see
+/// `a_plugin_command_leaves_a_running_apps_ledger_entry_alone`.
 #[test]
 fn only_mutating_plugin_commands_recover_the_crash_ledger() {
     let dir = tempfile::tempdir().unwrap();
@@ -221,6 +225,8 @@ fn only_mutating_plugin_commands_recover_the_crash_ledger() {
         Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
             .arg("--log-dir")
             .arg(dir.path().join("logs"))
+            .arg("--scan-helper")
+            .arg(env!("CARGO_BIN_EXE_infamous-audio"))
             .args(args)
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", &config)
@@ -268,5 +274,233 @@ fn only_mutating_plugin_commands_recover_the_crash_ledger() {
         state["suspects"],
         serde_json::json!(["com.example.running"]),
         "{state}"
+    );
+}
+
+/// Review finding I2 end to end: `plugin enable` run while the desktop app is open (it holds a
+/// lease and has a third-party plugin loaded) must leave the app's ledger entry alone; the
+/// same entry with a dead owner is a crash and is recovered.
+#[test]
+fn a_plugin_command_leaves_a_running_apps_ledger_entry_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&home).unwrap();
+    let state_file = config.join("infamous-audio/plugins-state.json");
+    let leases = state_file.with_extension("leases");
+    std::fs::create_dir_all(&leases).unwrap();
+    let ledger = br#"{"active": ["com.example.running"], "enabled": ["com.example.running"],
+        "owners": {"com.example.running": ["app-1"]}}"#;
+    let run = |args: &[&str]| {
+        std::fs::write(&state_file, ledger).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
+            .arg("--log-dir")
+            .arg(dir.path().join("logs"))
+            .arg("--scan-helper")
+            .arg(env!("CARGO_BIN_EXE_infamous-audio"))
+            .args(args)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("XDG_DATA_HOME", dir.path().join("data"))
+            .output()
+            .unwrap()
+    };
+    let read_state = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&state_file).unwrap()).unwrap()
+    };
+
+    // The app is alive: its lease file exists and is locked by this test process.
+    let app = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(leases.join("app-1"))
+        .unwrap();
+    app.lock().unwrap();
+    let out = run(&["plugin", "enable", "com.example.running"]);
+    assert_eq!(out.status.code(), Some(1), "an unknown plugin is reported");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("unknown plugin") && !stderr.contains("scan helper"),
+        "the failure must be the unknown plugin, not the helper: {stderr}"
+    );
+    let state = read_state();
+    assert_eq!(
+        state["active"],
+        serde_json::json!(["com.example.running"]),
+        "{state}"
+    );
+    assert_eq!(
+        state["owners"]["com.example.running"],
+        serde_json::json!(["app-1"]),
+        "{state}"
+    );
+    assert_eq!(state["suspects"], serde_json::json!([]), "{state}");
+    assert_eq!(
+        state["enabled"],
+        serde_json::json!(["com.example.running"]),
+        "{state}"
+    );
+
+    // The app died: the lock is gone with it, the file stays. Now it is a crash.
+    drop(app);
+    let out = run(&["plugin", "enable", "com.example.running"]);
+    assert_eq!(out.status.code(), Some(1));
+    let state = read_state();
+    assert_eq!(state["active"], serde_json::json!([]), "{state}");
+    assert_eq!(
+        state["suspects"],
+        serde_json::json!(["com.example.running"]),
+        "{state}"
+    );
+}
+
+/// `logs` has nothing to do with the plugin folders: a missing `HOME` (a service, a container)
+/// must not stop it as long as the log directory is given.
+#[test]
+fn logs_do_not_need_a_home_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
+        .arg("--log-dir")
+        .arg(dir.path())
+        .args(["logs", "settings"])
+        .env_remove("HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The plugin commands do need a home (that is where installed plugins and the ledger live)
+/// and say so instead of guessing.
+#[test]
+fn plugin_commands_say_why_they_need_a_home_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
+        .arg("--log-dir")
+        .arg(dir.path())
+        .args(["plugin", "list"])
+        .env_remove("HOME")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("HOME is not set"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A "scan helper" that reports one third-party plugin, whatever bundle it is given.
+#[cfg(unix)]
+fn fake_helper(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("fake-scan");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\necho '{\"schema\":1,\"plugins\":[{\"id\":\"com.example.tp\",\"name\":\"Third\",\
+         \"vendor\":\"\",\"version\":\"1.0\",\"description\":null,\"features\":[]}]}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// Review finding M8: `plugin enable` on a crash suspect is the confirmation the catalog asks
+/// for, so it must be given on purpose.
+#[cfg(unix)]
+#[test]
+fn enabling_a_crash_suspect_needs_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(home.join(".clap")).unwrap();
+    std::fs::write(home.join(".clap/tp.clap"), b"x").unwrap();
+    let config = dir.path().join("config");
+    let state_file = config.join("infamous-audio/plugins-state.json");
+    std::fs::create_dir_all(state_file.parent().unwrap()).unwrap();
+    let helper = fake_helper(dir.path());
+    let suspect_ledger = br#"{"suspects": ["com.example.tp"]}"#;
+    let run = |args: &[&str]| {
+        std::fs::write(&state_file, suspect_ledger).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
+            .arg("--log-dir")
+            .arg(dir.path().join("logs"))
+            .arg("--scan-helper")
+            .arg(&helper)
+            .arg("--bundled-plugins")
+            .arg(dir.path().join("bundled"))
+            .arg("--allow-third-party")
+            .args(args)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("XDG_DATA_HOME", dir.path().join("data"))
+            .output()
+            .unwrap()
+    };
+    let ledger = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&state_file).unwrap()).unwrap()
+    };
+
+    // `list` shows it as a suspect (the fixture is wired correctly).
+    let listed = run(&["plugin", "list"]);
+    assert!(
+        String::from_utf8_lossy(&listed.stdout).contains("needs-confirmation"),
+        "{}",
+        String::from_utf8_lossy(&listed.stdout)
+    );
+
+    // Without --yes: refused, explained, nothing changed.
+    let refused = run(&["plugin", "enable", "com.example.tp"]);
+    assert_eq!(refused.status.code(), Some(1));
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(message.contains("--yes"), "{message}");
+    assert!(message.contains("crash"), "{message}");
+    assert_eq!(ledger()["suspects"], serde_json::json!(["com.example.tp"]));
+    assert_eq!(ledger()["enabled"], serde_json::json!([]));
+
+    // With --yes: confirmed.
+    let confirmed = run(&["plugin", "enable", "com.example.tp", "--yes"]);
+    assert!(
+        confirmed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&confirmed.stderr)
+    );
+    assert_eq!(ledger()["suspects"], serde_json::json!([]));
+    assert_eq!(ledger()["enabled"], serde_json::json!(["com.example.tp"]));
+}
+
+/// Guard: an ordinary disabled third-party plugin enables without ceremony.
+#[cfg(unix)]
+#[test]
+fn enabling_an_ordinary_plugin_needs_no_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(home.join(".clap")).unwrap();
+    std::fs::write(home.join(".clap/tp.clap"), b"x").unwrap();
+    let helper = fake_helper(dir.path());
+    let out = Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
+        .arg("--log-dir")
+        .arg(dir.path().join("logs"))
+        .arg("--scan-helper")
+        .arg(&helper)
+        .arg("--bundled-plugins")
+        .arg(dir.path().join("bundled"))
+        .arg("--allow-third-party")
+        .args(["plugin", "enable", "com.example.tp"])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .env("XDG_DATA_HOME", dir.path().join("data"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }

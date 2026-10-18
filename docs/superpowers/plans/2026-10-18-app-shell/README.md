@@ -35,6 +35,43 @@ snippet follows the signatures found in the repository, but none has been compil
 - UI tasks (28–35) have a tested headless layer and thin views whose only automatic check is the smoke
   test; their acceptance includes a short manual walkthrough written into the task.
 - **Sub-project 3 (`ui-kit`) must be merged before Task 0 starts** (Task 0 stops otherwise).
+- **Sub-project 2 prerequisites** (from its
+  [conformance review](../../reviews/2026-10-18-subproject-2-plugin-sdk-conformance-review.md); closed by the
+  [plugin SDK follow-ups](../2026-10-18-plugin-sdk-followups/README.md), merged on
+  `fix/plugin-sdk-followups`):
+  - **I1** — **done** by follow-ups Task 1 (`f99b776`): device recovery now rebuilds from each plugin's
+    current state, so edits survive an unplugged device. Remaining residual: a parameter edit made within
+    the last audio block before the loss. Still true: the caller's own spec is stale (see the
+    `same_effects` doc), so the app must write `PluginRestarted`/`PluginStateChanged` results back into
+    the project.
+  - **I2** — **done** by follow-ups Tasks 2-3 (`1f3eb98`, `9d2318f`): the crash ledger is owned by a locked
+    lease per process, so a CLI `plugin` command beside the running app no longer turns its plugin into a
+    crash suspect. The lease needs `flock` support. The desktop app and the CLI must open the catalog
+    through the same `FolderCatalog` API; the read-only views (`open_read_only`,
+    `open_read_only_scanning`) never touch the ledger.
+  - The main-thread rule is now in `ARCHITECTURE.md`: the desktop app must own `NativeEngine` on the
+    process main thread (Tasks 25-27).
+  - **New shapes the tasks below must use** (the plan text predates them; where it says otherwise, follow
+    this list):
+    - `EngineEvent` (engine crate) gained `PluginRestartFailed { slot, reason }` (follow-ups Task 4; the
+      running chain is kept and the request is not retried) next to `PluginRestarted`,
+      `PluginStateChanged` and `PluginProcessFailures { slot, count }`. Match it in Tasks 13 and 15.
+    - `EngineHealth` gained `plugin_failures: u64` (Task 5; total since the stream started, as fresh as
+      the last `poll`); the `audio.plugin_failures` gauge exists. Use it in Tasks 15 and 26.
+    - `PluginInfo` gained `update_available: Option<String>` (Task 13; the newer bundled version of an
+      installed first-party plugin). Use it in Task 32.
+    - `PluginDirs::for_os` returns `Result<PluginDirs, UnsupportedPlatform>` (Task 10); only `"linux"`
+      and `"macos"` are defined.
+    - The CLI side: `--scan-helper`, `--bundled-plugins`, `plugin enable --yes` for a crash suspect,
+      `cargo xtask dist` and the layout `<exe_dir>/infamous-plugin-scan` plus `<exe_dir>/plugins/`
+      (Tasks 11-12); the desktop app (Task 25) uses the same contract.
+    - `CLAP_KIND_PREFIX` (`"clap:"`) is a `pub const` in `infamous_domain` (Task 21): use it instead of
+      the literal when spelling or parsing a plugin `EffectKind`.
+    - `EffectControl` has `check_param(id, value)` (Task 9), and `SlotControls::set_param` applies a
+      multi-copy edit to every copy or to none. Slot parameters are bound by group path plus name
+      (`EffectParam::slot_key`).
+    - `PluginLocator::locate` can fail with `LocateError::Unusable` when a third-party claim cannot be
+      recorded or a bundle no longer matches its manifest (fails closed).
 
 ## Phases
 

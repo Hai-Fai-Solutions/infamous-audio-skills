@@ -31,6 +31,10 @@ run = [
 description = "Run the Rust workspace tests"
 run = "cargo test --workspace --all-features"
 
+[tasks.rs-test-release]
+description = "Release-profile tests that debug builds cannot run (the block-contract twins in clap_effect); CI runs this, rs-check does not"
+run = "cargo test --release -p infamous-adapter-engine --test clap_effect"
+
 [tasks.rs-bench]
 description = "Run the engine stress benchmark (reports only)"
 run = "cargo bench -p infamous-adapter-engine"
@@ -50,11 +54,13 @@ run = [
     # The parameter-randomisation suites premise that every parameter value keeps processing
     # fine, so they cannot pass for that bundle by design; six suites are therefore dropped
     # FOR THE FIXTURE ONLY (the compressor line above still runs them all). Of those six:
-    # 2 fail from the `fail` knob — a set `fail` makes process() return CLAP_PROCESS_ERROR
-    # by design; 3 fail because the fixture calls clap_host_latency::changed from process(),
-    # which CLAP restricts to the main thread while the plugin is being activated (fixture
-    # design, not a regression); and 1 — param-fuzz-basic — crashed clap-validator itself
-    # on stale temp state, a validator artifact rather than a fixture failure.
+    # 2 fail from the `fail` knob (param-fuzz-basic and param-fuzz-sample-accurate): a set
+    # `fail` makes process() return CLAP_PROCESS_ERROR by design; 3 fail because the fixture
+    # calls clap_host_latency::changed from process(), which CLAP restricts to the main thread
+    # while the plugin is being activated (fixture design, not a regression); and 1 —
+    # param-fuzz-bounds — crashes clap-validator itself: it reuses param-fuzz-basic's diagnostic
+    # file after that test failed, a validator bug rather than a fixture failure (per the
+    # 2026-10-17 ledger entry; not re-run).
     "clap-validator validate target/release/infamous-test-fixture.clap --exclude '^param-fuzz-' --exclude '^param-set-(events|no-cookies)$'",
 ]
 

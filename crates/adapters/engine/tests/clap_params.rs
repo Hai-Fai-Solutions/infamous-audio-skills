@@ -16,16 +16,17 @@ use infamous_domain::{Channels, EffectKind, EffectSlot, PluginId, SlotId};
 use infamous_dsp::{Compressor, CompressorSettings};
 use infamous_units::{Db, SampleRate};
 use support::{
-    COMPRESSOR_ID, PathLocator, drive_until_sound, engine, graph, mono_stem, plugin_slot,
+    COMPRESSOR_ID, FIXTURE_ID, PathLocator, drive_until_sound, engine, graph, mono_stem,
+    plugin_slot,
 };
 
 const RATE: SampleRate = SampleRate(48_000);
 
-fn create() -> CreatedEffect {
+fn create_of(plugin: &str) -> CreatedEffect {
     let resolver = ClapEffectResolver::new(Arc::new(PathLocator::with_test_plugins()));
     let slot = EffectSlot {
         id: SlotId(1),
-        kind: EffectKind::clap(&PluginId(COMPRESSOR_ID.to_owned())),
+        kind: EffectKind::clap(&PluginId(plugin.to_owned())),
         bypassed: false,
         params: BTreeMap::new(),
         state: None,
@@ -37,6 +38,10 @@ fn create() -> CreatedEffect {
             channels: 1,
         })
         .unwrap()
+}
+
+fn create() -> CreatedEffect {
+    create_of(COMPRESSOR_ID)
 }
 
 fn named(control: &mut dyn EffectControl, name: &str) -> EffectParam {
@@ -156,6 +161,41 @@ fn a_full_queue_is_an_error_instead_of_a_wait() {
     assert!(failed, "no block ran, so the queue must fill up");
 }
 
+/// `check_param` is the all-or-none gate: it fails exactly when `set_param` would, and it
+/// never queues anything itself.
+#[test]
+fn check_param_fails_on_a_full_queue_without_changing_anything() {
+    let CreatedEffect {
+        mut effect,
+        control,
+    } = create();
+    let mut control = control.unwrap();
+    let wet = named(control.as_mut(), "Wet");
+    assert!(control.check_param(wet.id, 0.5).is_ok());
+    assert!(control.check_param(12_345, 0.5).is_err(), "an unknown id");
+    assert!(
+        control.check_param(wet.id, f64::NAN).is_err(),
+        "a non-finite value"
+    );
+
+    // Fill the queue: no block runs, so nothing drains it.
+    let mut queued = 0;
+    while control.set_param(wet.id, f64::from(queued % 2)).is_ok() {
+        queued += 1;
+        assert!(queued < 10_000, "the queue never filled up");
+    }
+    assert!(
+        control.check_param(wet.id, 0.5).is_err(),
+        "the queue is full"
+    );
+    // A check that failed queued nothing and a check that passes would not either: after one
+    // block drains the queue, checks pass again and `set_param` succeeds.
+    let mut block = vec![0.1_f32; 256];
+    effect.process(&mut [&mut block]);
+    assert!(control.check_param(wet.id, 0.5).is_ok());
+    assert!(control.set_param(wet.id, 0.5).is_ok());
+}
+
 /// An engine with the compressor loaded in slot 1 of a single mono stem.
 fn compressor_engine(backend: &FakeBackend) -> NativeEngine<FakeBackend> {
     let mut e = engine(vec![("a", Channels::Mono, vec![0.2; 100_000])], backend);
@@ -199,4 +239,42 @@ fn the_plugin_owns_the_value_after_it_is_applied() {
         "the host is reporting its own value instead of the plugin's"
     );
     assert_eq!(after.text, "-12.0 dB");
+}
+
+/// Review finding M9: a stepped parameter takes whole steps only. A value between two steps is
+/// rounded to the nearer one (so `.6` goes up and `.4` goes down — floor or ceil alone would
+/// fail one of them), a value past the end is clamped first, and the control reports the
+/// value it will really apply, not the one it was given.
+#[test]
+fn a_stepped_parameter_rounds_to_a_whole_step_and_reports_the_plugins_own_value() {
+    let mut control = create_of(FIXTURE_ID).control.unwrap();
+    let latency = named(control.as_mut(), "Latency");
+    assert!(
+        latency.stepped,
+        "the fixture's integer parameter must be reported as stepped: {latency:?}"
+    );
+    // A step in the middle of the range, whatever the units.
+    let base = (latency.min + ((latency.max - latency.min) / 2.0).floor()).floor();
+
+    let up = control.set_param(latency.id, base + 0.6).unwrap();
+    assert_eq!(up.value, base + 1.0, "0.6 of a step must round up: {up:?}");
+    let down = control.set_param(latency.id, base + 0.4).unwrap();
+    assert_eq!(down.value, base, "0.4 of a step must round down: {down:?}");
+
+    let top = control.set_param(latency.id, latency.max + 10.0).unwrap();
+    assert_eq!(
+        top.value, latency.max,
+        "past the end clamps to the last step"
+    );
+    assert_eq!(top.value.fract(), 0.0);
+
+    // What the control reports and what a fresh listing reports agree.
+    assert_eq!(named(control.as_mut(), "Latency").value, latency.max);
+
+    // A continuous parameter of the same plugin is not rounded.
+    let gain = named(control.as_mut(), "Gain");
+    assert!(!gain.stepped);
+    let target = gain.min + (gain.max - gain.min) * 0.123_456;
+    let set = control.set_param(gain.id, target).unwrap();
+    assert!((set.value - target).abs() < 1e-9, "{set:?} vs {target}");
 }

@@ -1,5 +1,9 @@
 # Task 2 — port the v0.11.0 compressor into `crates/dsp`
 
+> **Superseded 2026-10-18** by [`../2026-10-18-compressor-db-knee.md`](../2026-10-18-compressor-db-knee.md):
+> the bit-identical v0.11.0 curve and its golden fixtures were replaced by a dB-domain soft knee.
+> Kept as the historical record of how the port was verified.
+
 > This is Task 2 of the plugin SDK plan. Tasks run test-first, in order. Global constraints,
 > design decisions, review focus and the file structure live in
 > [`shared-constraints.md`](shared-constraints.md); the index and the orchestrator prompt are

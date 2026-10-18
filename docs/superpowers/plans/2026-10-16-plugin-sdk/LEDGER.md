@@ -610,3 +610,16 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   `mise run rs-check` **GREEN, exit 0** (43 blocks, **433** tests, unchanged), workflow YAML
   `yaml.safe_load` → `ok`. Feature commit exactly as the task file gives it (commitizen +
   gitleaks ran, no `--no-verify`).
+- 2026-10-18 — Superseded by [`../2026-10-18-compressor-db-knee.md`](../2026-10-18-compressor-db-knee.md):
+  the bit-identical v0.11.0 curve and its golden fixtures (Tasks 2 and 3 above) were replaced by a
+  dB-domain soft knee. Kept as the historical record of how the port was verified.
+- 2026-10-18 — Erratum (conformance review M16; follow-ups plan Task 23). (a) The Task 20 row and the
+  2026-10-17 Task 20/21 entries say `package-plugins` packages the compressor **and the test fixture** by
+  default and that the output folder holds both. Since `d8c72bf` the default packages the shippable set
+  only; the fixture needs `--include-test-fixtures`, which the `plugin-validate` mise task passes. (b) The
+  Task 21 entry's six dropped fixture tests are `param-fuzz-basic` and `param-fuzz-sample-accurate`
+  (fail knob), `param-set-events`, `param-set-no-cookies` and `param-fuzz-modulation` (latency knob), and
+  `param-fuzz-bounds` (crashes the validator itself); `mise.toml`'s comment is corrected to match.
+  (c) The fixes after Task 21 ("final review": Fix 1–3, L-1…L-6) and the earlier per-task review fixes
+  (M1…M6 in code comments — not the numbering of the conformance review) are recorded only in commit
+  messages and code comments, not in a separate document (conformance review M16).

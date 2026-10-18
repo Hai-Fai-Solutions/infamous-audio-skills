@@ -3,7 +3,9 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
 
 use infamous_application::{
     LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PluginOrigin,
@@ -12,8 +14,9 @@ use infamous_application::{
 use infamous_domain::PluginId;
 
 use crate::layout::PluginDirs;
-use crate::manifest::{MANIFEST_FILE, Manifest, ManifestEntry, hash_bundle};
-use crate::scanner::{BundleScanner, ScannedPlugin};
+use crate::ledger::{self, Lease};
+use crate::manifest::{MANIFEST_FILE, MAX_BUNDLE_DEPTH, Manifest, ManifestEntry, hash_bundle};
+use crate::scanner::{BundleScanner, ScanError, ScannedPlugin};
 use crate::state::CatalogState;
 
 /// Where the catalog looks and what it may use.
@@ -27,6 +30,46 @@ pub struct CatalogConfig {
     pub allow_third_party: bool,
 }
 
+/// How many scan helpers run at once. A scan is a child process that loads a plugin library, so
+/// memory rather than CPU is the limit; four keeps start-up short without a burst of libraries.
+pub const SCAN_PARALLELISM: usize = 4;
+
+/// What scanning one bundle answers.
+type ScanAnswer = Result<Vec<ScannedPlugin>, ScanError>;
+
+/// Scans every bundle, at most `parallelism` at a time, and returns the answers in input order.
+/// The scanner is `Sync`; the work is only waiting for helper processes.
+fn scan_all(
+    scanner: &dyn BundleScanner,
+    bundles: &[PathBuf],
+    parallelism: usize,
+) -> Vec<ScanAnswer> {
+    let next = AtomicUsize::new(0);
+    let answers: Mutex<Vec<Option<ScanAnswer>>> = Mutex::new(vec![None; bundles.len()]);
+    let workers = parallelism.clamp(1, bundles.len().max(1));
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(bundle) = bundles.get(index) else {
+                        break;
+                    };
+                    let answer = scanner.scan(bundle);
+                    answers.lock().unwrap_or_else(PoisonError::into_inner)[index] = Some(answer);
+                }
+            });
+        }
+    });
+    answers
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+        .into_iter()
+        .map(|answer| answer.unwrap_or_else(|| Err(ScanError("the scan did not finish".into()))))
+        .collect()
+}
+
+#[derive(Clone)]
 struct Entry {
     info: PluginInfo,
     path: PathBuf,
@@ -34,6 +77,9 @@ struct Entry {
 
 struct Inner {
     entries: Vec<Entry>,
+    /// The bundled (not installed) first-party entries of the last refresh: where an upgrade
+    /// copies from, even though the installed twin shadows them in `entries`.
+    bundled: Vec<Entry>,
     state: CatalogState,
 }
 
@@ -48,7 +94,57 @@ pub struct FolderCatalog {
     /// open and on `rescan`, which spawns the scan helpers but still never writes the
     /// state file. Only the inert read-only view for diagnostics commands sets this false.
     scans: bool,
+    /// Proof that this process is alive; `None` for the read-only catalogs, which own nothing.
+    lease: Option<Lease>,
     inner: Mutex<Inner>,
+}
+
+/// A bundle found in a plugin folder, before it is scanned. `verdict` is the result of the
+/// check that happens before any code of the bundle runs (the manifest hash of a first-party
+/// bundle); a bundle that fails it is listed as broken and never scanned.
+struct Candidate {
+    bundle: PathBuf,
+    origin: PluginOrigin,
+    /// Found in the app-managed folder (as opposed to the bundled one).
+    installed: bool,
+    verdict: Result<(), String>,
+}
+
+/// The catalog entries of one scanned candidate.
+fn entries_from(candidate: &Candidate, answer: ScanAnswer, state: &CatalogState) -> Vec<Entry> {
+    let scanned = match answer {
+        Ok(scanned) => scanned,
+        Err(error) => return vec![broken(&candidate.bundle, candidate.origin, error.0)],
+    };
+    scanned
+        .into_iter()
+        .map(|scanned| {
+            let enabled = state.enabled.contains(&scanned.id);
+            let status = match candidate.origin {
+                PluginOrigin::FirstParty => match (candidate.installed, enabled) {
+                    (false, _) => PluginStatus::Available,
+                    (true, true) => PluginStatus::Enabled,
+                    (true, false) => PluginStatus::Disabled,
+                },
+                // Fail closed on a corrupt state file (`unverified`): the lost file may have
+                // held suspects, so everything the user has not explicitly re-enabled needs
+                // confirmation again.
+                PluginOrigin::ThirdParty => {
+                    if state.suspects.contains(&scanned.id) || (state.unverified && !enabled) {
+                        PluginStatus::NeedsConfirmation
+                    } else if enabled {
+                        PluginStatus::Enabled
+                    } else {
+                        PluginStatus::Disabled
+                    }
+                }
+            };
+            Entry {
+                info: info_from(scanned, candidate.origin, status),
+                path: candidate.bundle.clone(),
+            }
+        })
+        .collect()
 }
 
 fn port(message: impl Into<String>) -> PortError {
@@ -105,6 +201,9 @@ fn verify(bundle: &Path, manifest: Option<&Manifest>) -> Result<(), String> {
 /// Cost: one read plus a SHA-256 of the bundle — a few milliseconds for a typical plugin,
 /// far below the `dlopen` the caller is about to do — so it is cheap enough for every
 /// effect creation. It runs while the catalog lock is held, like the scans in `refresh`.
+///
+/// The bytes can still change between this re-hash and the loader's `dlopen` (time of check to
+/// time of use); see the trust notes in `manifest.rs`.
 fn verify_at_load(entry: &Entry) -> Result<(), String> {
     let bundle = &entry.path;
     let folder = bundle
@@ -139,6 +238,7 @@ fn info_from(scanned: ScannedPlugin, origin: PluginOrigin, status: PluginStatus)
         features: scanned.features,
         origin,
         status,
+        update_available: None,
     }
 }
 
@@ -153,22 +253,52 @@ fn broken(bundle: &Path, origin: PluginOrigin, reason: String) -> Entry {
             features: Vec::new(),
             origin,
             status: PluginStatus::Broken { reason },
+            update_available: None,
         },
         path: bundle.to_path_buf(),
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
-    if from.is_dir() {
+fn copy_tree(from: &Path, to: &Path, depth: usize) -> io::Result<()> {
+    if depth > MAX_BUNDLE_DEPTH {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{} is nested more than {MAX_BUNDLE_DEPTH} levels deep",
+                from.display()
+            ),
+        ));
+    }
+    let kind = fs::symlink_metadata(from)?.file_type();
+    if kind.is_symlink() {
+        copy_symlink(from, to)
+    } else if kind.is_dir() {
         fs::create_dir_all(to)?;
         for entry in fs::read_dir(from)? {
             let entry = entry?;
-            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()), depth + 1)?;
         }
         Ok(())
     } else {
         fs::copy(from, to).map(|_| ())
     }
+}
+
+/// Recreates a symlink with the same link text; never follows it.
+#[cfg(unix)]
+fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(fs::read_link(from)?, to)
+}
+
+#[cfg(not(unix))]
+fn copy_symlink(from: &Path, _to: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!(
+            "{} is a symbolic link, which this platform cannot copy",
+            from.display()
+        ),
+    ))
 }
 
 fn remove_tree(path: &Path) -> io::Result<()> {
@@ -177,6 +307,60 @@ fn remove_tree(path: &Path) -> io::Result<()> {
     } else {
         fs::remove_file(path)
     }
+}
+
+/// The name a bundle is parked under while its replacement moves in.
+fn backup_path(target: &Path) -> PathBuf {
+    let mut name = target.file_name().unwrap_or_default().to_os_string();
+    name.push(".old");
+    target.with_file_name(name)
+}
+
+/// Puts the verified copy at `partial` in place of `target` without ever leaving the user
+/// without a plugin: the old bundle is renamed aside first and removed only after the new one
+/// is in place; when moving the new one fails the old one is put back (review finding M7).
+/// A crash between the two renames leaves `<name>.old` and no `<name>` — the plugin reads as
+/// available again and installing it once more repairs that.
+fn replace_bundle(partial: &Path, target: &Path) -> io::Result<()> {
+    let backup = backup_path(target);
+    let _ = remove_tree(&backup); // a leftover of an earlier interrupted install
+    let had_old = target.exists();
+    if had_old {
+        fs::rename(target, &backup)?;
+    }
+    match fs::rename(partial, target) {
+        Ok(()) => {
+            if had_old {
+                let _ = remove_tree(&backup);
+            }
+            Ok(())
+        }
+        Err(error) => {
+            if had_old {
+                let _ = fs::rename(&backup, target);
+            }
+            Err(error)
+        }
+    }
+}
+
+/// The numeric parts of a dotted version; anything after `-` or `+` is ignored.
+fn version_parts(version: &str) -> Option<Vec<u64>> {
+    let core = version.split(['-', '+']).next()?;
+    core.split('.').map(|part| part.parse().ok()).collect()
+}
+
+/// True when `candidate` is a strictly newer dotted-number version than `installed`; a version
+/// that cannot be read never wins (no spurious upgrade offers).
+fn version_is_newer(candidate: &str, installed: &str) -> bool {
+    let (Some(mut new), Some(mut old)) = (version_parts(candidate), version_parts(installed))
+    else {
+        return false;
+    };
+    let length = new.len().max(old.len());
+    new.resize(length, 0);
+    old.resize(length, 0);
+    new > old
 }
 
 /// The temporary file [`FolderCatalog::write_installed_manifest`] renames into place.
@@ -199,18 +383,27 @@ impl FolderCatalog {
     /// Opens the catalog: reads the saved state, treats plugins that were active at the last
     /// (unclean) exit as crash suspects, and scans the folders.
     pub fn open(config: CatalogConfig, scanner: Box<dyn BundleScanner>) -> Result<Self, PortError> {
-        let mut state = CatalogState::load(&config.dirs.state_file);
-        state.recover_from_crash();
-        state
-            .save(&config.dirs.state_file)
-            .map_err(|e| io_error("cannot save the plugin state", e))?;
+        let state_file = config.dirs.state_file.clone();
+        // The lease comes first: nothing is claimed before it exists, and once it is locked
+        // every other process sees this one as alive.
+        let lease = Lease::acquire(&state_file)
+            .map_err(|e| io_error("cannot take the plugin ledger lease", e))?;
+        // Only entries whose owner is dead are crashes; a running app's entries stay (I2).
+        let (state, ()) = ledger::update(&state_file, |state| {
+            state.recover_from_crash(&|lease_id| ledger::owner_is_alive(&state_file, lease_id));
+            // Leases of processes that died before claiming anything are in no entry.
+            ledger::sweep_stale_leases(&state_file, lease.id());
+        })
+        .map_err(|e| io_error("cannot save the plugin state", e))?;
         let catalog = Self {
             config,
             scanner,
             read_only: false,
             scans: true,
+            lease: Some(lease),
             inner: Mutex::new(Inner {
                 entries: Vec::new(),
+                bundled: Vec::new(),
                 state,
             }),
         };
@@ -234,8 +427,10 @@ impl FolderCatalog {
             scanner,
             read_only: true,
             scans: false,
+            lease: None,
             inner: Mutex::new(Inner {
                 entries: Vec::new(),
+                bundled: Vec::new(),
                 state: CatalogState::default(),
             }),
         }
@@ -259,8 +454,10 @@ impl FolderCatalog {
             scanner,
             read_only: true,
             scans: true,
+            lease: None,
             inner: Mutex::new(Inner {
                 entries: Vec::new(),
+                bundled: Vec::new(),
                 state,
             }),
         };
@@ -268,22 +465,38 @@ impl FolderCatalog {
         catalog
     }
 
-    /// Records a clean exit: no plugin is any more active, and the state file was just
-    /// rewritten in a known-good shape, so a corrupt file's fail-closed flag is cleared.
-    /// Also done on drop.
+    /// Records a clean exit: this process no longer has any plugin loaded, and the state file is
+    /// rewritten in a known-good shape, so a corrupt file's fail-closed flag is cleared. Other
+    /// processes' claims are left alone. Also done on drop; the lease file goes last (when the
+    /// field drops), so no claim ever outlives its lease by design.
     pub fn shutdown(&self) {
-        if self.read_only {
+        let Some(lease) = &self.lease else {
             return;
-        }
+        };
+        let lease_id = lease.id().to_owned();
         let mut inner = self.lock();
-        if inner.state.active.is_empty() && !inner.state.unverified {
-            return;
-        }
-        inner.state.active.clear();
-        inner.state.unverified = false;
-        if let Err(error) = inner.state.save(&self.config.dirs.state_file) {
+        let released = self.update_state(&mut inner, |state| {
+            state.release(&lease_id);
+            state.unverified = false;
+        });
+        if let Err(error) = released {
             tracing::warn!(%error, "cannot save the plugin state at shutdown");
         }
+    }
+
+    /// Test support: behaves like a process that died. The lease lock is released but nothing
+    /// is cleaned up — the ledger keeps this catalog's claims, the lease file stays.
+    ///
+    /// # Warning
+    ///
+    /// This abandons the lease without any cleanup. It exists only for tests that simulate a
+    /// crash; never call it from production code.
+    #[doc(hidden)]
+    pub fn crash(mut self) {
+        if let Some(lease) = self.lease.take() {
+            lease.abandon();
+        }
+        // `Drop` runs `shutdown`, which does nothing without a lease.
     }
 
     /// The error every mutating operation fails with on a read-only catalog.
@@ -301,24 +514,67 @@ impl FolderCatalog {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn save(&self, inner: &Inner) -> Result<(), PortError> {
-        inner
-            .state
-            .save(&self.config.dirs.state_file)
-            .map_err(|e| io_error("cannot save the plugin state", e))
+    /// Runs `change` on the state file as it is now, under the ledger lock, and adopts the
+    /// result as this catalog's view of the state.
+    fn update_state<R>(
+        &self,
+        inner: &mut Inner,
+        change: impl FnOnce(&mut CatalogState) -> R,
+    ) -> Result<R, PortError> {
+        let (state, result) = ledger::update(&self.config.dirs.state_file, change)
+            .map_err(|e| io_error("cannot save the plugin state", e))?;
+        inner.state = state;
+        Ok(result)
     }
 
     /// Rebuilds the entry list from the folders.
     fn refresh(&self, inner: &mut Inner) {
+        let mut candidates = self.first_party_candidates(&self.config.dirs.managed, true);
+        candidates.extend(self.first_party_candidates(&self.config.bundled_dir, false));
+        if self.config.allow_third_party {
+            candidates.extend(self.third_party_candidates());
+        }
+        // One parallel pass over every bundle that passed its pre-check (M5).
+        let to_scan: Vec<PathBuf> = candidates
+            .iter()
+            .filter(|candidate| candidate.verdict.is_ok())
+            .map(|candidate| candidate.bundle.clone())
+            .collect();
+        let mut answers = scan_all(&*self.scanner, &to_scan, SCAN_PARALLELISM).into_iter();
+        let (mut installed, mut available, mut third_party) = (Vec::new(), Vec::new(), Vec::new());
+        for candidate in &candidates {
+            let found = match &candidate.verdict {
+                Err(reason) => vec![broken(&candidate.bundle, candidate.origin, reason.clone())],
+                Ok(()) => {
+                    let answer = answers
+                        .next()
+                        .unwrap_or_else(|| Err(ScanError("the scan did not finish".into())));
+                    entries_from(candidate, answer, &inner.state)
+                }
+            };
+            match (candidate.origin, candidate.installed) {
+                (PluginOrigin::FirstParty, true) => installed.extend(found),
+                (PluginOrigin::FirstParty, false) => available.extend(found),
+                (PluginOrigin::ThirdParty, _) => third_party.extend(found),
+            }
+        }
+        // An installed plugin whose bundled twin is newer is not hidden by it, but says so.
+        for entry in &mut installed {
+            entry.info.update_available = available
+                .iter()
+                .find(|bundled| {
+                    bundled.info.id == entry.info.id
+                        && bundled.info.status == PluginStatus::Available
+                        && version_is_newer(&bundled.info.version, &entry.info.version)
+                })
+                .map(|bundled| bundled.info.version.clone());
+        }
         let mut entries: Vec<Entry> = Vec::new();
-        let installed = self.first_party(&self.config.dirs.managed, true, &inner.state);
-        let available = self.first_party(&self.config.bundled_dir, false, &inner.state);
-        let third_party = if self.config.allow_third_party {
-            self.third_party(&inner.state)
-        } else {
-            Vec::new()
-        };
-        for entry in installed.into_iter().chain(available).chain(third_party) {
+        for entry in installed
+            .into_iter()
+            .chain(available.iter().cloned())
+            .chain(third_party)
+        {
             if entries.iter().any(|e| e.info.id == entry.info.id) {
                 tracing::debug!(id = %entry.info.id.0, "ignoring a second plugin with the same id");
             } else {
@@ -327,9 +583,10 @@ impl FolderCatalog {
         }
         entries.sort_by(|a, b| a.info.name.cmp(&b.info.name));
         inner.entries = entries;
+        inner.bundled = available;
     }
 
-    fn first_party(&self, dir: &Path, installed: bool, state: &CatalogState) -> Vec<Entry> {
+    fn first_party_candidates(&self, dir: &Path, installed: bool) -> Vec<Candidate> {
         let manifest = match Manifest::read(dir) {
             Ok(manifest) => manifest,
             Err(error) => {
@@ -337,64 +594,30 @@ impl FolderCatalog {
                 None
             }
         };
-        let mut entries = Vec::new();
-        for bundle in bundles_in(dir) {
-            if let Err(reason) = verify(&bundle, manifest.as_ref()) {
-                entries.push(broken(&bundle, PluginOrigin::FirstParty, reason));
-                continue;
-            }
-            match self.scanner.scan(&bundle) {
-                Ok(plugins) => {
-                    for scanned in plugins {
-                        let status = match (installed, state.enabled.contains(&scanned.id)) {
-                            (false, _) => PluginStatus::Available,
-                            (true, true) => PluginStatus::Enabled,
-                            (true, false) => PluginStatus::Disabled,
-                        };
-                        entries.push(Entry {
-                            info: info_from(scanned, PluginOrigin::FirstParty, status),
-                            path: bundle.clone(),
-                        });
-                    }
-                }
-                Err(error) => entries.push(broken(&bundle, PluginOrigin::FirstParty, error.0)),
-            }
-        }
-        entries
+        bundles_in(dir)
+            .into_iter()
+            .map(|bundle| Candidate {
+                verdict: verify(&bundle, manifest.as_ref()),
+                bundle,
+                origin: PluginOrigin::FirstParty,
+                installed,
+            })
+            .collect()
     }
 
-    fn third_party(&self, state: &CatalogState) -> Vec<Entry> {
-        let mut entries = Vec::new();
-        for dir in &self.config.dirs.third_party {
-            for bundle in bundles_in(dir) {
-                match self.scanner.scan(&bundle) {
-                    Ok(plugins) => {
-                        for scanned in plugins {
-                            // Fail closed on a corrupt state file (`unverified`): the
-                            // lost file may have held suspects, so everything the user
-                            // has not explicitly re-enabled needs confirmation again.
-                            let status = if state.suspects.contains(&scanned.id)
-                                || (state.unverified && !state.enabled.contains(&scanned.id))
-                            {
-                                PluginStatus::NeedsConfirmation
-                            } else if state.enabled.contains(&scanned.id) {
-                                PluginStatus::Enabled
-                            } else {
-                                PluginStatus::Disabled
-                            };
-                            entries.push(Entry {
-                                info: info_from(scanned, PluginOrigin::ThirdParty, status),
-                                path: bundle.clone(),
-                            });
-                        }
-                    }
-                    Err(error) => {
-                        entries.push(broken(&bundle, PluginOrigin::ThirdParty, error.0));
-                    }
-                }
-            }
-        }
-        entries
+    fn third_party_candidates(&self) -> Vec<Candidate> {
+        self.config
+            .dirs
+            .third_party
+            .iter()
+            .flat_map(|dir| bundles_in(dir))
+            .map(|bundle| Candidate {
+                bundle,
+                origin: PluginOrigin::ThirdParty,
+                installed: false,
+                verdict: Ok(()),
+            })
+            .collect()
     }
 
     fn write_installed_manifest(&self, manifest: &Manifest) -> Result<(), PortError> {
@@ -477,11 +700,28 @@ impl PluginLocator for FolderCatalog {
                 reason,
             });
         }
-        if third_party
-            && inner.state.active.insert(id.0.clone())
-            && let Err(error) = inner.state.save(&self.config.dirs.state_file)
-        {
-            tracing::warn!(%error, "cannot record the active plugin for crash detection");
+        if third_party && let Some(lease) = &self.lease {
+            let mine = inner
+                .state
+                .owners
+                .get(&id.0)
+                .is_some_and(|owners| owners.contains(lease.id()));
+            if !mine {
+                let (plugin, lease_id) = (id.0.clone(), lease.id().to_owned());
+                // Fail closed: without the claim a crash in this plugin would go unnoticed.
+                if let Err(error) =
+                    self.update_state(&mut inner, |state| state.claim(&plugin, &lease_id))
+                {
+                    tracing::warn!(%error, plugin = %plugin, "cannot record the active plugin for crash detection");
+                    return Err(LocateError::Unusable {
+                        id: id.clone(),
+                        reason: format!(
+                            "it cannot be recorded for crash detection, so it is not loaded: {}",
+                            error.0
+                        ),
+                    });
+                }
+            }
         }
         Ok(location)
     }
@@ -501,6 +741,8 @@ impl PluginCatalog for FolderCatalog {
             ));
         }
         let mut inner = self.lock();
+        // Another process may have changed the state since this catalog last looked.
+        inner.state = CatalogState::load(&self.config.dirs.state_file);
         self.refresh(&mut inner);
         Ok(inner.entries.iter().map(|e| e.info.clone()).collect())
     }
@@ -509,12 +751,23 @@ impl PluginCatalog for FolderCatalog {
         self.refuse_mutation()?;
         let mut inner = self.lock();
         let entry = find(&inner, id)?;
-        if entry.info.origin != PluginOrigin::FirstParty
-            || entry.info.status != PluginStatus::Available
-        {
+        let upgrade = entry.info.update_available.is_some();
+        let installable = entry.info.origin == PluginOrigin::FirstParty
+            && (entry.info.status == PluginStatus::Available || upgrade);
+        if !installable {
             return Err(port(format!("{} is not available for installation", id.0)));
         }
-        let source = entry.path.clone();
+        // An upgrade copies from the bundled twin; the installed entry shadows it in the list.
+        let source = if upgrade {
+            inner
+                .bundled
+                .iter()
+                .find(|bundled| &bundled.info.id == id)
+                .map(|bundled| bundled.path.clone())
+                .ok_or_else(|| port("the bundled copy is gone; scan again"))?
+        } else {
+            entry.path.clone()
+        };
         let name = file_name(&source);
         let bundled = Manifest::read(&self.config.bundled_dir)
             .map_err(|e| io_error("cannot read the bundled manifest", e))?
@@ -526,7 +779,13 @@ impl PluginCatalog for FolderCatalog {
         let partial = managed.join(format!("{name}.partial"));
         let target = managed.join(&name);
         let _ = remove_tree(&partial);
-        copy_tree(&source, &partial).map_err(|e| io_error("cannot copy the plugin", e))?;
+        // The bundle itself may be reached through a link: copy the real content.
+        let resolved =
+            fs::canonicalize(&source).map_err(|e| io_error("cannot resolve the bundle", e))?;
+        if let Err(error) = copy_tree(&resolved, &partial, 0) {
+            let _ = remove_tree(&partial);
+            return Err(io_error("cannot copy the plugin", error));
+        }
         let copied = hash_bundle(&partial).map_err(|e| io_error("cannot read the copy", e))?;
         if copied != bundled.sha256 {
             let _ = remove_tree(&partial);
@@ -534,8 +793,10 @@ impl PluginCatalog for FolderCatalog {
                 "the copy does not match the manifest; nothing was installed",
             ));
         }
-        let _ = remove_tree(&target);
-        fs::rename(&partial, &target).map_err(|e| io_error("cannot install the plugin", e))?;
+        if let Err(error) = replace_bundle(&partial, &target) {
+            let _ = remove_tree(&partial);
+            return Err(io_error("cannot install the plugin", error));
+        }
 
         let mut manifest = self.installed_manifest();
         manifest.plugins.retain(|e| e.file != name);
@@ -558,8 +819,10 @@ impl PluginCatalog for FolderCatalog {
         let mut manifest = self.installed_manifest();
         manifest.plugins.retain(|e| e.file != name);
         self.write_installed_manifest(&manifest)?;
-        inner.state.enabled.remove(&id.0);
-        self.save(&inner)?;
+        let plugin = id.0.clone();
+        self.update_state(&mut inner, |state| {
+            state.enabled.remove(&plugin);
+        })?;
         self.refresh(&mut inner);
         Ok(())
     }
@@ -576,14 +839,21 @@ impl PluginCatalog for FolderCatalog {
             }
             _ => {}
         }
-        if enabled {
-            inner.state.enabled.insert(id.0.clone());
-            inner.state.suspects.remove(&id.0);
-        } else {
-            inner.state.enabled.remove(&id.0);
-            inner.state.active.remove(&id.0);
-        }
-        self.save(&inner)?;
+        let plugin = id.0.clone();
+        let lease_id = self.lease.as_ref().map(|lease| lease.id().to_owned());
+        self.update_state(&mut inner, |state| {
+            if enabled {
+                state.enabled.insert(plugin.clone());
+                state.suspects.remove(&plugin);
+            } else {
+                state.enabled.remove(&plugin);
+                // Only this process's own claim: a plugin the running app has loaded stays
+                // armed until the app exits.
+                if let Some(lease_id) = &lease_id {
+                    state.release_plugin(&plugin, lease_id);
+                }
+            }
+        })?;
         let status = if enabled {
             PluginStatus::Enabled
         } else {
@@ -599,6 +869,47 @@ impl PluginCatalog for FolderCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers with the bundle's own name, so a test can see which answer belongs to which bundle.
+    struct Echo;
+
+    impl BundleScanner for Echo {
+        fn scan(&self, bundle: &Path) -> Result<Vec<ScannedPlugin>, ScanError> {
+            Ok(vec![ScannedPlugin {
+                id: file_name(bundle),
+                name: String::new(),
+                vendor: String::new(),
+                version: String::new(),
+                description: None,
+                features: Vec::new(),
+            }])
+        }
+    }
+
+    #[test]
+    fn scan_all_keeps_the_input_order_whatever_finishes_first() {
+        let bundles: Vec<PathBuf> = (0..10)
+            .map(|n| PathBuf::from(format!("b{n}.clap")))
+            .collect();
+        let answers = scan_all(&Echo, &bundles, 3);
+        let ids: Vec<String> = answers
+            .into_iter()
+            .map(|answer| answer.unwrap().remove(0).id)
+            .collect();
+        let expected: Vec<String> = (0..10).map(|n| format!("b{n}.clap")).collect();
+        assert_eq!(ids, expected);
+    }
+
+    #[test]
+    fn scan_all_handles_nothing_to_scan_and_a_zero_limit() {
+        assert!(scan_all(&Echo, &[], 4).is_empty());
+        let one = [PathBuf::from("only.clap")];
+        assert_eq!(
+            scan_all(&Echo, &one, 0).len(),
+            1,
+            "a limit of 0 still scans"
+        );
+    }
 
     /// The manifest's temporary file is renamed into place; with a fixed name two
     /// concurrent install or uninstall operations (two CLI invocations) could rename
@@ -616,5 +927,114 @@ mod tests {
             temporary_manifest(dir),
             dir.join(format!("{MANIFEST_FILE}.tmp"))
         );
+    }
+
+    #[test]
+    fn replacing_a_bundle_swaps_it_and_leaves_no_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("p.clap");
+        let partial = dir.path().join("p.clap.partial");
+        fs::write(&target, b"old").unwrap();
+        fs::write(&partial, b"new").unwrap();
+        replace_bundle(&partial, &target).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"new");
+        assert!(!partial.exists());
+        assert!(
+            !dir.path().join("p.clap.old").exists(),
+            "the backup must go"
+        );
+    }
+
+    #[test]
+    fn replacing_a_directory_bundle_swaps_the_whole_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("p.clap");
+        let partial = dir.path().join("p.clap.partial");
+        fs::create_dir_all(target.join("Contents")).unwrap();
+        fs::write(target.join("Contents/old"), b"old").unwrap();
+        fs::create_dir_all(partial.join("Contents")).unwrap();
+        fs::write(partial.join("Contents/new"), b"new").unwrap();
+        replace_bundle(&partial, &target).unwrap();
+        assert!(target.join("Contents/new").exists());
+        assert!(!target.join("Contents/old").exists());
+        assert!(!dir.path().join("p.clap.old").exists());
+    }
+
+    /// Review finding M7: the old plugin must survive an install that fails half way. The new
+    /// bundle is missing here, so moving it into place fails *after* the old one was set aside.
+    #[test]
+    fn a_failing_replace_keeps_the_old_bundle() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("p.clap");
+        fs::write(&target, b"old").unwrap();
+        let missing = dir.path().join("p.clap.partial");
+        assert!(replace_bundle(&missing, &target).is_err());
+        assert_eq!(
+            fs::read(&target).unwrap(),
+            b"old",
+            "the installed plugin was lost"
+        );
+        assert!(!dir.path().join("p.clap.old").exists());
+    }
+
+    #[test]
+    fn versions_compare_numerically_and_unreadable_ones_never_win() {
+        assert!(version_is_newer("1.10.0", "1.9.0"));
+        assert!(version_is_newer("2.0.0", "1.99.99"));
+        assert!(version_is_newer("1.0.1", "1.0"));
+        assert!(
+            !version_is_newer("1.0", "1.0.0"),
+            "missing parts count as zero"
+        );
+        assert!(!version_is_newer("1.0.0", "1.0.0"));
+        assert!(!version_is_newer("0.9.0", "1.0.0"));
+        assert!(
+            version_is_newer("1.2.0-beta", "1.1.0"),
+            "a suffix after - or + is ignored"
+        );
+        assert!(!version_is_newer("garbage", "1.0.0"));
+        assert!(!version_is_newer("1.0.0", ""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copying_keeps_a_symlink_a_symlink_and_the_copy_hashes_like_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside.txt");
+        fs::write(&outside, b"not part of the bundle").unwrap();
+        let source = dir.path().join("p.clap");
+        fs::create_dir_all(source.join("Contents")).unwrap();
+        fs::write(source.join("Contents/lib"), b"code").unwrap();
+        std::os::unix::fs::symlink(".", source.join("loop")).unwrap();
+        std::os::unix::fs::symlink(&outside, source.join("out")).unwrap();
+
+        let copy = dir.path().join("copy.clap");
+        copy_tree(&source, &copy, 0).expect("a cycle must not break the copy");
+
+        assert!(
+            fs::symlink_metadata(copy.join("loop"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            fs::symlink_metadata(copy.join("out"))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "what the link points at outside the bundle was copied into the plugin folder"
+        );
+        assert_eq!(fs::read_link(copy.join("loop")).unwrap(), Path::new("."));
+        assert_eq!(hash_bundle(&copy).unwrap(), hash_bundle(&source).unwrap());
+    }
+
+    #[test]
+    fn copying_a_plain_bundle_still_copies_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("p.clap");
+        fs::write(&source, b"flat file").unwrap();
+        let copy = dir.path().join("copy.clap");
+        copy_tree(&source, &copy, 0).unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), b"flat file");
     }
 }

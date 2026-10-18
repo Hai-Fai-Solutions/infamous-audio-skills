@@ -5,11 +5,13 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use infamous_adapter_plugins::{
-    BundleScanner, CatalogConfig, FolderCatalog, Manifest, ManifestEntry, PluginDirs, ScanError,
-    ScannedPlugin, hash_bundle,
+    BundleScanner, CatalogConfig, FolderCatalog, Manifest, ManifestEntry, PluginDirs,
+    SCAN_PARALLELISM, ScanError, ScannedPlugin, hash_bundle,
 };
 use infamous_application::{LocateError, PluginCatalog, PluginLocator, PluginOrigin, PluginStatus};
 use infamous_domain::PluginId;
@@ -264,7 +266,7 @@ fn a_third_party_plugin_active_during_a_crash_needs_confirmation() {
     catalog.set_enabled(&id("tp"), true).unwrap();
     catalog.locate(&id("tp")).unwrap();
     // The process dies here: no clean shutdown.
-    std::mem::forget(catalog);
+    catalog.crash();
 
     let reopened = env.open(true);
     assert_eq!(status_of(&reopened, "tp"), PluginStatus::NeedsConfirmation);
@@ -283,7 +285,7 @@ fn a_corrupt_state_file_fails_closed_on_crash_suspects() {
     catalog.set_enabled(&id("tp"), true).unwrap();
     catalog.locate(&id("tp")).unwrap();
     // The process dies here: tp stays active and becomes a crash suspect.
-    std::mem::forget(catalog);
+    catalog.crash();
     // Then the state file is damaged: nothing in it can be read any more.
     fs::write(
         env.dir.path().join("state/plugins-state.json"),
@@ -322,7 +324,7 @@ fn first_party_plugins_never_enter_the_crash_list() {
     catalog.install(&id("fp")).unwrap();
     catalog.set_enabled(&id("fp"), true).unwrap();
     catalog.locate(&id("fp")).unwrap();
-    std::mem::forget(catalog);
+    catalog.crash();
     let reopened = env.open(false);
     assert_eq!(status_of(&reopened, "fp"), PluginStatus::Enabled);
 }
@@ -347,7 +349,7 @@ fn a_read_only_catalog_touches_neither_the_state_file_nor_the_folders() {
     catalog.set_enabled(&id("tp"), true).unwrap();
     catalog.locate(&id("tp")).unwrap();
     // The process dies here: tp stays active in the ledger.
-    std::mem::forget(catalog);
+    catalog.crash();
     let ledger = env.dir.path().join("state/plugins-state.json");
     let before = fs::read(&ledger).unwrap();
 
@@ -425,4 +427,441 @@ fn a_read_only_scanning_catalog_lists_without_touching_the_ledger() {
     // becomes a crash suspect, which is what arms the confirmation gate.
     let managed = env.open(true);
     assert_eq!(status_of(&managed, "tp"), PluginStatus::NeedsConfirmation);
+}
+
+/// Review finding I2, first half: a second process that opens the catalog while the first one
+/// is running must not turn the first one's loaded plugin into a crash suspect.
+#[test]
+fn a_second_catalog_does_not_suspect_a_plugin_the_first_one_has_loaded() {
+    let env = Env::new();
+    let first = env.open(true);
+    first.set_enabled(&id("tp"), true).unwrap();
+    first.locate(&id("tp")).unwrap();
+
+    // `plugin enable …` in a terminal while the app runs: a managing catalog opens.
+    let second = env.open(true);
+    assert_eq!(status_of(&second, "tp"), PluginStatus::Enabled);
+    drop(second);
+
+    // The first catalog's entry survived the second one's open *and* its clean shutdown.
+    let ledger: serde_json::Value =
+        serde_json::from_slice(&fs::read(env.dir.path().join("state/plugins-state.json")).unwrap())
+            .unwrap();
+    assert_eq!(ledger["active"], serde_json::json!(["tp"]), "{ledger}");
+    assert_eq!(ledger["suspects"], serde_json::json!([]), "{ledger}");
+
+    // And it is still armed: when the first one dies, the plugin is a suspect.
+    first.crash();
+    let reopened = env.open(true);
+    assert_eq!(status_of(&reopened, "tp"), PluginStatus::NeedsConfirmation);
+}
+
+/// Review finding I2, second half: two catalogs must not overwrite each other's changes.
+#[test]
+fn a_second_catalog_sees_and_keeps_the_first_ones_changes() {
+    let env = Env::new();
+    let first = env.open(true);
+    let second = env.open(true);
+    first.set_enabled(&id("tp"), true).unwrap();
+    // The second catalog never heard of it, and writes something else.
+    second.install(&id("fp")).unwrap();
+    second.set_enabled(&id("fp"), true).unwrap();
+    // Before the fix this write replayed the second catalog's stale state and un-enabled `tp`.
+    let list = first.rescan().unwrap();
+    let status = |plugin: &str| {
+        list.iter()
+            .find(|p| p.id.0 == plugin)
+            .unwrap()
+            .status
+            .clone()
+    };
+    assert_eq!(status("tp"), PluginStatus::Enabled);
+    assert_eq!(status("fp"), PluginStatus::Enabled);
+}
+
+/// A clean exit releases the claim; a crash leaves it for the next start to find.
+#[test]
+fn a_clean_shutdown_releases_the_claim_and_the_lease_file() {
+    let env = Env::new();
+    let catalog = env.open(true);
+    catalog.set_enabled(&id("tp"), true).unwrap();
+    catalog.locate(&id("tp")).unwrap();
+    drop(catalog);
+    let ledger: serde_json::Value =
+        serde_json::from_slice(&fs::read(env.dir.path().join("state/plugins-state.json")).unwrap())
+            .unwrap();
+    assert_eq!(ledger["active"], serde_json::json!([]), "{ledger}");
+    assert_eq!(ledger["owners"], serde_json::json!({}), "{ledger}");
+    let leases = env.dir.path().join("state/plugins-state.leases");
+    assert_eq!(
+        fs::read_dir(leases).unwrap().count(),
+        0,
+        "a lease file was left behind"
+    );
+}
+
+/// Disabling a plugin from another process must not remove the claim of the process that has
+/// it loaded.
+#[test]
+fn disabling_from_another_catalog_keeps_the_running_catalogs_claim() {
+    let env = Env::new();
+    let running = env.open(true);
+    running.set_enabled(&id("tp"), true).unwrap();
+    running.locate(&id("tp")).unwrap();
+    let cli = env.open(true);
+    cli.set_enabled(&id("tp"), false).unwrap();
+    drop(cli);
+    running.crash();
+    let reopened = env.open(true);
+    assert_eq!(status_of(&reopened, "tp"), PluginStatus::NeedsConfirmation);
+}
+
+/// The ledger claim is what makes a crash detectable, so a third-party plugin whose claim
+/// cannot be recorded must not load; first-party plugins never need a claim.
+#[cfg(unix)]
+#[test]
+fn a_third_party_plugin_whose_claim_cannot_be_recorded_does_not_load() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = Env::new();
+    let catalog = env.open(true);
+    catalog.set_enabled(&id("tp"), true).unwrap();
+    catalog.install(&id("fp")).unwrap();
+    catalog.set_enabled(&id("fp"), true).unwrap();
+
+    // The state folder stops accepting writes: the claim cannot be saved.
+    let state_dir = env.dir.path().join("state");
+    fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let third = catalog.locate(&id("tp"));
+    let first = catalog.locate(&id("fp"));
+    fs::set_permissions(&state_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+    match third {
+        Err(LocateError::Unusable { id, reason }) => {
+            assert_eq!(id.0, "tp");
+            assert!(reason.contains("crash"), "{reason}");
+        }
+        other => panic!("expected the load to be refused, got {other:?}"),
+    }
+    assert!(first.is_ok(), "first-party plugins keep loading: {first:?}");
+}
+
+/// A process killed before it claimed anything leaves its lease file; the next managing
+/// open sweeps it, but never a lease somebody still holds.
+#[test]
+fn opening_a_catalog_sweeps_stale_lease_files_but_not_held_ones() {
+    let env = Env::new();
+    let running = env.open(true);
+    let leases = env.dir.path().join("state/plugins-state.leases");
+    let held: Vec<_> = fs::read_dir(&leases)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(held.len(), 1);
+    let stale = leases.join("1234-abcd-0");
+    fs::write(&stale, b"pid 1234").unwrap();
+
+    let second = env.open(true);
+
+    assert!(!stale.exists(), "the stale lease file was not swept");
+    assert!(held[0].exists(), "a held lease was swept");
+    let own = fs::read_dir(&leases).unwrap().count();
+    assert_eq!(own, 2, "the new catalog keeps its own lease");
+    drop((running, second));
+}
+
+/// Reports version 2.0.0 for a file whose content ends in `v2`, 1.0.0 otherwise.
+struct ByContent;
+
+impl BundleScanner for ByContent {
+    fn scan(&self, bundle: &Path) -> Result<Vec<ScannedPlugin>, ScanError> {
+        let bytes = fs::read(bundle).map_err(|e| ScanError(e.to_string()))?;
+        let version = if bytes.ends_with(b"v2") {
+            "2.0.0"
+        } else {
+            "1.0.0"
+        };
+        Ok(vec![ScannedPlugin {
+            version: version.to_owned(),
+            ..plugin("fp")
+        }])
+    }
+}
+
+/// Replaces the bundled copy of `fp` by a version-2 build and re-signs the bundled manifest.
+fn ship_version_two(env: &Env) {
+    let bundled = env.dir.path().join("bundled");
+    fs::write(bundled.join("fp.clap"), b"first party v2").unwrap();
+    let manifest = Manifest {
+        schema: Manifest::SCHEMA,
+        plugins: vec![ManifestEntry {
+            file: "fp.clap".into(),
+            sha256: hash_bundle(&bundled.join("fp.clap")).unwrap(),
+            id: "fp".into(),
+            version: "2.0.0".into(),
+        }],
+    };
+    fs::write(
+        bundled.join("manifest.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Review finding M7: the installed copy used to shadow a newer bundled one for ever.
+#[test]
+fn a_newer_bundled_version_is_offered_and_upgrades_in_place() {
+    let env = Env::new();
+    let catalog = FolderCatalog::open(env.config(false), Box::new(ByContent)).unwrap();
+    catalog.install(&id("fp")).unwrap();
+    catalog.set_enabled(&id("fp"), true).unwrap();
+    let before = catalog.list().into_iter().find(|p| p.id.0 == "fp").unwrap();
+    assert_eq!(before.version, "1.0.0");
+    assert_eq!(before.update_available, None);
+
+    ship_version_two(&env); // the app was updated
+    let after = catalog
+        .rescan()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id.0 == "fp")
+        .unwrap();
+    assert_eq!(
+        after.status,
+        PluginStatus::Enabled,
+        "the installed copy still shows"
+    );
+    assert_eq!(after.version, "1.0.0");
+    assert_eq!(after.update_available.as_deref(), Some("2.0.0"));
+
+    catalog.install(&id("fp")).unwrap(); // the upgrade
+    let upgraded = catalog.list().into_iter().find(|p| p.id.0 == "fp").unwrap();
+    assert_eq!(upgraded.version, "2.0.0");
+    assert_eq!(upgraded.update_available, None);
+    assert_eq!(
+        upgraded.status,
+        PluginStatus::Enabled,
+        "an upgrade keeps the plugin enabled"
+    );
+    assert_eq!(
+        fs::read(env.dir.path().join("managed/fp.clap")).unwrap(),
+        b"first party v2"
+    );
+    assert!(!env.dir.path().join("managed/fp.clap.old").exists());
+    assert!(!env.dir.path().join("managed/fp.clap.partial").exists());
+}
+
+#[test]
+fn an_up_to_date_installed_plugin_cannot_be_installed_again() {
+    let env = Env::new();
+    let catalog = env.open(false);
+    catalog.install(&id("fp")).unwrap();
+    assert!(catalog.install(&id("fp")).is_err());
+}
+
+#[test]
+fn a_damaged_bundled_upgrade_is_not_offered() {
+    let env = Env::new();
+    let catalog = FolderCatalog::open(env.config(false), Box::new(ByContent)).unwrap();
+    catalog.install(&id("fp")).unwrap();
+    ship_version_two(&env);
+    // The shipped file no longer matches its manifest.
+    fs::write(env.dir.path().join("bundled/fp.clap"), b"tampered v2").unwrap();
+    let listed = catalog.rescan().unwrap();
+    let fp = listed.iter().find(|p| p.id.0 == "fp").unwrap();
+    assert_eq!(fp.update_available, None);
+    assert!(catalog.install(&id("fp")).is_err());
+}
+
+/// A scanner whose calls wait for each other: a scan returns only when `SCAN_PARALLELISM - 1`
+/// others are inside `scan` at the same time. It records the peak number of concurrent scans.
+/// A serial catalog gets no peers and every scan fails after the (generous) deadline; a catalog
+/// without a bound lets more than the limit in at once and fails the peak assertion.
+struct Rendezvous {
+    gate: Mutex<(usize, u64)>, // (waiting, generation)
+    changed: Condvar,
+    in_flight: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+impl Rendezvous {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            gate: Mutex::new((0, 0)),
+            changed: Condvar::new(),
+            in_flight: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+        })
+    }
+}
+
+struct Shared(Arc<Rendezvous>);
+
+impl BundleScanner for Shared {
+    fn scan(&self, bundle: &Path) -> Result<Vec<ScannedPlugin>, ScanError> {
+        let me = &self.0;
+        let now = me.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        me.peak.fetch_max(now, Ordering::SeqCst);
+        let released = {
+            let mut gate = me.gate.lock().unwrap();
+            gate.0 += 1;
+            if gate.0 == SCAN_PARALLELISM {
+                gate.0 = 0;
+                gate.1 += 1;
+                me.changed.notify_all();
+                true
+            } else {
+                let generation = gate.1;
+                let (_gate, timeout) = me
+                    .changed
+                    .wait_timeout_while(gate, Duration::from_secs(3), |g| g.1 == generation)
+                    .unwrap();
+                !timeout.timed_out()
+            }
+        };
+        me.in_flight.fetch_sub(1, Ordering::SeqCst);
+        if released {
+            let stem = bundle.file_stem().unwrap().to_string_lossy().into_owned();
+            Ok(vec![plugin(&stem)])
+        } else {
+            Err(ScanError("no other scan ran at the same time".into()))
+        }
+    }
+}
+
+/// Review finding M5 / Review Focus 4: many bundles must not be scanned one after the other.
+#[test]
+fn scans_run_in_parallel_up_to_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let third = dir.path().join("third");
+    fs::create_dir_all(&third).unwrap();
+    for n in 0..(2 * SCAN_PARALLELISM) {
+        fs::write(third.join(format!("p{n}.clap")), b"x").unwrap();
+    }
+    let config = CatalogConfig {
+        bundled_dir: dir.path().join("bundled"),
+        dirs: PluginDirs {
+            managed: dir.path().join("managed"),
+            state_file: dir.path().join("state/plugins-state.json"),
+            third_party: vec![third],
+        },
+        allow_third_party: true,
+    };
+    let scanner = Rendezvous::new();
+    let catalog = FolderCatalog::open(config, Box::new(Shared(Arc::clone(&scanner)))).unwrap();
+
+    let list = catalog.list();
+    assert_eq!(list.len(), 2 * SCAN_PARALLELISM, "{list:?}");
+    assert!(
+        list.iter().all(|p| p.status == PluginStatus::Disabled),
+        "a scan failed because no peer was running beside it: {list:?}"
+    );
+    assert_eq!(
+        scanner.peak.load(Ordering::SeqCst),
+        SCAN_PARALLELISM,
+        "more (or fewer) scans ran at once than the limit"
+    );
+}
+
+/// Counts the scans that overlap. Each scan stays in flight for a short fixed time so that
+/// scans started together really are concurrent; the test asserts on the counter, not on time.
+struct Overlap {
+    in_flight: Arc<AtomicUsize>,
+    peak: Arc<AtomicUsize>,
+}
+
+impl BundleScanner for Overlap {
+    fn scan(&self, bundle: &Path) -> Result<Vec<ScannedPlugin>, ScanError> {
+        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(50));
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        let stem = bundle.file_stem().unwrap().to_string_lossy().into_owned();
+        Ok(vec![plugin(&stem)])
+    }
+}
+
+/// Review finding M5: N hung bundles must not start N helper processes at once.
+#[test]
+fn no_more_scans_run_at_once_than_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let third = dir.path().join("third");
+    fs::create_dir_all(&third).unwrap();
+    for n in 0..16 {
+        fs::write(third.join(format!("p{n}.clap")), b"x").unwrap();
+    }
+    let config = CatalogConfig {
+        bundled_dir: dir.path().join("bundled"),
+        dirs: PluginDirs {
+            managed: dir.path().join("managed"),
+            state_file: dir.path().join("state/plugins-state.json"),
+            third_party: vec![third],
+        },
+        allow_third_party: true,
+    };
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let scanner = Overlap {
+        in_flight: Arc::clone(&in_flight),
+        peak: Arc::clone(&peak),
+    };
+    let catalog = FolderCatalog::open(config, Box::new(scanner)).unwrap();
+
+    assert_eq!(catalog.list().len(), 16);
+    let peak = peak.load(Ordering::SeqCst);
+    assert!(peak <= SCAN_PARALLELISM, "{peak} scans ran at once");
+    assert!(peak >= 2, "the scans did not overlap at all (peak {peak})");
+}
+
+fn ledger(env: &Env) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(env.dir.path().join("state/plugins-state.json")).unwrap())
+        .unwrap()
+}
+
+/// `PluginLocator::locate` is documented as the "about to load" call. This pins what it writes:
+/// the crash ledger gets a claim for a third-party plugin that is really handed out, once, and
+/// nothing else ever changes it.
+#[test]
+fn locate_records_a_loaded_third_party_plugin_exactly_once_and_nothing_else() {
+    let env = Env::new();
+    let catalog = env.open(true);
+    catalog.install(&id("fp")).unwrap();
+    catalog.set_enabled(&id("fp"), true).unwrap();
+    catalog.set_enabled(&id("tp"), true).unwrap();
+
+    // A first-party plugin is verified, not recorded.
+    catalog.locate(&id("fp")).unwrap();
+    assert_eq!(ledger(&env)["active"], serde_json::json!([]));
+
+    // A plugin that is refused leaves no trace either.
+    catalog.set_enabled(&id("tp"), false).unwrap();
+    assert!(catalog.locate(&id("tp")).is_err());
+    assert_eq!(ledger(&env)["active"], serde_json::json!([]));
+    catalog.set_enabled(&id("tp"), true).unwrap();
+
+    // A third-party plugin that is handed out is recorded as loaded ...
+    catalog.locate(&id("tp")).unwrap();
+    assert_eq!(ledger(&env)["active"], serde_json::json!(["tp"]));
+    // ... once: asking again does not write the ledger. (Rewriting identical bytes would not show,
+    // so the file is removed and must stay removed.)
+    let state_file = env.dir.path().join("state/plugins-state.json");
+    fs::remove_file(&state_file).unwrap();
+    catalog.locate(&id("tp")).unwrap();
+    assert!(!state_file.exists(), "a repeated locate rewrote the ledger");
+}
+
+/// A read-only view cannot be used as a loader at all, so it can never claim anything.
+#[test]
+fn a_read_only_catalog_never_records_a_loaded_plugin() {
+    let env = Env::new();
+    let managing = env.open(true);
+    managing.set_enabled(&id("tp"), true).unwrap();
+    drop(managing);
+    let view =
+        FolderCatalog::open_read_only_scanning(env.config(true), Box::new(env.scanner.clone()));
+    assert!(matches!(
+        view.locate(&id("tp")),
+        Err(LocateError::NotInstalled(_))
+    ));
+    assert_eq!(ledger(&env)["active"], serde_json::json!([]));
 }

@@ -231,6 +231,7 @@ impl FakeEngine {
                 xruns: 0,
                 underruns: 0,
                 read_errors: 0,
+                plugin_failures: 0,
                 sample_rate: SampleRate(48_000),
                 buffer_frames: 256,
                 resampling: false,
@@ -858,6 +859,7 @@ mod plugin_catalog_tests {
             features: vec![],
             origin: PluginOrigin::FirstParty,
             status,
+            update_available: None,
         }
     }
 

@@ -52,6 +52,9 @@ pub struct PluginInfo {
     pub origin: PluginOrigin,
     /// Life-cycle state.
     pub status: PluginStatus,
+    /// For an installed first-party plugin: the version of the newer bundled copy, if the app
+    /// ships one. `install` upgrades to it.
+    pub update_available: Option<String>,
 }
 
 /// The file to load for a plugin.
@@ -83,6 +86,14 @@ pub enum LocateError {
 }
 
 /// Finds the file of an enabled plugin. Used by the audio engine when it creates an effect.
+///
+/// **This is not a pure query.** A successful `locate` is the engine's "about to load this" call,
+/// and an implementation may act on that: the folder catalog re-verifies a first-party bundle's
+/// hash against its manifest right before returning the path (one read and SHA-256 of the bundle,
+/// on the thread that creates the effect), and records a third-party plugin as *loaded* in the
+/// crash ledger (D12) — which has to happen before the library runs, and this is the last call
+/// before it does. A read-only implementation answers `NotInstalled` instead of writing. Tests:
+/// `locate_records_a_loaded_third_party_plugin_exactly_once_and_nothing_else`.
 pub trait PluginLocator: Send + Sync {
     /// The file to load for `id`, or why there is none.
     fn locate(&self, id: &PluginId) -> Result<PluginLocation, LocateError>;

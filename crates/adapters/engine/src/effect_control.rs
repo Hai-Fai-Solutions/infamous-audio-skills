@@ -56,6 +56,13 @@ pub trait EffectControl {
     /// block.
     fn set_param(&mut self, id: u32, value: f64) -> Result<EffectParam, ControlError>;
 
+    /// Whether [`set_param`](Self::set_param) with the same arguments would be accepted right
+    /// now. It changes nothing. If it answers `Ok`, the same `set_param` succeeds as long as
+    /// nothing else was queued on this control in between — the control is the only producer
+    /// of its queue, so a free slot stays free. This is what lets [`SlotControls`] apply an
+    /// edit to every copy or to none.
+    fn check_param(&mut self, id: u32, value: f64) -> Result<(), ControlError>;
+
     /// The plugin's saved state; a placeholder returns the state it was given.
     fn save_state(&mut self) -> Result<Vec<u8>, ControlError>;
 
@@ -94,26 +101,36 @@ impl SlotControls {
         self.copies[0].as_mut()
     }
 
-    /// Applies the change to every copy and returns the first copy's view.
+    /// Applies the change to every copy and returns the first copy's view — to all of them or
+    /// to none.
     ///
-    /// The change is validated against the primary copy first: every copy is the same plugin
-    /// with the same parameter table, so an unknown id, a non-finite value or a value outside
-    /// the range is rejected before any copy moves. If a later copy still fails (the queue
-    /// can fill between copies) the error says so, because the copies may then disagree and
-    /// the caller has to retry.
+    /// Every copy is asked first ([`EffectControl::check_param`]): an unknown id, a non-finite
+    /// value, a placeholder or a full change queue on *any* copy rejects the change before
+    /// any copy moves. The error names the copy when it is not the first. Only when all copies
+    /// agreed is the change applied; that cannot fail for a reason the check could see, so the
+    /// copies never diverge. (The last branch is defensive: it reports a violated invariant
+    /// rather than hiding it.)
     pub fn set_param(&mut self, id: u32, value: f64) -> Result<EffectParam, ControlError> {
         if self.copies.is_empty() {
             return Err(ControlError("the slot has no running effect".to_owned()));
         }
-        // The primary both validates and applies (the trait has no check-only call); the
-        // remaining copies only ever see a change the primary already accepted.
-        let result = self.copies[0].set_param(id, value)?;
         let total = self.copies.len();
+        for (index, copy) in self.copies.iter_mut().enumerate() {
+            copy.check_param(id, value).map_err(|error| {
+                if index == 0 {
+                    error
+                } else {
+                    ControlError(format!(
+                        "copy {index} of {total} cannot take the change: {error}; nothing was changed"
+                    ))
+                }
+            })?;
+        }
+        let result = self.copies[0].set_param(id, value)?;
         for (index, copy) in self.copies.iter_mut().enumerate().skip(1) {
             if let Err(error) = copy.set_param(id, value) {
                 return Err(ControlError(format!(
-                    "copy {index} of {total} rejected the change after earlier copies accepted \
-                     it: {error}; retry the change"
+                    "copy {index} of {total} rejected a change its check had accepted: {error}"
                 )));
             }
         }
@@ -179,6 +196,9 @@ mod tests {
         fn params(&mut self) -> Vec<EffectParam> {
             Vec::new()
         }
+        fn check_param(&mut self, _id: u32, _value: f64) -> Result<(), ControlError> {
+            Ok(())
+        }
         fn set_param(&mut self, id: u32, value: f64) -> Result<EffectParam, ControlError> {
             self.sets.set(self.sets.get() + 1);
             Ok(EffectParam {
@@ -219,6 +239,9 @@ mod tests {
         fn params(&mut self) -> Vec<EffectParam> {
             Vec::new()
         }
+        fn check_param(&mut self, id: u32, value: f64) -> Result<(), ControlError> {
+            Err(ControlError(format!("copy rejected {id} at {value}")))
+        }
         fn set_param(&mut self, id: u32, value: f64) -> Result<EffectParam, ControlError> {
             self.diverges.set(true);
             Err(ControlError(format!("copy rejected {id} at {value}")))
@@ -249,24 +272,30 @@ mod tests {
         );
     }
 
-    /// The residual case the primary cannot predict — the second copy fails after the first
-    /// accepted (the ring buffer can fill between copies), so the copies may now disagree.
-    /// The caller must be told that plainly instead of receiving a bare error (P10).
+    /// Review finding M10: a copy that cannot take the change must stop it before *any* copy
+    /// moves; the old behaviour applied it to the first copy and then reported a divergence.
     #[test]
-    fn a_later_copy_failing_says_the_copies_may_disagree() {
+    fn a_later_copy_that_cannot_take_the_change_stops_it_before_any_copy_moves() {
+        let sets = Rc::new(Cell::new(0));
         let diverged = Rc::new(Cell::new(false));
-        let mut controls = SlotControls::new(Box::new(Counting {
-            sets: Rc::new(Cell::new(0)),
-        }));
+        let mut controls = SlotControls::new(Box::new(Counting { sets: sets.clone() }));
         controls.push(Box::new(SecondOnly {
             diverges: diverged.clone(),
         }));
         let error = controls.set_param(99, 0.5).unwrap_err();
-        assert!(error.0.contains("99"), "{error}");
-        assert!(diverged.get(), "the second copy must have been consulted");
         assert!(
             error.0.contains("copy 1 of 2"),
-            "the caller was not told the copies may disagree: {error}"
+            "the error must name the copy: {error}"
+        );
+        assert!(error.0.contains("99"), "{error}");
+        assert_eq!(
+            sets.get(),
+            0,
+            "the first copy moved although the second could not follow"
+        );
+        assert!(
+            !diverged.get(),
+            "no copy may be applied to after a failed check"
         );
     }
 
