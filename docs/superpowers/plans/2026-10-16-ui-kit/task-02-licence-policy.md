@@ -55,8 +55,9 @@ In the same file, replace the `[advisories]` section with:
 [advisories]
 yanked = "deny"
 # Unmaintained-crate notices are not vulnerabilities. All five are accepted for the UI stack
-# (spec U1, extended 2026-10-18 after Task 0's probe); review them when Vizia or winit move to
-# maintained replacements (rustc-hash, skrifa).
+# (spec U1, extended 2026-10-18 after Task 0's probe); review them when Vizia, winit or accesskit
+# move to maintained replacements (rustc-hash for fxhash, skrifa for ttf-parser, zbus >= 6.0
+# absorbing zvariant).
 ignore = [
     { id = "RUSTSEC-2025-0057", reason = "fxhash is unmaintained (no vulnerability); a hard dependency of vizia_core and vizia_style" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained (no vulnerability); reached only through winit's window decorations in apps (sctk-adwaita), never through the headless core" },
