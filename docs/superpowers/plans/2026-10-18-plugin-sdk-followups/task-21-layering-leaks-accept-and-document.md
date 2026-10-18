@@ -88,15 +88,13 @@ fn locate_records_a_loaded_third_party_plugin_exactly_once_and_nothing_else() {
 
     // A third-party plugin that is handed out is recorded as loaded …
     catalog.locate(&id("tp")).unwrap();
-    let first = ledger(&env);
-    assert_eq!(first["active"], serde_json::json!(["tp"]));
-    // … once: asking again does not rewrite the file.
-    let bytes = fs::read(env.dir.path().join("state/plugins-state.json")).unwrap();
+    assert_eq!(ledger(&env)["active"], serde_json::json!(["tp"]));
+    // ... once: asking again does not write the ledger. (Rewriting identical bytes would not show,
+    // so the file is removed and must stay removed.)
+    let state_file = env.dir.path().join("state/plugins-state.json");
+    fs::remove_file(&state_file).unwrap();
     catalog.locate(&id("tp")).unwrap();
-    assert_eq!(
-        fs::read(env.dir.path().join("state/plugins-state.json")).unwrap(),
-        bytes
-    );
+    assert!(!state_file.exists(), "a repeated locate rewrote the ledger");
 }
 
 /// A read-only view cannot be used as a loader at all, so it can never claim anything.
@@ -163,7 +161,7 @@ group path, a range, a step flag); nothing here is specific to one plugin format
 
 Mutation 1: change the constant to `"clap-"` → the domain tripwire and `a_clap_kind_round_trips…` fail;
 restore. Mutation 2: in `FolderCatalog::locate` make the claim unconditional (drop the `!mine` test) →
-`locate_records…exactly_once…` fails on the byte comparison; restore with `git checkout`.
+`locate_records…exactly_once…` fails on the "repeated locate rewrote the ledger" assertion (a byte comparison would NOT catch it: `ledger::update` always rewrites identical bytes); restore from a backup copy.
 
 ```bash
 cargo test -p infamous-domain -p infamous-application -p infamous-adapter-plugins

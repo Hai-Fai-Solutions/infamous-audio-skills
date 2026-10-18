@@ -812,3 +812,56 @@ fn no_more_scans_run_at_once_than_the_limit() {
     assert!(peak <= SCAN_PARALLELISM, "{peak} scans ran at once");
     assert!(peak >= 2, "the scans did not overlap at all (peak {peak})");
 }
+
+fn ledger(env: &Env) -> serde_json::Value {
+    serde_json::from_slice(&fs::read(env.dir.path().join("state/plugins-state.json")).unwrap())
+        .unwrap()
+}
+
+/// `PluginLocator::locate` is documented as the "about to load" call. This pins what it writes:
+/// the crash ledger gets a claim for a third-party plugin that is really handed out, once, and
+/// nothing else ever changes it.
+#[test]
+fn locate_records_a_loaded_third_party_plugin_exactly_once_and_nothing_else() {
+    let env = Env::new();
+    let catalog = env.open(true);
+    catalog.install(&id("fp")).unwrap();
+    catalog.set_enabled(&id("fp"), true).unwrap();
+    catalog.set_enabled(&id("tp"), true).unwrap();
+
+    // A first-party plugin is verified, not recorded.
+    catalog.locate(&id("fp")).unwrap();
+    assert_eq!(ledger(&env)["active"], serde_json::json!([]));
+
+    // A plugin that is refused leaves no trace either.
+    catalog.set_enabled(&id("tp"), false).unwrap();
+    assert!(catalog.locate(&id("tp")).is_err());
+    assert_eq!(ledger(&env)["active"], serde_json::json!([]));
+    catalog.set_enabled(&id("tp"), true).unwrap();
+
+    // A third-party plugin that is handed out is recorded as loaded ...
+    catalog.locate(&id("tp")).unwrap();
+    assert_eq!(ledger(&env)["active"], serde_json::json!(["tp"]));
+    // ... once: asking again does not write the ledger. (Rewriting identical bytes would not show,
+    // so the file is removed and must stay removed.)
+    let state_file = env.dir.path().join("state/plugins-state.json");
+    fs::remove_file(&state_file).unwrap();
+    catalog.locate(&id("tp")).unwrap();
+    assert!(!state_file.exists(), "a repeated locate rewrote the ledger");
+}
+
+/// A read-only view cannot be used as a loader at all, so it can never claim anything.
+#[test]
+fn a_read_only_catalog_never_records_a_loaded_plugin() {
+    let env = Env::new();
+    let managing = env.open(true);
+    managing.set_enabled(&id("tp"), true).unwrap();
+    drop(managing);
+    let view =
+        FolderCatalog::open_read_only_scanning(env.config(true), Box::new(env.scanner.clone()));
+    assert!(matches!(
+        view.locate(&id("tp")),
+        Err(LocateError::NotInstalled(_))
+    ));
+    assert_eq!(ledger(&env)["active"], serde_json::json!([]));
+}

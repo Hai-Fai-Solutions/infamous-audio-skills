@@ -33,6 +33,9 @@ pub struct EngineHealth {
 }
 
 /// One parameter of an effect, as the plugin describes it.
+///
+/// The fields are what every plugin API offers (a numeric id, a name, an optional group path, a
+/// range, a step flag); nothing here is specific to one plugin format.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EffectParam {
     /// Stable id inside the plugin.
@@ -41,7 +44,7 @@ pub struct EffectParam {
     pub name: String,
     /// Group path such as `Filter/Envelope`; empty for top-level parameters.
     pub module: String,
-    /// Lowest value in the plugin's own units (CLAP `min_value`).
+    /// Lowest value in the plugin's own units.
     pub min: f64,
     /// Highest value.
     pub max: f64,
