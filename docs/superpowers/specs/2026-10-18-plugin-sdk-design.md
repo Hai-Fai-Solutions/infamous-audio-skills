@@ -64,22 +64,29 @@ a storage-free `OutputEventCounter`. A failing `process` passes the input throug
 failure counter. The tests cover the host wrapper only; the plugin's own `process` is checked by
 `clap-validator`, not by the allocator test.
 
-## Known gaps (from the conformance review)
+## Known gaps
 
-These are not blocking sub-project 4 except I1 and I2, which its plan lists as prerequisites.
+Closed by the plan [`../plans/2026-10-18-plugin-sdk-followups/`](../plans/2026-10-18-plugin-sdk-followups/README.md)
+(Tasks 0-23 merged on `fix/plugin-sdk-followups`, see its `LEDGER.md`; Task 24 is this record):
+I1, I2, I3, I4, M1-M10, M12, M14-M17, P1, P5 and P6. M11 and P4 were closed earlier by the compressor
+dB-knee plan. The per-finding outcome, including what could not be verified, is in the review's
+"Follow-up status" table.
 
-- **I1** Plugin edits and carried state are lost on device recovery (recovery restarts from the load-time
-  spec).
-- **I2** The crash ledger has no owner pid or lock; mutating CLI commands can disturb a running app's
-  ledger and concurrent writers overwrite each other.
-- **I3** `request_flush` is ignored, so plugin-initiated changes while paused are dropped.
-- **I4** Realtime tests do not cover the plugin's own audio code.
-- **M1** Process failures do not reach `EngineHealth`. **M2** release-mode contract violations are
-  uncounted. **M3** a failed rebuild build is silent. **M9** no stepped-parameter test.
-  **M10** setting a parameter on multiple plugin copies is not all-or-none.
-- **M8 / P6** the CLI does not ship the scan helper next to its binary.
-- **M17** no plugin stress or fuzz case.
-- The remaining Minor items (M4–M7, M12–M16) are in the review.
+Accepted and documented rather than fixed:
+
+- **M13**, three small layering leaks (the `clap:` prefix is now the single constant
+  `CLAP_KIND_PREFIX`; `EffectParam` stays as it is; `PluginLocator::locate` still writes the ledger
+  before the library loads, now failing closed with `LocateError::Unusable`). Pinned by tests, Task 21.
+- **M5**'s parallelism is a constant of 4 (`SCAN_PARALLELISM`), not a setting.
+- Shutdown run from `Drop` can wait up to the ledger lock patience (`LOCK_PATIENCE`).
+- A `flags.flush` request that races the clear after a successful flush can be dropped (Task 6).
+- The lease needs `flock` support; network-mounted home directories are out of scope.
+- A clean CLI shutdown clears the `unverified` flag of the state file.
+
+Residual by design: block-granular automation (D10), in-process hosting (D13), an unsigned manifest and
+the TOCTOU window before `dlopen` (trust notes in `manifest.rs`), a parameter edit made within the last
+audio block before a device loss (Task 1), and a restart that turns a plugin into a placeholder is still
+reported as a restart (Task 4; the user did not ask for a change).
 
 ## Out of scope
 

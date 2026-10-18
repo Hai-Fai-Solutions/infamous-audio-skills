@@ -159,7 +159,60 @@ dylib paths; GUI/editor hosting and `nice-plug` internals; licence status of add
 |---|---|
 | G7 spec | Written: `specs/2026-10-18-plugin-sdk-design.md` |
 | G8 main-thread rule | Added to `ARCHITECTURE.md` |
-| I1, I2 | Prerequisites in the sub-project 4 plan README |
-| I3, I4, M1–M17 | Open; the spec's "Known gaps" section lists them |
+| I1, I2 | Closed by plan `2026-10-18-plugin-sdk-followups`: I1 by Task 1 (`f99b776`), I2 by Tasks 2-3 (`1f3eb98`, `9d2318f`) |
+| I3 | Closed by Task 6 (`fe36ed3`); the manual third-party-editor check was not exercised (see below) |
+| I4 | Closed by Task 17 (`45689a0`) |
+| M1 | Closed by Task 5 (`db43860`) |
+| M2 | Closed by Task 7 (`de49afc`); the release-profile tests are not in the gate (see below) |
+| M3 | Closed by Task 4 (`d69bd47`); a restart that turns a plugin into a placeholder is still reported as a restart (not changed) |
+| M4 | Closed by Task 15 (`bfd1bd0`) |
+| M5 | Closed by Task 14 (`826c338`); parallelism is a constant of 4 |
+| M6 | Closed by Task 16 (`6d7ad48`); the TOCTOU window and the unsigned manifest remain, documented in `manifest.rs` |
+| M7 | Closed by Task 13 (`f6deb89`) |
+| M8, P6 | Closed by Tasks 10-12 (`3990b23`, `f141341`, `9ea09a4`) |
+| M9 | Closed by Task 8 (`9e81b92`); a characterization test, checked by mutation |
+| M10 | Closed by Task 9 (`550cd0f`) |
+| M12 | Closed by Task 20 (`7cf90a4`) |
+| M13 | Accepted and documented, not fixed: Task 21 (`85b674f`) pins the three leaks with tests |
+| M14 | Closed by Task 22 (`4e3e657`); the write-side assertion was not exercised by the mutation check |
+| M15 | Closed by Task 10 (`3990b23`) |
+| M16 | Closed by Task 23 (`3c9f855`) and Task 24: the post-plan fixes are written down in `2026-10-18-subproject-2-post-plan-fixes.md`, the overview is corrected |
+| M17 | Closed by Tasks 18-19 (`8c2a2c6`, `cbf4290`); bench numbers were taken under load |
+| P1, P5 | Closed by Task 24 (this record) |
 | P4 | Resolved by plan `2026-10-18-compressor-db-knee` (dB-domain soft knee; D15 rewritten in the spec) |
 | M11 | Resolved by plan `2026-10-18-compressor-db-knee` (golden fixtures and git-tag dependency retired) |
+
+### Not verified / accepted
+
+Recorded so that "closed" above is not read as "proven everywhere". Taken from the follow-ups plan's
+`LEDGER.md` and re-checked against the code where a name or test could be grepped.
+
+**Accepted and documented, not fixed**
+
+- M13: the three small layering leaks (Task 21).
+- M5: the scan parallelism is a constant of 4 (`SCAN_PARALLELISM`), not a setting.
+- Shutdown from `Drop` can wait up to `LOCK_PATIENCE` (5 s) for the ledger lock.
+- `ClapEffect::flush_params` stores `flags.flush = false` after a successful run, which could drop a
+  request that raced in between (Task 6).
+- The lease needs `flock` support (network-mounted home directories are out of scope, V8).
+- A clean CLI shutdown clears the state file's `unverified` flag.
+- A restart that turns a plugin into a placeholder is still reported as a restart (decision 8, Task 4).
+
+**Could not be verified**
+
+- Task 6: the manual check with a third-party plugin that has its own editor was not run (no such plugin
+  available).
+- Task 7: the release-profile twins of the two `should_panic` tests were run by hand but are not part of
+  `mise run rs-check` (decision 7 of the plan).
+- `clap-validator` was not installed for Tasks 18 and 23: the fuzz attribution in `mise.toml` follows the
+  2026-10-17 ledger entry and was not re-run; the validator counts in this review are still the ledger's.
+- Task 19: the stress-bench numbers were taken while other workers were building, so they are not a baseline.
+- Task 22: the write-side assertion of the scan-report contract was not exercised by the mutation check.
+- Task 16: the canonicalize step of `install` is untested; the plan's "2^40 paths" claim about the old
+  symlink walk was wrong (ELOOP aborts the walk).
+- Task 10: `logs_do_not_need_a_home_directory` failed once on a first run and was not reproduced; a few
+  load-related flakes (`live::tests::a_starved_reader_is_exactly_one_underrun`, two CLI ledger tests)
+  passed on rerun.
+- macOS and Windows: not built or run. `PluginDirs::for_os` now returns an error for anything but Linux
+  and macOS rather than guessing.
+- Real-device behaviour (`device_smoke`, ignored) was not exercised.
