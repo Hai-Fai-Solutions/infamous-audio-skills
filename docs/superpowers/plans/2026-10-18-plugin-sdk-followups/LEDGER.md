@@ -40,7 +40,7 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 | 20 | M12 | 5 | no | done | 7cf90a4 | two mutation checks seen |
 | 21 | M13 | 7 | no | done | 85b674f | plan's "once" test replaced; leak accepted + pinned |
 | 22 | M14 | 6 | no | done | 4e3e657 | write-side assertion not exercised by the mutation |
-| 23 | M16 (drift) | 8 | no | pending | | |
+| 23 | M16 (drift) | 8 | no | done | 3c9f855 | all 19 test names verified to exist; fuzz attribution not re-run (no clap-validator); post-plan fixes file not created |
 | 24 | M16 (record), P1, P5, closure | 9 | no | pending | | |
 
 ## Log
@@ -54,3 +54,4 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 - 2026-10-18 — Round 6 merged (Tasks 13, 18, 19, 22) at 17094f1; `mise run rs-check` green with no workers running. Orchestrator mutation check on Task 19's smoke test (plugins removed from the graph) failed as it should (`left: 0, right: 6`), file restored. Task 13's worker saw a stale-artifact compile error in the shared target that cleared on rerun. Tasks 14 and 21 now start; 16 follows 14.
 - 2026-10-18 — Round 7a merged (Tasks 14, 21) at cf81e62. `tests/catalog.rs` conflicted (both append tests); resolved by keeping both sides — the first resolution committed a misplaced `}` and was amended before the gate (the gate was never run on the broken commit). `mise run rs-check` green with no workers running. Remaining: 16, then 23, then 24.
 - 2026-10-18 — Task 16 merged at d0eac3f; `mise run rs-check` green. Remaining: 23, 24 (documents).
+- 2026-10-18 — Task 23 merged; gate green. clap-validator is not installed here, so the fuzz attribution in mise.toml says "per the 2026-10-17 ledger entry; not re-run". Remaining: 24.
