@@ -234,7 +234,7 @@ Append to `crates/ui-kit/assets/themes/widgets.css`:
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 90 unit tests (88 + 2 meter) and 3 `theme_contract` tests. The two meter tests
+Expected: PASS: 91 unit tests (89 + 2 meter) and 3 `theme_contract` tests. The two meter tests
 check that building and ticking do not panic and that the sync tick reads the source; the
 numbers themselves are covered by the `MeterBallistics` tests (Task 13).
 

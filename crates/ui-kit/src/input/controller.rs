@@ -12,7 +12,10 @@ pub type ErrorHandler = Rc<dyn Fn(&BindingError)>;
 ///
 /// A failing `begin_gesture` aborts the gesture: its `Set` and `End` effects are dropped.
 /// Dropping the controller while a gesture is open ends the gesture, so a host never sees an
-/// unmatched `Begin`.
+/// unmatched `Begin` when the effects came from a [`super::GestureTracker`].
+///
+/// State: `open` means the host has seen `Begin` and not yet `End`; `aborted` means the most
+/// recent `Begin` failed, so `Set`/`End` effects are dropped until the next `Begin` clears it.
 pub struct Controller {
     binding: Rc<dyn ParamBinding>,
     on_error: Option<ErrorHandler>,
@@ -48,7 +51,8 @@ impl Controller {
         &self.binding
     }
 
-    /// Runs `effects` in order.
+    /// Runs `effects` in order. Expects balanced sequences as emitted by a
+    /// [`super::GestureTracker`]; a second `Begin` while open is passed to the binding as-is.
     pub fn apply(&mut self, effects: &[Effect]) {
         for effect in effects {
             match effect {
@@ -159,7 +163,10 @@ mod tests {
             let mut controller = Controller::new(binding.clone());
             controller.apply(&[Effect::Begin, Effect::Set(n(0.2))]);
         }
-        assert_eq!(binding.calls().last(), Some(&BindingCall::End));
+        assert_eq!(
+            binding.calls(),
+            vec![BindingCall::Begin, BindingCall::Set(n(0.2)), BindingCall::End]
+        );
     }
 
     #[test]
@@ -167,6 +174,16 @@ mod tests {
         let binding = memory();
         let mut controller = Controller::new(binding.clone());
         controller.apply(&[Effect::End]);
+        assert!(binding.calls().is_empty());
+    }
+
+    #[test]
+    fn dropping_a_closed_controller_ends_nothing() {
+        let binding = memory();
+        {
+            let controller = Controller::new(binding.clone());
+            drop(controller);
+        }
         assert!(binding.calls().is_empty());
     }
 }

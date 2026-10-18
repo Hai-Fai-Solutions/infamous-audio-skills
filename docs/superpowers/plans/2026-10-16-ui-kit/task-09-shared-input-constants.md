@@ -159,7 +159,7 @@ pub fn key_target(current: Normalized, key: ControlKey, fine: bool) -> Normalize
 - [ ] **Step 4: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 39 tests (36 + 3).
+Expected: PASS, 40 tests (37 + 3).
 
 - [ ] **Step 5: Gate and commit**
 

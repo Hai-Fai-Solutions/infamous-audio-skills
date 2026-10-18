@@ -384,7 +384,7 @@ Append this section to `crates/ui-kit/assets/themes/widgets.css`:
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 85 unit tests (80 + 5 dial) and 3 `theme_contract` tests (the new rules use only
+Expected: PASS: 86 unit tests (81 + 5 dial) and 3 `theme_contract` tests (the new rules use only
 defined tokens and no literal colour).
 
 Pointer positions need layout, which the harness does not run, so drag-by-pixel behaviour is covered
