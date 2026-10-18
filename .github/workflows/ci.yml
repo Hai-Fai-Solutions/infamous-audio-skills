@@ -61,6 +61,11 @@ jobs:
       - name: Test
         run: cargo test --workspace --all-features
 
+      # The release twins of the block-contract tests only exist without debug assertions
+      # (`cfg(not(debug_assertions))`), so the debug run above never executes them.
+      - name: Test (release block contract)
+        run: cargo test --release -p infamous-adapter-engine --test clap_effect
+
       - name: Architecture rules
         run: cargo xtask arch-check
 

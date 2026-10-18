@@ -31,6 +31,10 @@ run = [
 description = "Run the Rust workspace tests"
 run = "cargo test --workspace --all-features"
 
+[tasks.rs-test-release]
+description = "Release-profile tests that debug builds cannot run (the block-contract twins in clap_effect); CI runs this, rs-check does not"
+run = "cargo test --release -p infamous-adapter-engine --test clap_effect"
+
 [tasks.rs-bench]
 description = "Run the engine stress benchmark (reports only)"
 run = "cargo bench -p infamous-adapter-engine"
