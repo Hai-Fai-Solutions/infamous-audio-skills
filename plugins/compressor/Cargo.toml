@@ -17,5 +17,8 @@ infamous-plugin-sdk.workspace = true
 infamous-units.workspace = true
 nice-plug.workspace = true
 
+[dev-dependencies]
+assert_no_alloc.workspace = true
+
 [lints]
 workspace = true

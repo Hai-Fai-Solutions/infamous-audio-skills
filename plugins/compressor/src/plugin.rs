@@ -42,6 +42,31 @@ impl Default for InfamousCompressor {
     }
 }
 
+impl InfamousCompressor {
+    /// Creates the DSP for `rate` from the current parameter values. `activate` calls it; the tests
+    /// call it without a host.
+    fn start(&mut self, rate: SampleRate) {
+        let settings = self.params.settings();
+        self.compressor = Some(Compressor::new(rate, settings));
+        self.applied = settings.clamped();
+    }
+
+    /// The audio work of one block, on plain slices. `process` is only the unwrapping of
+    /// nice-plug's `Buffer` around this, so the allocation test can run it without a host.
+    fn run(&mut self, channels: &mut [&mut [f32]]) -> ProcessStatus {
+        let Some(compressor) = self.compressor.as_mut() else {
+            return ProcessStatus::Error("process called before activate");
+        };
+        let settings = self.params.settings().clamped();
+        if settings != self.applied {
+            compressor.set_settings(settings);
+            self.applied = settings;
+        }
+        compressor.process(channels);
+        ProcessStatus::Normal
+    }
+}
+
 impl Plugin for InfamousCompressor {
     const NAME: &'static str = "Infamous Compressor";
     const VENDOR: &'static str = VENDOR;
@@ -65,12 +90,7 @@ impl Plugin for InfamousCompressor {
         config: &BufferConfig,
         _context: &mut impl ActivateContext<Self>,
     ) -> bool {
-        let settings = self.params.settings();
-        self.compressor = Some(Compressor::new(
-            SampleRate(config.sample_rate as u32),
-            settings,
-        ));
-        self.applied = settings.clamped();
+        self.start(SampleRate(config.sample_rate as u32));
         true
     }
 
@@ -86,16 +106,7 @@ impl Plugin for InfamousCompressor {
         _aux: &mut AuxiliaryBuffers,
         _context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
-        let Some(compressor) = self.compressor.as_mut() else {
-            return ProcessStatus::Error("process called before activate");
-        };
-        let settings = self.params.settings().clamped();
-        if settings != self.applied {
-            compressor.set_settings(settings);
-            self.applied = settings;
-        }
-        compressor.process(buffer.as_slice());
-        ProcessStatus::Normal
+        self.run(buffer.as_slice())
     }
 }
 
@@ -116,6 +127,52 @@ impl ClapPlugin for InfamousCompressor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use assert_no_alloc::assert_no_alloc;
+    use infamous_units::Db;
+
+    /// `assert_no_alloc` aborts when code inside its guard allocates; elsewhere this behaves like
+    /// the system allocator. Debug builds only: the guard is a no-op in release. It is *this*
+    /// crate's test allocator, the one the plugin's own code runs under, which the host's
+    /// tests, loading the plugin as a separate library, cannot reach (review finding I4).
+    #[cfg(debug_assertions)]
+    #[global_allocator]
+    static ALLOCATOR: assert_no_alloc::AllocDisabler = assert_no_alloc::AllocDisabler;
+
+    #[test]
+    fn processing_a_block_allocates_nothing() {
+        let mut plugin = InfamousCompressor::default();
+        plugin.start(SampleRate(48_000));
+        let (mut left, mut right) = (vec![0.5_f32; 512], vec![-0.4_f32; 512]);
+        // The first block belongs to activation, outside the guard.
+        assert!(matches!(
+            plugin.run(&mut [&mut left, &mut right]),
+            ProcessStatus::Normal
+        ));
+        assert_no_alloc(|| {
+            for round in 0..200_u32 {
+                if round % 2 == 0 {
+                    // The host changed a parameter: `run` sees different settings and applies
+                    // them to the DSP.
+                    plugin.applied.threshold = Db(-6.0 - f32::from(round as u16 % 50));
+                }
+                let _ = plugin.run(&mut [&mut left, &mut right]);
+            }
+        });
+    }
+
+    #[test]
+    fn processing_before_activation_is_an_error_not_a_panic() {
+        let mut plugin = InfamousCompressor::default();
+        let mut block = vec![0.1_f32; 64];
+        assert!(matches!(
+            plugin.run(&mut [&mut block]),
+            ProcessStatus::Error(_)
+        ));
+        assert!(
+            block.iter().all(|v| *v == 0.1),
+            "the block must stay untouched"
+        );
+    }
 
     #[test]
     fn the_clap_id_follows_the_project_convention() {
