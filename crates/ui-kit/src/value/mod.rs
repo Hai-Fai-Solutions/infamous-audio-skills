@@ -2,6 +2,8 @@
 
 mod normalized;
 mod range;
+mod steps;
 
 pub use normalized::Normalized;
 pub use range::{RangeError, Scale, ValueRange};
+pub use steps::{Steps, StepsError};
