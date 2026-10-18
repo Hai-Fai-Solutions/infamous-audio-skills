@@ -16,7 +16,10 @@ fn main() -> ExitCode {
         Some("package-plugins") => run_package_plugins(),
         _ => {
             eprintln!("usage: cargo xtask arch-check");
-            eprintln!("       cargo xtask package-plugins [--profile <name>] [--out <dir>]");
+            eprintln!(
+                "       cargo xtask package-plugins [--profile <name>] [--out <dir>] \
+                 [--include-test-fixtures]"
+            );
             ExitCode::from(2)
         }
     }
@@ -41,10 +44,13 @@ fn run_arch_check() -> ExitCode {
     }
 }
 
-fn package_options() -> Result<(String, Option<PathBuf>), String> {
+/// The parsed `package-plugins` options: profile, output folder, and whether the test
+/// fixtures may be packaged at all (they never are by default — tests are not shipped).
+fn package_options() -> Result<(String, Option<PathBuf>, bool), String> {
     let args: Vec<String> = std::env::args().skip(2).collect();
     let mut profile = String::from("release");
     let mut out: Option<PathBuf> = None;
+    let mut include_test_fixtures = false;
     let mut rest = args.as_slice();
     while let Some((flag, tail)) = rest.split_first() {
         match flag.as_str() {
@@ -62,22 +68,29 @@ fn package_options() -> Result<(String, Option<PathBuf>), String> {
                 out = Some(PathBuf::from(value));
                 rest = next;
             }
+            "--include-test-fixtures" => {
+                include_test_fixtures = true;
+                rest = tail;
+            }
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    Ok((profile, out))
+    Ok((profile, out, include_test_fixtures))
 }
 
 fn run_package_plugins() -> ExitCode {
-    let (profile, out) = match package_options() {
+    let (profile, out, include_test_fixtures) = match package_options() {
         Ok(options) => options,
         Err(error) => {
             eprintln!("package-plugins: {error}");
-            eprintln!("usage: cargo xtask package-plugins [--profile <name>] [--out <dir>]");
+            eprintln!(
+                "usage: cargo xtask package-plugins [--profile <name>] [--out <dir>] \
+                 [--include-test-fixtures]"
+            );
             return ExitCode::from(2);
         }
     };
-    match package::package_plugins(&profile, out.as_deref()) {
+    match package::package_plugins(&profile, out.as_deref(), include_test_fixtures) {
         Ok(bundles) => {
             for bundle in &bundles {
                 println!("packaged {}", bundle.display());

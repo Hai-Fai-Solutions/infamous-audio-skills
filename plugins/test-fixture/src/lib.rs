@@ -16,7 +16,10 @@
 //!   the host tests can prove that a plugin flooding the output side never makes the audio thread
 //!   allocate. It defaults to 0, so every other test sees a quiet plugin.
 //!
-//! It is not bundled or shipped.
+//! It is never part of release packaging — `cargo xtask package-plugins` leaves it out by
+//! default, so a shippable output folder never contains a test (final review Fix 3) — but CI
+//! packages it with `--include-test-fixtures` (the `plugin-validate` mise task) to validate
+//! this fixture through the same path as the plugins that ship.
 
 use std::num::NonZeroU32;
 use std::sync::Arc;

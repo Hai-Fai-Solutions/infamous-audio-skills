@@ -38,7 +38,9 @@ run = "cargo bench -p infamous-adapter-engine"
 [tasks.plugin-validate]
 description = "CLAP conformance of the first-party plugins (not part of rs-check: needs clap-validator and packaged bundles)"
 run = [
-    "cargo xtask package-plugins",
+    # `--include-test-fixtures` is deliberate: the default packages only the plugins that
+    # ship, and this CI job is the one place the fixture may be packaged — for validation.
+    "cargo xtask package-plugins --include-test-fixtures",
     # The compressor ships: the full suite, unmodified (34 passed, 10 skipped for extensions
     # this plan does not implement; the validator skips those itself).
     "clap-validator validate target/release/infamous-compressor.clap",

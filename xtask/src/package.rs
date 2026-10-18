@@ -3,6 +3,11 @@
 //! `xtask` may not depend on any workspace crate, so the manifest structure is mirrored here
 //! instead of imported; the round-trip test in `real_helper.rs` parses the output with the
 //! catalog's own reader, so a field that drifts here turns that test red.
+//!
+//! The default output is the shippable set only ([`SHIPPED`]); the deliberately
+//! misbehaving test fixture ([`TEST_FIXTURES`]) is added only with the explicit
+//! `--include-test-fixtures` flag that CI's `plugin-validate` task passes, so no release
+//! packaging ever ships a test (final review Fix 3).
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -26,20 +31,33 @@ struct FirstPartyPlugin {
     id: &'static str,
 }
 
-/// Everything `package-plugins` bundles: the shipped compressor and the test fixture, so CI
-/// validates the fixture through the same path as the plugin that ships.
-const FIRST_PARTY: &[FirstPartyPlugin] = &[
-    FirstPartyPlugin {
-        package: "infamous-plugin-compressor",
-        file: "infamous-compressor.clap",
-        id: "com.hai-fai.infamous.compressor",
-    },
-    FirstPartyPlugin {
-        package: "infamous-plugin-fixture",
-        file: "infamous-test-fixture.clap",
-        id: "com.hai-fai.infamous.test-fixture",
-    },
-];
+/// The plugins that ship: the default `package-plugins` output, and the only bundles a
+/// shippable folder ever holds.
+const SHIPPED: &[FirstPartyPlugin] = &[FirstPartyPlugin {
+    package: "infamous-plugin-compressor",
+    file: "infamous-compressor.clap",
+    id: "com.hai-fai.infamous.compressor",
+}];
+
+/// The test fixture (see `plugins/test-fixture`): deliberately misbehaving — it returns
+/// `CLAP_PROCESS_ERROR` and floods the event buffer — so it is never packaged by default.
+/// Only `--include-test-fixtures` adds it, which is how CI's `plugin-validate` task still
+/// gets it: packaged for validation, never part of a shippable output.
+const TEST_FIXTURES: &[FirstPartyPlugin] = &[FirstPartyPlugin {
+    package: "infamous-plugin-fixture",
+    file: "infamous-test-fixture.clap",
+    id: "com.hai-fai.infamous.test-fixture",
+}];
+
+/// What one packaging run produces: the shipped plugins, plus the fixtures when the caller
+/// asked for them explicitly.
+fn selected(include_test_fixtures: bool) -> Vec<&'static FirstPartyPlugin> {
+    let mut plugins: Vec<&'static FirstPartyPlugin> = SHIPPED.iter().collect();
+    if include_test_fixtures {
+        plugins.extend(TEST_FIXTURES);
+    }
+    plugins
+}
 
 /// One bundle in the manifest. The field names mirror `ManifestEntry` in `manifest.rs`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,9 +109,12 @@ fn write_manifest(dir: &Path, manifest: &Manifest) -> Result<(), String> {
         .map_err(|error| format!("cannot write manifest.json: {error}"))
 }
 
-/// Builds the `cdylib` of every first-party plugin with `profile` and returns package name to
+/// Builds the `cdylib` of every selected plugin with `profile` and returns package name to
 /// built shared library, read from cargo's `--message-format=json` artifact stream.
-fn build_libraries(profile: &str) -> Result<BTreeMap<String, PathBuf>, String> {
+fn build_libraries(
+    profile: &str,
+    plugins: &[&FirstPartyPlugin],
+) -> Result<BTreeMap<String, PathBuf>, String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let mut command = Command::new(cargo);
     command.args([
@@ -103,7 +124,7 @@ fn build_libraries(profile: &str) -> Result<BTreeMap<String, PathBuf>, String> {
         "--profile",
         profile,
     ]);
-    for plugin in FIRST_PARTY {
+    for plugin in plugins {
         command.args(["-p", plugin.package]);
     }
     let output = command
@@ -140,11 +161,11 @@ fn build_libraries(profile: &str) -> Result<BTreeMap<String, PathBuf>, String> {
         }) else {
             continue;
         };
-        if let Some(plugin) = FIRST_PARTY.iter().find(|p| package_id.contains(p.package)) {
+        if let Some(plugin) = plugins.iter().find(|p| package_id.contains(p.package)) {
             built.insert(plugin.package.to_owned(), library);
         }
     }
-    for plugin in FIRST_PARTY {
+    for plugin in plugins {
         if !built.contains_key(plugin.package) {
             return Err(format!("cargo reported no library for {}", plugin.package));
         }
@@ -152,10 +173,19 @@ fn build_libraries(profile: &str) -> Result<BTreeMap<String, PathBuf>, String> {
     Ok(built)
 }
 
-/// Builds every first-party plugin, copies each `cdylib` into `out` (next to the built library
+/// Builds every selected plugin, copies each `cdylib` into `out` (next to the built library
 /// when `out` is `None`) and (re)writes that folder's `manifest.json`. Returns the bundles.
-pub fn package_plugins(profile: &str, out: Option<&Path>) -> Result<Vec<PathBuf>, String> {
-    let built = build_libraries(profile)?;
+///
+/// With `include_test_fixtures` false — the default — the output contains exactly the
+/// [`SHIPPED`] plugins, and any `infamous-test-fixture.clap` an earlier opt-in run left in
+/// the folder is removed, so the shippable folder cannot keep a test by accident.
+pub fn package_plugins(
+    profile: &str,
+    out: Option<&Path>,
+    include_test_fixtures: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let plugins = selected(include_test_fixtures);
+    let built = build_libraries(profile, &plugins)?;
     let out_dir = match out {
         Some(dir) => dir.to_path_buf(),
         None => built
@@ -165,9 +195,9 @@ pub fn package_plugins(profile: &str, out: Option<&Path>) -> Result<Vec<PathBuf>
             .ok_or_else(|| "cargo reported a library outside any folder".to_owned())?
             .to_path_buf(),
     };
-    let mut bundles = Vec::with_capacity(FIRST_PARTY.len());
-    let mut fresh = Vec::with_capacity(FIRST_PARTY.len());
-    for plugin in FIRST_PARTY {
+    let mut bundles = Vec::with_capacity(plugins.len());
+    let mut fresh = Vec::with_capacity(plugins.len());
+    for plugin in &plugins {
         let source = built
             .get(plugin.package)
             .ok_or_else(|| format!("{} was not built", plugin.package))?;
@@ -183,6 +213,20 @@ pub fn package_plugins(profile: &str, out: Option<&Path>) -> Result<Vec<PathBuf>
         });
         bundles.push(bundle);
     }
+    if !include_test_fixtures {
+        for plugin in TEST_FIXTURES {
+            match fs::remove_file(out_dir.join(plugin.file)) {
+                Ok(()) => println!("removed {} (tests are never shipped)", plugin.file),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(format!(
+                        "cannot remove the test fixture {}: {error}",
+                        plugin.file
+                    ));
+                }
+            }
+        }
+    }
     let manifest = Manifest {
         schema: SCHEMA,
         plugins: fresh,
@@ -194,6 +238,17 @@ pub fn package_plugins(profile: &str, out: Option<&Path>) -> Result<Vec<PathBuf>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_default_selection_excludes_the_test_fixtures() {
+        let default: Vec<&str> = selected(false).iter().map(|p| p.package).collect();
+        assert_eq!(default, vec!["infamous-plugin-compressor"]);
+        let with_fixtures: Vec<&str> = selected(true).iter().map(|p| p.package).collect();
+        assert_eq!(
+            with_fixtures,
+            vec!["infamous-plugin-compressor", "infamous-plugin-fixture"]
+        );
+    }
 
     #[test]
     fn the_manifest_uses_exactly_the_fields_the_catalog_parses() {

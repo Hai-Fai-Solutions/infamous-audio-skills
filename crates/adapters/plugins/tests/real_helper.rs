@@ -3,7 +3,7 @@
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use infamous_adapter_plugins::{
@@ -105,12 +105,9 @@ fn the_real_compressor_goes_from_available_to_locatable() {
     assert!(location.path.ends_with("managed/infamous-compressor.clap"));
 }
 
-#[test]
-fn the_packed_bundle_is_verified_installed_and_loaded() {
-    let dir = tempfile::tempdir().unwrap();
-    let bundled = dir.path().join("bundled");
-
-    // Package: the real xtask command copies the built cdylibs and writes manifest.json itself.
+/// Runs the real `cargo xtask package-plugins --profile dev` into `out`, with `extra`
+/// passed through after `--out <out>`.
+fn package_into(out: &Path, extra: &[&str]) {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let status = Command::new(cargo)
         .args([
@@ -124,10 +121,71 @@ fn the_packed_bundle_is_verified_installed_and_loaded() {
             "dev",
             "--out",
         ])
-        .arg(&bundled)
+        .arg(out)
+        .args(extra)
         .status()
         .unwrap();
     assert!(status.success(), "cargo xtask package-plugins failed");
+}
+
+/// The shippable output is the compressor alone: the test fixture — a deliberately
+/// misbehaving double whose `fail` knob returns `CLAP_PROCESS_ERROR` — must not be
+/// packaged by default, in any folder anyone could ship (final review Fix 3). CI still
+/// obtains it through the explicit `--include-test-fixtures` flag.
+#[test]
+fn the_default_packaging_leaves_the_test_fixture_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundled = dir.path().join("bundled");
+    package_into(&bundled, &[]);
+
+    let mut files: Vec<String> = fs::read_dir(&bundled)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        vec![
+            "infamous-compressor.clap".to_owned(),
+            "manifest.json".to_owned()
+        ],
+        "the default output must hold exactly the shipped bundle and its manifest"
+    );
+    let manifest = Manifest::read(&bundled).unwrap().expect("manifest.json");
+    assert_eq!(manifest.plugins.len(), 1, "{manifest:?}");
+    assert_eq!(manifest.plugins[0].file, "infamous-compressor.clap");
+    assert_eq!(manifest.plugins[0].id, "com.hai-fai.infamous.compressor");
+}
+
+/// Repackaging a folder that an earlier opt-in run filled with the fixture must take the
+/// test back out: the shippable folder cannot keep a test just because someone once
+/// packaged with the flag (final review Fix 3).
+#[test]
+fn repackaging_without_the_flag_removes_a_stale_test_fixture() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundled = dir.path().join("bundled");
+    package_into(&bundled, &["--include-test-fixtures"]);
+    let fixture = bundled.join("infamous-test-fixture.clap");
+    assert!(fixture.exists(), "the opt-in run must have the fixture");
+
+    package_into(&bundled, &[]);
+    assert!(
+        !fixture.exists(),
+        "a stale test fixture survived a default packaging run"
+    );
+    let manifest = Manifest::read(&bundled).unwrap().expect("manifest.json");
+    assert_eq!(manifest.plugins.len(), 1, "{manifest:?}");
+    assert_eq!(manifest.plugins[0].file, "infamous-compressor.clap");
+}
+
+#[test]
+fn the_packed_bundle_is_verified_installed_and_loaded() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundled = dir.path().join("bundled");
+
+    // Package: the real xtask command copies the built cdylibs and writes manifest.json itself.
+    // The fixture is in this run's output only because the flag asks for it explicitly.
+    package_into(&bundled, &["--include-test-fixtures"]);
 
     // The document parses with manifest.rs's own reader and hashes what it recorded.
     let manifest = Manifest::read(&bundled).unwrap().expect("manifest.json");
