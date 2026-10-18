@@ -153,6 +153,22 @@ mod tests {
         assert!(five.is_segmented());
         assert!(!presets().is_segmented());
     }
+
+    #[test]
+    fn a_disabled_selector_ignores_input() {
+        let mut selector = presets();
+        selector.set_enabled(false);
+        assert!(selector.handle(SelectorInput::Next).is_empty());
+        assert_eq!(selector.index(), 0);
+        // A scroll while disabled leaves no residue in the accumulator: once
+        // re-enabled, half a notch is still just half a notch.
+        assert!(selector.handle(SelectorInput::Scroll(0.5)).is_empty());
+        selector.set_enabled(true);
+        assert!(selector.handle(SelectorInput::Scroll(0.5)).is_empty());
+        assert_eq!(selector.index(), 0);
+        assert_eq!(selector.handle(SelectorInput::Next).len(), 3);
+        assert_eq!(selector.index(), 1);
+    }
 }
 ```
 
@@ -362,7 +378,7 @@ impl SelectorModel {
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 85 tests (76 + 3 toggle + 6 selector). The headless core is complete.
+Expected: PASS, 86 tests (76 + 3 toggle + 7 selector). The headless core is complete.
 
 - [ ] **Step 6: Gate and commit**
 
