@@ -1,0 +1,99 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M58D8BNNM7J1QEV1Z5Y1SDZT",
+  "session_id": "246a1bc7-4ae0-4ae3-a1ed-55cd7c83bd49",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-18T21:04:07.598970405Z",
+  "branch": "fix/plugin-sdk-followups-task-23",
+  "checkpoints_count": 1,
+  "save_step_count": 1,
+  "files_touched": [
+    "docs/superpowers/plans/2026-10-16-plugin-sdk/LEDGER.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "e5ce110af49b",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 3596,
+    "cache_read_tokens": 1241826,
+    "output_tokens": 1967,
+    "api_call_count": 3,
+    "subagent_tokens": {
+      "input_tokens": 24,
+      "cache_creation_tokens": 86760,
+      "cache_read_tokens": 737237,
+      "output_tokens": 827,
+      "api_call_count": 12
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_012Bn99ithVEefHxS39YXsF3",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:requesting-code-review"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "d72c92de8f55",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 30,
+        "end": 31,
+        "entry_ids": [
+          "89defe90-b300-44c4-ab45-46cea635e855"
+        ],
+        "tool_use_id": "toolu_012Bn99ithVEefHxS39YXsF3"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_012Bn99ithVEefHxS39YXsF3"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:requesting-code-review",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_017JrUL6HdEnvFauqtW811ZK",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:writing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "2560953d0e24",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 257,
+        "end": 258,
+        "entry_ids": [
+          "a5504dde-d37c-43be-8fd8-fda2b1bd0863"
+        ],
+        "tool_use_id": "toolu_017JrUL6HdEnvFauqtW811ZK"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_017JrUL6HdEnvFauqtW811ZK"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 44
+  }
+}
