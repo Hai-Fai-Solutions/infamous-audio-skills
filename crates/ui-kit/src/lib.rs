@@ -1,0 +1,5 @@
+//! Reusable Vizia components for the app and the plugin editors.
+//!
+//! The crate has a headless core (no Vizia, testable without a window) and, behind the `gui`
+//! feature, the views built on it. It knows nothing about the application, the engine or CLAP:
+//! hosts implement `binding::ParamBinding` and the widgets drive it.

@@ -1,0 +1,20 @@
+[package]
+name = "infamous-ui-kit"
+description = "Reusable Vizia components, themes and parameter binding for the app and the plugin editors."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# `gui` holds the Vizia views. Without it the crate is a headless core that builds in seconds.
+default = ["gui"]
+gui = ["dep:vizia_core"]
+
+[dependencies]
+thiserror.workspace = true
+vizia_core = { workspace = true, optional = true }
+
+[lints]
+workspace = true

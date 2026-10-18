@@ -6,6 +6,7 @@ members = [
     "crates/dsp",
     "crates/units",
     "crates/mir",
+    "crates/ui-kit",
     "crates/plugin-sdk",
     "crates/adapters/logging",
     "crates/adapters/audio-files",

@@ -35,6 +35,13 @@ run = "cargo test --workspace --all-features"
 description = "Run the engine stress benchmark (reports only)"
 run = "cargo bench -p infamous-adapter-engine"
 
+[tasks.ui-kit-headless]
+description = "ui-kit's headless core builds and tests without Vizia or Skia"
+run = [
+    "cargo test -p infamous-ui-kit --no-default-features",
+    "sh -c '! cargo tree -p infamous-ui-kit --no-default-features -e normal,dev,build | grep -i -E \"vizia|skia\"'",
+]
+
 [tasks.plugin-validate]
 description = "CLAP conformance of the first-party plugins (not part of rs-check: needs clap-validator and packaged bundles)"
 run = [

@@ -28,7 +28,10 @@ run = [
 ```
 
 Run: `mise run ui-kit-headless`
-Expected: FAIL: `package ID specification 'infamous-ui-kit' did not match any packages`.
+Expected: FAIL: `cannot specify features for packages outside of workspace` (cargo 1.99 rejects the
+`--no-default-features` flag for a package spec outside the workspace before resolving it; a plain
+`cargo build -p infamous-ui-kit` without feature flags reports
+`package ID specification 'infamous-ui-kit' did not match any packages`).
 
 - [ ] **Step 2: Create the crate**
 
@@ -75,9 +78,12 @@ Run: `mise run ui-kit-headless`
 Expected: `cargo test` reports `running 0 tests` and passes; the `cargo tree` grep prints nothing
 and the task exits 0 (the `!` inverts grep's "no match" status).
 
-Then prove the guard bites. Temporarily add `vizia_core.workspace = true` (non-optional) under
-`[dependencies]`, run `mise run ui-kit-headless`, expect FAIL (the tree mentions `vizia_core`),
-and revert that line.
+Then prove the guard bites. Temporarily make `vizia_core` a non-optional dependency under
+`[dependencies]` (`vizia_core.workspace = true`, dropping `optional = true` — and `gui` must
+temporarily stop using `dep:vizia_core`, e.g. `gui = []`, because cargo rejects `dep:` for a
+non-optional dependency), run `mise run ui-kit-headless`, expect FAIL (command 1 passes, then the
+tree grep prints `vizia_core`/`skia` and the task exits 1), and revert the manifest to its
+committed form.
 
 - [ ] **Step 4: Full gate**
 
