@@ -9,7 +9,7 @@ parallel workers never conflict on this file.
 **Integration branch:** `fix/plugin-sdk-followups`
 **Worktrees:** `../infamous-audio-skills-wt/task-NN` on `fix/plugin-sdk-followups-task-NN`
 **Start point:** the branch that contains `8e67782` (`fix/compressor-db-knee` or what it was merged into); never `main` or `design/rust-rewrite`
-**Started:** –
+**Started:** 2026-10-18
 
 Statuses: `pending` · `in-progress` · `done` · `blocked`. To record progress append a new line below the
 table in the **Log** (task, status, commit, note) — the table is the initial state only.
@@ -17,7 +17,7 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 
 | Task | Finding | Round | Gates 4 | Status | Commit | Note |
 |---|---|---|---|---|---|---|
-| 0 | inventory, branch | 1 | – | pending | | |
+| 0 | inventory, branch | 1 | – | done | cb6326f | V1-V5,V7,V10 confirmed; V6/V9 carried forward |
 | 1 | I1 | 2 | **yes** | pending | | |
 | 2 | I2 (ledger primitives) | 2 | **yes** | pending | | |
 | 3 | I2 (catalog, CLI test) | 3 | **yes** | pending | | |
@@ -46,3 +46,4 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 ## Log
 
 (append below: `- <date> — Task N <status> at <commit>: <note>`)
+- 2026-10-18 — Task 0 done at cb6326f: probes confirmed (V6 needs Task 18, V8 out of scope); inventory row for the fixture Gain corrected. Baseline rs-check green.
