@@ -281,9 +281,62 @@ pub fn package_plugins(
     Ok(bundles)
 }
 
+/// The cargo invocation that builds the scan helper and the CLI into the profile's own folder,
+/// next to the bundles `package_plugins` writes there (the CLI's "cargo layout").
+pub fn tool_build_args(profile: &str) -> Vec<String> {
+    [
+        "build",
+        "--quiet",
+        "--profile",
+        profile,
+        "-p",
+        "infamous-adapter-engine",
+        "-p",
+        "infamous-cli",
+        "--bin",
+        "infamous-plugin-scan",
+        "--bin",
+        "infamous-audio",
+    ]
+    .iter()
+    .map(|arg| (*arg).to_owned())
+    .collect()
+}
+
+/// Builds the scan helper and the CLI (see [`tool_build_args`]).
+pub fn build_tools(profile: &str) -> Result<(), String> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let output = Command::new(cargo)
+        .args(tool_build_args(profile))
+        .output()
+        .map_err(|error| format!("cannot run cargo build: {error}"))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "building the scan helper and the CLI failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The helper and the CLI are built into the same profile folder as the bundles, so the CLI
+    /// finds `infamous-plugin-scan` next to itself (review finding M8).
+    #[test]
+    fn dist_builds_the_scan_helper_and_the_cli_in_the_requested_profile() {
+        let args = tool_build_args("release");
+        assert_eq!(args[0], "build");
+        let joined = args.join(" ");
+        assert!(joined.contains("--profile release"), "{joined}");
+        assert!(joined.contains("-p infamous-adapter-engine"), "{joined}");
+        assert!(joined.contains("-p infamous-cli"), "{joined}");
+        assert!(joined.contains("--bin infamous-plugin-scan"), "{joined}");
+        assert!(joined.contains("--bin infamous-audio"), "{joined}");
+    }
 
     #[test]
     fn the_default_selection_excludes_the_test_fixtures() {

@@ -221,6 +221,8 @@ fn only_mutating_plugin_commands_recover_the_crash_ledger() {
         Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
             .arg("--log-dir")
             .arg(dir.path().join("logs"))
+            .arg("--scan-helper")
+            .arg(env!("CARGO_BIN_EXE_infamous-audio"))
             .args(args)
             .env("HOME", &home)
             .env("XDG_CONFIG_HOME", &config)
