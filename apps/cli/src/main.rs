@@ -88,6 +88,9 @@ enum PluginCommand {
     Enable {
         /// CLAP id of the plugin.
         id: String,
+        /// Confirm a plugin that was loaded when the application last crashed.
+        #[arg(long)]
+        yes: bool,
     },
     /// Disable an installed plugin.
     Disable {
@@ -118,7 +121,7 @@ impl PluginCommand {
             Self::Scan => Command::RescanPlugins,
             Self::Install { id } => Command::InstallPlugin(PluginId(id.clone())),
             Self::Uninstall { id } => Command::UninstallPlugin(PluginId(id.clone())),
-            Self::Enable { id } => Command::SetPluginEnabled {
+            Self::Enable { id, .. } => Command::SetPluginEnabled {
                 id: PluginId(id.clone()),
                 enabled: true,
             },
@@ -452,6 +455,9 @@ fn show_settings(app: &mut Application, status: &LoggingStatus) -> anyhow::Resul
 }
 
 fn plugins(app: &mut Application, command: PluginCommand) -> anyhow::Result<()> {
+    if let PluginCommand::Enable { id, yes: false } = &command {
+        refuse_unconfirmed_suspect(app, id)?;
+    }
     for event in app.execute(command.to_command())? {
         match event {
             Event::PluginsListed(list) | Event::PluginsRescanned(list) => {
@@ -471,6 +477,23 @@ fn plugins(app: &mut Application, command: PluginCommand) -> anyhow::Result<()> 
                 println!("{} {}", if enabled { "enabled" } else { "disabled" }, id.0)
             }
             other => bail!("the application reported {other:?}"),
+        }
+    }
+    Ok(())
+}
+
+/// Enabling a crash suspect is the confirmation that it may load again (the catalog's contract),
+/// so it must be asked for explicitly with `--yes`.
+fn refuse_unconfirmed_suspect(app: &mut Application, id: &str) -> anyhow::Result<()> {
+    for event in app.execute(Command::ListPlugins)? {
+        if let Event::PluginsListed(list) = event
+            && let Some(plugin) = list.iter().find(|plugin| plugin.id.0 == id)
+            && plugin.status == PluginStatus::NeedsConfirmation
+        {
+            bail!(
+                "{id} was loaded when the application last crashed. Enabling it loads it again. \
+                 If you are sure, run `infamous-audio plugin enable {id} --yes`."
+            );
         }
     }
     Ok(())
@@ -617,5 +640,29 @@ mod tests {
             plugin_command(&["disable", "com.example.a"]),
             Command::SetPluginEnabled { id, enabled: false }
         );
+    }
+
+    #[test]
+    fn enable_takes_an_optional_yes_flag() {
+        let parse = |args: &[&str]| {
+            let line = ["infamous-audio", "plugin"]
+                .into_iter()
+                .chain(args.iter().copied());
+            match Cli::try_parse_from(line)
+                .expect("the command line parses")
+                .command
+            {
+                TopLevel::Plugin(command) => command,
+                TopLevel::Logs(_) => panic!("expected the plugin subcommand"),
+            }
+        };
+        assert!(matches!(
+            parse(&["enable", "a"]),
+            PluginCommand::Enable { yes: false, .. }
+        ));
+        assert!(matches!(
+            parse(&["enable", "a", "--yes"]),
+            PluginCommand::Enable { yes: true, .. }
+        ));
     }
 }

@@ -3,7 +3,7 @@
 // The helper below is not a `#[test]`, so `clippy.toml` does not exempt its `unwrap`.
 #![allow(clippy::unwrap_used)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn run_cli(log_dir: &Path, args: &[&str]) -> Output {
@@ -385,6 +385,114 @@ fn plugin_commands_say_why_they_need_a_home_directory() {
     assert_eq!(out.status.code(), Some(1));
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("HOME is not set"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// A "scan helper" that reports one third-party plugin, whatever bundle it is given.
+#[cfg(unix)]
+fn fake_helper(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("fake-scan");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\necho '{\"schema\":1,\"plugins\":[{\"id\":\"com.example.tp\",\"name\":\"Third\",\
+         \"vendor\":\"\",\"version\":\"1.0\",\"description\":null,\"features\":[]}]}'\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// Review finding M8: `plugin enable` on a crash suspect is the confirmation the catalog asks
+/// for, so it must be given on purpose.
+#[cfg(unix)]
+#[test]
+fn enabling_a_crash_suspect_needs_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(home.join(".clap")).unwrap();
+    std::fs::write(home.join(".clap/tp.clap"), b"x").unwrap();
+    let config = dir.path().join("config");
+    let state_file = config.join("infamous-audio/plugins-state.json");
+    std::fs::create_dir_all(state_file.parent().unwrap()).unwrap();
+    let helper = fake_helper(dir.path());
+    let suspect_ledger = br#"{"suspects": ["com.example.tp"]}"#;
+    let run = |args: &[&str]| {
+        std::fs::write(&state_file, suspect_ledger).unwrap();
+        Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
+            .arg("--log-dir")
+            .arg(dir.path().join("logs"))
+            .arg("--scan-helper")
+            .arg(&helper)
+            .arg("--bundled-plugins")
+            .arg(dir.path().join("bundled"))
+            .arg("--allow-third-party")
+            .args(args)
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &config)
+            .env("XDG_DATA_HOME", dir.path().join("data"))
+            .output()
+            .unwrap()
+    };
+    let ledger = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(&state_file).unwrap()).unwrap()
+    };
+
+    // `list` shows it as a suspect (the fixture is wired correctly).
+    let listed = run(&["plugin", "list"]);
+    assert!(
+        String::from_utf8_lossy(&listed.stdout).contains("needs-confirmation"),
+        "{}",
+        String::from_utf8_lossy(&listed.stdout)
+    );
+
+    // Without --yes: refused, explained, nothing changed.
+    let refused = run(&["plugin", "enable", "com.example.tp"]);
+    assert_eq!(refused.status.code(), Some(1));
+    let message = String::from_utf8_lossy(&refused.stderr);
+    assert!(message.contains("--yes"), "{message}");
+    assert!(message.contains("crash"), "{message}");
+    assert_eq!(ledger()["suspects"], serde_json::json!(["com.example.tp"]));
+    assert_eq!(ledger()["enabled"], serde_json::json!([]));
+
+    // With --yes: confirmed.
+    let confirmed = run(&["plugin", "enable", "com.example.tp", "--yes"]);
+    assert!(
+        confirmed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&confirmed.stderr)
+    );
+    assert_eq!(ledger()["suspects"], serde_json::json!([]));
+    assert_eq!(ledger()["enabled"], serde_json::json!(["com.example.tp"]));
+}
+
+/// Guard: an ordinary disabled third-party plugin enables without ceremony.
+#[cfg(unix)]
+#[test]
+fn enabling_an_ordinary_plugin_needs_no_confirmation() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(home.join(".clap")).unwrap();
+    std::fs::write(home.join(".clap/tp.clap"), b"x").unwrap();
+    let helper = fake_helper(dir.path());
+    let out = Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
+        .arg("--log-dir")
+        .arg(dir.path().join("logs"))
+        .arg("--scan-helper")
+        .arg(&helper)
+        .arg("--bundled-plugins")
+        .arg(dir.path().join("bundled"))
+        .arg("--allow-third-party")
+        .args(["plugin", "enable", "com.example.tp"])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", dir.path().join("config"))
+        .env("XDG_DATA_HOME", dir.path().join("data"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

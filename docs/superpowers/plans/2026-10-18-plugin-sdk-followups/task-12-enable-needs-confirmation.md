@@ -159,10 +159,12 @@ fn enabling_an_ordinary_plugin_needs_no_confirmation() {
 - [ ] **Step 2: Run to verify they fail**
 
 Run: `cargo test -p infamous-cli`
-Expected: FAIL — the parse test does not compile (`yes` is not a field of `Enable`); after adding the field
-(Step 3, first block) the CLI test fails at `refused.status.code()` (`Some(0)`: the suspect
-was enabled without asking). If `enabling_an_ordinary_plugin_needs_no_confirmation` fails, the fixture
-(`fake_helper`, `--scan-helper`) is wrong, not the feature.
+Expected: FAIL — the unit-test target does not compile (`E0026`: `yes` is not a field of
+`PluginCommand::Enable`). Because that compile error stops the whole `cargo test -p infamous-cli` run, the
+end-to-end test is not reached that way: run `cargo test -p infamous-cli --test cli enabl` to see it fail
+at `refused.status.code()` (`Some(0)`: the suspect was enabled without asking). If
+`enabling_an_ordinary_plugin_needs_no_confirmation` fails, the fixture (`fake_helper`, `--scan-helper`) is
+wrong, not the feature.
 
 - [ ] **Step 3: Implement**
 
