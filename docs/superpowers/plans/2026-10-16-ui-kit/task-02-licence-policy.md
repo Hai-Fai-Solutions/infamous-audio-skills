@@ -60,9 +60,9 @@ yanked = "deny"
 ignore = [
     { id = "RUSTSEC-2025-0057", reason = "fxhash is unmaintained (no vulnerability); a hard dependency of vizia_core and vizia_style" },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained (no vulnerability); reached only through winit's window decorations in apps (sctk-adwaita), never through the headless core" },
-    { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained (no vulnerability); reached only through accesskit's Wayland support (accesskit_unix -> zbus -> zvariant) in apps and the gallery, never through the headless core" },
-    { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained (no vulnerability); same accesskit Wayland chain as RUSTSEC-2026-0370" },
-    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained (no vulnerability); same accesskit Wayland chain as RUSTSEC-2026-0370" },
+    { id = "RUSTSEC-2026-0370", reason = "zvariant is unmaintained (no vulnerability); reached only through accesskit's Linux accessibility (AT-SPI) support (accesskit_unix -> zbus -> zvariant) in apps and the gallery, never through the headless core" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names is unmaintained (no vulnerability); same accesskit AT-SPI chain as RUSTSEC-2026-0370" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive is unmaintained (no vulnerability); same accesskit AT-SPI chain as RUSTSEC-2026-0370" },
 ]
 ```
 
@@ -76,8 +76,11 @@ infamous-ui-kit = { path = "crates/ui-kit" }
 vizia_core = { version = "=0.4.0", default-features = false }
 ```
 
-The `=` pin is deliberate (decision U5). `default-features = false` drops `clipboard`
-(Boost) and `markdown` (`Unicode-DFS-2016`), which the library does not need.
+The `=` pin is deliberate (decision U5). `default-features = false` records the intent that no
+optional feature is enabled by accident; note that `vizia_core` 0.4.0 declares **no** `default`
+feature, so the actual licence protection is U6: nobody may enable `clipboard` (Boost) or
+`markdown` (`Unicode-DFS-2016`) — those are opt-in features switched on only via the `vizia`
+umbrella crate, which the gallery uses with an explicit `--no-default-features`-style feature list.
 
 - [ ] **Step 4: Verify**
 
