@@ -141,6 +141,8 @@ impl Harness {
     }
 
     /// Delivers a [`SyncTick`](super::SyncTick) to every view.
+    // Used by the widget tests of Tasks 17-21; the dead-code lint would fire until they land.
+    #[allow(dead_code)]
     pub fn sync(&mut self) {
         self.backend.send_event(
             Event::new(super::SyncTick)
@@ -151,6 +153,8 @@ impl Harness {
     }
 
     /// Holds or releases the Shift key for the following events.
+    // Used by the widget tests of Tasks 17-21; the dead-code lint would fire until they land.
+    #[allow(dead_code)]
     pub fn set_shift(&mut self, held: bool) {
         *self.backend.modifiers() = if held {
             Modifiers::SHIFT
@@ -170,6 +174,12 @@ impl Default for Harness {
     }
 }
 ```
+
+> **Deviation (Task 16, 2026-10-18):** `sync` and `set_shift` carry `#[allow(dead_code)]` in the
+> snippet above and in the committed code. The plan's scratch verification had the full crate
+> (Tasks 17-21's widget tests use both methods), but the incremental build reaches Task 16 alone,
+> so the workspace's `-D warnings` clippy gate flags them as never used. The allow is harmless
+> once the later tasks land (unlike `#[expect]`, a satisfied `#[allow]` never warns).
 
 `crates/ui-kit/src/gui/theme.rs` (tests only for now):
 

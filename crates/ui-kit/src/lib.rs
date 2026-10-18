@@ -9,3 +9,6 @@ pub mod input;
 pub mod model;
 pub mod theme;
 pub mod value;
+
+#[cfg(feature = "gui")]
+pub mod gui;
