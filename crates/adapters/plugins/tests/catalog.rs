@@ -567,3 +567,106 @@ fn opening_a_catalog_sweeps_stale_lease_files_but_not_held_ones() {
     assert_eq!(own, 2, "the new catalog keeps its own lease");
     drop((running, second));
 }
+
+/// Reports version 2.0.0 for a file whose content ends in `v2`, 1.0.0 otherwise.
+struct ByContent;
+
+impl BundleScanner for ByContent {
+    fn scan(&self, bundle: &Path) -> Result<Vec<ScannedPlugin>, ScanError> {
+        let bytes = fs::read(bundle).map_err(|e| ScanError(e.to_string()))?;
+        let version = if bytes.ends_with(b"v2") {
+            "2.0.0"
+        } else {
+            "1.0.0"
+        };
+        Ok(vec![ScannedPlugin {
+            version: version.to_owned(),
+            ..plugin("fp")
+        }])
+    }
+}
+
+/// Replaces the bundled copy of `fp` by a version-2 build and re-signs the bundled manifest.
+fn ship_version_two(env: &Env) {
+    let bundled = env.dir.path().join("bundled");
+    fs::write(bundled.join("fp.clap"), b"first party v2").unwrap();
+    let manifest = Manifest {
+        schema: Manifest::SCHEMA,
+        plugins: vec![ManifestEntry {
+            file: "fp.clap".into(),
+            sha256: hash_bundle(&bundled.join("fp.clap")).unwrap(),
+            id: "fp".into(),
+            version: "2.0.0".into(),
+        }],
+    };
+    fs::write(
+        bundled.join("manifest.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Review finding M7: the installed copy used to shadow a newer bundled one for ever.
+#[test]
+fn a_newer_bundled_version_is_offered_and_upgrades_in_place() {
+    let env = Env::new();
+    let catalog = FolderCatalog::open(env.config(false), Box::new(ByContent)).unwrap();
+    catalog.install(&id("fp")).unwrap();
+    catalog.set_enabled(&id("fp"), true).unwrap();
+    let before = catalog.list().into_iter().find(|p| p.id.0 == "fp").unwrap();
+    assert_eq!(before.version, "1.0.0");
+    assert_eq!(before.update_available, None);
+
+    ship_version_two(&env); // the app was updated
+    let after = catalog
+        .rescan()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.id.0 == "fp")
+        .unwrap();
+    assert_eq!(
+        after.status,
+        PluginStatus::Enabled,
+        "the installed copy still shows"
+    );
+    assert_eq!(after.version, "1.0.0");
+    assert_eq!(after.update_available.as_deref(), Some("2.0.0"));
+
+    catalog.install(&id("fp")).unwrap(); // the upgrade
+    let upgraded = catalog.list().into_iter().find(|p| p.id.0 == "fp").unwrap();
+    assert_eq!(upgraded.version, "2.0.0");
+    assert_eq!(upgraded.update_available, None);
+    assert_eq!(
+        upgraded.status,
+        PluginStatus::Enabled,
+        "an upgrade keeps the plugin enabled"
+    );
+    assert_eq!(
+        fs::read(env.dir.path().join("managed/fp.clap")).unwrap(),
+        b"first party v2"
+    );
+    assert!(!env.dir.path().join("managed/fp.clap.old").exists());
+    assert!(!env.dir.path().join("managed/fp.clap.partial").exists());
+}
+
+#[test]
+fn an_up_to_date_installed_plugin_cannot_be_installed_again() {
+    let env = Env::new();
+    let catalog = env.open(false);
+    catalog.install(&id("fp")).unwrap();
+    assert!(catalog.install(&id("fp")).is_err());
+}
+
+#[test]
+fn a_damaged_bundled_upgrade_is_not_offered() {
+    let env = Env::new();
+    let catalog = FolderCatalog::open(env.config(false), Box::new(ByContent)).unwrap();
+    catalog.install(&id("fp")).unwrap();
+    ship_version_two(&env);
+    // The shipped file no longer matches its manifest.
+    fs::write(env.dir.path().join("bundled/fp.clap"), b"tampered v2").unwrap();
+    let listed = catalog.rescan().unwrap();
+    let fp = listed.iter().find(|p| p.id.0 == "fp").unwrap();
+    assert_eq!(fp.update_available, None);
+    assert!(catalog.install(&id("fp")).is_err());
+}

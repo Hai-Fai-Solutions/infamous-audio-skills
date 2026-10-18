@@ -20,8 +20,8 @@ use infamous_adapter_plugins::{
 };
 use infamous_application::{
     AppError, Application, Clock, Command, CommandHandler, CommandId, DiagnosticsHandler, Event,
-    LogLevel, LogQuery, LogSettings, MetricsMiddleware, Pipeline, PluginHandler, PluginStatus,
-    RouterHandler, TracingMiddleware,
+    LogLevel, LogQuery, LogSettings, MetricsMiddleware, Pipeline, PluginHandler, PluginInfo,
+    PluginStatus, RouterHandler, TracingMiddleware,
 };
 use infamous_domain::PluginId;
 
@@ -462,13 +462,7 @@ fn plugins(app: &mut Application, command: PluginCommand) -> anyhow::Result<()> 
         match event {
             Event::PluginsListed(list) | Event::PluginsRescanned(list) => {
                 for plugin in list {
-                    println!(
-                        "{}  {}  {} {}",
-                        plugin.id.0,
-                        status_text(&plugin.status),
-                        plugin.name,
-                        plugin.version
-                    );
+                    println!("{}", plugin_line(&plugin));
                 }
             }
             Event::PluginInstalled(id) => println!("installed {}", id.0),
@@ -499,6 +493,24 @@ fn refuse_unconfirmed_suspect(app: &mut Application, id: &str) -> anyhow::Result
     Ok(())
 }
 
+/// One line of `plugin list`.
+fn plugin_line(plugin: &PluginInfo) -> String {
+    let mut line = format!(
+        "{}  {}  {} {}",
+        plugin.id.0,
+        status_text(&plugin.status),
+        plugin.name,
+        plugin.version
+    );
+    if let Some(newer) = &plugin.update_available {
+        line.push_str(&format!(
+            "  (update to {newer}: infamous-audio plugin install {})",
+            plugin.id.0
+        ));
+    }
+    line
+}
+
 /// One word (plus a reason) for a catalog status.
 fn status_text(status: &PluginStatus) -> String {
     match status {
@@ -513,6 +525,27 @@ fn status_text(status: &PluginStatus) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_available_update_is_shown_in_the_plugin_list() {
+        let mut plugin = PluginInfo {
+            id: PluginId("com.example.a".into()),
+            name: "A".into(),
+            vendor: String::new(),
+            version: "1.0.0".into(),
+            description: None,
+            features: Vec::new(),
+            origin: infamous_application::PluginOrigin::FirstParty,
+            status: PluginStatus::Enabled,
+            update_available: None,
+        };
+        assert_eq!(plugin_line(&plugin), "com.example.a  enabled  A 1.0.0");
+        plugin.update_available = Some("1.1.0".into());
+        assert_eq!(
+            plugin_line(&plugin),
+            "com.example.a  enabled  A 1.0.0  (update to 1.1.0: infamous-audio plugin install com.example.a)"
+        );
+    }
 
     #[test]
     fn the_shipped_layout_keeps_the_bundles_in_a_plugins_folder() {
