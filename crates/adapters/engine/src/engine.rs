@@ -200,6 +200,57 @@ fn port(e: impl std::fmt::Display) -> PortError {
     PortError(e.to_string())
 }
 
+/// Writes the *current* state of every plugin slot in `slots` into `spec`.
+///
+/// A plugin that saves its state contributes those bytes (and no parameter map); a plugin
+/// that cannot — no CLAP `state` extension, or a failed save — contributes its current
+/// parameter values instead, which creation re-applies (M4). A slot whose plugin is missing
+/// (a placeholder, `available() == false`) is left exactly as the spec has it: the
+/// placeholder already holds the saved state it was given, and there are no live values.
+///
+/// A change still waiting in a control's queue (made within the last audio block, never
+/// delivered because the callback stopped) is not part of the snapshot.
+fn carry_current_values(
+    spec: &mut GraphSpec,
+    controls: &mut HashMap<SlotId, SlotControls>,
+    slots: &[SlotId],
+) {
+    for &slot_id in slots {
+        let Some(slot_controls) = controls.get_mut(&slot_id) else {
+            continue;
+        };
+        if !slot_controls.primary().available() {
+            continue;
+        }
+        let (state, params) = match slot_controls.primary().save_state() {
+            Ok(bytes) => (Some(EffectState::new(bytes)), BTreeMap::new()),
+            Err(error) => {
+                let values = slot_controls
+                    .primary()
+                    .params()
+                    .into_iter()
+                    .map(|p| (p.slot_key(), p.value as f32))
+                    .collect();
+                tracing::warn!(
+                    slot = slot_id.0,
+                    %error,
+                    "the plugin could not save its state; its parameters carry over to the rebuild"
+                );
+                (None, values)
+            }
+        };
+        let mut every = spec.master.slots.iter_mut().chain(
+            spec.stems
+                .iter_mut()
+                .flat_map(|s| s.input_slots.iter_mut().chain(s.insert_slots.iter_mut())),
+        );
+        if let Some(entry) = every.find(|e| e.id == slot_id) {
+            entry.state = state;
+            entry.params = params;
+        }
+    }
+}
+
 /// Rebuilds the chains of the slots that asked for a restart, carrying their state over.
 ///
 /// A plugin that raises `request_restart` (usually because its latency changed) has to be
@@ -324,42 +375,7 @@ fn rebuild_restarted(
             );
         }
     }
-    for &slot_id in &chain_slots {
-        let Some(controls) = running.controls.get_mut(&slot_id) else {
-            continue;
-        };
-        let (state, params) = match controls.primary().save_state() {
-            Ok(bytes) => (Some(EffectState::new(bytes)), BTreeMap::new()),
-            Err(error) => {
-                // A plugin that cannot be snapshotted — no CLAP `state` extension, or a
-                // failed save — must not lose the user's edits on a rebuild: its *current
-                // parameter values* are carried into the slot instead, and the creation
-                // re-applies them (M4). Keeping the spec's stale load-time state (or
-                // nothing at all) would silently revert every change since load.
-                let values = controls
-                    .primary()
-                    .params()
-                    .into_iter()
-                    .map(|p| (p.slot_key(), p.value as f32))
-                    .collect();
-                tracing::warn!(
-                    slot = slot_id.0,
-                    %error,
-                    "the plugin could not save its state; its parameters carry over to the rebuild"
-                );
-                (None, values)
-            }
-        };
-        let mut every = spec.master.slots.iter_mut().chain(
-            spec.stems
-                .iter_mut()
-                .flat_map(|s| s.input_slots.iter_mut().chain(s.insert_slots.iter_mut())),
-        );
-        if let Some(entry) = every.find(|e| e.id == slot_id) {
-            entry.state = state;
-            entry.params = params;
-        }
-    }
+    carry_current_values(&mut spec, &mut running.controls, &chain_slots);
 
     // Compile the chains — one build per chain, collecting the new controls as
     // `build_collecting` produces them. A failed build keeps the running chain in place;
@@ -913,11 +929,18 @@ impl<B: AudioBackend> NativeEngine<B> {
             }
             if running.lost.load(Ordering::Relaxed) {
                 events.push(EngineEvent::DeviceLost);
+                // The instances are about to be thrown away: take what they hold now (I1).
+                // `baseline` stays the caller's spec — see the `same_effects` doc.
+                let baseline = running.spec.clone();
+                let mut snapshot = baseline.clone();
+                let slots: Vec<SlotId> = running.controls.keys().copied().collect();
+                carry_current_values(&mut snapshot, &mut running.controls, &slots);
                 recover = Some((
                     running.shared.position.load(Ordering::Relaxed),
                     running.shared.playing.load(Ordering::Relaxed),
                     running.loop_region,
-                    running.spec.clone(),
+                    baseline,
+                    snapshot,
                 ));
             }
         }
@@ -950,14 +973,19 @@ impl<B: AudioBackend> NativeEngine<B> {
                 _ => {}
             }
         }
-        if let Some((position, playing, region, spec)) = recover {
+        if let Some((position, playing, region, baseline, snapshot)) = recover {
             // Recover into a temporary flag so the user's configured device name is not lost.
             let recover_device = self.config.device.clone();
             self.config.device = None;
             self.running = None;
-            match self.start(&spec, Some((position, playing, region))) {
+            match self.start(&snapshot, Some((position, playing, region))) {
                 Ok(()) => {
                     self.config.device = recover_device;
+                    // The instances were built from the snapshot; later `load`s diff against
+                    // the caller's spec, so put that back (see `same_effects`).
+                    if let Some(running) = self.running.as_mut() {
+                        running.spec = baseline;
+                    }
                     let (sample_rate, resampling) = self
                         .running
                         .as_ref()
@@ -990,20 +1018,19 @@ fn compensation(latencies: &HashMap<StemId, u32>) -> HashMap<StemId, u32> {
 
 /// True when both specs describe the same effect chain, so the compiled latency is the same.
 ///
-/// Whole `EffectSlot`s are compared, `params` and `state` included — and that is where M4's
-/// parameter carry-over stops (final review L-2, document-only): a restart rebuild writes a
-/// slot's current `state`/`params` into the local clone of `running.spec` it compiles from
-/// and thereby into the rebuilt *instances*, but never back into `running.spec`, and the
-/// caller's spec predates the carry-over even more. The first `apply_diff` that
-/// re-compiles this stem — for any reason: a bypass toggled, a slot added or removed, an
-/// edited parameter — re-creates every plugin in it from the caller's snapshot, silently
-/// reverting the carried values. It bites whenever the caller's spec predates a
-/// carry-over, which is every caller today: the fix needs sub-project 4's app shell to
-/// consume `EngineEvent::PluginRestarted` (and `EngineEvent::PluginStateChanged`) and
-/// write the refreshed values back into the project, so callers stop being stale. Writing
-/// the carried values into `running.spec` would not fix it either: `same_effects` would
-/// then see the stale caller as unequal and rebuild anyway — only a caller that is no
-/// longer stale keeps the carried values.
+/// Whole `EffectSlot`s are compared, `params` and `state` included. `running.spec` is the
+/// *caller's baseline* — the last spec given to `load`, plus engine-side mix edits — and is
+/// never overwritten with live plugin values: those belong to the running instances.
+/// That is what lets a caller resend an unchanged spec without rebuilding its plugins, and
+/// why device recovery (`poll`) builds its instances from a snapshot of the controls but
+/// restores the baseline afterwards (review finding I1).
+///
+/// Residual, closed by the caller: the first `apply_diff` that re-compiles a stem for
+/// another reason (bypass toggled, slot added or removed) re-creates its plugins from the
+/// *caller's* values. A caller that edits plugin parameters through `set_effect_param` must
+/// therefore keep those values in the spec it passes — the app shell records them in its
+/// `Project` (app-shell Tasks 8 and 16, which also make this comparison ignore plugin
+/// values).
 fn same_effects(a: &StemSpec, b: &StemSpec) -> bool {
     a.channels == b.channels && a.input_slots == b.input_slots && a.insert_slots == b.insert_slots
 }
@@ -1720,6 +1747,80 @@ mod tests {
             Some(&0.5),
             "a top-level parameter keeps its plain display name as the key: {:?}",
             rebuilt.params
+        );
+    }
+
+    /// A lost device must not revert the plugins: recovery restarts them from what they
+    /// hold now (review finding I1). The fake plugin's `save_state` answers `[42]`; the
+    /// load-time spec carries no state, so only a snapshot can put `[42]` into the rebuild.
+    #[test]
+    fn device_recovery_restarts_plugins_from_their_current_state() {
+        let plugin = FakePlugin {
+            save_state: Ok(vec![42]),
+            ..FakePlugin::new()
+        };
+        let created = Arc::clone(&plugin.created);
+        let (mut e, backend) = fake_engine_with_backend(plugin);
+        backend.lose_device();
+        let events = e.poll();
+        assert!(
+            events
+                .iter()
+                .any(|ev| matches!(ev, EngineEvent::DeviceRecovered { .. })),
+            "{events:?}"
+        );
+        let created = created.lock().unwrap();
+        assert_eq!(created.len(), 2, "recovery did not rebuild the plugin");
+        assert_eq!(
+            created[1].state,
+            Some(EffectState::new(vec![42])),
+            "the recovered plugin was built from the load-time spec, not its current state"
+        );
+    }
+
+    /// A plugin that cannot save its state carries its current parameter values instead,
+    /// as in a restart rebuild (M4).
+    #[test]
+    fn device_recovery_carries_parameters_when_the_plugin_cannot_snapshot() {
+        let plugin = FakePlugin {
+            save_state: Err("the plugin cannot save its state".to_owned()),
+            params: vec![restart_fakes::effect_param("Gain", 0.75)],
+            ..FakePlugin::new()
+        };
+        let created = Arc::clone(&plugin.created);
+        let (mut e, backend) = fake_engine_with_backend(plugin);
+        backend.lose_device();
+        e.poll();
+        let created = created.lock().unwrap();
+        assert_eq!(created.len(), 2);
+        assert!(created[1].state.is_none());
+        assert_eq!(
+            created[1].params.get("Gain"),
+            Some(&0.75_f32),
+            "{created:?}"
+        );
+    }
+
+    /// Guard (green before the fix too): the snapshot must go into the *instances* only.
+    /// If recovery stored it as `running.spec`, a caller resending its unchanged spec would
+    /// see every plugin slot as changed and reset every plugin.
+    #[test]
+    fn a_load_of_the_unchanged_spec_after_recovery_does_not_rebuild_plugins() {
+        let plugin = FakePlugin {
+            save_state: Ok(vec![42]),
+            ..FakePlugin::new()
+        };
+        let created = Arc::clone(&plugin.created);
+        let (mut e, backend) = fake_engine_with_backend(plugin);
+        let caller_spec = e.running.as_ref().unwrap().spec.clone();
+        backend.lose_device();
+        e.poll();
+        assert_eq!(created.lock().unwrap().len(), 2);
+        e.load(&caller_spec).unwrap();
+        assert_eq!(
+            created.lock().unwrap().len(),
+            2,
+            "an unchanged spec rebuilt the plugin after recovery"
         );
     }
 
