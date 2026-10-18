@@ -2,11 +2,13 @@
 
 mod continuous;
 mod mode;
+mod stepped;
 
 use self::continuous::ContinuousMode;
 use self::mode::DialMode;
+use self::stepped::SteppedMode;
 use super::{ControlKey, Effect, GestureTracker};
-use crate::binding::ParamMeta;
+use crate::binding::{ParamKind, ParamMeta};
 use crate::value::Normalized;
 
 /// Start of the sweep in degrees from 12 o'clock.
@@ -65,7 +67,10 @@ pub struct DialModel {
 impl DialModel {
     /// A dial for `meta`; a `Stepped` parameter makes it a stepped dial.
     pub fn new(meta: ParamMeta) -> Self {
-        let mode: Box<dyn DialMode> = Box::new(ContinuousMode);
+        let mode: Box<dyn DialMode> = match &meta.kind {
+            ParamKind::Stepped(steps) => Box::new(SteppedMode::new(steps.clone())),
+            _ => Box::new(ContinuousMode),
+        };
         let value = meta.default_normalized();
         Self {
             meta,
@@ -412,3 +417,6 @@ mod tests {
         dial.handle(DialInput::PointerUp);
     }
 }
+
+#[cfg(test)]
+mod stepped_tests;
