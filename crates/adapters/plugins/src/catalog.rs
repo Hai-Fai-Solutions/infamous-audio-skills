@@ -184,6 +184,13 @@ fn remove_tree(path: &Path) -> io::Result<()> {
 /// The name carries this process's id: two concurrent install or uninstall operations
 /// (two CLI invocations at once) must not rename each other's temporary file away —
 /// the same pattern as `CatalogState::save` (review finding M6).
+///
+/// The unique name fixes the collision, not the read-modify-write race underneath: each
+/// concurrent install builds the whole manifest from its own read of the previous one, so
+/// of two simultaneous installs the last rename wins and the loser's entry is missing
+/// from the final document (final review L-4). That fails closed — the bundle left on disk
+/// without its entry is listed Broken ("the manifest does not list this file") and can
+/// never be loaded — and reinstalling the plugin re-adds the entry, so the catalog heals.
 fn temporary_manifest(dir: &Path) -> PathBuf {
     dir.join(format!("{MANIFEST_FILE}.tmp.{}", std::process::id()))
 }
