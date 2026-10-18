@@ -95,6 +95,17 @@ fn create(plugin: &str, channels: usize) -> CreatedEffect {
         .unwrap()
 }
 
+/// A block length in 1..=`MAX_FRAMES`; the two extremes are hit on a fixed schedule, because a
+/// uniform draw reaches the upper bound only once in 4096 blocks (the mutation check below
+/// would otherwise stay green).
+fn block_len(rng: &mut Rng, round: usize) -> usize {
+    match round % 10 {
+        0 => 1,
+        1 => MAX_FRAMES,
+        _ => 1 + rng.below(MAX_FRAMES),
+    }
+}
+
 /// A block that is anything but well-behaved.
 fn hostile(rng: &mut Rng) -> f32 {
     match rng.below(8) {
@@ -135,7 +146,7 @@ fn random_blocks_and_parameters_never_break_the_host_path() {
                 if round % 20 == 0 {
                     let _ = control.poll();
                 }
-                let frames = 1 + rng.below(MAX_FRAMES);
+                let frames = block_len(&mut rng, round);
                 let mut block: Vec<Vec<f32>> = (0..channels)
                     .map(|_| (0..frames).map(|_| rng.unit()).collect())
                     .collect();
@@ -160,8 +171,8 @@ fn non_finite_and_huge_samples_do_not_break_the_host() {
     for plugin in [COMPRESSOR_ID, FIXTURE_ID] {
         let CreatedEffect { mut effect, .. } = create(plugin, 2);
         let mut rng = Rng(0xA076_1D64_78BD_642F);
-        for _ in 0..100 {
-            let frames = 1 + rng.below(MAX_FRAMES);
+        for round in 0..100 {
+            let frames = block_len(&mut rng, round);
             let mut left: Vec<f32> = (0..frames).map(|_| hostile(&mut rng)).collect();
             let mut right: Vec<f32> = (0..frames).map(|_| hostile(&mut rng)).collect();
             effect.process(&mut [&mut left, &mut right]);
