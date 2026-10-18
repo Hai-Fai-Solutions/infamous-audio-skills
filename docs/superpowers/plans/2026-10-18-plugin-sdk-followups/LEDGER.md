@@ -41,7 +41,7 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 | 21 | M13 | 7 | no | done | 85b674f | plan's "once" test replaced; leak accepted + pinned |
 | 22 | M14 | 6 | no | done | 4e3e657 | write-side assertion not exercised by the mutation |
 | 23 | M16 (drift) | 8 | no | done | 3c9f855 | all 19 test names verified to exist; fuzz attribution not re-run (no clap-validator); post-plan fixes file not created |
-| 24 | M16 (record), P1, P5, closure | 9 | no | pending | | |
+| 24 | M16 (record), P1, P5, closure | 9 | no | done | fca6c65 | numbering of some final-review ids not verifiable; recorded as such |
 
 ## Log
 
@@ -55,3 +55,4 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 - 2026-10-18 — Round 7a merged (Tasks 14, 21) at cf81e62. `tests/catalog.rs` conflicted (both append tests); resolved by keeping both sides — the first resolution committed a misplaced `}` and was amended before the gate (the gate was never run on the broken commit). `mise run rs-check` green with no workers running. Remaining: 16, then 23, then 24.
 - 2026-10-18 — Task 16 merged at d0eac3f; `mise run rs-check` green. Remaining: 23, 24 (documents).
 - 2026-10-18 — Task 23 merged; gate green. clap-validator is not installed here, so the fuzz attribution in mise.toml says "per the 2026-10-17 ledger entry; not re-run". Remaining: 24.
+- 2026-10-18 — Task 24 merged; all 25 tasks (0-24) and the R4 fixes are on fix/plugin-sdk-followups. Final gate below.
