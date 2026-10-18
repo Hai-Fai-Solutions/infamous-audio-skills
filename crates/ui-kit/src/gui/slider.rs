@@ -45,6 +45,9 @@ pub struct SliderTrack {
 
 impl SliderTrack {
     /// Builds a track for `controller`'s parameter.
+    ///
+    /// Initialises the caller's `signals` from the host value before first paint, so a
+    /// composite (`labeled_slider`, `param_panel`) may construct them with defaults.
     pub fn new(
         cx: &mut Context,
         controller: Controller,
@@ -76,6 +79,12 @@ impl SliderTrack {
                 Orientation::Horizontal => {
                     fill.width(position.map(|p| Percentage(*p * 100.0)));
                 }
+                // Vertical input is correct (bottom = minimum, track_fraction inverts), but the
+                // fill direction and the missing `.ui-slider-track.vertical` CSS are UNVERIFIED
+                // until a human sees the render: the fill anchors at the track's top here, which
+                // may oppose the bottom-is-minimum input. Nothing consumes Vertical yet; the
+                // gallery (Task 23) must exercise it and Task 24's screenshot review decides the
+                // fill direction and ships the `.vertical` rule then.
                 Orientation::Vertical => {
                     fill.height(position.map(|p| Percentage(*p * 100.0)));
                 }

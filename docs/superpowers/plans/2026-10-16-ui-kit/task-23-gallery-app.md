@@ -382,7 +382,11 @@ cargo run -p infamous-gallery -- --light
 Expected: clippy clean. On a machine with a display the window opens. **Check by eye and write the
 result into the commit message body**: dials show the arc and a head that turns; the stepped dial
 rests only on four positions with four tick marks and shows `1 dB`, `3 dB`, `7 dB`, `10 dB`; the
-sliders show title, status, margin labels and a filled track with a thumb; the meters move and the
+sliders show title, status, margin labels and a filled track with a thumb; **one slider is built with
+`Orientation::Vertical` and its fill is checked against the bottom-is-minimum input (the fill anchors
+at the track's top in `gui/slider.rs` and `.ui-slider-track.vertical` ships no CSS yet — both are
+deliberately unverified until this task; decide the fill direction and ship the `.vertical` rule here
+or record why not)**; the meters move and the
 level meter turns to the "hot" colour near the top; the bypass toggle and the selectors react to
 clicks; "Toggle theme" switches the colours. Layout details that cannot be unit-tested (a thumb at the
 wrong end, an arc drawn in the wrong direction, text overlapping) are fixed in `widgets.css` in this
