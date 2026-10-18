@@ -66,7 +66,11 @@ pub struct EffectSlot {
     pub kind: EffectKind,
     /// Skipped when true.
     pub bypassed: bool,
-    /// Construction parameters of a built-in effect.
+    /// Construction parameters of a built-in effect, keyed by the plain parameter name
+    /// (`db`, `hz`). A plugin slot carries its current values under the module-qualified
+    /// parameter key instead (`Env/Amount`, or the display name for a top-level
+    /// parameter), so two parameters with the same display name in different modules
+    /// never share a key (final review L-3).
     pub params: BTreeMap<String, f32>,
     /// Saved state of a plugin effect, loaded right after the plugin is created.
     pub state: Option<EffectState>,

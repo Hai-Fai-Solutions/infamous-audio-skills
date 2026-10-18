@@ -52,6 +52,25 @@ pub struct EffectParam {
     pub stepped: bool,
 }
 
+impl EffectParam {
+    /// The key this parameter is stored under in an `EffectSlot::params` map: the group
+    /// path plus the display name (`Envelope/Amount`), or just the display name for a
+    /// top-level parameter (`Amount`).
+    ///
+    /// The display name alone is not a key: two parameters with the same name in
+    /// different groups are distinct parameters, and a name-keyed map would silently bind
+    /// a saved value to whichever of them the lookup reached first (final review L-3).
+    /// The side that carries a slot's values over and the side that re-applies them both
+    /// key by this method, so the two cannot drift apart.
+    pub fn slot_key(&self) -> String {
+        if self.module.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}/{}", self.module, self.name)
+        }
+    }
+}
+
 /// An effect that is part of the running graph.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedEffect {
@@ -131,4 +150,40 @@ pub trait OfflineRenderer {
         cancel: &CancelToken,
         progress: &mut dyn FnMut(FrameCount),
     ) -> Result<FrameCount, PortError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One parameter as an effect would report it.
+    fn listed(module: &str, name: &str) -> EffectParam {
+        EffectParam {
+            id: 1,
+            name: name.to_owned(),
+            module: module.to_owned(),
+            min: 0.0,
+            max: 1.0,
+            default: 0.0,
+            value: 0.0,
+            text: String::new(),
+            stepped: false,
+        }
+    }
+
+    /// The slot key qualifies grouped parameters and leaves top-level ones plain, so two
+    /// same-named parameters in different groups are different keys (L-3).
+    #[test]
+    fn the_slot_key_qualifies_grouped_parameters_only() {
+        assert_eq!(listed("Envelope", "Amount").slot_key(), "Envelope/Amount");
+        assert_eq!(
+            listed("Filter/Envelope", "Amount").slot_key(),
+            "Filter/Envelope/Amount"
+        );
+        assert_eq!(listed("", "Amount").slot_key(), "Amount");
+        assert_ne!(
+            listed("Filter", "Amount").slot_key(),
+            listed("Amp", "Amount").slot_key()
+        );
+    }
 }

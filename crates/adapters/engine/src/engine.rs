@@ -340,7 +340,7 @@ fn rebuild_restarted(
                     .primary()
                     .params()
                     .into_iter()
-                    .map(|p| (p.name, p.value as f32))
+                    .map(|p| (p.slot_key(), p.value as f32))
                     .collect();
                 tracing::warn!(
                     slot = slot_id.0,
@@ -1258,6 +1258,14 @@ mod tests {
             }
         }
 
+        /// One parameter inside a group (the CLAP module), e.g. `Env`/`Amount`.
+        pub(super) fn effect_param_in(module: &str, name: &str, value: f64) -> EffectParam {
+            EffectParam {
+                module: module.to_owned(),
+                ..effect_param(name, value)
+            }
+        }
+
         pub(super) struct FakeResolver(pub FakePlugin);
 
         impl EffectResolver for FakeResolver {
@@ -1646,6 +1654,58 @@ mod tests {
             .get_mut(&SlotId(1))
             .expect("the restarted slot has a budget");
         budget.window = Instant::now() - RESTART_WINDOW;
+    }
+
+    /// A plugin that cannot be snapshotted must carry its parameter values over by
+    /// *module-qualified* keys: two parameters with the same display name in different
+    /// groups (the CLAP modules — `EffectParam.module`, final review L-3) are distinct
+    /// parameters, and a plain display-name key would collapse them into whichever the
+    /// iteration reached last, binding saved values to the wrong parameter.
+    #[test]
+    fn carried_parameters_are_keyed_by_module_and_name() {
+        let plugin = FakePlugin {
+            save_state: Err("the plugin cannot save its state".to_owned()),
+            params: vec![
+                restart_fakes::effect_param_in("Amp", "Amount", 0.25),
+                restart_fakes::effect_param_in("Env", "Amount", 0.75),
+                restart_fakes::effect_param("Amount", 0.5),
+            ],
+            request_restart: true,
+            ..FakePlugin::new()
+        };
+        let created = Arc::clone(&plugin.created);
+        let mut e = fake_engine(plugin);
+        assert!(
+            e.poll()
+                .contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "the slot must be rebuilt for its values to carry over"
+        );
+        let created = created.lock().unwrap();
+        let rebuilt = &created[1];
+        assert_eq!(
+            rebuilt.params.len(),
+            3,
+            "same-name parameters collided in the slot map: {:?}",
+            rebuilt.params
+        );
+        assert_eq!(
+            rebuilt.params.get("Amp/Amount"),
+            Some(&0.25),
+            "the Amp/Amount value was not keyed by module+name: {:?}",
+            rebuilt.params
+        );
+        assert_eq!(
+            rebuilt.params.get("Env/Amount"),
+            Some(&0.75),
+            "the Env/Amount value was not keyed by module+name: {:?}",
+            rebuilt.params
+        );
+        assert_eq!(
+            rebuilt.params.get("Amount"),
+            Some(&0.5),
+            "a top-level parameter keeps its plain display name as the key: {:?}",
+            rebuilt.params
+        );
     }
 
     #[test]

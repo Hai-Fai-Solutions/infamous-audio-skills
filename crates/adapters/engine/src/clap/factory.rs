@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use clack_extensions::latency::PluginLatency;
 use clack_extensions::state::PluginState;
 use clack_host::prelude::*;
-use infamous_application::PluginLocator;
+use infamous_application::{EffectParam, PluginLocator};
 use infamous_domain::PluginId;
 
 use super::control::ClapControl;
@@ -141,20 +141,23 @@ fn start(path: &Path, id: &PluginId, request: &CreateRequest<'_>) -> Result<Crea
     })
 }
 
-/// Re-applies a slot's parameter values (matched by display name) to a fresh instance.
+/// Re-applies a slot's parameter values to a fresh instance.
 ///
 /// This is the fallback for a slot whose state could not be carried over: a plugin that
 /// does not export the CLAP `state` extension cannot be snapshotted, so the engine keeps
 /// its current parameter values in the slot instead and this applies them at creation
-/// (review finding M4). Values are skipped for parameters the plugin no longer has, and a
-/// rejection is warned about — a silent revert to the defaults is what this exists to
-/// prevent.
+/// (review finding M4). The keys are [`EffectParam::slot_key`] — group path plus display
+/// name, never the display name alone, so two same-named parameters in different groups
+/// bind to their own value (final review L-3). Values are skipped for parameters the
+/// plugin no longer has, and a rejection is warned about — a silent revert to the
+/// defaults is what this exists to prevent.
 fn apply_slot_params(control: &mut ClapControl, id: &PluginId, params: &BTreeMap<String, f32>) {
-    for (name, wanted) in params {
-        let Some(found) = control.params().into_iter().find(|p| &p.name == name) else {
+    let available = control.params();
+    for (key, wanted) in params {
+        let Some(found) = find_slot_param(&available, key) else {
             tracing::debug!(
                 plugin = %id.0,
-                param = %name,
+                param = %key,
                 "the plugin no longer has this parameter; the saved value is skipped"
             );
             continue;
@@ -162,12 +165,17 @@ fn apply_slot_params(control: &mut ClapControl, id: &PluginId, params: &BTreeMap
         if let Err(error) = control.set_param(found.id, f64::from(*wanted)) {
             tracing::warn!(
                 plugin = %id.0,
-                param = %name,
+                param = %key,
                 %error,
                 "the slot's saved parameter value could not be applied"
             );
         }
     }
+}
+
+/// The parameter `key` (see [`EffectParam::slot_key`]) names in `available`.
+fn find_slot_param<'a>(available: &'a [EffectParam], key: &str) -> Option<&'a EffectParam> {
+    available.iter().find(|param| param.slot_key() == key)
 }
 
 /// A pass-through that keeps the slot's saved state, for a plugin that cannot run.
@@ -268,6 +276,42 @@ mod tests {
         }
         fn enter(&self, _: &span::Id) {}
         fn exit(&self, _: &span::Id) {}
+    }
+
+    /// A slot key selects the parameter in its own module: matching by display name alone
+    /// would bind a saved value to whichever same-named parameter comes first (L-3).
+    #[test]
+    fn a_slot_key_selects_the_parameter_in_its_own_module() {
+        let available = vec![
+            listed(1, "Amp", "Amount"),
+            listed(2, "Env", "Amount"),
+            listed(3, "", "Amount"),
+        ];
+        assert_eq!(
+            find_slot_param(&available, "Amp/Amount").map(|p| p.id),
+            Some(1)
+        );
+        assert_eq!(
+            find_slot_param(&available, "Env/Amount").map(|p| p.id),
+            Some(2)
+        );
+        assert_eq!(find_slot_param(&available, "Amount").map(|p| p.id), Some(3));
+        assert!(find_slot_param(&available, "Amp/Threshold").is_none());
+    }
+
+    /// One parameter as a plugin would report it.
+    fn listed(id: u32, module: &str, name: &str) -> EffectParam {
+        EffectParam {
+            id,
+            name: name.to_owned(),
+            module: module.to_owned(),
+            min: 0.0,
+            max: 1.0,
+            default: 0.0,
+            value: 0.0,
+            text: String::new(),
+            stepped: false,
+        }
     }
 
     /// A repeated compile for the same unavailable plugin must not warn again within the
