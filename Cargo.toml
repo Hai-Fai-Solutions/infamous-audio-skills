@@ -33,6 +33,7 @@ infamous-mir = { path = "crates/mir" }
 infamous-plugin-sdk = { path = "crates/plugin-sdk" }
 infamous-plugin-compressor = { path = "plugins/compressor" }
 infamous-plugin-fixture = { path = "plugins/test-fixture" }
+infamous-ui-kit = { path = "crates/ui-kit" }
 infamous-units = { path = "crates/units" }
 infamous-adapter-logging = { path = "crates/adapters/logging" }
 infamous-adapter-audio-files = { path = "crates/adapters/audio-files" }
@@ -62,6 +63,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "regis
 tracing-appender = "0.2"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 uuid = { version = "1", features = ["v4"] }
+vizia_core = { version = "=0.4.0", default-features = false }
 tempfile = "3"
 opentelemetry = { version = "0.33", features = ["trace", "metrics", "logs"] }
 opentelemetry_sdk = { version = "0.33", features = ["trace", "metrics", "logs"] }
