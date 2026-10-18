@@ -15,7 +15,7 @@ use infamous_domain::PluginId;
 
 use crate::layout::PluginDirs;
 use crate::ledger::{self, Lease};
-use crate::manifest::{MANIFEST_FILE, Manifest, ManifestEntry, hash_bundle};
+use crate::manifest::{MANIFEST_FILE, MAX_BUNDLE_DEPTH, Manifest, ManifestEntry, hash_bundle};
 use crate::scanner::{BundleScanner, ScanError, ScannedPlugin};
 use crate::state::CatalogState;
 
@@ -201,6 +201,9 @@ fn verify(bundle: &Path, manifest: Option<&Manifest>) -> Result<(), String> {
 /// Cost: one read plus a SHA-256 of the bundle — a few milliseconds for a typical plugin,
 /// far below the `dlopen` the caller is about to do — so it is cheap enough for every
 /// effect creation. It runs while the catalog lock is held, like the scans in `refresh`.
+///
+/// The bytes can still change between this re-hash and the loader's `dlopen` (time of check to
+/// time of use); see the trust notes in `manifest.rs`.
 fn verify_at_load(entry: &Entry) -> Result<(), String> {
     let bundle = &entry.path;
     let folder = bundle
@@ -256,17 +259,46 @@ fn broken(bundle: &Path, origin: PluginOrigin, reason: String) -> Entry {
     }
 }
 
-fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
-    if from.is_dir() {
+fn copy_tree(from: &Path, to: &Path, depth: usize) -> io::Result<()> {
+    if depth > MAX_BUNDLE_DEPTH {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{} is nested more than {MAX_BUNDLE_DEPTH} levels deep",
+                from.display()
+            ),
+        ));
+    }
+    let kind = fs::symlink_metadata(from)?.file_type();
+    if kind.is_symlink() {
+        copy_symlink(from, to)
+    } else if kind.is_dir() {
         fs::create_dir_all(to)?;
         for entry in fs::read_dir(from)? {
             let entry = entry?;
-            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()), depth + 1)?;
         }
         Ok(())
     } else {
         fs::copy(from, to).map(|_| ())
     }
+}
+
+/// Recreates a symlink with the same link text; never follows it.
+#[cfg(unix)]
+fn copy_symlink(from: &Path, to: &Path) -> io::Result<()> {
+    std::os::unix::fs::symlink(fs::read_link(from)?, to)
+}
+
+#[cfg(not(unix))]
+fn copy_symlink(from: &Path, _to: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        format!(
+            "{} is a symbolic link, which this platform cannot copy",
+            from.display()
+        ),
+    ))
 }
 
 fn remove_tree(path: &Path) -> io::Result<()> {
@@ -747,7 +779,13 @@ impl PluginCatalog for FolderCatalog {
         let partial = managed.join(format!("{name}.partial"));
         let target = managed.join(&name);
         let _ = remove_tree(&partial);
-        copy_tree(&source, &partial).map_err(|e| io_error("cannot copy the plugin", e))?;
+        // The bundle itself may be reached through a link: copy the real content.
+        let resolved =
+            fs::canonicalize(&source).map_err(|e| io_error("cannot resolve the bundle", e))?;
+        if let Err(error) = copy_tree(&resolved, &partial, 0) {
+            let _ = remove_tree(&partial);
+            return Err(io_error("cannot copy the plugin", error));
+        }
         let copied = hash_bundle(&partial).map_err(|e| io_error("cannot read the copy", e))?;
         if copied != bundled.sha256 {
             let _ = remove_tree(&partial);
@@ -956,5 +994,47 @@ mod tests {
         );
         assert!(!version_is_newer("garbage", "1.0.0"));
         assert!(!version_is_newer("1.0.0", ""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copying_keeps_a_symlink_a_symlink_and_the_copy_hashes_like_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside.txt");
+        fs::write(&outside, b"not part of the bundle").unwrap();
+        let source = dir.path().join("p.clap");
+        fs::create_dir_all(source.join("Contents")).unwrap();
+        fs::write(source.join("Contents/lib"), b"code").unwrap();
+        std::os::unix::fs::symlink(".", source.join("loop")).unwrap();
+        std::os::unix::fs::symlink(&outside, source.join("out")).unwrap();
+
+        let copy = dir.path().join("copy.clap");
+        copy_tree(&source, &copy, 0).expect("a cycle must not break the copy");
+
+        assert!(
+            fs::symlink_metadata(copy.join("loop"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            fs::symlink_metadata(copy.join("out"))
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "what the link points at outside the bundle was copied into the plugin folder"
+        );
+        assert_eq!(fs::read_link(copy.join("loop")).unwrap(), Path::new("."));
+        assert_eq!(hash_bundle(&copy).unwrap(), hash_bundle(&source).unwrap());
+    }
+
+    #[test]
+    fn copying_a_plain_bundle_still_copies_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("p.clap");
+        fs::write(&source, b"flat file").unwrap();
+        let copy = dir.path().join("copy.clap");
+        copy_tree(&source, &copy, 0).unwrap();
+        assert_eq!(fs::read(&copy).unwrap(), b"flat file");
     }
 }

@@ -3,6 +3,21 @@
 //! `cargo xtask package-plugins` writes it next to the bundles. The catalog installs and loads
 //! a first-party plugin only when the file still has the recorded hash. (Signing the manifest is
 //! part of plugin distribution, sub-project 10.)
+//!
+//! # What the hash does and does not defend against
+//!
+//! * **Corruption and accidents**, yes: a first-party bundle that changed since packaging is refused
+//!   (`verify` at scan time, `verify_at_load` right before the loader gets the path).
+//! * **An attacker who can write the plugin folder**, no: the manifest lives in the same
+//!   user-writable folder as the bundle, so whoever can replace the bundle can replace the hash.
+//!   Signing the manifest is part of distribution (sub-project 10); until then the manifest is
+//!   *unsigned* and the architecture overview's "signed manifest" is a target, not a fact.
+//! * **Time of check to time of use**: `verify_at_load` re-hashes immediately before returning
+//!   the path, but the host `dlopen`s it afterwards. A writer who wins that race is the same
+//!   attacker as above. Closing the window would mean loading from a private copy or a file
+//!   descriptor; it is not planned.
+//! * **Symlinks** inside a bundle are hashed as links and copied as links; they are never followed,
+//!   and a tree deeper than [`MAX_BUNDLE_DEPTH`] is an error.
 
 use std::fs;
 use std::io;
@@ -80,13 +95,17 @@ impl Manifest {
     }
 }
 
+/// How deep a bundle's directory tree may nest. Real bundles are three or four levels deep; the cap
+/// turns a pathological tree into an error instead of an endless walk.
+pub(crate) const MAX_BUNDLE_DEPTH: usize = 32;
+
 /// SHA-256 of a bundle as lower-case hex. A file hashes its bytes; a directory (macOS bundle)
 /// hashes every file in sorted path order, each preceded by its relative path, so renaming or
 /// editing anything inside changes the result.
 pub fn hash_bundle(path: &Path) -> io::Result<String> {
     let mut hasher = Sha256::new();
     if path.is_dir() {
-        hash_directory(path, path, &mut hasher)?;
+        hash_directory(path, path, 0, &mut hasher)?;
     } else {
         hasher.update(fs::read(path)?);
     }
@@ -97,15 +116,31 @@ pub fn hash_bundle(path: &Path) -> io::Result<String> {
         .collect())
 }
 
-fn hash_directory(root: &Path, dir: &Path, hasher: &mut Sha256) -> io::Result<()> {
+fn hash_directory(root: &Path, dir: &Path, depth: usize, hasher: &mut Sha256) -> io::Result<()> {
+    if depth > MAX_BUNDLE_DEPTH {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "{} is nested more than {MAX_BUNDLE_DEPTH} levels deep",
+                dir.display()
+            ),
+        ));
+    }
     let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<_, _>>()?;
     entries.sort_by_key(fs::DirEntry::file_name);
     for entry in entries {
         let path = entry.path();
-        if path.is_dir() {
-            hash_directory(root, &path, hasher)?;
+        // `file_type` does not follow links: a symlink is a link, never the thing it points at.
+        let kind = entry.file_type()?;
+        let relative = path.strip_prefix(root).unwrap_or(&path);
+        if kind.is_symlink() {
+            hasher.update(b"symlink:");
+            hasher.update(relative.to_string_lossy().as_bytes());
+            hasher.update(b"->");
+            hasher.update(fs::read_link(&path)?.to_string_lossy().as_bytes());
+        } else if kind.is_dir() {
+            hash_directory(root, &path, depth + 1, hasher)?;
         } else {
-            let relative = path.strip_prefix(root).unwrap_or(&path);
             hasher.update(relative.to_string_lossy().as_bytes());
             hasher.update(fs::read(&path)?);
         }
@@ -188,5 +223,83 @@ mod tests {
             error.to_string().contains("schema 2"),
             "the error must name the rejected schema: {error}"
         );
+    }
+
+    /// Compatibility pin: a tree without symlinks hashes exactly as it did before this task
+    /// (sorted by file name; each file contributes its relative path, then its bytes), so the
+    /// manifests already written stay valid.
+    #[test]
+    fn regular_trees_hash_exactly_as_before() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("a"), b"1").unwrap();
+        fs::create_dir(dir.path().join("sub")).unwrap();
+        fs::write(dir.path().join("sub/b"), b"2").unwrap();
+        let mut expected = Sha256::new();
+        expected.update(b"a");
+        expected.update(b"1");
+        expected.update(b"sub/b");
+        expected.update(b"2");
+        let expected: String = expected
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(hash_bundle(dir.path()).unwrap(), expected);
+    }
+
+    /// Review finding M6: one link back to the bundle used to fail after 40 levels with ELOOP.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_to_the_bundle_itself_is_hashed_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("p.clap");
+        fs::create_dir(&bundle).unwrap();
+        fs::write(bundle.join("lib"), b"code").unwrap();
+        std::os::unix::fs::symlink(".", bundle.join("loop")).unwrap();
+        let first = hash_bundle(&bundle).expect("a link must not make the bundle unreadable");
+        // Retargeting the link changes the hash; the link is part of the bundle.
+        fs::remove_file(bundle.join("loop")).unwrap();
+        std::os::unix::fs::symlink("lib", bundle.join("loop")).unwrap();
+        assert_ne!(hash_bundle(&bundle).unwrap(), first);
+    }
+
+    /// Several links back to the bundle: the walk must stay linear in the bundle's real size.
+    #[cfg(unix)]
+    #[test]
+    fn several_cyclic_links_do_not_explode_the_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("p.clap");
+        fs::create_dir(&bundle).unwrap();
+        for name in ["a", "b", "c"] {
+            std::os::unix::fs::symlink(".", bundle.join(name)).unwrap();
+        }
+        assert!(hash_bundle(&bundle).is_ok());
+    }
+
+    /// What a link points at outside the bundle is not part of the hash.
+    #[cfg(unix)]
+    #[test]
+    fn what_a_link_points_at_outside_the_bundle_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("outside.txt");
+        fs::write(&outside, b"secret one").unwrap();
+        let bundle = dir.path().join("p.clap");
+        fs::create_dir(&bundle).unwrap();
+        std::os::unix::fs::symlink(&outside, bundle.join("x")).unwrap();
+        let before = hash_bundle(&bundle).unwrap();
+        fs::write(&outside, b"secret two").unwrap();
+        assert_eq!(hash_bundle(&bundle).unwrap(), before);
+    }
+
+    #[test]
+    fn an_absurdly_deep_tree_is_an_error_not_a_long_walk() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut deep = dir.path().to_path_buf();
+        for _ in 0..(MAX_BUNDLE_DEPTH + 8) {
+            deep.push("d");
+        }
+        fs::create_dir_all(&deep).unwrap();
+        let error = hash_bundle(dir.path()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
     }
 }
