@@ -1429,6 +1429,9 @@ mod tests {
             fn params(&mut self) -> Vec<EffectParam> {
                 self.plugin.params.clone()
             }
+            fn check_param(&mut self, _id: u32, _value: f64) -> Result<(), ControlError> {
+                Ok(())
+            }
             fn set_param(&mut self, id: u32, value: f64) -> Result<EffectParam, ControlError> {
                 Ok(effect_param(&format!("p{id}"), value))
             }

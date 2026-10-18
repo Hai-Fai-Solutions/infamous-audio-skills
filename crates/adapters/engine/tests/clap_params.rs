@@ -161,6 +161,41 @@ fn a_full_queue_is_an_error_instead_of_a_wait() {
     assert!(failed, "no block ran, so the queue must fill up");
 }
 
+/// `check_param` is the all-or-none gate: it fails exactly when `set_param` would, and it
+/// never queues anything itself.
+#[test]
+fn check_param_fails_on_a_full_queue_without_changing_anything() {
+    let CreatedEffect {
+        mut effect,
+        control,
+    } = create();
+    let mut control = control.unwrap();
+    let wet = named(control.as_mut(), "Wet");
+    assert!(control.check_param(wet.id, 0.5).is_ok());
+    assert!(control.check_param(12_345, 0.5).is_err(), "an unknown id");
+    assert!(
+        control.check_param(wet.id, f64::NAN).is_err(),
+        "a non-finite value"
+    );
+
+    // Fill the queue: no block runs, so nothing drains it.
+    let mut queued = 0;
+    while control.set_param(wet.id, f64::from(queued % 2)).is_ok() {
+        queued += 1;
+        assert!(queued < 10_000, "the queue never filled up");
+    }
+    assert!(
+        control.check_param(wet.id, 0.5).is_err(),
+        "the queue is full"
+    );
+    // A check that failed queued nothing and a check that passes would not either: after one
+    // block drains the queue, checks pass again and `set_param` succeeds.
+    let mut block = vec![0.1_f32; 256];
+    effect.process(&mut [&mut block]);
+    assert!(control.check_param(wet.id, 0.5).is_ok());
+    assert!(control.set_param(wet.id, 0.5).is_ok());
+}
+
 /// An engine with the compressor loaded in slot 1 of a single mono stem.
 fn compressor_engine(backend: &FakeBackend) -> NativeEngine<FakeBackend> {
     let mut e = engine(vec![("a", Channels::Mono, vec![0.2; 100_000])], backend);

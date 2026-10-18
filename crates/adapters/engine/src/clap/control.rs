@@ -14,6 +14,10 @@ use super::ParamChange;
 use super::host::{Flags, Host};
 use crate::effect_control::{ControlError, ControlEvent, EffectControl};
 
+fn queue_full() -> ControlError {
+    ControlError("too many parameter changes are waiting; try again".into())
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -126,6 +130,26 @@ impl ClapControl {
     }
 }
 
+impl ClapControl {
+    /// The value `set_param` would queue for `value`: the parameter must exist, the value must
+    /// be finite, and it is clamped to the range and (for a stepped parameter) rounded to a
+    /// whole step. Changes nothing.
+    fn prepare(&mut self, id: u32, value: f64) -> Result<f64, ControlError> {
+        let known = self
+            .find(id)
+            .ok_or_else(|| ControlError(format!("the plugin has no parameter {id}")))?;
+        if !value.is_finite() {
+            return Err(ControlError(format!("{value} is not a valid value")));
+        }
+        let value = value.clamp(known.min, known.max);
+        Ok(if known.stepped {
+            value.round().clamp(known.min, known.max)
+        } else {
+            value
+        })
+    }
+}
+
 impl EffectControl for ClapControl {
     fn available(&self) -> bool {
         true
@@ -149,22 +173,19 @@ impl EffectControl for ClapControl {
             .collect()
     }
 
-    fn set_param(&mut self, id: u32, value: f64) -> Result<EffectParam, ControlError> {
-        let known = self
-            .find(id)
-            .ok_or_else(|| ControlError(format!("the plugin has no parameter {id}")))?;
-        if !value.is_finite() {
-            return Err(ControlError(format!("{value} is not a valid value")));
+    fn check_param(&mut self, id: u32, value: f64) -> Result<(), ControlError> {
+        self.prepare(id, value)?;
+        if self.changes.slots() == 0 {
+            return Err(queue_full());
         }
-        let value = value.clamp(known.min, known.max);
-        let value = if known.stepped {
-            value.round().clamp(known.min, known.max)
-        } else {
-            value
-        };
-        self.changes.push(ParamChange { id, value }).map_err(|_| {
-            ControlError("too many parameter changes are waiting; try again".into())
-        })?;
+        Ok(())
+    }
+
+    fn set_param(&mut self, id: u32, value: f64) -> Result<EffectParam, ControlError> {
+        let value = self.prepare(id, value)?;
+        self.changes
+            .push(ParamChange { id, value })
+            .map_err(|_| queue_full())?;
         self.pending.insert(id, value);
         self.find(id)
             .ok_or_else(|| ControlError(format!("the plugin lost parameter {id}")))
