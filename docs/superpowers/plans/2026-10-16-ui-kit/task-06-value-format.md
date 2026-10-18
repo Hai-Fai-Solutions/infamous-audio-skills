@@ -157,7 +157,8 @@ fn fixed(value: f32, precision: u8) -> String {
 - [ ] **Step 4: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 20 tests (value module complete).
+Expected: PASS, 21 tests (value module complete; the original 20 predates Task 5's review fix,
+which left 16 tests before these 5).
 
 - [ ] **Step 5: Gate and commit**
 
