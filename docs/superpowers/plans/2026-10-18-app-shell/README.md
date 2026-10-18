@@ -35,6 +35,17 @@ snippet follows the signatures found in the repository, but none has been compil
 - UI tasks (28–35) have a tested headless layer and thin views whose only automatic check is the smoke
   test; their acceptance includes a short manual walkthrough written into the task.
 - **Sub-project 3 (`ui-kit`) must be merged before Task 0 starts** (Task 0 stops otherwise).
+- **Sub-project 2 prerequisites** (from its
+  [conformance review](../../reviews/2026-10-18-subproject-2-plugin-sdk-conformance-review.md); neither is
+  covered by any task below yet, so add or schedule them before the affected tasks run):
+  - **I1** — after a device loss the engine restarts from the load-time spec, so every plugin reverts.
+    Snapshot slot state into the recovery spec in `engine.rs` (Task 16's area), or have the app resend
+    live state on recovery. Needed before Tasks 31/32 are trustworthy.
+  - **I2** — the plugin crash ledger has no owner pid or lock; a CLI `plugin` command run while the
+    desktop app is open can mark its loaded plugin as a crash suspect. Fix in
+    `crates/adapters/plugins` before the desktop app and CLI run side by side (Tasks 25, 32).
+  - The main-thread rule is now in `ARCHITECTURE.md`: the desktop app must own `NativeEngine` on the
+    process main thread (Tasks 25–27).
 
 ## Phases
 

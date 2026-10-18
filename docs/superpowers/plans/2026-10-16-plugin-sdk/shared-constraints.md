@@ -140,9 +140,7 @@ ARCHITECTURE.md                                   the layer and main-thread rule
 
 ## Known follow-ups (not part of this plan)
 
-- **The dedicated spec document.** `docs/superpowers/specs/<date>-plugin-sdk-design.md` is still
-  owed; the decisions above are its content in outline. Write it once the plan has been executed
-  and the decisions are confirmed by working code.
+- **The dedicated spec document** — written: `docs/superpowers/specs/2026-10-18-plugin-sdk-design.md`.
 - **Plugin GUIs.** No editor is hosted. `nice-plug`'s editor support and sub-project 3's `ui-kit`
   meet later; a plugin's parameters are driven through the app's own controls.
 - **`audio-port-config`, MIDI, note and state-extension negotiation beyond what Tasks 13 and 14
