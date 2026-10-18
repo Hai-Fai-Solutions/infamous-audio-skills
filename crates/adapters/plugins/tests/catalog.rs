@@ -762,3 +762,53 @@ fn scans_run_in_parallel_up_to_the_limit() {
         "more (or fewer) scans ran at once than the limit"
     );
 }
+
+/// Counts the scans that overlap. Each scan stays in flight for a short fixed time so that
+/// scans started together really are concurrent; the test asserts on the counter, not on time.
+struct Overlap {
+    in_flight: Arc<AtomicUsize>,
+    peak: Arc<AtomicUsize>,
+}
+
+impl BundleScanner for Overlap {
+    fn scan(&self, bundle: &Path) -> Result<Vec<ScannedPlugin>, ScanError> {
+        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(50));
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        let stem = bundle.file_stem().unwrap().to_string_lossy().into_owned();
+        Ok(vec![plugin(&stem)])
+    }
+}
+
+/// Review finding M5: N hung bundles must not start N helper processes at once.
+#[test]
+fn no_more_scans_run_at_once_than_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let third = dir.path().join("third");
+    fs::create_dir_all(&third).unwrap();
+    for n in 0..16 {
+        fs::write(third.join(format!("p{n}.clap")), b"x").unwrap();
+    }
+    let config = CatalogConfig {
+        bundled_dir: dir.path().join("bundled"),
+        dirs: PluginDirs {
+            managed: dir.path().join("managed"),
+            state_file: dir.path().join("state/plugins-state.json"),
+            third_party: vec![third],
+        },
+        allow_third_party: true,
+    };
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let scanner = Overlap {
+        in_flight: Arc::clone(&in_flight),
+        peak: Arc::clone(&peak),
+    };
+    let catalog = FolderCatalog::open(config, Box::new(scanner)).unwrap();
+
+    assert_eq!(catalog.list().len(), 16);
+    let peak = peak.load(Ordering::SeqCst);
+    assert!(peak <= SCAN_PARALLELISM, "{peak} scans ran at once");
+    assert!(peak >= 2, "the scans did not overlap at all (peak {peak})");
+}
