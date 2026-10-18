@@ -3,11 +3,13 @@
   "checkpoint_id": "01M57Z7618BH0VGKZHDNFCR23A",
   "session_id": "246a1bc7-4ae0-4ae3-a1ed-55cd7c83bd49",
   "strategy": "manual-commit",
-  "created_at": "2026-10-18T16:58:48.697789023Z",
+  "created_at": "2026-10-18T16:58:52.816432842Z",
   "branch": "fix/plugin-sdk-followups-task-02",
   "checkpoints_count": 1,
   "save_step_count": 1,
-  "files_touched": [],
+  "files_touched": [
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-02-ledger-ownership-primitives.md"
+  ],
   "agent": "Claude Code",
   "model": "claude-sonnet-5-5",
   "turn_id": "9d53723baf76",
@@ -19,7 +21,14 @@
     "cache_creation_tokens": 0,
     "cache_read_tokens": 0,
     "output_tokens": 0,
-    "api_call_count": 0
+    "api_call_count": 0,
+    "subagent_tokens": {
+      "input_tokens": 6,
+      "cache_creation_tokens": 1697,
+      "cache_read_tokens": 206121,
+      "output_tokens": 34,
+      "api_call_count": 3
+    }
   },
   "skill_events_version": 1,
   "skill_events": [
