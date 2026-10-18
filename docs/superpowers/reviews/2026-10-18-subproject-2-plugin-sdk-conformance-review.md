@@ -28,7 +28,7 @@ host level. It is merged. **Four things should be settled before sub-project 4 b
   (bounded 3 per 10 s), rebuild budget refunded on bail.
 - Scanner isolation: own process group, 8 MB pipe cap, 10 s deadline, real-helper tests.
 - Catalog fails closed (foreign manifest schema, corrupt state file, re-hash before load).
-- Golden compressor fixtures captured from the v0.11.0 tag, SHA-256-pinned, worst-case difference 0.
+- Golden compressor fixtures captured from the v0.11.0 tag, SHA-256-pinned, worst-case difference 0 (retired 2026-10-18; see the follow-up table).
 - Layering holds: SDK is one-way; no `clack-*`/`nice-plug` in domain/application/dsp/mir/units; the
   only `unsafe` is in `clap/entry.rs`.
 
@@ -161,3 +161,5 @@ dylib paths; GUI/editor hosting and `nice-plug` internals; licence status of add
 | G8 main-thread rule | Added to `ARCHITECTURE.md` |
 | I1, I2 | Prerequisites in the sub-project 4 plan README |
 | I3, I4, M1–M17 | Open; the spec's "Known gaps" section lists them |
+| P4 | Resolved by plan `2026-10-18-compressor-db-knee` (dB-domain soft knee; D15 rewritten in the spec) |
+| M11 | Resolved by plan `2026-10-18-compressor-db-knee` (golden fixtures and git-tag dependency retired) |

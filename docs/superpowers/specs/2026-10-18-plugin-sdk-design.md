@@ -19,7 +19,7 @@ automation, state save/load and latency reporting into the PDC, and no allocatio
   first-party plugins. It is **one-way**: only `plugins/*` and `apps/*` may depend on it; the host
   reaches plugins through CLAP alone (arch-tested).
 - `plugins/compressor` and `plugins/test-fixture` are `cdylib`s exporting CLAP through `nice-plug`.
-  The compressor DSP lives in `crates/dsp` and is bit-identical to v0.11.0 (golden fixtures).
+  The compressor DSP lives in `crates/dsp` and is level-compatible with v0.11.0's detector and presets; the gain curve is the standard dB-knee.
 - The host lives in `crates/adapters/engine/src/clap/`: a main-thread half (`ClapControl`, `!Send`) and
   an audio-thread half (`ClapEffect`), linked by `Arc<()>`/`Weak<()>` plus the engine's graveyard.
   `unsafe` is confined to `clap/entry.rs` (library loading).
@@ -47,7 +47,7 @@ block; the host owns latency and folds it into the PDC. Further decisions taken 
 | D12 | The **crash ledger** (`active` / `suspects` in the state file) marks a third-party plugin as a suspect if the process died while it was loaded. It fails closed. |
 | D13 | **Plugins run in the app process.** Scanning is isolated; hosting is not. A crash in a plugin's `process` takes the app down. Out-of-process hosting is not planned. |
 | D14 | Plugin GUIs are not hosted; parameters are driven through the app's own controls. |
-| D15 | The compressor keeps v0.11.0's curve, including its wide linear-amplitude knee. A corrected curve would be a new versioned option, not scheduled. |
+| D15 | The compressor's soft knee is measured in **dB** (6 dB centred on the threshold, the standard curve). The ported v0.11.0 curve measured it in linear amplitude and never reached the set ratio; it was replaced outright on 2026-10-18 (plan `2026-10-18-compressor-db-knee`). The v0.11.0 golden fixtures were retired. Existing projects sound more compressed at the same settings; saved plugin state is unaffected. |
 | D16 | `rust/audiofx` was deleted; its undo/redo history (`PluginHistory`) was not ported. |
 | D17 | The `clap-validator` CI job runs against the compressor with the full suite and against the fixture with six tests excluded (the fixture violates CLAP's latency-changed rule on purpose, via `nice-plug`). |
 
@@ -78,7 +78,7 @@ These are not blocking sub-project 4 except I1 and I2, which its plan lists as p
   uncounted. **M3** a failed rebuild build is silent. **M9** no stepped-parameter test.
   **M10** setting a parameter on multiple plugin copies is not all-or-none.
 - **M8 / P6** the CLI does not ship the scan helper next to its binary.
-- **M11** the golden test needs git history. **M17** no plugin stress or fuzz case.
+- **M17** no plugin stress or fuzz case.
 - The remaining Minor items (M4–M7, M12–M16) are in the review.
 
 ## Out of scope
@@ -93,4 +93,4 @@ presets beyond the compressor's built-ins, parameter undo/redo.
    The `AudioEffect` seam leaves room to add it later.
 2. ~~**D10**~~ — **accepted 2026-10-18**: block-granular automation. Revisit when automation lanes or
    tempo-synced effects arrive; the overview's "sample-accurate events" wording is to be relaxed.
-3. **D15** — keep the v0.11.0 compressor curve, or schedule a corrected versioned option?
+3. ~~**D15** — keep the v0.11.0 compressor curve, or schedule a corrected versioned option?~~ — **decided: replace outright, 2026-10-18** (plan `2026-10-18-compressor-db-knee`).

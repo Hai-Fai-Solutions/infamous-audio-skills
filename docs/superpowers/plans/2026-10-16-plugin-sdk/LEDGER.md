@@ -610,3 +610,6 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`
   `mise run rs-check` **GREEN, exit 0** (43 blocks, **433** tests, unchanged), workflow YAML
   `yaml.safe_load` → `ok`. Feature commit exactly as the task file gives it (commitizen +
   gitleaks ran, no `--no-verify`).
+- 2026-10-18 — Superseded by [`../2026-10-18-compressor-db-knee.md`](../2026-10-18-compressor-db-knee.md):
+  the bit-identical v0.11.0 curve and its golden fixtures (Tasks 2 and 3 above) were replaced by a
+  dB-domain soft knee. Kept as the historical record of how the port was verified.
