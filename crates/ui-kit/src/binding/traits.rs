@@ -8,10 +8,11 @@ use crate::value::Normalized;
 /// All methods are called on the GUI thread. Implementations use interior mutability so a binding can
 /// be shared as `Rc<dyn ParamBinding>`, and must not block: a plugin forwards to its host's
 /// thread-safe setter, the application sends a command. `Begin` and `End` always come in pairs
-/// around zero or more `set_normalized` calls.
+/// around zero or more `set_normalized` calls. A failed `begin_gesture` opens no gesture and is
+/// not paired with an `end_gesture`; a failed `set_normalized` does not end an open gesture.
 ///
 /// Host values never fight the user: while a gesture is open the widgets ignore whatever
-/// `normalized()` reports (the `Controller` enforces this; see review focus 4). A sync tick only
+/// `normalized()` reports (the `Controller` enforces this). A sync tick only
 /// reads `normalized()` and never writes to the binding.
 pub trait ParamBinding {
     /// Static description of the parameter.
