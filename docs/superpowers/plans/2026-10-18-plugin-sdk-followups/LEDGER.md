@@ -1,0 +1,48 @@
+# Plugin SDK follow-ups — progress ledger
+
+One row per task. **Append only** — never rewrite or delete a row; this file is what survives a crash, an
+interruption or a context loss. Read it first to find where to resume. **Only the orchestrator writes
+here**, after merging a task into `fix/plugin-sdk-followups` (workers report a one-line note instead), so
+parallel workers never conflict on this file.
+
+**Plan:** `docs/superpowers/plans/2026-10-18-plugin-sdk-followups/`
+**Integration branch:** `fix/plugin-sdk-followups`
+**Worktrees:** `../infamous-audio-skills-wt/task-NN` on `fix/plugin-sdk-followups-task-NN`
+**Start point:** the branch that contains `8e67782` (`fix/compressor-db-knee` or what it was merged into); never `main` or `design/rust-rewrite`
+**Started:** –
+
+Statuses: `pending` · `in-progress` · `done` · `blocked`. To record progress append a new line below the
+table in the **Log** (task, status, commit, note) — the table is the initial state only.
+`Gates 4` = sub-project 4 (app shell) must not build on the affected area before this task is `done`.
+
+| Task | Finding | Round | Gates 4 | Status | Commit | Note |
+|---|---|---|---|---|---|---|
+| 0 | inventory, branch | 1 | – | pending | | |
+| 1 | I1 | 2 | **yes** | pending | | |
+| 2 | I2 (ledger primitives) | 2 | **yes** | pending | | |
+| 3 | I2 (catalog, CLI test) | 3 | **yes** | pending | | |
+| 4 | M3 | 3 | no (advised before app-shell Tasks 13 and 15: new `EngineEvent` variant) | pending | | |
+| 5 | M1 | 4 | no (advised before app-shell Tasks 15 and 26: new `EngineHealth` field) | pending | | |
+| 6 | I3 | 2 | no | pending | | |
+| 7 | M2 | 3 | no | pending | | |
+| 8 | M9 | 4 | no | pending | | |
+| 9 | M10 | 5 | no (advised before app-shell Task 31) | pending | | |
+| 10 | M15, M8 (HOME) | 2 | no | pending | | |
+| 11 | M8 (helper, bundled dir), P6 | 3 | no (advised before app-shell Task 25) | pending | | |
+| 12 | M8 (confirm) | 4 | no | pending | | |
+| 13 | M7 | 5 | no (advised before app-shell Task 32: new `PluginInfo` field) | pending | | |
+| 14 | M5 | 6 | no | pending | | |
+| 15 | M4 | 4 | no | pending | | |
+| 16 | M6 | 7 | no | pending | | |
+| 17 | I4 | 5 | no | pending | | |
+| 18 | M17 (fuzz) | 6 | no | pending | | |
+| 19 | M17 (stress) | 6 | no | pending | | |
+| 20 | M12 | 5 | no | pending | | |
+| 21 | M13 | 7 | no | pending | | |
+| 22 | M14 | 6 | no | pending | | |
+| 23 | M16 (drift) | 8 | no | pending | | |
+| 24 | M16 (record), P1, P5, closure | 9 | no | pending | | |
+
+## Log
+
+(append below: `- <date> — Task N <status> at <commit>: <note>`)
