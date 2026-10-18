@@ -75,7 +75,9 @@ conservative. It is `pub` so the tests, and a later settings screen, can refer t
 /// A scanner whose calls wait for each other: a scan returns only when `SCAN_PARALLELISM - 1`
 /// others are inside `scan` at the same time. It records the peak number of concurrent scans.
 /// A serial catalog gets no peers and every scan fails after the (generous) deadline; a catalog
-/// without a bound lets more than the limit in at once and fails the peak assertion.
+/// without a bound MAY let more than the limit in at once and fail the peak assertion (best effort:
+/// the first group is released and drains before later threads start, so an unbounded mutation
+/// was observed to pass 7 of 7 runs; the lower bound, i.e. real parallelism, is the deterministic part).
 struct Rendezvous {
     gate: Mutex<(usize, u64)>, // (waiting, generation)
     changed: Condvar,

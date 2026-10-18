@@ -5,11 +5,13 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use infamous_adapter_plugins::{
-    BundleScanner, CatalogConfig, FolderCatalog, Manifest, ManifestEntry, PluginDirs, ScanError,
-    ScannedPlugin, hash_bundle,
+    BundleScanner, CatalogConfig, FolderCatalog, Manifest, ManifestEntry, PluginDirs,
+    SCAN_PARALLELISM, ScanError, ScannedPlugin, hash_bundle,
 };
 use infamous_application::{LocateError, PluginCatalog, PluginLocator, PluginOrigin, PluginStatus};
 use infamous_domain::PluginId;
@@ -669,4 +671,94 @@ fn a_damaged_bundled_upgrade_is_not_offered() {
     let fp = listed.iter().find(|p| p.id.0 == "fp").unwrap();
     assert_eq!(fp.update_available, None);
     assert!(catalog.install(&id("fp")).is_err());
+}
+
+/// A scanner whose calls wait for each other: a scan returns only when `SCAN_PARALLELISM - 1`
+/// others are inside `scan` at the same time. It records the peak number of concurrent scans.
+/// A serial catalog gets no peers and every scan fails after the (generous) deadline; a catalog
+/// without a bound lets more than the limit in at once and fails the peak assertion.
+struct Rendezvous {
+    gate: Mutex<(usize, u64)>, // (waiting, generation)
+    changed: Condvar,
+    in_flight: AtomicUsize,
+    peak: AtomicUsize,
+}
+
+impl Rendezvous {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            gate: Mutex::new((0, 0)),
+            changed: Condvar::new(),
+            in_flight: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+        })
+    }
+}
+
+struct Shared(Arc<Rendezvous>);
+
+impl BundleScanner for Shared {
+    fn scan(&self, bundle: &Path) -> Result<Vec<ScannedPlugin>, ScanError> {
+        let me = &self.0;
+        let now = me.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        me.peak.fetch_max(now, Ordering::SeqCst);
+        let released = {
+            let mut gate = me.gate.lock().unwrap();
+            gate.0 += 1;
+            if gate.0 == SCAN_PARALLELISM {
+                gate.0 = 0;
+                gate.1 += 1;
+                me.changed.notify_all();
+                true
+            } else {
+                let generation = gate.1;
+                let (_gate, timeout) = me
+                    .changed
+                    .wait_timeout_while(gate, Duration::from_secs(3), |g| g.1 == generation)
+                    .unwrap();
+                !timeout.timed_out()
+            }
+        };
+        me.in_flight.fetch_sub(1, Ordering::SeqCst);
+        if released {
+            let stem = bundle.file_stem().unwrap().to_string_lossy().into_owned();
+            Ok(vec![plugin(&stem)])
+        } else {
+            Err(ScanError("no other scan ran at the same time".into()))
+        }
+    }
+}
+
+/// Review finding M5 / Review Focus 4: many bundles must not be scanned one after the other.
+#[test]
+fn scans_run_in_parallel_up_to_the_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let third = dir.path().join("third");
+    fs::create_dir_all(&third).unwrap();
+    for n in 0..(2 * SCAN_PARALLELISM) {
+        fs::write(third.join(format!("p{n}.clap")), b"x").unwrap();
+    }
+    let config = CatalogConfig {
+        bundled_dir: dir.path().join("bundled"),
+        dirs: PluginDirs {
+            managed: dir.path().join("managed"),
+            state_file: dir.path().join("state/plugins-state.json"),
+            third_party: vec![third],
+        },
+        allow_third_party: true,
+    };
+    let scanner = Rendezvous::new();
+    let catalog = FolderCatalog::open(config, Box::new(Shared(Arc::clone(&scanner)))).unwrap();
+
+    let list = catalog.list();
+    assert_eq!(list.len(), 2 * SCAN_PARALLELISM, "{list:?}");
+    assert!(
+        list.iter().all(|p| p.status == PluginStatus::Disabled),
+        "a scan failed because no peer was running beside it: {list:?}"
+    );
+    assert_eq!(
+        scanner.peak.load(Ordering::SeqCst),
+        SCAN_PARALLELISM,
+        "more (or fewer) scans ran at once than the limit"
+    );
 }
