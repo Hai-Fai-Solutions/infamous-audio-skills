@@ -200,7 +200,8 @@ impl FolderCatalog {
     /// (unclean) exit as crash suspects, and scans the folders.
     pub fn open(config: CatalogConfig, scanner: Box<dyn BundleScanner>) -> Result<Self, PortError> {
         let mut state = CatalogState::load(&config.dirs.state_file);
-        state.recover_from_crash();
+        // Until Task 3 records owners, nobody can vouch for an `active` entry: recover all of them.
+        state.recover_from_crash(&|_| false);
         state
             .save(&config.dirs.state_file)
             .map_err(|e| io_error("cannot save the plugin state", e))?;

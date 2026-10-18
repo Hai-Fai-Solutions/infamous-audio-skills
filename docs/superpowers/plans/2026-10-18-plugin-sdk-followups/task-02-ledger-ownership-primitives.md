@@ -47,7 +47,7 @@ is recovered like a dead owner's.
 - Create: `crates/adapters/plugins/src/ledger.rs`
 - Modify: `crates/adapters/plugins/src/state.rs` (new `owners` field, `claim`, `release`, `release_plugin`, new `recover_from_crash` signature, tests)
 - Modify: `crates/adapters/plugins/src/lib.rs` (`mod ledger;`)
-- Modify: `crates/adapters/plugins/src/catalog.rs:~236` (one line: `recover_from_crash(&|_| false)`)
+- Modify: `crates/adapters/plugins/src/catalog.rs:~203` (one line: `recover_from_crash(&|_| false)`)
 
 **Interfaces:**
 - Consumes: `CatalogState` (`enabled`, `active`, `suspects`, `unverified`, `load`, `save`).

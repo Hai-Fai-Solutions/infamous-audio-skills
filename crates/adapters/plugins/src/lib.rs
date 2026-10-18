@@ -3,6 +3,7 @@
 
 mod catalog;
 mod layout;
+mod ledger;
 mod manifest;
 mod process_scanner;
 mod scanner;
