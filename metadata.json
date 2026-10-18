@@ -1,0 +1,61 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M57YRW9CRFX2THS4H4Y0HA9J",
+  "strategy": "manual-commit",
+  "branch": "fix/compressor-db-knee",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/LEDGER.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/README.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/api-inventory.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/shared-constraints.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-00-repo-and-api-inventory.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-01-device-recovery-keeps-plugin-state.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-02-ledger-ownership-primitives.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-03-catalog-uses-ledger-ownership.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-04-failed-rebuild-is-reported.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-05-plugin-failures-in-engine-health.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-06-honour-request-flush.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-07-count-contract-violations.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-08-stepped-parameter-test.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-09-all-or-none-set-param.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-10-platform-and-home-handling.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-11-cli-finds-its-helper-and-bundles.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-12-enable-needs-confirmation.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-13-atomic-install-and-upgrades.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-14-bounded-parallel-scans.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-15-no-pid-reuse-window.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-16-symlink-safety-and-trust-docs.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-17-plugin-side-allocation-test.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-18-process-fuzz-test.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-19-stress-bench-with-plugins.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-20-arch-check-hardening.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-21-layering-leaks-accept-and-document.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-22-scan-report-contract.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-23-doc-drift.md",
+    "docs/superpowers/plans/2026-10-18-plugin-sdk-followups/task-24-record-overview-and-closure.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 15014,
+    "cache_read_tokens": 736522,
+    "output_tokens": 2369,
+    "api_call_count": 3,
+    "subagent_tokens": {
+      "input_tokens": 12,
+      "cache_creation_tokens": 9294,
+      "cache_read_tokens": 3804519,
+      "output_tokens": 70,
+      "api_call_count": 6
+    }
+  }
+}

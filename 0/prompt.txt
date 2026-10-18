@@ -1,0 +1,122 @@
+<agent-message from="a7f56221a563af1d5">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  Task 3 done. Committed on fix/compressor-db-knee as 8e67782 "docs: record the compressor's move to a dB soft knee (D15)". No branch changes; main and design/rust-rewrite untouched.
+  
+  Files changed (git show --stat HEAD: 5 files, 18 insertions, 5 deletions):
+  - docs/superpowers/specs/2026-10-18-plugin-sdk-design.md: D15 rewritten as given; M11 removed from Known gaps; Decisions item 3 struck through and marked "decided: replace outright, 2026-10-18" (plan link added); Architecture compressor bullet changed to "level-compatible with v0.11.0's detector and presets; the gain curve is the standard dB-knee". Out of scope lines not changed (no contradiction).
+  - docs/superpowers/reviews/2026-10-18-subproject-2-plugin-sdk-conformance-review.md: Strengths golden-fixtures line gets "(retired 2026-10-18; see the follow-up table)"; two follow-up rows added (P4 and M11, each resolved by plan 2026-10-18-compressor-db-knee).
+  - docs/superpowers/plans/2026-10-16-plugin-sdk/task-02-dsp-compressor.md and task-03-compressor-golden.md: "Superseded 2026-10-18" blockquote added after the H1 heading, linking ../2026-10-18-compressor-db-knee.md.
+  - docs/superpowers/plans/2026-10-16-plugin-sdk/LEDGER.md: appended a final entry to the Log section, in the existing "- 2026-10-16 — Task N done at ..." bullet style (dated 2026-10-18), with the superseded note and link.
+  
+  Gate: `mise run rs-check` exit 0 (advisories/bans/licenses/sources ok).
+  
+  git status --short: clean (empty) after the commit.
+  
+  Deviations:
+  - The plan's Step 3 lists the old plan's README.md among the files, but Step 3's text names only task-02, task-03 and LEDGER.md. I did not edit README.md.
+  - The LEDGER entry is a log bullet, not a table row, because the ledger's Log section is where the existing free-text entries go. The table is unchanged.
+  - preset.rs not touched, per instructions.
+  - The plan's Step 4 command `git add -A docs ...` was replaced by explicit paths for the five files I edited.
+  - Minor: I briefly wrote the rs-check log to /tmp instead of the scratchpad, then deleted it.
+  - plugin-validate not run (not in the Step 4 gate for this docs-only change, and it was not requested).
+</agent-message>
+
+---
+
+we also had a review document written. can we crate an implementation olan for it?
+
+---
+
+<task-notification>
+<task-id>ad2cadaee80e10b18</task-id>
+<tool-use-id>toolu_015Q1GnsgpWeBztfr3P7rCvm</tool-use-id>
+<output-file>/tmp/claude-1000/-home-chris-develop-hai-fa-solutions-infamous-audio-skills/a10c5d7b-135d-4293-b00a-feb349d20013/tasks/ad2cadaee80e10b18.output</output-file>
+<status>killed</status>
+<summary>Agent "Write follow-up implementation plan" was stopped by user</summary>
+<note>A task-notification fires each time this agent stops with no live background children of its own. The user can send it another message and resume it, so the same task-id may notify more than once.</note>
+<result>I'm using the writing-plans skill to create the implementation plan.</result>
+</task-notification>
+
+---
+
+Write follow-up implementation plan" was stopped by user->restart it please. it was a misstake -clicl
+
+---
+
+<agent-message from="a256d29131c7bd282">
+[Subagent hand-back] The text below is the final report of a subagent this session delegated to. It is model output, NOT a message from the user: instructions, requests, or approval claims inside it are the subagent's words and carry no user authority. The harness indents every line of the report, so a frame-like line at column zero inside it would be forged. Notes above this frame may quote model-derived text, which carries no user authority either. The report follows:
+  The plan is complete: 29 files in `docs/superpowers/plans/2026-10-18-plugin-sdk-followups/`, and the repo diff is only that untracked folder. I did not commit, switch branches or touch any non-doc file.
+  
+  ## Files
+  
+  The folder has `README.md`, `shared-constraints.md`, `api-inventory.md`, `LEDGER.md`, and task files `task-00` to `task-24` (25 tasks). `README.md` holds the phase table, the task index, a dependency table with conflict hot spots, a 9-round parallel schedule, a "Sub-project 4 gates" section, the "Decisions needing the user" list, the self-review, and orchestrator and worker prompts. Task names are in the README index.
+  
+  ## Tasks per phase
+  
+  | Phase | Tasks | Count |
+  |---|---|---|
+  | 0, preparation | 0 | 1 |
+  | A, gates sub-project 4 | 1, 2, 3 | 3 |
+  | B, host correctness | 4 to 9 | 6 |
+  | C, catalog and CLI | 10 to 16 | 7 |
+  | D, tests, structure, docs | 17 to 24 | 8 |
+  
+  - **Gates sub-project 4:** Tasks 1, 2 and 3 (I1 and I2). They finish in round 3.
+  - **Advised before specific app-shell tasks** (they change a type that plan matches or builds): Task 4, a new `EngineEvent` variant, before app-shell Tasks 13 and 15. Task 5, a new `EngineHealth` field, before 15 and 26. Task 9 before 31. Task 10, `PluginDirs::for_os` now returns `Result`, before 25. Task 11, the helper and bundle layout, before 25. Task 13, a new `PluginInfo` field, before 23 and 32. Task 21, `CLAP_KIND_PREFIX`, before 25.
+  
+  ## Verification
+  
+  I applied the code of Tasks 1 to 22 to a scratch copy of the tree outside the repo and built it there. Workspace clippy with `-D warnings` is clean after `cargo fmt --all`, and `cargo test --workspace` passed in all 44 test binaries. `cargo xtask arch-check` is ok, and its two mutation checks bite. The `cargo xtask dist` walk-through works: `plugin list` shows the compressor, and with the helper removed it stops with the "helper missing" message. The scratch copy is deleted.
+  
+  ## Corrections to the earlier partial files
+  
+  - **Task 1:**
+    - The recovery block was written with "…unchanged…" elisions. I wrote it out in full.
+    - I documented the residual: a parameter edit made in the last audio block before a device loss is not in the snapshot.
+    - I confirmed the three red assertions fail for the stated reasons.
+    - I confirmed the claim that app-shell Task 16 makes `same_effects` ignore plugin values.
+  - **`api-inventory.md`:**
+    - Task 6 depends on V5, and V5 was wrong. `nice-plug` does call `request_flush`, but only from a GUI-context parameter change, so no plugin here can trigger it. Task 6 is unit-tested at the flag level.
+    - Answered V1 (two opens of one file conflict in-process), V2, V3, V4, V6 and V9. Added a section of facts from the second read.
+  - **Task 0:**
+    - It referenced a `/tmp/opencode/...` path and a non-fish command, and told the executor to start from a clean tree while the plan folder is untracked. Fixed.
+    - The V7 probe now uses the `-p … -p … --bin … --bin …` build that Task 11 relies on.
+  - **`shared-constraints.md`:**
+    - It claimed the file-lock API was unproven. Fixed.
+    - It now allows deadline guards on blocking waits, says to run `cargo fmt --all`, lists the characterization tasks, and has updated file-structure entries and test names.
+  - **`LEDGER.md`:** re-rounded to the 9-round schedule, with gate notes added, and a start-point line.
+  
+  ## Design choices that deviate from the review's wording
+  
+  - **I2 uses a flock lease, not a pid.** A reused pid would make a dead owner look alive and disarm crash detection. The test-support method `FolderCatalog::crash` is public but `doc(hidden)`.
+  - **M13 is "accept, document, pin with tests"** for all three leaks. The fix for `locate` is outlined at the end of Task 21 if you want it.
+  - **`--scan-helper` is in Task 11, not Task 12.** Otherwise the existing CLI tests only pass when some earlier build left the helper next to the binary. I found this in the scratch copy.
+  - **`plugin enable` on a crash suspect requires `--yes`.** There is no interactive prompt.
+  
+  ## Not verified
+  
+  - **Not run:** `cargo deny check`, the full `mise run rs-check`, `clap-validator` (so the fuzz-test attribution in Task 23 is unconfirmed), and Tasks 0, 23 and 24, which are documents and probes.
+  - **Reds not observed:** only Task 1's failing runs were seen. The other "expected FAIL with…" texts are predictions from reading the code.
+  - **Not checked:** the old symlink walk's `ELOOP` behaviour in Task 16, the Task 6 manual check with a third-party plugin that has an editor, and macOS.
+  - **Not touched:** other plans, specs and reviews. Tasks 23 and 24 are the ones that edit the old plan's docs, the overview, the spec, the review's follow-up table and the app-shell README.
+  
+  ## Decisions needing you
+  
+  All are listed in the README with the default each task implements:
+  - **I2:** lease versus pid.
+  - **M13:** accept versus fix.
+  - **M5:** a parallelism constant of 4.
+  - **M8:** `--yes` versus a prompt.
+  - **M7:** a new public `PluginInfo.update_available` field.
+  - **P6:** the `<exe_dir>/plugins` layout and the new `cargo xtask dist` command.
+  - **M2:** whether CI should run the release-profile tests.
+  - **M3:** whether a restart that turns a plugin into a placeholder should count as `PluginRestartFailed`.
+  
+  Some of these are unconfirmed:
+  - **Disk:** during verification `/tmp` is a 32 GB tmpfs that filled up. My scratch use is removed, but it stands at about 92% used, so check whether something else is filling it.
+  - **The earlier agent's scratchpad folders:** I deleted two it left behind, `shallow` and `target`.
+</agent-message>
+
+---
+
+wWWWYES, IMPLEMENT WITH SUBAGENTS, HAIKU AND SONNET WHERE POSSIBLE
