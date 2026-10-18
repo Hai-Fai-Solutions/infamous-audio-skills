@@ -121,4 +121,28 @@ mod tests {
         assert_eq!(colour, Color::rgb(0x12, 0x34, 0x56));
         std::fs::remove_dir_all(dir).ok();
     }
+
+    #[test]
+    fn reload_picks_up_edits_to_the_user_stylesheet() {
+        let dir = std::env::temp_dir().join(format!("ui-kit-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("user.css");
+        std::fs::write(&path, ".ui-theme-dark { --ui-surface: #123456; }").unwrap();
+        let mut harness = Harness::new();
+        install(harness.cx(), ThemeId::Dark, Some(path.clone()));
+        harness.cx().add_stylesheet(PROBE).unwrap();
+        let probe = Element::new(harness.cx()).class("probe").entity();
+        assert_eq!(
+            probe_colour(&mut harness, probe),
+            Color::rgb(0x12, 0x34, 0x56)
+        );
+        // Edit the file on disk; nothing changes until the theme is reloaded.
+        std::fs::write(&path, ".ui-theme-dark { --ui-surface: #654321; }").unwrap();
+        harness.send(Entity::root(), ThemeEvent::Reload);
+        assert_eq!(
+            probe_colour(&mut harness, probe),
+            Color::rgb(0x65, 0x43, 0x21)
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
 }

@@ -87,15 +87,21 @@ pub const SCROLL_IDLE: Duration = Duration::from_millis(400);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncTick;
 
+impl SyncTick {
+    /// The event every sync tick delivers: root-targeted, propagated to the whole subtree.
+    /// The timer and the test harness both build their tick through this, so they cannot diverge.
+    pub(crate) fn event() -> Event {
+        Event::new(Self)
+            .target(Entity::root())
+            .propagate(Propagation::Subtree)
+    }
+}
+
 /// Starts the sync timer for the window being built. Call once, from the build closure.
 pub fn start_sync(cx: &mut Context) {
     let timer = cx.add_timer(SYNC_INTERVAL, None, |cx, action| {
         if let TimerAction::Tick(_) = action {
-            cx.emit_custom(
-                Event::new(SyncTick)
-                    .target(Entity::root())
-                    .propagate(Propagation::Subtree),
-            );
+            cx.emit_custom(SyncTick::event());
         }
     });
     cx.start_timer(timer);
@@ -144,11 +150,7 @@ impl Harness {
     // Used by the widget tests of Tasks 17-21; the dead-code lint would fire until they land.
     #[allow(dead_code)]
     pub fn sync(&mut self) {
-        self.backend.send_event(
-            Event::new(super::SyncTick)
-                .target(Entity::root())
-                .propagate(Propagation::Subtree),
-        );
+        self.backend.send_event(super::SyncTick::event());
         self.flush();
     }
 
@@ -223,6 +225,30 @@ mod tests {
         let probe = Element::new(harness.cx()).class("probe").entity();
         let colour = probe_colour(&mut harness, probe);
         assert_eq!(colour, Color::rgb(0x12, 0x34, 0x56));
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn reload_picks_up_edits_to_the_user_stylesheet() {
+        let dir = std::env::temp_dir().join(format!("ui-kit-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("user.css");
+        std::fs::write(&path, ".ui-theme-dark { --ui-surface: #123456; }").unwrap();
+        let mut harness = Harness::new();
+        install(harness.cx(), ThemeId::Dark, Some(path.clone()));
+        harness.cx().add_stylesheet(PROBE).unwrap();
+        let probe = Element::new(harness.cx()).class("probe").entity();
+        assert_eq!(
+            probe_colour(&mut harness, probe),
+            Color::rgb(0x12, 0x34, 0x56)
+        );
+        // Edit the file on disk; nothing changes until the theme is reloaded.
+        std::fs::write(&path, ".ui-theme-dark { --ui-surface: #654321; }").unwrap();
+        harness.send(Entity::root(), ThemeEvent::Reload);
+        assert_eq!(
+            probe_colour(&mut harness, probe),
+            Color::rgb(0x65, 0x43, 0x21)
+        );
         std::fs::remove_dir_all(dir).ok();
     }
 }
@@ -321,7 +347,7 @@ impl Model for ThemeManager {
 - [ ] **Step 4: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 96 unit tests (94 + 2 gui theme) and 4 `theme_contract` tests.
+Expected: PASS: 97 unit tests (94 + 3 gui theme) and 4 `theme_contract` tests.
 `the_root_class_selects_which_token_set_a_widget_sees` is the proof for decision U13: a probe
 element styled `background-color: var(--ui-surface)` resolves to `#1b1d21` under the dark class and
 to `#f4f5f7` after `ThemeEvent::Select(ThemeId::Light)`.

@@ -13,15 +13,21 @@ pub const SCROLL_IDLE: Duration = Duration::from_millis(400);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncTick;
 
+impl SyncTick {
+    /// The event every sync tick delivers: root-targeted, propagated to the whole subtree.
+    /// The timer and the test harness both build their tick through this, so they cannot diverge.
+    pub(crate) fn event() -> Event {
+        Event::new(Self)
+            .target(Entity::root())
+            .propagate(Propagation::Subtree)
+    }
+}
+
 /// Starts the sync timer for the window being built. Call once, from the build closure.
 pub fn start_sync(cx: &mut Context) {
     let timer = cx.add_timer(SYNC_INTERVAL, None, |cx, action| {
         if let TimerAction::Tick(_) = action {
-            cx.emit_custom(
-                Event::new(SyncTick)
-                    .target(Entity::root())
-                    .propagate(Propagation::Subtree),
-            );
+            cx.emit_custom(SyncTick::event());
         }
     });
     cx.start_timer(timer);

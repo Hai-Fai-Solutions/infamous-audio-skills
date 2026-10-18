@@ -37,11 +37,7 @@ impl Harness {
     // Used by the widget tests of Tasks 17-21; the dead-code lint would fire until they land.
     #[allow(dead_code)]
     pub fn sync(&mut self) {
-        self.backend.send_event(
-            Event::new(super::SyncTick)
-                .target(Entity::root())
-                .propagate(Propagation::Subtree),
-        );
+        self.backend.send_event(super::SyncTick::event());
         self.flush();
     }
 
