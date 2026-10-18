@@ -5,3 +5,53 @@
     background-color: var(--ui-surface);
     color: var(--ui-text);
 }
+
+/* Dial */
+.ui-dial {
+    layout-type: column;
+    alignment: center;
+    gap: 4px;
+    width: 72px;
+    height: auto;
+}
+.ui-dial:focus-visible {
+    outline-width: 2px;
+    outline-color: var(--ui-focus);
+}
+.ui-dial:disabled {
+    opacity: 0.4;
+}
+.ui-dial-caption {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+}
+.ui-dial-face {
+    width: 56px;
+    height: 56px;
+}
+.ui-dial-track {
+    color: var(--ui-accent);
+    background-color: var(--ui-track);
+}
+.ui-dial-ticks {
+    background-color: var(--ui-tick);
+}
+.ui-dial-head {
+    background-color: var(--ui-panel);
+    border-width: 2px;
+    border-color: var(--ui-tick);
+    corner-radius: 50%;
+    width: 60%;
+    height: 60%;
+    alignment: top-center;
+}
+.ui-dial-tick {
+    background-color: var(--ui-thumb);
+    corner-radius: 1px;
+    width: 3px;
+    height: 10px;
+}
+.ui-dial-value {
+    color: var(--ui-text);
+    font-size: 12px;
+}
