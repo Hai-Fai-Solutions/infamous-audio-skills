@@ -4,4 +4,5 @@
 //! feature, the views built on it. It knows nothing about the application, the engine or CLAP:
 //! hosts implement `binding::ParamBinding` and the widgets drive it.
 
+pub mod binding;
 pub mod value;
