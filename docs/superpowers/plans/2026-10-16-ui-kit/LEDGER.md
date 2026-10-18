@@ -11,7 +11,7 @@ is not `done`.
 | 1 arch-check-rules | done | 3a2a7d8 | 4 new tests; mutation check: `only_plugins_and_apps_may_use_ui_kit` fails when `\| Self::UiKit` is removed from the `Plugin` arm; added missing `plugins/*` row to ARCHITECTURE.md table; review fixes in eac7667 (PluginSdk added to both arrays, Tool assert, gallery-row wording) |
 | 2 licence-policy | done | f63ead4 | U1 answered: allow BSL-1.0, ack FIVE unmaintained advisories (RUSTSEC-2025-0057, -2026-0192, -0370, -0371, -0372; last three added 2026-10-18 after Task 0 probe). Task file + shared-constraints already updated. Step 1 probe reproduced exactly BSL-1.0 rejection + the five ids, nothing else. |
 | 3 crate-skeleton | done | 5bacc9d | Guard first: failed with cargo 1.99's `cannot specify features for packages outside of workspace` (plan's expected message corrected in this commit); bite-proof passes only with `gui` emptied too (`dep:` rejected for a non-optional dep — plan corrected); `Cargo.lock` (88 new packages: vizia/skia tree) staged with the task commit; `git add` line fixed later (b236bda); guard hardened against `cargo tree` failure (0a7097c) |
-| 4 normalized-and-range | pending | | |
+| 4 normalized-and-range | done | 53c58de | Red step reproduced the planned errors (`unresolved import 'normalized::Normalized'`, unresolved `range::{RangeError, Scale, ValueRange}`, `cannot find type ...`); green: 10 tests (3 normalized, 7 range); `rs-check` and `ui-kit-headless` exit 0; no plan deviations |
 | 5 steps | pending | | |
 | 6 value-format | pending | | |
 | 7 param-binding | pending | | |
