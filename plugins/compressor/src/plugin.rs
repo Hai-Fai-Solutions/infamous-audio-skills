@@ -193,4 +193,32 @@ mod tests {
     fn the_plugin_reports_the_workspace_version() {
         assert_eq!(InfamousCompressor::VERSION, env!("CARGO_PKG_VERSION"));
     }
+
+    /// One block of garbage from a broken upstream effect must not mute the stem for good: the
+    /// compressor's envelope would keep a NaN for ever. After the burst, ordinary audio comes
+    /// through again (review finding M17, probe V6).
+    #[test]
+    fn a_burst_of_non_finite_samples_does_not_poison_the_compressor() {
+        let mut plugin = InfamousCompressor::default();
+        plugin.start(SampleRate(48_000));
+        let mut garbage = vec![f32::NAN; 256];
+        garbage[10] = f32::INFINITY;
+        garbage[11] = f32::NEG_INFINITY;
+        garbage[12] = f32::MAX;
+        let mut other = garbage.clone();
+        let _ = plugin.run(&mut [&mut garbage, &mut other]);
+
+        // Ordinary audio afterwards: finite in, finite out — within a few blocks.
+        let mut last = vec![0.0_f32; 512];
+        for _ in 0..16 {
+            let mut left = vec![0.3_f32; 512];
+            let mut right = vec![-0.3_f32; 512];
+            let _ = plugin.run(&mut [&mut left, &mut right]);
+            last = left;
+        }
+        assert!(
+            last.iter().all(|v| v.is_finite()),
+            "the compressor never recovered from a block of non-finite samples"
+        );
+    }
 }
