@@ -2,22 +2,26 @@
 //! safety limiter, played through the fake device with a 128-frame buffer at 48 kHz in real time.
 //!
 //! Target (engine spec section 6): p99 callback time at most 50 % of the 2.67 ms budget and no
-//! xruns in 60 s. Set `STRESS_SECONDS` to shorten the run.
+//! xruns in 60 s. Set `STRESS_SECONDS` to shorten the run. Set `STRESS_PLUGINS` (default 6, `0` for
+//! none) to insert that many first-party compressors, built in release, on the first stems.
 
 // A bench is not test code for `clippy.toml`: it reports on stdout and stops on setup failures.
 #![allow(clippy::expect_used, clippy::print_stdout)]
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use infamous_adapter_engine::{
-    EffectRegistry, EngineConfig, FakeBackend, MemorySourceOpener, NativeEngine,
+    ClapEffectResolver, EffectRegistry, EngineConfig, EngineEvent, FakeBackend, MemorySourceOpener,
+    NativeEngine,
 };
-use infamous_application::{AudioEngine, SourceOpener};
+use infamous_application::{AudioEngine, LocateError, PluginLocation, PluginLocator, SourceOpener};
 use infamous_domain::{
-    BusId, CacheKey, Channels, EffectKind, EffectSlot, GraphSpec, LoopRegion, SlotId, StemId,
-    StemMix, StemSpec, TimeMap,
+    BusId, CacheKey, Channels, EffectKind, EffectSlot, GraphSpec, LoopRegion, PluginId, SlotId,
+    StemId, StemMix, StemSpec, TimeMap,
 };
 use infamous_units::{FrameCount, SampleRate};
 
@@ -39,11 +43,74 @@ fn slot(id: u32, kind: &str, params: &[(&str, f32)]) -> EffectSlot {
     }
 }
 
+const COMPRESSOR_ID: &str = "com.hai-fai.infamous.compressor";
+
+/// Builds the compressor plugin in release mode and returns the shared library. The bench
+/// profile is optimised; a debug plugin would make the numbers meaningless.
+fn build_release_compressor() -> PathBuf {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let output = Command::new(cargo)
+        .args([
+            "build",
+            "--release",
+            "--quiet",
+            "--message-format=json",
+            "-p",
+            "infamous-plugin-compressor",
+        ])
+        .output()
+        .expect("run cargo build");
+    assert!(
+        output.status.success(),
+        "building the compressor failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|m| m["reason"] == "compiler-artifact")
+        .filter(|m| {
+            m["package_id"]
+                .as_str()
+                .is_some_and(|id| id.contains("infamous-plugin-compressor"))
+        })
+        .flat_map(|m| m["filenames"].as_array().cloned().unwrap_or_default())
+        .filter_map(|f| f.as_str().map(PathBuf::from))
+        .find(|f| {
+            matches!(
+                f.extension().and_then(|e| e.to_str()),
+                Some("so" | "dylib" | "dll")
+            )
+        })
+        .expect("the compressor produced no shared library")
+}
+
+/// Answers only for the compressor, with the library built above.
+struct CompressorLocator(PathBuf);
+
+impl PluginLocator for CompressorLocator {
+    fn locate(&self, id: &PluginId) -> Result<PluginLocation, LocateError> {
+        if id.0 == COMPRESSOR_ID {
+            Ok(PluginLocation {
+                path: self.0.clone(),
+                version: env!("CARGO_PKG_VERSION").to_owned(),
+            })
+        } else {
+            Err(LocateError::NotInstalled(id.clone()))
+        }
+    }
+}
+
 fn main() {
     let seconds: u64 = std::env::var("STRESS_SECONDS")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(60);
+    let plugins: u32 = std::env::var("STRESS_PLUGINS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(6)
+        .min(STEMS);
     let mut opener = MemorySourceOpener::new();
     let mut spec = GraphSpec::new(SampleRate(RATE));
     for i in 0..STEMS {
@@ -52,7 +119,7 @@ fn main() {
             .map(|n| 0.05 * ((n as f32 * 0.001 * (1.0 + i as f32 * 0.05)).sin()))
             .collect();
         opener.insert(key.clone(), Channels::Stereo, SampleRate(RATE), data);
-        spec.stems.push(StemSpec {
+        let mut stem = StemSpec {
             id: StemId(i),
             name: format!("stem {i}"),
             source: key,
@@ -69,7 +136,17 @@ fn main() {
                 slot(i * 10 + 2, "gain", &[("db", -2.0)]),
             ],
             time_map: TimeMap::identity(),
-        });
+        };
+        if i < plugins {
+            stem.insert_slots.push(EffectSlot {
+                id: SlotId(i * 10 + 3),
+                kind: EffectKind::clap(&PluginId(COMPRESSOR_ID.to_owned())),
+                bypassed: false,
+                state: None,
+                params: BTreeMap::new(),
+            });
+        }
+        spec.stems.push(stem);
     }
     spec.master.slots = vec![slot(10_000, "lowpass", &[("hz", 16_000.0), ("q", 0.7)])];
 
@@ -79,12 +156,17 @@ fn main() {
         buffer_frames: BUFFER as u32,
         ..EngineConfig::default()
     };
-    let mut engine = NativeEngine::new(
-        config,
-        Arc::new(EffectRegistry::with_builtin()),
-        opener,
-        backend.clone(),
-    );
+    let mut registry = EffectRegistry::with_builtin();
+    if plugins > 0 {
+        let library = build_release_compressor();
+        registry.register_resolver(
+            "clap:",
+            Arc::new(ClapEffectResolver::new(Arc::new(CompressorLocator(
+                library,
+            )))),
+        );
+    }
+    let mut engine = NativeEngine::new(config, Arc::new(registry), opener, backend.clone());
     engine.load(&spec).expect("load");
     engine
         .set_loop(LoopRegion::new(FrameCount(0), FrameCount(LOOP_FRAMES)).ok())
@@ -120,6 +202,7 @@ fn main() {
     println!(
         "stems: {STEMS}, effects per stem: 3, buffer: {BUFFER} frames at {RATE} Hz, duration: {seconds} s"
     );
+    println!("plugin effects: {plugins}");
     println!("budget: {:?}", budget);
     println!(
         "callback p50: {:?}  p99: {:?}  max: {:?}",
@@ -132,4 +215,10 @@ fn main() {
         at(0.99).as_secs_f64() / budget.as_secs_f64() * 100.0
     );
     println!("xruns: {}  underruns: {}", health.xruns, health.underruns);
+    let failures = engine
+        .poll()
+        .iter()
+        .filter(|event| matches!(event, EngineEvent::PluginProcessFailures { .. }))
+        .count();
+    assert_eq!(failures, 0, "a plugin failed during the stress run");
 }
