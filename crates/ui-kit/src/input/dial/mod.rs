@@ -1,0 +1,349 @@
+//! The behaviour of a radial dial, continuous or stepped, without any window.
+
+mod continuous;
+mod mode;
+
+use self::continuous::ContinuousMode;
+use self::mode::DialMode;
+use super::{ControlKey, Effect, GestureTracker};
+use crate::binding::ParamMeta;
+use crate::value::Normalized;
+
+/// Start of the sweep in degrees from 12 o'clock.
+pub const SWEEP_START_DEG: f32 = -150.0;
+/// Length of the sweep in degrees.
+pub const SWEEP_DEG: f32 = 300.0;
+
+/// A window event, already translated into the dial's terms.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DialInput {
+    /// Left button pressed at window y.
+    PointerDown {
+        /// Pointer y in pixels, growing downwards.
+        y: f32,
+    },
+    /// Pointer moved while the button may be down.
+    PointerMove {
+        /// Pointer y in pixels, growing downwards.
+        y: f32,
+        /// The fine-adjust modifier is held.
+        fine: bool,
+    },
+    /// Left button released.
+    PointerUp,
+    /// Scroll wheel, positive upwards, in notches.
+    Scroll {
+        /// Notches scrolled; fractions come from trackpads.
+        notches: f32,
+        /// The fine-adjust modifier is held.
+        fine: bool,
+    },
+    /// The wheel was idle long enough; the scroll gesture ends.
+    ScrollIdle,
+    /// A key press.
+    Key {
+        /// The key.
+        key: ControlKey,
+        /// The fine-adjust modifier is held.
+        fine: bool,
+    },
+    /// Left button double click: reset to the default.
+    DoubleClick,
+}
+
+/// State and input handling of one dial.
+#[derive(Debug)]
+pub struct DialModel {
+    meta: ParamMeta,
+    mode: Box<dyn DialMode>,
+    value: Normalized,
+    gesture: GestureTracker,
+    drag_last_y: Option<f32>,
+    enabled: bool,
+}
+
+impl DialModel {
+    /// A dial for `meta`; a `Stepped` parameter makes it a stepped dial.
+    pub fn new(meta: ParamMeta) -> Self {
+        let mode: Box<dyn DialMode> = Box::new(ContinuousMode);
+        let value = meta.default_normalized();
+        Self {
+            meta,
+            mode,
+            value,
+            gesture: GestureTracker::default(),
+            drag_last_y: None,
+            enabled: true,
+        }
+    }
+
+    /// The parameter description.
+    pub fn meta(&self) -> &ParamMeta {
+        &self.meta
+    }
+
+    /// True for a stepped dial.
+    pub fn is_stepped(&self) -> bool {
+        !self.mode.ticks().is_empty()
+    }
+
+    /// The binding's normalised value.
+    pub fn value(&self) -> Normalized {
+        self.value
+    }
+
+    /// Takes a value from the host. Ignored while the user holds the control.
+    pub fn set_host_value(&mut self, value: Normalized) {
+        if !self.gesture.is_open() {
+            self.value = value;
+        }
+    }
+
+    /// Enables or disables input; disabling mid-gesture ends it.
+    pub fn set_enabled(&mut self, enabled: bool) -> Vec<Effect> {
+        let mut out = Vec::new();
+        if !enabled {
+            self.drag_last_y = None;
+            self.gesture.end(&mut out);
+        }
+        self.enabled = enabled;
+        out
+    }
+
+    /// True when the dial accepts input.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// Where the head is drawn on the sweep, `0..=1`. A stepped dial rests on a step.
+    pub fn position(&self) -> Normalized {
+        self.mode.position(&self.meta, self.value)
+    }
+
+    /// Head angle in degrees from 12 o'clock.
+    pub fn angle_deg(&self) -> f32 {
+        SWEEP_START_DEG + SWEEP_DEG * self.position().get()
+    }
+
+    /// Positions of the tick marks of a stepped dial; empty for a continuous dial.
+    pub fn tick_positions(&self) -> Vec<Normalized> {
+        self.mode.ticks()
+    }
+
+    /// The plain value currently shown (a step value for a stepped dial).
+    pub fn plain(&self) -> f32 {
+        self.mode.plain(&self.meta, self.value)
+    }
+
+    /// Formatted value for the caption and accessibility text.
+    pub fn text(&self) -> String {
+        self.meta.format.format(self.plain())
+    }
+
+    /// Handles one input and returns the effects for the binding.
+    pub fn handle(&mut self, input: DialInput) -> Vec<Effect> {
+        let mut out = Vec::new();
+        if !self.enabled {
+            return out;
+        }
+        match input {
+            DialInput::PointerDown { y } => {
+                self.drag_last_y = Some(y);
+                self.mode.drag_started();
+                self.mode.scroll_ended();
+                self.gesture.begin(&mut out);
+            }
+            DialInput::PointerMove { y, fine } => {
+                if let Some(last) = self.drag_last_y.replace(y) {
+                    let target = self.mode.drag(&self.meta, self.value, last - y, fine);
+                    self.move_to(target, &mut out);
+                }
+            }
+            DialInput::PointerUp => {
+                self.drag_last_y = None;
+                self.gesture.end(&mut out);
+            }
+            DialInput::Scroll { notches, fine } => {
+                if self.drag_last_y.is_none() {
+                    let target = self.mode.scroll(&self.meta, self.value, notches, fine);
+                    self.move_to(target, &mut out);
+                }
+            }
+            DialInput::ScrollIdle => {
+                self.mode.scroll_ended();
+                if self.drag_last_y.is_none() {
+                    self.gesture.end(&mut out);
+                }
+            }
+            DialInput::Key { key, fine } => {
+                let target = self.mode.key(&self.meta, self.value, key, fine);
+                self.complete(target, &mut out);
+            }
+            DialInput::DoubleClick => {
+                self.drag_last_y = None;
+                let target = self.mode.reset_target(&self.meta);
+                self.complete(target, &mut out);
+            }
+        }
+        out
+    }
+
+    /// A change inside the current gesture, opening one if needed.
+    fn move_to(&mut self, target: Normalized, out: &mut Vec<Effect>) {
+        if target != self.value {
+            self.value = target;
+            self.gesture.set(target, out);
+        }
+    }
+
+    /// A one-shot change: a whole gesture, or just a set inside an open one.
+    fn complete(&mut self, target: Normalized, out: &mut Vec<Effect>) {
+        if target != self.value {
+            self.value = target;
+            self.gesture.complete(target, out);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::value::{ValueFormat, ValueRange};
+
+    fn n(v: f32) -> Normalized {
+        Normalized::new(v)
+    }
+
+    fn continuous() -> DialModel {
+        DialModel::new(ParamMeta::continuous(
+            "wet",
+            "Wet",
+            ValueRange::linear(0.0, 100.0).unwrap(),
+            50.0,
+            ValueFormat::Percent { precision: 0 },
+        ))
+    }
+
+    #[test]
+    fn dragging_up_raises_the_value_in_one_gesture() {
+        let mut dial = continuous();
+        let mut all = dial.handle(DialInput::PointerDown { y: 300.0 });
+        all.extend(dial.handle(DialInput::PointerMove {
+            y: 250.0,
+            fine: false,
+        }));
+        all.extend(dial.handle(DialInput::PointerUp));
+        assert_eq!(all.first(), Some(&Effect::Begin));
+        assert_eq!(all.last(), Some(&Effect::End));
+        assert!((dial.value().get() - 0.75).abs() < 1e-6);
+    }
+
+    #[test]
+    fn the_fine_modifier_makes_drag_ten_times_slower() {
+        let mut dial = continuous();
+        dial.handle(DialInput::PointerDown { y: 300.0 });
+        dial.handle(DialInput::PointerMove {
+            y: 250.0,
+            fine: true,
+        });
+        assert!((dial.value().get() - 0.525).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_press_without_movement_is_an_empty_gesture() {
+        let mut dial = continuous();
+        let mut all = dial.handle(DialInput::PointerDown { y: 10.0 });
+        all.extend(dial.handle(DialInput::PointerUp));
+        assert_eq!(all, vec![Effect::Begin, Effect::End]);
+    }
+
+    #[test]
+    fn scroll_opens_a_gesture_that_ends_when_the_wheel_is_idle() {
+        let mut dial = continuous();
+        let mut all = dial.handle(DialInput::Scroll {
+            notches: 2.0,
+            fine: false,
+        });
+        all.extend(dial.handle(DialInput::Scroll {
+            notches: 1.0,
+            fine: false,
+        }));
+        all.extend(dial.handle(DialInput::ScrollIdle));
+        assert_eq!(all.first(), Some(&Effect::Begin));
+        assert_eq!(all.last(), Some(&Effect::End));
+        assert_eq!(all.iter().filter(|e| **e == Effect::Begin).count(), 1);
+        assert!((dial.value().get() - 0.53).abs() < 1e-6);
+    }
+
+    #[test]
+    fn keys_are_complete_gestures_and_clamp_silently() {
+        let mut dial = continuous();
+        let up = dial.handle(DialInput::Key {
+            key: ControlKey::PageUp,
+            fine: false,
+        });
+        assert_eq!(up, vec![Effect::Begin, Effect::Set(n(0.6)), Effect::End]);
+        dial.handle(DialInput::Key {
+            key: ControlKey::End,
+            fine: false,
+        });
+        let none = dial.handle(DialInput::Key {
+            key: ControlKey::Up,
+            fine: false,
+        });
+        assert!(none.is_empty(), "no change at the end means no gesture");
+    }
+
+    #[test]
+    fn double_click_resets_to_the_default() {
+        let mut dial = continuous();
+        dial.handle(DialInput::Key {
+            key: ControlKey::End,
+            fine: false,
+        });
+        let reset = dial.handle(DialInput::DoubleClick);
+        assert_eq!(reset, vec![Effect::Begin, Effect::Set(n(0.5)), Effect::End]);
+    }
+
+    #[test]
+    fn double_click_inside_the_second_press_only_sets() {
+        let mut dial = continuous();
+        dial.handle(DialInput::Key {
+            key: ControlKey::End,
+            fine: false,
+        });
+        let mut all = dial.handle(DialInput::PointerDown { y: 5.0 });
+        all.extend(dial.handle(DialInput::DoubleClick));
+        all.extend(dial.handle(DialInput::PointerMove {
+            y: 0.0,
+            fine: false,
+        }));
+        all.extend(dial.handle(DialInput::PointerUp));
+        assert_eq!(all, vec![Effect::Begin, Effect::Set(n(0.5)), Effect::End]);
+    }
+
+    #[test]
+    fn a_disabled_dial_ignores_input_and_disabling_ends_the_gesture() {
+        let mut dial = continuous();
+        dial.handle(DialInput::PointerDown { y: 5.0 });
+        assert_eq!(dial.set_enabled(false), vec![Effect::End]);
+        assert!(
+            dial.handle(DialInput::Key {
+                key: ControlKey::Up,
+                fine: false
+            })
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn host_values_are_ignored_while_the_user_holds_the_dial() {
+        let mut dial = continuous();
+        dial.handle(DialInput::PointerDown { y: 5.0 });
+        dial.set_host_value(n(0.9));
+        assert!((dial.value().get() - 0.5).abs() < 1e-6);
+        dial.handle(DialInput::PointerUp);
+        dial.set_host_value(n(0.9));
+        assert!((dial.value().get() - 0.9).abs() < 1e-6);
+    }
+}

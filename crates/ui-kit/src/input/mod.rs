@@ -2,10 +2,12 @@
 
 mod continuous;
 mod controller;
+mod dial;
 mod effect;
 mod gesture;
 
 pub use continuous::*;
 pub use controller::{Controller, ErrorHandler};
+pub use dial::{DialInput, DialModel, SWEEP_DEG, SWEEP_START_DEG};
 pub use effect::Effect;
 pub use gesture::GestureTracker;
