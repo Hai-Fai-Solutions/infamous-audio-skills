@@ -1,4 +1,13 @@
-//! The audio thread's work on a hosted plugin must not allocate.
+//! The host's audio-thread work on a plugin must not allocate.
+//!
+//! What this proves: `ClapEffect::process` and `ClapEffect::flush_params` (the host wrapper) allocate
+//! nothing, including with a full parameter queue and a plugin that floods its output events.
+//!
+//! What it cannot prove: that the *plugin's own* code allocates nothing. The plugins are separate
+//! `cdylib`s with their own copy of the standard library and their own allocator, which this
+//! binary's `assert_no_alloc` allocator never sees. The first-party compressor has its own
+//! guard in `plugins/compressor/src/plugin.rs` (`processing_a_block_allocates_nothing`); a
+//! third-party plugin is outside any guarantee we can test.
 
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
