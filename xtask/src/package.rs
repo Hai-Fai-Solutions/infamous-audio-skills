@@ -173,6 +173,48 @@ fn build_libraries(
     Ok(built)
 }
 
+/// The resolved version of every given plugin package, read from `cargo metadata` — the
+/// manifest must record the *plugin crate's* version, not xtask's own `CARGO_PKG_VERSION`
+/// (final review L-6), which only agrees by accident while the whole workspace shares one
+/// version.
+fn plugin_versions(
+    plugins: &[&FirstPartyPlugin],
+) -> Result<BTreeMap<&'static str, String>, String> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let output = Command::new(cargo)
+        .args(["metadata", "--no-deps", "--format-version", "1"])
+        .output()
+        .map_err(|error| format!("cannot run cargo metadata: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "cargo metadata failed:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let metadata: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("cargo metadata did not print JSON: {error}"))?;
+    let listed = metadata["packages"].as_array().cloned().unwrap_or_default();
+    let mut versions = BTreeMap::new();
+    for package in &listed {
+        let (Some(name), Some(version)) = (package["name"].as_str(), package["version"].as_str())
+        else {
+            continue;
+        };
+        if let Some(plugin) = plugins.iter().find(|p| p.package == name) {
+            versions.insert(plugin.package, version.to_owned());
+        }
+    }
+    for plugin in plugins {
+        if !versions.contains_key(plugin.package) {
+            return Err(format!(
+                "cargo metadata does not list the plugin package {}",
+                plugin.package
+            ));
+        }
+    }
+    Ok(versions)
+}
+
 /// Builds every selected plugin, copies each `cdylib` into `out` (next to the built library
 /// when `out` is `None`) and (re)writes that folder's `manifest.json`. Returns the bundles.
 ///
@@ -186,6 +228,7 @@ pub fn package_plugins(
 ) -> Result<Vec<PathBuf>, String> {
     let plugins = selected(include_test_fixtures);
     let built = build_libraries(profile, &plugins)?;
+    let versions = plugin_versions(&plugins)?;
     let out_dir = match out {
         Some(dir) => dir.to_path_buf(),
         None => built
@@ -209,7 +252,10 @@ pub fn package_plugins(
             file: plugin.file.to_owned(),
             sha256,
             id: plugin.id.to_owned(),
-            version: env!("CARGO_PKG_VERSION").to_owned(),
+            version: versions
+                .get(plugin.package)
+                .cloned()
+                .ok_or_else(|| format!("no resolved version for {}", plugin.package))?,
         });
         bundles.push(bundle);
     }
@@ -248,6 +294,37 @@ mod tests {
             with_fixtures,
             vec!["infamous-plugin-compressor", "infamous-plugin-fixture"]
         );
+    }
+
+    /// The manifest records the plugin package's resolved version, read from cargo rather
+    /// than from xtask's own `CARGO_PKG_VERSION`. The values agree today only because the
+    /// whole workspace shares one version — which is exactly why the *source* is asserted
+    /// here (final review L-6).
+    #[test]
+    fn the_manifest_version_comes_from_the_plugin_package() {
+        let plugins = selected(true);
+        let versions = plugin_versions(&plugins).unwrap();
+        let inherited = workspace_inherited_version();
+        for plugin in &plugins {
+            assert_eq!(
+                versions.get(plugin.package),
+                Some(&inherited),
+                "{} must be versioned as its own crate, not by xtask",
+                plugin.package
+            );
+        }
+    }
+
+    /// The workspace version every plugin crate inherits (`version.workspace = true`).
+    fn workspace_inherited_version() -> String {
+        include_str!("../../Cargo.toml")
+            .lines()
+            .find_map(|line| {
+                let line = line.trim_start();
+                line.strip_prefix("version = \"")?.strip_suffix('"')
+            })
+            .expect("the workspace manifest declares a version")
+            .to_owned()
     }
 
     #[test]

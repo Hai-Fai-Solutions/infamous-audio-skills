@@ -232,4 +232,10 @@ fn the_packed_bundle_is_verified_installed_and_loaded() {
         .unwrap();
     assert_eq!(scanned[0].id, "com.hai-fai.infamous.compressor");
     assert_eq!(scanned[0].version, env!("CARGO_PKG_VERSION"));
+    // The manifest's version is the plugin crate's own, as the bundle reports it from the
+    // inside — not whatever version xtask happens to carry (final review L-6).
+    assert_eq!(
+        entry.version, scanned[0].version,
+        "the manifest does not record the plugin crate's version"
+    );
 }
