@@ -299,3 +299,49 @@ fn a_change_while_the_device_is_lost_is_rejected_instead_of_queued() {
     e.poll();
     assert!(e.set_effect_param(SlotId(1), wet.id, 0.0).is_ok());
 }
+
+/// The user-visible form of review finding I1: edit a real plugin, pull the plug, and the
+/// edit is still there after the engine recovered onto the next device.
+#[test]
+fn device_recovery_keeps_the_edited_plugin_values() {
+    let backend = backend();
+    let mut e = plugin_engine(COMPRESSOR_ID, &backend, 400_000);
+    let wet = param_id(&mut e, SlotId(1), "Wet");
+    e.set_effect_param(SlotId(1), wet, 0.0).unwrap();
+    // The audio thread delivers the queued change on its next callback (paused or playing).
+    backend.drive(512);
+    backend.lose_device();
+    let events = e.poll();
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, EngineEvent::DeviceRecovered { .. })),
+        "{events:?}"
+    );
+    let wet_after = e
+        .effect_params(SlotId(1))
+        .unwrap()
+        .into_iter()
+        .find(|p| p.name == "Wet")
+        .unwrap();
+    assert_eq!(
+        wet_after.text, "0 %",
+        "the edit was lost by the device recovery"
+    );
+}
+
+/// Guard (green before the fix too): a placeholder for a missing plugin keeps the state it
+/// was given through a recovery; the snapshot must not overwrite it with nothing.
+#[test]
+fn a_missing_plugin_keeps_its_saved_state_through_device_recovery() {
+    let backend = backend();
+    let mut e = engine(vec![("a", Channels::Mono, vec![0.2; 100_000])], &backend);
+    let mut stem = mono_stem(1, "a", 100_000, 0.0);
+    let mut slot = plugin_slot(1, "com.example.gone");
+    slot.state = Some(EffectState::new(vec![9, 9, 9]));
+    stem.insert_slots = vec![slot];
+    e.load(&graph(vec![stem])).unwrap();
+    backend.lose_device();
+    e.poll();
+    assert_eq!(e.effect_state(SlotId(1)).unwrap().as_bytes(), &[9, 9, 9]);
+}
