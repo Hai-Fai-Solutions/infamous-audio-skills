@@ -362,7 +362,7 @@ impl SelectorModel {
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 77 tests (68 + 3 toggle + 6 selector). The headless core is complete.
+Expected: PASS, 79 tests (70 + 3 toggle + 6 selector). The headless core is complete.
 
 - [ ] **Step 6: Gate and commit**
 

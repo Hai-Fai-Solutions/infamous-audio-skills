@@ -104,6 +104,7 @@ impl DialModel {
         let mut out = Vec::new();
         if !enabled {
             self.drag_last_y = None;
+            self.mode.scroll_ended();
             self.gesture.end(&mut out);
         }
         self.enabled = enabled;
@@ -154,7 +155,8 @@ impl DialModel {
                 self.gesture.begin(&mut out);
             }
             DialInput::PointerMove { y, fine } => {
-                if let Some(last) = self.drag_last_y.replace(y) {
+                if let Some(last) = self.drag_last_y {
+                    self.drag_last_y = Some(y);
                     let target = self.mode.drag(&self.meta, self.value, last - y, fine);
                     self.move_to(target, &mut out);
                 }
@@ -345,5 +347,68 @@ mod tests {
         dial.handle(DialInput::PointerUp);
         dial.set_host_value(n(0.9));
         assert!((dial.value().get() - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pointer_move_without_a_press_is_inert() {
+        let mut dial = continuous();
+        assert!(
+            dial.handle(DialInput::PointerMove {
+                y: 200.0,
+                fine: false
+            })
+            .is_empty()
+        );
+        assert!(
+            dial.handle(DialInput::PointerMove {
+                y: 150.0,
+                fine: false
+            })
+            .is_empty()
+        );
+        assert!((dial.value().get() - 0.5).abs() < 1e-6);
+        // No phantom gesture was opened, so the host still reaches the dial.
+        dial.set_host_value(n(0.9));
+        assert!((dial.value().get() - 0.9).abs() < 1e-6);
+        // A move after the release is inert too: `PointerUp` disarms the drag.
+        dial.handle(DialInput::PointerDown { y: 100.0 });
+        dial.handle(DialInput::PointerUp);
+        assert!(
+            dial.handle(DialInput::PointerMove {
+                y: 60.0,
+                fine: false
+            })
+            .is_empty()
+        );
+        assert!((dial.value().get() - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn zero_delta_and_clamped_moves_emit_no_set() {
+        let mut dial = continuous();
+        dial.handle(DialInput::PointerDown { y: 100.0 });
+        assert!(
+            dial.handle(DialInput::PointerMove {
+                y: 100.0,
+                fine: false
+            })
+            .is_empty(),
+            "a zero-delta move emits no Set"
+        );
+        dial.handle(DialInput::PointerUp);
+        dial.handle(DialInput::Key {
+            key: ControlKey::End,
+            fine: false,
+        });
+        dial.handle(DialInput::PointerDown { y: 300.0 });
+        assert!(
+            dial.handle(DialInput::PointerMove {
+                y: 50.0,
+                fine: false
+            })
+            .is_empty(),
+            "a move pinned at the clamp emits no Set"
+        );
+        dial.handle(DialInput::PointerUp);
     }
 }
