@@ -474,4 +474,79 @@ mod tests {
         assert_eq!(ws.crates[0].dir, PathBuf::from("crates/mir"));
         assert_eq!(ws.crates[0].path_deps, vec!["infamous-dsp".to_owned()]);
     }
+
+    #[test]
+    fn ui_kit_and_the_gallery_are_classified() {
+        assert_eq!(Layer::of(Path::new("crates/ui-kit")), Some(Layer::UiKit));
+        assert_eq!(Layer::of(Path::new("apps/gallery")), Some(Layer::App));
+    }
+
+    #[test]
+    fn ui_kit_depends_on_nothing_of_ours() {
+        let everything = [
+            Layer::Units,
+            Layer::Domain,
+            Layer::Dsp,
+            Layer::Mir,
+            Layer::Application,
+            Layer::Adapter,
+            Layer::App,
+            Layer::Plugin,
+            Layer::Tool,
+        ];
+        for target in everything {
+            assert!(
+                !Layer::UiKit.may_depend_on(target),
+                "ui-kit must not depend on {target:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_plugins_and_apps_may_use_ui_kit() {
+        assert!(Layer::Plugin.may_depend_on(Layer::UiKit));
+        assert!(Layer::App.may_depend_on(Layer::UiKit));
+        let inner = [
+            Layer::Units,
+            Layer::Domain,
+            Layer::Dsp,
+            Layer::Mir,
+            Layer::Application,
+            Layer::Adapter,
+            Layer::PluginSdk,
+        ];
+        for layer in inner {
+            assert!(
+                !layer.may_depend_on(Layer::UiKit),
+                "{layer:?} must not depend on ui-kit"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ui_kit_crate_that_depends_on_a_workspace_crate_is_a_violation() {
+        let ws = Workspace {
+            crates: vec![
+                krate("infamous-units", "crates/units", &[]),
+                krate("infamous-ui-kit", "crates/ui-kit", &["infamous-units"]),
+                krate(
+                    "infamous-adapter-engine",
+                    "crates/adapters/engine",
+                    &["infamous-ui-kit"],
+                ),
+            ],
+        };
+        let violations = check(&ws);
+        assert_eq!(violations.len(), 2);
+        assert!(violations.iter().any(|v| matches!(
+            v,
+            Violation::ForbiddenEdge { from, to, .. }
+                if from == "infamous-ui-kit" && to == "infamous-units"
+        )));
+        assert!(violations.iter().any(|v| matches!(
+            v,
+            Violation::ForbiddenEdge { from, to, .. }
+                if from == "infamous-adapter-engine" && to == "infamous-ui-kit"
+        )));
+    }
 }

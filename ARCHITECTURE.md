@@ -9,9 +9,17 @@ implementation (hard rewrite; the last Python version is tag `v0.11.0`). Design:
 | `crates/dsp` | realtime DSP | nothing of ours |
 | `crates/mir` | analysis | `dsp` |
 | `crates/application` | use cases, commands, middleware, ports | `domain`, `dsp`, `mir` |
+| `crates/ui-kit` | reusable Vizia components, themes, parameter binding | nothing of ours |
+| `apps/gallery` | widget gallery (composition root) | `ui-kit` |
 | `crates/adapters/*` | port implementations | `application`, `domain`, `dsp`, `mir` |
 | `crates/plugin-sdk` | plugin SDK | `units`, `dsp` |
 | `apps/*` | composition roots | everything |
+| `plugins/*` | plugin | `units`, `dsp`, `ui-kit`, `plugin-sdk` |
+
+`ui-kit` has a headless core (value mapping, input state machines, binding trait, theme data) and,
+behind the default `gui` feature, the Vizia views. It never logs and never touches the audio
+thread; hosts and applications implement its `ParamBinding` trait. `plugins/*` and `apps/*` may
+depend on it; nothing else may.
 
 `cargo xtask arch-check` enforces the table in CI; `cargo deny check` enforces the licence
 policy (no GPL).
