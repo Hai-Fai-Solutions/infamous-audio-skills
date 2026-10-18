@@ -26,7 +26,6 @@
 .playwright-mcp/
 
 # Rust build artifacts
-rust/*/target/
 /target/
 
 # Local audio samples (not committed)

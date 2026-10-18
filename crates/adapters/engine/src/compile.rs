@@ -5,6 +5,7 @@ use infamous_dsp::TruePeakLimiter;
 
 use crate::chain::{ChainRuntime, ChainTransition};
 use crate::core::MasterRuntime;
+use crate::effect_control::ControlSink;
 use crate::input::StemInput;
 use crate::registry::{CompileError, EffectRegistry};
 use crate::voice::Voice;
@@ -17,6 +18,8 @@ pub(crate) struct CompileContext<'a> {
     pub registry: &'a EffectRegistry,
     pub max_block: usize,
     pub ramp_frames: u32,
+    /// Receives the main-thread controls of the plugin effects that get created.
+    pub controls: ControlSink,
 }
 
 /// Effects chain of a stem: input slots followed by insert slots.
@@ -30,7 +33,13 @@ pub(crate) fn stem_chain(
         .iter()
         .chain(stem.insert_slots.iter())
         .collect();
-    ChainRuntime::build(&slots, stem.channels.count(), ctx.registry, rate)
+    ChainRuntime::build_collecting(
+        &slots,
+        stem.channels.count(),
+        ctx.registry,
+        rate,
+        &ctx.controls,
+    )
 }
 
 /// Opens the input of one stem (a stream for live playback, a direct reader for offline render).
@@ -75,7 +84,8 @@ pub(crate) fn build_master(
     with_limiter: bool,
 ) -> Result<MasterRuntime, CompileError> {
     let slots: Vec<&EffectSlot> = spec.master.slots.iter().collect();
-    let chain = ChainRuntime::build(&slots, 2, ctx.registry, spec.sample_rate)?;
+    let chain =
+        ChainRuntime::build_collecting(&slots, 2, ctx.registry, spec.sample_rate, &ctx.controls)?;
     let limiter = with_limiter.then(|| {
         let mut limiter = TruePeakLimiter::new(
             spec.sample_rate,

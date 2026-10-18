@@ -6,7 +6,7 @@
 
 mod render;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -15,10 +15,13 @@ use clap::{Args, Parser, Subcommand};
 use infamous_adapter_logging::{
     FileLogStore, LoggingConfig, LoggingStatus, OtelMetrics, StaticFields, TelemetrySettings, build,
 };
+use infamous_adapter_plugins::{CatalogConfig, FolderCatalog, PluginDirs, ProcessScanner};
 use infamous_application::{
-    Application, Clock, Command, DiagnosticsHandler, Event, LogLevel, LogQuery, LogSettings,
-    MetricsMiddleware, Pipeline, TracingMiddleware,
+    AppError, Application, Clock, Command, CommandHandler, CommandId, DiagnosticsHandler, Event,
+    LogLevel, LogQuery, LogSettings, MetricsMiddleware, Pipeline, PluginHandler, PluginStatus,
+    RouterHandler, TracingMiddleware,
 };
+use infamous_domain::PluginId;
 
 #[derive(Parser)]
 #[command(name = "infamous-audio", version, about = "infamous-audio (Rust)")]
@@ -32,6 +35,12 @@ struct Cli {
     /// Export traces, metrics and logs over OTLP/HTTP to this endpoint.
     #[arg(long, global = true)]
     otel_endpoint: Option<String>,
+    /// Folder holding the first-party `.clap` bundles and their manifest.
+    #[arg(long, global = true)]
+    bundled_plugins: Option<PathBuf>,
+    /// Also list and load third-party plugins from the system folders (experimental).
+    #[arg(long, global = true)]
+    allow_third_party: bool,
     #[command(subcommand)]
     command: TopLevel,
 }
@@ -41,6 +50,9 @@ enum TopLevel {
     /// Inspect logs and log settings.
     #[command(subcommand)]
     Logs(LogsCommand),
+    /// List and manage the CLAP plugin catalog.
+    #[command(subcommand)]
+    Plugin(PluginCommand),
 }
 
 #[derive(Subcommand)]
@@ -49,6 +61,68 @@ enum LogsCommand {
     Query(QueryArgs),
     /// Show the effective log settings.
     Settings,
+}
+
+#[derive(Subcommand)]
+enum PluginCommand {
+    /// List every known plugin with its status.
+    List,
+    /// Scan the plugin folders again and list what they hold.
+    Scan,
+    /// Install an available plugin into the app-managed folder.
+    Install {
+        /// CLAP id of the plugin, for example `com.hai-fai.infamous.compressor`.
+        id: String,
+    },
+    /// Remove an installed plugin.
+    Uninstall {
+        /// CLAP id of the plugin.
+        id: String,
+    },
+    /// Enable an installed plugin.
+    Enable {
+        /// CLAP id of the plugin.
+        id: String,
+    },
+    /// Disable an installed plugin.
+    Disable {
+        /// CLAP id of the plugin.
+        id: String,
+    },
+}
+
+impl PluginCommand {
+    /// True for the subcommands that manage the catalog: only they open it mutably (and
+    /// thereby recover the crash ledger). `list` and `scan` merely look, so they get the
+    /// read-only catalog and can run beside the running application without wiping its
+    /// `active` list or disarming the crash-confirmation gate (final review Fix 2).
+    fn manages_catalog(&self) -> bool {
+        matches!(
+            self,
+            Self::Install { .. }
+                | Self::Uninstall { .. }
+                | Self::Enable { .. }
+                | Self::Disable { .. }
+        )
+    }
+
+    /// The application command this subcommand asks for.
+    fn to_command(&self) -> Command {
+        match self {
+            Self::List => Command::ListPlugins,
+            Self::Scan => Command::RescanPlugins,
+            Self::Install { id } => Command::InstallPlugin(PluginId(id.clone())),
+            Self::Uninstall { id } => Command::UninstallPlugin(PluginId(id.clone())),
+            Self::Enable { id } => Command::SetPluginEnabled {
+                id: PluginId(id.clone()),
+                enabled: true,
+            },
+            Self::Disable { id } => Command::SetPluginEnabled {
+                id: PluginId(id.clone()),
+                enabled: false,
+            },
+        }
+    }
 }
 
 #[derive(Args)]
@@ -89,6 +163,18 @@ struct SystemClock;
 impl Clock for SystemClock {
     fn now(&self) -> Instant {
         Instant::now()
+    }
+}
+
+/// The CLI has no audio engine; an engine command fails here with a typed error.
+struct NoEngine;
+
+impl CommandHandler for NoEngine {
+    fn handle(&mut self, _id: CommandId, command: &Command) -> Result<Vec<Event>, AppError> {
+        Err(AppError::Port {
+            port: "AudioEngine",
+            message: format!("this binary has no audio engine: {}", command.kind()),
+        })
     }
 }
 
@@ -159,16 +245,64 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         eprintln!("note: cannot write log files ({reason}); logging to stderr");
     }
 
-    let pipeline = Pipeline::new(DiagnosticsHandler::new(runtime.clone(), FileLogStore))
-        .with(TracingMiddleware::new(SystemClock))
-        .with(MetricsMiddleware::new(
-            OtelMetrics::new(runtime.meter()),
-            SystemClock,
-        ));
+    let exe_dir = std::env::current_exe()
+        .context("cannot determine where this executable lives")?
+        .parent()
+        .map(Path::to_path_buf)
+        .context("the executable path has no parent directory")?;
+    let bundled = cli
+        .bundled_plugins
+        .clone()
+        .unwrap_or_else(|| exe_dir.join("plugins"));
+    let home = std::env::var("HOME")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .context("cannot determine the home directory (HOME is not set)")?;
+    let dirs = PluginDirs::for_os(
+        std::env::consts::OS,
+        Path::new(&home),
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .as_deref(),
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .as_deref(),
+    );
+    // Only a *managing* plugin subcommand (install, uninstall, enable, disable) opens the
+    // mutable catalog, which recovers the crash ledger and writes the state file. `plugin
+    // list` and `plugin scan` open the read-only scanning catalog: they see the real
+    // entries but never recover or rewrite the ledger, so they can run beside the running
+    // application without wiping its crash list (review finding M5, final review Fix 2).
+    // Every other command gets the inert read-only view, which neither touches the ledger
+    // nor spawns a scan helper.
+    let catalog_config = CatalogConfig {
+        bundled_dir: bundled,
+        dirs,
+        allow_third_party: cli.allow_third_party,
+    };
+    let scanner = Box::new(ProcessScanner::new(exe_dir.join("infamous-plugin-scan")));
+    let catalog = match &cli.command {
+        TopLevel::Plugin(command) if command.manages_catalog() => {
+            FolderCatalog::open(catalog_config, scanner)?
+        }
+        TopLevel::Plugin(_) => FolderCatalog::open_read_only_scanning(catalog_config, scanner),
+        TopLevel::Logs(_) => FolderCatalog::open_read_only(catalog_config, scanner),
+    };
+    let pipeline = Pipeline::new(RouterHandler::new(
+        DiagnosticsHandler::new(runtime.clone(), FileLogStore),
+        NoEngine,
+        PluginHandler::new(catalog),
+    ))
+    .with(TracingMiddleware::new(SystemClock))
+    .with(MetricsMiddleware::new(
+        OtelMetrics::new(runtime.meter()),
+        SystemClock,
+    ));
     let mut app = Application::new(pipeline);
     let result = match cli.command {
         TopLevel::Logs(LogsCommand::Query(args)) => query(&mut app, args),
         TopLevel::Logs(LogsCommand::Settings) => show_settings(&mut app, &status),
+        TopLevel::Plugin(command) => plugins(&mut app, command),
     };
     runtime.shutdown();
     result
@@ -242,6 +376,42 @@ fn show_settings(app: &mut Application, status: &LoggingStatus) -> anyhow::Resul
     bail!("the application reported no settings")
 }
 
+fn plugins(app: &mut Application, command: PluginCommand) -> anyhow::Result<()> {
+    for event in app.execute(command.to_command())? {
+        match event {
+            Event::PluginsListed(list) | Event::PluginsRescanned(list) => {
+                for plugin in list {
+                    println!(
+                        "{}  {}  {} {}",
+                        plugin.id.0,
+                        status_text(&plugin.status),
+                        plugin.name,
+                        plugin.version
+                    );
+                }
+            }
+            Event::PluginInstalled(id) => println!("installed {}", id.0),
+            Event::PluginUninstalled(id) => println!("uninstalled {}", id.0),
+            Event::PluginEnabledChanged { id, enabled } => {
+                println!("{} {}", if enabled { "enabled" } else { "disabled" }, id.0)
+            }
+            other => bail!("the application reported {other:?}"),
+        }
+    }
+    Ok(())
+}
+
+/// One word (plus a reason) for a catalog status.
+fn status_text(status: &PluginStatus) -> String {
+    match status {
+        PluginStatus::Available => "available".to_owned(),
+        PluginStatus::Disabled => "disabled".to_owned(),
+        PluginStatus::Enabled => "enabled".to_owned(),
+        PluginStatus::Broken { reason } => format!("broken: {reason}"),
+        PluginStatus::NeedsConfirmation => "needs-confirmation".to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,5 +446,42 @@ mod tests {
     fn missing_home_is_an_error() {
         assert!(log_dir_from("linux", None, None).is_err());
         assert!(log_dir_from("macos", Some(""), None).is_err());
+    }
+
+    fn plugin_command(args: &[&str]) -> Command {
+        let line = std::iter::once("infamous-audio")
+            .chain(std::iter::once("plugin"))
+            .chain(args.iter().copied());
+        let cli = Cli::try_parse_from(line).expect("the command line parses");
+        match cli.command {
+            TopLevel::Plugin(command) => command.to_command(),
+            TopLevel::Logs(_) => panic!("expected the plugin subcommand"),
+        }
+    }
+
+    #[test]
+    fn the_plugin_subcommands_build_the_right_commands() {
+        let id = PluginId("com.example.a".into());
+        assert_eq!(plugin_command(&["list"]), Command::ListPlugins);
+        assert_eq!(plugin_command(&["scan"]), Command::RescanPlugins);
+        assert_eq!(
+            plugin_command(&["install", "com.example.a"]),
+            Command::InstallPlugin(id.clone())
+        );
+        assert_eq!(
+            plugin_command(&["uninstall", "com.example.a"]),
+            Command::UninstallPlugin(id.clone())
+        );
+        assert_eq!(
+            plugin_command(&["enable", "com.example.a"]),
+            Command::SetPluginEnabled {
+                id: id.clone(),
+                enabled: true,
+            }
+        );
+        assert_eq!(
+            plugin_command(&["disable", "com.example.a"]),
+            Command::SetPluginEnabled { id, enabled: false }
+        );
     }
 }

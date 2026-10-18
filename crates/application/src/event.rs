@@ -1,10 +1,11 @@
 //! Events: what happened as a result of a command. The UI updates only from events.
 
-use infamous_domain::{LoopRegion, StemId, StemMix};
+use infamous_domain::{LoopRegion, PluginId, StemId, StemMix};
 use infamous_units::FrameCount;
 
 use crate::diagnostics::{LogQueryResult, LogSettings};
 use crate::engine_ports::EngineHealth;
+use crate::plugin_ports::PluginInfo;
 
 /// Outcome notifications emitted by command handlers.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,4 +40,19 @@ pub enum Event {
     SafetyLimiterChanged(bool),
     /// Answer to `GetEngineHealth`.
     EngineHealthReported(EngineHealth),
+    /// Answer to `ListPlugins`.
+    PluginsListed(Vec<PluginInfo>),
+    /// Answer to `RescanPlugins`: the freshly scanned list.
+    PluginsRescanned(Vec<PluginInfo>),
+    /// A plugin was installed into the app-managed folder.
+    PluginInstalled(PluginId),
+    /// A plugin was removed from the app-managed folder.
+    PluginUninstalled(PluginId),
+    /// A plugin was enabled or disabled.
+    PluginEnabledChanged {
+        /// The plugin.
+        id: PluginId,
+        /// New state.
+        enabled: bool,
+    },
 }

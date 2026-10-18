@@ -1,6 +1,6 @@
 //! Ports of the audio engine.
 
-use infamous_domain::{GraphSpec, LoopRegion, StemId, StemMix};
+use infamous_domain::{EffectState, GraphSpec, LoopRegion, PluginId, SlotId, StemId, StemMix};
 use infamous_units::{FrameCount, SampleRate};
 
 use crate::ports::PortError;
@@ -29,6 +29,63 @@ pub struct EngineHealth {
     pub position: FrameCount,
 }
 
+/// One parameter of an effect, as the plugin describes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectParam {
+    /// Stable id inside the plugin.
+    pub id: u32,
+    /// Display name.
+    pub name: String,
+    /// Group path such as `Filter/Envelope`; empty for top-level parameters.
+    pub module: String,
+    /// Lowest value in the plugin's own units (CLAP `min_value`).
+    pub min: f64,
+    /// Highest value.
+    pub max: f64,
+    /// Default value.
+    pub default: f64,
+    /// Current value.
+    pub value: f64,
+    /// The current value as the plugin shows it, for example `-18.0 dB`.
+    pub text: String,
+    /// True for parameters that only take whole steps.
+    pub stepped: bool,
+}
+
+impl EffectParam {
+    /// The key this parameter is stored under in an `EffectSlot::params` map: the group
+    /// path plus the display name (`Envelope/Amount`), or just the display name for a
+    /// top-level parameter (`Amount`).
+    ///
+    /// The display name alone is not a key: two parameters with the same name in
+    /// different groups are distinct parameters, and a name-keyed map would silently bind
+    /// a saved value to whichever of them the lookup reached first (final review L-3).
+    /// The side that carries a slot's values over and the side that re-applies them both
+    /// key by this method, so the two cannot drift apart.
+    pub fn slot_key(&self) -> String {
+        if self.module.is_empty() {
+            self.name.clone()
+        } else {
+            format!("{}/{}", self.module, self.name)
+        }
+    }
+}
+
+/// An effect that is part of the running graph.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedEffect {
+    /// The slot it runs in.
+    pub slot: SlotId,
+    /// The plugin, for plugin effects.
+    pub plugin: Option<PluginId>,
+    /// Display name.
+    pub name: String,
+    /// Latency in frames that is compensated on the other stems.
+    pub latency: u32,
+    /// False when the plugin could not be loaded and the slot passes audio through.
+    pub available: bool,
+}
+
 /// The real-time engine as seen by the application layer.
 pub trait AudioEngine {
     /// Loads or updates the whole graph (diffed against the running one). On error the engine is
@@ -46,6 +103,20 @@ pub trait AudioEngine {
     fn seek(&mut self, position: FrameCount) -> Result<(), PortError>;
     /// Sets or clears the loop region.
     fn set_loop(&mut self, region: Option<LoopRegion>) -> Result<(), PortError>;
+    /// The parameters of the plugin effect in `slot`, with their current values.
+    fn effect_params(&mut self, slot: SlotId) -> Result<Vec<EffectParam>, PortError>;
+    /// Changes one parameter (in the plugin's own units) and returns it as it now stands. Takes
+    /// effect at the next audio block without a click.
+    fn set_effect_param(
+        &mut self,
+        slot: SlotId,
+        param: u32,
+        value: f64,
+    ) -> Result<EffectParam, PortError>;
+    /// The saved state of the plugin effect in `slot`, for the project file.
+    fn effect_state(&mut self, slot: SlotId) -> Result<EffectState, PortError>;
+    /// Every plugin effect of the running graph.
+    fn loaded_effects(&mut self) -> Vec<LoadedEffect>;
     /// Current health.
     fn health(&self) -> EngineHealth;
 }
@@ -79,4 +150,40 @@ pub trait OfflineRenderer {
         cancel: &CancelToken,
         progress: &mut dyn FnMut(FrameCount),
     ) -> Result<FrameCount, PortError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One parameter as an effect would report it.
+    fn listed(module: &str, name: &str) -> EffectParam {
+        EffectParam {
+            id: 1,
+            name: name.to_owned(),
+            module: module.to_owned(),
+            min: 0.0,
+            max: 1.0,
+            default: 0.0,
+            value: 0.0,
+            text: String::new(),
+            stepped: false,
+        }
+    }
+
+    /// The slot key qualifies grouped parameters and leaves top-level ones plain, so two
+    /// same-named parameters in different groups are different keys (L-3).
+    #[test]
+    fn the_slot_key_qualifies_grouped_parameters_only() {
+        assert_eq!(listed("Envelope", "Amount").slot_key(), "Envelope/Amount");
+        assert_eq!(
+            listed("Filter/Envelope", "Amount").slot_key(),
+            "Filter/Envelope/Amount"
+        );
+        assert_eq!(listed("", "Amount").slot_key(), "Amount");
+        assert_ne!(
+            listed("Filter", "Amount").slot_key(),
+            listed("Amp", "Amount").slot_key()
+        );
+    }
 }

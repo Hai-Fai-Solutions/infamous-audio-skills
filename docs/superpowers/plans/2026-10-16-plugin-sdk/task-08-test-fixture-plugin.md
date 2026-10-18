@@ -52,7 +52,7 @@ Behaviour the tests rely on:
 - CLAP id `com.hai-fai.infamous.test-fixture`, description "Test fixture, not for users",
   features `audio-effect` and `utility`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `plugins/test-fixture/Cargo.toml`:
 
@@ -113,12 +113,12 @@ infamous-plugin-compressor = { path = "plugins/compressor" }
 infamous-plugin-fixture = { path = "plugins/test-fixture" }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-plugin-fixture`
 Expected: FAIL to compile (`Fixture` and `FixtureParams` are not found).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `plugins/test-fixture/src/lib.rs`, above the tests written in Step 1:
 
@@ -287,12 +287,12 @@ impl ClapPlugin for Fixture {
 nice_plug::nice_export_clap!(Fixture);
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-plugin-fixture`
 Expected: PASS (`the_id_is_not_a_product_id`, `the_default_latency_is_zero`).
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings`, then
 `cargo fmt --all --check`, `cargo xtask arch-check` and `mise run rs-check`.

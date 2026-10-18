@@ -10,17 +10,20 @@
 **Files:**
 - Create: `crates/adapters/engine/src/clap/host.rs`, `crates/adapters/engine/src/clap/layout.rs`,
   `crates/adapters/engine/src/clap/effect.rs`, `crates/adapters/engine/tests/clap_realtime.rs`,
-  `crates/adapters/engine/tests/clap_effect.rs`
+  `crates/adapters/engine/tests/clap_effect.rs`,
+  `crates/adapters/engine/tests/support/mod.rs` (extend — Step 3),
+  `crates/adapters/engine/tests/fixtures/` (directory only; no file of this task lands in it —
+  see the note below)
 - Modify: `crates/adapters/engine/src/clap/mod.rs`
 
 **Interfaces:**
 - Consumes: `clack-host` / `clack-extensions` (pinned in Task 9); `entry::load_entry` and the
   `clap/mod.rs` skeleton from Task 9; `infamous_dsp::{AudioEffect, ChannelSupport}`;
-  `EffectSlot.state`, `EffectKind::clap`, `PluginId` (Task 16); `EffectParam` (Task 16, carried
-  over from Task 13); `support::{PathLocator, COMPRESSOR_ID, FIXTURE_ID}` (Task 9); the compressor
-  and fixture plugin libraries (Tasks 7 and 8); `ClapEffectResolver`, `CreateRequest`,
-  `CreatedEffect`, `EffectResolver` (Task 17) — the integration tests create effects through the
-  resolver, so they stay red until then.
+  `EffectSlot.state` (Task 16); `EffectKind::clap`, `PluginId` (Task 11); `EffectParam` (Task 16,
+  carried over from Task 13); `support::{PathLocator, COMPRESSOR_ID, FIXTURE_ID}` (Step 3 below
+  adds them to `tests/support/mod.rs`); the compressor and fixture plugin libraries (Tasks 7 and
+  8); `ClapEffectResolver`, `CreateRequest`, `CreatedEffect`, `EffectResolver` (Task 17) — the
+  integration tests create effects through the resolver, so they stay red until then.
 - Produces (`clap` module of `infamous-adapter-engine`):
   - `host::Flags { restart: AtomicBool, callback: AtomicBool, state_dirty: AtomicBool,
     failures: AtomicU64 }`; `HostShared` (`SharedHandler`, `HostParamsImplShared`),
@@ -64,12 +67,36 @@ Review focus 3 lands in `tests/clap_realtime.rs` below: `assert_no_alloc` wraps 
 calls, including the full-queue path, under a global `AllocDisabler` that is wired only under
 `debug_assertions`.
 
-- [ ] **Step 1: Write the failing tests**
+**Step 3 extends `tests/support/mod.rs` with the surface Tasks 14, 15 and 17 all consume.**
+`PathLocator` is a test double implementing `infamous_application::PluginLocator`: it maps the
+two CLAP ids the workspace plugins declare — `COMPRESSOR_ID` is
+`com.hai-fai.infamous.compressor` (`CLAP_ID` of `plugins/compressor/src/plugin.rs`, built by
+`clap_id!` and pinned by that crate's own test) and `FIXTURE_ID` is
+`com.hai-fai.infamous.test-fixture` (`CLAP_ID` of `plugins/test-fixture/src/lib.rs`) — to the
+built cdylibs through the file's existing `compressor()`/`fixture()` helpers, so the host tests
+load the REAL plugins without going through the filesystem catalog. An unknown id is
+`Err(LocateError::NotInstalled(id))`, never a panic:
+`a_plugin_that_is_not_installed_becomes_a_pass_through_that_keeps_its_state` depends on the
+resolver turning that error into the pass-through. The reported `version` is
+`env!("CARGO_PKG_VERSION")`: every workspace crate inherits `version = "0.11.0"` from
+`[workspace.package]`, so the engine test binary's compile-time version is also the version of
+the freshly built plugin (the compressor's own `the_plugin_reports_the_workspace_version` pins
+the same equality).
+
+**The File Structure table's `tests/fixtures/` row resolves as a directory only.** Nothing this
+task writes lands there — no test of Task 14 reads a fixture, and none of its steps produces a
+binary. The saved-state fixture the table means, `tests/fixtures/compressor-state-0.11.0.bin`,
+is created and committed by Task 15, whose **Files:** list names it and whose ignored
+`regenerate_the_reference_state` test writes it. This task names the directory only; it
+arrives with Task 15's fixture.
+
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/adapters/engine/tests/clap_realtime.rs` and
 `crates/adapters/engine/tests/clap_effect.rs` in full (below), and
 `crates/adapters/engine/src/clap/layout.rs` with only its `#[cfg(test)]` module; add
-`mod layout;` to `clap/mod.rs` for now.
+`mod layout;` to `clap/mod.rs` for now. Both test files' `use support::{…}` imports stay
+unresolved until Step 3 adds the three items.
 
 ```rust
 //! The audio thread's work on a hosted plugin must not allocate.
@@ -322,17 +349,78 @@ fn the_control_reports_the_plugin_name_and_latency() {
 ```
 
 `tests/clap_realtime.rs`'s first test calls `control.set_param`, which Task 15 implements, and all
-of them call the resolver, which Task 17 builds — that is expected, see Step 4.
+of them call the resolver, which Task 17 builds — that is expected, see Step 5.
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-adapter-engine`
-Expected: FAIL to compile. `clap_effect.rs` and `clap_realtime.rs` report `ClapEffectResolver`,
-`CreateRequest` and `EffectResolver` not found (Task 17), `EffectKind::clap`, `PluginId`,
-`EffectState` and `EffectSlot.state` not found (Task 16); `layout.rs` reports `Layout` not found
-(Step 3); carried over from Task 13, `EffectParam` is still unresolved.
+Expected: FAIL to compile, with exactly these errors and no others. `clap_effect.rs` and
+`clap_realtime.rs` report `COMPRESSOR_ID`, `FIXTURE_ID` and `PathLocator` not found in `support`
+(Step 3 adds them), and `ClapEffectResolver`, `CreateRequest`, `CreatedEffect` and
+`EffectResolver` not found in `infamous_adapter_engine` (Task 17); both files also set
+`EffectSlot.state`, a field `EffectSlot` gains only in Task 16, so `state` is reported as an
+unknown field. `layout.rs` reports `Layout`, `ChannelSupport` and `usable` not found (the
+Step-1 file carries only the test module, so `use super::*` imports none of the items the tests
+name; Step 4 fills the file). Carried over from Task 13, the `EffectParam` import in
+`src/effect_control.rs` is still unresolved — the type arrives with Task 16. `EffectKind::clap`,
+`PluginId` and `EffectState` do **not** error: Task 11 delivered all three.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Extend the shared test support**
+
+Append this to `crates/adapters/engine/tests/support/mod.rs`, after the `fixture()` helper. The
+locator sits above the two id constants so that `FIXTURE_ID` stays the file's last item — Task
+17 appends its engine helpers "after the `FIXTURE_ID` constant" (item order inside a module has
+no meaning in Rust):
+
+```rust
+use infamous_application::{LocateError, PluginLocation, PluginLocator};
+use infamous_domain::PluginId;
+
+/// Resolves a plugin id straight to the built cdylib of the corresponding workspace plugin, so
+/// the host tests load the real plugins without going through the filesystem catalog.
+pub struct PathLocator;
+
+impl PathLocator {
+    /// A locator that knows the compressor and the test fixture.
+    pub fn with_test_plugins() -> Self {
+        Self
+    }
+}
+
+impl PluginLocator for PathLocator {
+    fn locate(&self, id: &PluginId) -> Result<PluginLocation, LocateError> {
+        let path = match id.0.as_str() {
+            COMPRESSOR_ID => compressor(),
+            FIXTURE_ID => fixture(),
+            _ => return Err(LocateError::NotInstalled(id.clone())),
+        };
+        Ok(PluginLocation {
+            path,
+            // Every workspace crate takes its version from `[workspace.package]`, so this
+            // compile-time version is also the version of the freshly built plugin.
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+        })
+    }
+}
+
+/// CLAP id of the compressor plugin (`plugins/compressor`).
+pub const COMPRESSOR_ID: &str = "com.hai-fai.infamous.compressor";
+
+/// CLAP id of the test fixture plugin (`plugins/test-fixture`).
+pub const FIXTURE_ID: &str = "com.hai-fai.infamous.test-fixture";
+```
+
+The three answers the later tasks consume are fixed here: an unknown id returns
+`LocateError::NotInstalled`, the path comes from the same `compressor()`/`fixture()` →
+`plugin_library` mechanism Task 9's helpers already use (one build path, cached once per test
+binary), and `version` is the shared workspace version. `crates/adapters/engine/tests/fixtures/`
+stays empty in this task (see the note above).
+
+Run: `cargo test -p infamous-adapter-engine`
+Expected: still FAIL to compile, but the three `support` errors from Step 2 are gone; every
+other error is unchanged.
+
+- [x] **Step 4: Implement**
 
 `clap/mod.rs`: keep Task 9's re-exports and insert the three new module declarations so the
 whole `mod` list stays alphabetical (`cargo fmt` reorders module declarations and then checks
@@ -728,18 +816,19 @@ impl AudioEffect for ClapEffect {
 }
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 5: Run to verify they pass**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile with exactly the declared cross-task reds and nothing else —
-`EffectParam` (Task 16) and `ClapEffectResolver`, `CreateRequest`, `EffectResolver` (Task 17).
+`EffectParam` and the `EffectSlot.state` field (both Task 16) and `ClapEffectResolver`,
+`CreateRequest`, `CreatedEffect` and `EffectResolver` (Task 17).
 Everything this task owns is compiled by then: Task 15 adds `ClapControl` and `mod control;`,
-Task 16 the application and domain types, Task 17 the resolver that constructs `ClapEffect`. From
-Task 17 on, this file's suite is green in full: layout's two unit tests, the six `clap_effect`
-tests and both `assert_no_alloc` tests of `clap_realtime` (the first of which also needs Task 15's
-`set_param`).
+Task 16 the engine effect API and the `state` field, Task 17 the resolver that constructs
+`ClapEffect`. From Task 17 on, this file's suite is green in full: layout's two unit tests, the
+six `clap_effect` tests and both `assert_no_alloc` tests of `clap_realtime` (the first of which
+also needs Task 15's `set_param`).
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 6: Lint and commit**
 
 Run: `cargo fmt --all --check && cargo xtask arch-check`, then
 `cargo clippy -p infamous-adapter-engine --all-targets --all-features -- -D warnings`.

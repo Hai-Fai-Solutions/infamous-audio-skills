@@ -24,6 +24,14 @@ pub trait AudioEffect: Send {
     /// Clears internal state (called on seek).
     fn reset(&mut self);
 
+    /// Hands queued control changes to the effect without processing audio.
+    ///
+    /// The device callback calls this even in phases that run no audio through the effects,
+    /// so a change made while the engine is stopped still reaches the effect before anything
+    /// can read its state. The default does nothing: an effect whose only input is `process`
+    /// has already applied everything there.
+    fn flush_params(&mut self) {}
+
     /// Processes one block in place; all channel slices have the same length.
     fn process(&mut self, channels: &mut [&mut [f32]]);
 }

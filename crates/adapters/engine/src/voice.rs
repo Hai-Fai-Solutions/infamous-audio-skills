@@ -166,6 +166,11 @@ impl Voice {
             .replace(&mut self.chain, chain, frames, retire);
     }
 
+    /// Hands queued parameter changes to the chain without processing a block.
+    pub fn flush_params(&mut self) {
+        self.transition.flush_params(&mut self.chain);
+    }
+
     /// Changes the latency-compensation delay while keeping the chain's effect state.
     pub fn set_pdc(&mut self, compensation: Compensation, retire: &mut Retirer) {
         self.transition
@@ -517,6 +522,7 @@ mod tests {
             id: infamous_domain::SlotId(1),
             kind: infamous_domain::EffectKind("gain".into()),
             bypassed: false,
+            state: None,
             params: std::collections::BTreeMap::from([("db".to_owned(), db)]),
         };
         Box::new(ChainRuntime::build(&[&slot], 1, registry, RATE).unwrap())

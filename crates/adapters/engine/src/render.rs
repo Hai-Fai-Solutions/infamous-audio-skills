@@ -9,6 +9,7 @@ use infamous_units::FrameCount;
 
 use crate::compile::{CompileContext, build_master, build_voices};
 use crate::core::RealtimeCore;
+use crate::effect_control::ControlSink;
 use crate::input::DirectInput;
 use crate::registry::{CompileError, EffectRegistry};
 use crate::retire::Retirer;
@@ -42,6 +43,7 @@ impl OfflineRenderer for OfflineEngine {
             registry: &self.registry,
             max_block: MAX_BLOCK,
             ramp_frames: RAMP_FRAMES,
+            controls: ControlSink::default(),
         };
         let opener = &self.opener;
         let voices = build_voices(spec, &ctx, &mut |stem| {
@@ -130,6 +132,7 @@ mod tests {
             id: SlotId(id),
             kind: EffectKind("lowpass".into()),
             bypassed: false,
+            state: None,
             params: BTreeMap::from([("hz".to_owned(), 2_000.0), ("q".to_owned(), 0.7)]),
         }
     }
@@ -139,6 +142,7 @@ mod tests {
             id: SlotId(id),
             kind: EffectKind("gain".into()),
             bypassed: false,
+            state: None,
             params: BTreeMap::from([("db".to_owned(), db)]),
         }
     }
@@ -365,6 +369,7 @@ mod tests {
             id: SlotId(1),
             kind: EffectKind("nope".into()),
             bypassed: false,
+            state: None,
             params: BTreeMap::new(),
         }];
         let spec = graph(vec![s]);
@@ -410,6 +415,7 @@ mod tests {
             id: SlotId(9),
             kind: EffectKind("negate".into()),
             bypassed: false,
+            state: None,
             params: BTreeMap::new(),
         }];
         let spec = graph(vec![s]);
@@ -449,6 +455,7 @@ mod tests {
             id: SlotId(9),
             kind: EffectKind("latent10".into()),
             bypassed: false,
+            state: None,
             params: BTreeMap::new(),
         }];
         let sb = stem(2, "b", Channels::Mono, frames as u64);
@@ -457,6 +464,7 @@ mod tests {
             id: SlotId(10),
             kind: EffectKind("latent10".into()),
             bypassed: false,
+            state: None,
             params: BTreeMap::new(),
         }];
         let mut registry = EffectRegistry::with_builtin();

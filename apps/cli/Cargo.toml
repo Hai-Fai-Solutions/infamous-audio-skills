@@ -15,7 +15,9 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 infamous-adapter-logging.workspace = true
+infamous-adapter-plugins.workspace = true
 infamous-application.workspace = true
+infamous-domain.workspace = true
 serde_json.workspace = true
 time.workspace = true
 tracing.workspace = true
@@ -24,7 +26,6 @@ uuid.workspace = true
 [dev-dependencies]
 infamous-adapter-engine.workspace = true
 infamous-adapter-audio-files.workspace = true
-infamous-domain.workspace = true
 infamous-dsp.workspace = true
 infamous-units.workspace = true
 hound.workspace = true

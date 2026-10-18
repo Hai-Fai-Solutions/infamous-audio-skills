@@ -31,6 +31,17 @@ impl Db {
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
 pub struct Hz(pub f32);
 
+/// A duration in milliseconds (attack and release times).
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default)]
+pub struct Milliseconds(pub f32);
+
+impl Milliseconds {
+    /// This duration in seconds.
+    pub fn to_seconds(self) -> Seconds {
+        Seconds(f64::from(self.0) / 1000.0)
+    }
+}
+
 /// A duration or position in seconds.
 #[derive(Debug, Clone, Copy, PartialEq, PartialOrd, Default)]
 pub struct Seconds(pub f64);
@@ -84,6 +95,11 @@ mod tests {
         let rate = SampleRate(48_000);
         assert_eq!(rate.frames_in(Seconds(0.5)), FrameCount(24_000));
         assert!((FrameCount(48_000).to_seconds(rate).0 - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn milliseconds_convert_to_seconds() {
+        assert!((Milliseconds(250.0).to_seconds().0 - 0.25).abs() < 1e-12);
     }
 
     #[test]

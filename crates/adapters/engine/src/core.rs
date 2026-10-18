@@ -34,6 +34,11 @@ impl MasterRuntime {
             limiter.set_enabled(enabled);
         }
     }
+
+    /// Hands queued parameter changes to the master chain without processing a block.
+    pub fn flush_params(&mut self) {
+        self.transition.flush_params(&mut self.chain);
+    }
 }
 
 /// Voices, master and the bus. `process_block` is the only real-time entry point.
@@ -103,6 +108,14 @@ impl RealtimeCore {
             out[2 * i + 1] = r[i];
         }
     }
+
+    /// Hands queued control changes to every effect without running a block.
+    pub fn flush_params(&mut self) {
+        for voice in &mut self.voices {
+            voice.flush_params();
+        }
+        self.master.flush_params();
+    }
 }
 
 #[cfg(test)]
@@ -116,6 +129,7 @@ mod tests {
         use crate::EffectRegistry;
         use crate::compile::{CompileContext, build_master, build_voices};
         use crate::core::RealtimeCore;
+        use crate::effect_control::ControlSink;
         use crate::input::DirectInput;
         use crate::retire::Retirer;
         use infamous_application::SourceOpener;
@@ -134,6 +148,7 @@ mod tests {
             registry: &registry,
             max_block: 512,
             ramp_frames: 240,
+            controls: ControlSink::default(),
         };
         let voices = build_voices(&spec, &ctx, &mut |s| {
             let reader = o.open(&s.source).map_err(|e| crate::CompileError::Source {
@@ -160,6 +175,7 @@ mod tests {
         use crate::chain::ChainRuntime;
         use crate::compile::{CompileContext, build_master, build_voices};
         use crate::core::RealtimeCore;
+        use crate::effect_control::ControlSink;
         use crate::input::DirectInput;
         use crate::retire::Retirer;
         use infamous_application::SourceOpener;
@@ -172,6 +188,7 @@ mod tests {
             registry: &registry,
             max_block: 512,
             ramp_frames: 240,
+            controls: ControlSink::default(),
         };
         let voices = build_voices(&spec, &ctx, &mut |s| {
             let reader = o.open(&s.source).map_err(|e| crate::CompileError::Source {
@@ -188,6 +205,7 @@ mod tests {
                 id: SlotId(1),
                 kind: EffectKind("gain".into()),
                 bypassed: false,
+                state: None,
                 params: std::collections::BTreeMap::from([("db".to_owned(), db)]),
             };
             Box::new(ChainRuntime::build(&[&slot], 2, &registry, RATE).unwrap())

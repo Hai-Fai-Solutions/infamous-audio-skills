@@ -18,7 +18,7 @@
 
 **Interfaces:**
 - Consumes: `ParamChange`, `CHANGE_QUEUE` and `host::{Flags, Host}` (Task 14); `EffectParam`
-  (Task 16); `EffectState` (Task 16); `ClapEffectResolver`, `CreateRequest`, `CreatedEffect`,
+  (Task 16); `EffectState` (Task 11); `ClapEffectResolver`, `CreateRequest`, `CreatedEffect`,
   `EffectResolver` (Task 17); `support::{PathLocator, COMPRESSOR_ID}` (Task 9); the compressor
   plugin (Task 7); `clack_extensions::params::{ParamInfoBuffer, ParamInfoFlags, PluginParams}` and
   `clack_extensions::state::PluginState` (pinned in Task 9); `rtrb::Producer` (workspace
@@ -67,7 +67,7 @@ round-trip of the current build. It is produced by the `#[ignore]`d
 state means, and keep the old fixtures. Review focus 7 (state round-trips through a real plugin)
 lands in `clap_state.rs`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/adapters/engine/tests/clap_params.rs` and
 `crates/adapters/engine/tests/clap_state.rs` in full (below). `clap_state.rs` also carries the
@@ -356,15 +356,15 @@ fn regenerate_the_reference_state() {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile, in the order of discovery: carried over from Task 14,
 `ClapEffectResolver`, `CreateRequest`, `EffectResolver` (Task 17); `EffectParam` (Task 16);
-`EffectState`, `EffectKind::clap`, `PluginId` and `EffectSlot.state` (Task 16). Nothing here
-names `ClapControl` yet — Step 3 adds the module.
+`EffectState`, `EffectKind::clap` and `PluginId` (Task 11); `EffectSlot.state` (Task 16). Nothing
+here names `ClapControl` yet — Step 3 adds the module.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Add `mod control;` to `crates/adapters/engine/src/clap/mod.rs` — alphabetically, so it comes
 before `mod effect;` — then create `crates/adapters/engine/src/clap/control.rs` in full:
@@ -544,18 +544,19 @@ impl EffectControl for ClapControl {
 }
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile with exactly the declared cross-task reds and nothing else —
-`EffectParam`, `EffectState`, `EffectKind::clap`, `PluginId`, `EffectSlot.state` (Task 16) and
-`ClapEffectResolver`, `CreateRequest`, `EffectResolver` (Task 17); `ClapControl` itself compiles.
+`EffectState`, `EffectKind::clap` and `PluginId` (Task 11); `EffectParam` and `EffectSlot.state`
+(Task 16); and `ClapEffectResolver`, `CreateRequest`, `EffectResolver` (Task 17); `ClapControl`
+itself compiles.
 From Task 17 on this file's suite is green in full: the six `clap_params` tests (clamping, the
 full queue as an error, sound parity with the DSP) and the three active `clap_state` tests plus
 the ignored fixture writer — including the placeholder case that only Task 17's resolver can
 produce.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo fmt --all --check && cargo xtask arch-check`, then
 `cargo clippy -p infamous-adapter-engine --all-targets --all-features -- -D warnings`.

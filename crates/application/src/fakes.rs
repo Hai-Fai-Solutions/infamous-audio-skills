@@ -10,14 +10,22 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::diagnostics::{LogQuery, LogQueryResult, LogRecord, LogSettings};
-use crate::engine_ports::{AudioEngine, EngineHealth, OfflineRenderer, RenderRequest, RenderSink};
+use crate::engine_ports::{
+    AudioEngine, EffectParam, EngineHealth, LoadedEffect, OfflineRenderer, RenderRequest,
+    RenderSink,
+};
+use crate::plugin_ports::{
+    LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PluginStatus,
+};
 use crate::ports::{Clock, LogControl, LogStore, Metrics, Outcome, PortError};
 use crate::render_mix::{OutputFile, OutputFileFactory, OutputFormat};
 use crate::source_ports::{
     AudioDecoder, CacheWriter, CancelToken, ContentHash, DecodeStream, DecodedInfo, Resampler,
     ResamplerFactory, SourceCache, SourceInfo,
 };
-use infamous_domain::{CacheKey, Channels, GraphSpec, LoopRegion, StemId, StemMix};
+use infamous_domain::{
+    CacheKey, Channels, EffectState, GraphSpec, LoopRegion, PluginId, SlotId, StemId, StemMix,
+};
 use infamous_units::{FrameCount, SampleRate};
 
 /// `LogControl` that stores settings in memory and records every successful apply.
@@ -190,6 +198,15 @@ pub enum EngineCall {
     Seek(FrameCount),
     /// `set_loop`
     SetLoop(Option<LoopRegion>),
+    /// `set_effect_param`
+    SetEffectParam {
+        /// The slot.
+        slot: SlotId,
+        /// The parameter id.
+        param: u32,
+        /// The value asked for.
+        value: f64,
+    },
 }
 
 /// `AudioEngine` that records its calls; clones share state.
@@ -198,6 +215,9 @@ pub struct FakeEngine {
     calls: Rc<RefCell<Vec<EngineCall>>>,
     failure: Rc<RefCell<Option<String>>>,
     health: Rc<RefCell<EngineHealth>>,
+    effect_params: Rc<RefCell<HashMap<SlotId, Vec<EffectParam>>>>,
+    effect_states: Rc<RefCell<HashMap<SlotId, Vec<u8>>>>,
+    loaded: Rc<RefCell<Vec<LoadedEffect>>>,
 }
 
 impl FakeEngine {
@@ -217,7 +237,27 @@ impl FakeEngine {
                 playing: false,
                 position: FrameCount(0),
             })),
+            effect_params: Rc::default(),
+            effect_states: Rc::default(),
+            loaded: Rc::default(),
         }
+    }
+
+    /// Makes `slot` look like a plugin effect with these parameters.
+    pub fn with_effect_params(self, slot: SlotId, params: Vec<EffectParam>) -> Self {
+        self.effect_params.borrow_mut().insert(slot, params);
+        self
+    }
+
+    /// Makes `slot` save `state`.
+    pub fn with_effect_state(self, slot: SlotId, state: Vec<u8>) -> Self {
+        self.effect_states.borrow_mut().insert(slot, state);
+        self
+    }
+
+    /// Replaces the list of loaded effects.
+    pub fn set_loaded_effects(&self, effects: Vec<LoadedEffect>) {
+        *self.loaded.borrow_mut() = effects;
     }
 
     /// Calls received so far.
@@ -276,6 +316,39 @@ impl AudioEngine for FakeEngine {
     }
     fn set_loop(&mut self, region: Option<LoopRegion>) -> Result<(), PortError> {
         self.record(EngineCall::SetLoop(region))
+    }
+    fn effect_params(&mut self, slot: SlotId) -> Result<Vec<EffectParam>, PortError> {
+        self.effect_params
+            .borrow()
+            .get(&slot)
+            .cloned()
+            .ok_or_else(|| PortError(format!("slot {} has no plugin effect", slot.0)))
+    }
+    fn set_effect_param(
+        &mut self,
+        slot: SlotId,
+        param: u32,
+        value: f64,
+    ) -> Result<EffectParam, PortError> {
+        self.record(EngineCall::SetEffectParam { slot, param, value })?;
+        let mut all = self.effect_params.borrow_mut();
+        let known = all
+            .get_mut(&slot)
+            .and_then(|params| params.iter_mut().find(|p| p.id == param))
+            .ok_or_else(|| PortError(format!("slot {} has no parameter {param}", slot.0)))?;
+        known.value = value.clamp(known.min, known.max);
+        known.text = known.value.to_string();
+        Ok(known.clone())
+    }
+    fn effect_state(&mut self, slot: SlotId) -> Result<EffectState, PortError> {
+        self.effect_states
+            .borrow()
+            .get(&slot)
+            .map(|bytes| EffectState::new(bytes.clone()))
+            .ok_or_else(|| PortError(format!("slot {} has no plugin effect", slot.0)))
+    }
+    fn loaded_effects(&mut self) -> Vec<LoadedEffect> {
+        self.loaded.borrow().clone()
     }
     fn health(&self) -> EngineHealth {
         *self.health.borrow()
@@ -637,5 +710,200 @@ mod tests {
         );
         assert!(result.truncated);
         assert_eq!(store.queried_directories(), vec![PathBuf::from("/logs")]);
+    }
+}
+
+/// One call received by [`FakePluginCatalog`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogCall {
+    /// `rescan`
+    Rescan,
+    /// `install`
+    Install(PluginId),
+    /// `uninstall`
+    Uninstall(PluginId),
+    /// `set_enabled`
+    SetEnabled(PluginId, bool),
+}
+
+/// `PluginCatalog` over an in-memory list; clones share state.
+#[derive(Debug, Clone, Default)]
+pub struct FakePluginCatalog {
+    plugins: Arc<Mutex<Vec<PluginInfo>>>,
+    calls: Arc<Mutex<Vec<CatalogCall>>>,
+    failure: Arc<Mutex<Option<String>>>,
+}
+
+impl FakePluginCatalog {
+    /// A catalog that lists `plugins`.
+    pub fn with_plugins(plugins: Vec<PluginInfo>) -> Self {
+        Self {
+            plugins: Arc::new(Mutex::new(plugins)),
+            ..Self::default()
+        }
+    }
+
+    /// Calls received so far.
+    pub fn calls(&self) -> Vec<CatalogCall> {
+        locked(&self.calls).clone()
+    }
+
+    /// Makes every later call fail with `message`.
+    pub fn fail_with(&self, message: &str) {
+        *locked(&self.failure) = Some(message.to_owned());
+    }
+
+    fn start(&self, call: CatalogCall) -> Result<(), PortError> {
+        if let Some(message) = locked(&self.failure).clone() {
+            return Err(PortError(message));
+        }
+        locked(&self.calls).push(call);
+        Ok(())
+    }
+
+    fn change(
+        &self,
+        id: &PluginId,
+        apply: impl FnOnce(&mut PluginInfo) -> Result<(), PortError>,
+    ) -> Result<(), PortError> {
+        let mut plugins = locked(&self.plugins);
+        let plugin = plugins
+            .iter_mut()
+            .find(|p| &p.id == id)
+            .ok_or_else(|| PortError(format!("unknown plugin {}", id.0)))?;
+        apply(plugin)
+    }
+}
+
+impl PluginLocator for FakePluginCatalog {
+    fn locate(&self, id: &PluginId) -> Result<PluginLocation, LocateError> {
+        let plugins = locked(&self.plugins);
+        let plugin = plugins
+            .iter()
+            .find(|p| &p.id == id)
+            .ok_or_else(|| LocateError::NotInstalled(id.clone()))?;
+        match &plugin.status {
+            PluginStatus::Enabled => Ok(PluginLocation {
+                path: PathBuf::from(format!("/plugins/{}.clap", id.0)),
+                version: plugin.version.clone(),
+            }),
+            PluginStatus::Available => Err(LocateError::NotInstalled(id.clone())),
+            PluginStatus::Disabled => Err(LocateError::Disabled(id.clone())),
+            PluginStatus::Broken { reason } => Err(LocateError::Unusable {
+                id: id.clone(),
+                reason: reason.clone(),
+            }),
+            PluginStatus::NeedsConfirmation => Err(LocateError::Unusable {
+                id: id.clone(),
+                reason: "was active during a crash".to_owned(),
+            }),
+        }
+    }
+}
+
+impl PluginCatalog for FakePluginCatalog {
+    fn list(&self) -> Vec<PluginInfo> {
+        locked(&self.plugins).clone()
+    }
+
+    fn rescan(&self) -> Result<Vec<PluginInfo>, PortError> {
+        self.start(CatalogCall::Rescan)?;
+        Ok(self.list())
+    }
+
+    fn install(&self, id: &PluginId) -> Result<(), PortError> {
+        self.start(CatalogCall::Install(id.clone()))?;
+        self.change(id, |p| {
+            if p.status != PluginStatus::Available {
+                return Err(PortError(format!("{} is not available", id.0)));
+            }
+            p.status = PluginStatus::Disabled;
+            Ok(())
+        })
+    }
+
+    fn uninstall(&self, id: &PluginId) -> Result<(), PortError> {
+        self.start(CatalogCall::Uninstall(id.clone()))?;
+        self.change(id, |p| {
+            p.status = PluginStatus::Available;
+            Ok(())
+        })
+    }
+
+    fn set_enabled(&self, id: &PluginId, enabled: bool) -> Result<(), PortError> {
+        self.start(CatalogCall::SetEnabled(id.clone(), enabled))?;
+        self.change(id, |p| {
+            p.status = if enabled {
+                PluginStatus::Enabled
+            } else {
+                PluginStatus::Disabled
+            };
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+mod plugin_catalog_tests {
+    use super::*;
+    use crate::plugin_ports::PluginOrigin;
+
+    fn info(id: &str, status: PluginStatus) -> PluginInfo {
+        PluginInfo {
+            id: PluginId(id.to_owned()),
+            name: id.to_owned(),
+            vendor: "v".into(),
+            version: "1.0".into(),
+            description: None,
+            features: vec![],
+            origin: PluginOrigin::FirstParty,
+            status,
+        }
+    }
+
+    #[test]
+    fn only_enabled_plugins_can_be_located() {
+        let catalog = FakePluginCatalog::with_plugins(vec![
+            info("on", PluginStatus::Enabled),
+            info("off", PluginStatus::Disabled),
+            info("new", PluginStatus::Available),
+        ]);
+        assert!(catalog.locate(&PluginId("on".into())).is_ok());
+        assert_eq!(
+            catalog.locate(&PluginId("off".into())),
+            Err(LocateError::Disabled(PluginId("off".into())))
+        );
+        assert_eq!(
+            catalog.locate(&PluginId("new".into())),
+            Err(LocateError::NotInstalled(PluginId("new".into())))
+        );
+        assert_eq!(
+            catalog.locate(&PluginId("missing".into())),
+            Err(LocateError::NotInstalled(PluginId("missing".into())))
+        );
+    }
+
+    #[test]
+    fn install_enable_and_uninstall_walk_the_life_cycle() {
+        let catalog = FakePluginCatalog::with_plugins(vec![info("p", PluginStatus::Available)]);
+        let id = PluginId("p".into());
+        catalog.install(&id).unwrap();
+        assert_eq!(catalog.list()[0].status, PluginStatus::Disabled);
+        catalog.set_enabled(&id, true).unwrap();
+        assert_eq!(catalog.list()[0].status, PluginStatus::Enabled);
+        catalog.uninstall(&id).unwrap();
+        assert_eq!(catalog.list()[0].status, PluginStatus::Available);
+        assert_eq!(catalog.calls().len(), 3);
+    }
+
+    #[test]
+    fn failures_are_reported_and_not_recorded() {
+        let catalog = FakePluginCatalog::default();
+        catalog.fail_with("disk full");
+        assert_eq!(
+            catalog.rescan().unwrap_err(),
+            PortError("disk full".to_owned())
+        );
+        assert!(catalog.calls().is_empty());
     }
 }

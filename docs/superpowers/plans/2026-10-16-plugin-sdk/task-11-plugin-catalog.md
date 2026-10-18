@@ -1,25 +1,36 @@
-# Task 11 — The catalog and the enabled state
+# Task 11 — The plugin vocabulary, the catalog and the enabled state
 
 > This is Task 11 of the plugin SDK plan. Tasks run test-first, in order. Global constraints,
 > design decisions, review focus and the file structure live in
 > [`shared-constraints.md`](shared-constraints.md); the index and the orchestrator prompt are
 > [`README.md`](README.md).
 
-### Task 11: the catalog and the enabled state
+### Task 11: the plugin vocabulary, the catalog and the enabled state
 
 **Files:**
-- Create: `crates/adapters/plugins/src/state.rs`, `src/catalog.rs`,
+- Create: `crates/domain/src/plugin.rs`, `crates/application/src/plugin_ports.rs`,
+  `crates/adapters/plugins/src/state.rs`, `src/catalog.rs`,
   `crates/adapters/plugins/tests/catalog.rs`,
   `crates/adapters/plugins/tests/real_helper.rs`
-- Modify: `crates/adapters/plugins/src/lib.rs`
+- Modify: `crates/domain/src/lib.rs`, `crates/application/src/lib.rs`,
+  `crates/adapters/plugins/src/lib.rs`
 
 **Interfaces:**
 - Consumes: Task 10's `PluginDirs`, `Manifest`, `hash_bundle` and its `BundleScanner` trait and
   `parse_report` — the catalog drives every scan through them; `infamous_application::PortError`
-  (exists since sub-project 1) and `infamous_application::{LocateError, PluginCatalog, PluginInfo,
-  PluginLocation, PluginLocator, PluginOrigin, PluginStatus}`; `infamous_domain::PluginId`;
-  `serde` (derive), `serde_json`, `tracing`; `tempfile` as a dev-dependency. Read the **ordering**
-  note below before you start.
+  (exists since sub-project 1); `thiserror` in `application` (already a dependency); `serde`
+  (derive), `serde_json`, `tracing`; `tempfile` as a dev-dependency.
+- Produces (`infamous_domain`): `PluginId(pub String)`; `EffectState(Arc<[u8]>)` with
+  `EffectState::new(Vec<u8>)` and `as_bytes(&self) -> &[u8]`; `EffectKind::clap(&PluginId) ->
+  EffectKind` producing the kind `clap:<plugin id>`; `EffectKind::plugin_id(&self) ->
+  Option<PluginId>`.
+- Produces (`infamous_application`): `PluginOrigin::{FirstParty, ThirdParty}`;
+  `PluginStatus::{Available, Disabled, Enabled, Broken { reason }, NeedsConfirmation}`;
+  `PluginInfo { id, name, vendor, version, description, features, origin, status }`;
+  `PluginLocation { path, version }`; `LocateError::{NotInstalled, Disabled, Unusable}`;
+  `trait PluginLocator: Send + Sync { fn locate(&self, &PluginId) -> Result<PluginLocation,
+  LocateError> }`; `trait PluginCatalog: PluginLocator { list, rescan, install, uninstall,
+  set_enabled }`.
 - Produces (`infamous-adapter-plugins`):
   - `CatalogConfig { bundled_dir: PathBuf, dirs: PluginDirs, allow_third_party: bool }`;
     `FolderCatalog::open(config: CatalogConfig, scanner: Box<dyn BundleScanner>) -> Result<Self,
@@ -28,20 +39,25 @@
   - crate-private: `CatalogState { enabled, active, suspects: BTreeSet<String> }` with `load`,
     `save` and `recover_from_crash`.
 
-**Ordering.** `PluginCatalog`, `PluginLocator`, `PluginInfo`, `PluginLocation`, `PluginOrigin`,
-`PluginStatus` and `LocateError` live in `crates/application/src/plugin_ports.rs`, and `PluginId`
-— with `EffectState`, the `EffectSlot` state — lives in `crates/domain/src/plugin.rs`. The file
-structure in `shared-constraints.md` assigns both files to Task 16, which the plan runs *after*
-this task — this task only consumes them. If `git grep -q 'trait PluginCatalog'
-crates/application` fails, stop and report that to the orchestrator: do not create the ports here,
-and do not weaken the traits to fit. (`PortError` is the exception: it already exists in
-`crates/application/src/ports.rs`.)
+**Read this before you start — the vocabulary.** This task owns the plugin vocabulary, and every
+later task consumes it from here without ever recreating it: Tasks 12, 16, 17, 18 and 19 all use
+these types. `crates/domain/src/plugin.rs` and `crates/application/src/plugin_ports.rs` are pure
+value types and traits with no engine dependency, so they sit ahead of their first consumer — this
+catalog. The layer rules allow it: domain depends on `units` only, and `plugin.rs` uses nothing but
+`std` and `crate::stem::EffectKind`, and `application` may depend on `domain`. `EffectState` is
+`Arc<[u8]>`: `EffectSlot` derives `PartialEq` and graphs are cloned and diffed on every `load`, so
+states stay cheap to copy and compare. (`EffectSlot` itself gains its `state` field in Task 16;
+nothing in this task needs it.) The `clap:` kind prefix written by `EffectKind::clap` is the seam
+the resolver task hangs a plugin resolver on: kinds are plain strings, so the engine keeps
+resolving built-ins from its registry and routes `clap:*` to the plugin host without domain ever
+learning about CLAP. `PortError` is not created here: it already exists in
+`crates/application/src/ports.rs`.
 
 **Ordering — `tests/real_helper.rs`.** It builds two real artifacts: the helper binary
 `infamous-plugin-scan` (Task 9) and the first-party `plugins/compressor` bundle (Task 7), so both
 must be done before this task runs. It drives `FolderCatalog` through the real `ProcessScanner`,
 which Task 12 adds, so the file is written here with the rest of the tests but joins the
-compile-and-run surface in Task 12: the commands in Steps 2, 4 and 5 name the targets this task
+compile-and-run surface in Task 12: the commands in Steps 3, 5 and 6 name the targets this task
 creates (`--lib --test catalog`), and Task 12's full-crate run covers `real_helper`.
 
 **Origins and the experimental gate (D6).** `PluginOrigin::FirstParty` covers the bundled folder
@@ -77,7 +93,47 @@ not fatal" test that `shared-constraints.md` calls `a_broken_bundle_is_reported_
 `a_first_party_plugin_whose_hash_does_not_match_is_rejected`. Use the names in the test file; the
 other pair is the review document's shorthand for the same tests.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests for the vocabulary**
+
+Create `crates/domain/src/plugin.rs` with **only** its `#[cfg(test)]` module, and declare the
+module in `crates/domain/src/lib.rs` (`mod plugin;` after `mod graph;` and
+`pub use plugin::{EffectState, PluginId};` after the `graph` re-export):
+
+```rust
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clap_kind_round_trips_to_its_plugin_id() {
+        let id = PluginId("com.hai-fai.infamous.compressor".into());
+        let kind = EffectKind::clap(&id);
+        assert_eq!(kind.0, "clap:com.hai-fai.infamous.compressor");
+        assert_eq!(kind.plugin_id(), Some(id));
+    }
+
+    #[test]
+    fn built_in_and_empty_kinds_name_no_plugin() {
+        assert_eq!(EffectKind("gain".into()).plugin_id(), None);
+        assert_eq!(EffectKind("clap:".into()).plugin_id(), None);
+    }
+
+    #[test]
+    fn states_compare_by_content_and_clone_cheaply() {
+        let a = EffectState::new(vec![1, 2, 3]);
+        assert_eq!(a, EffectState::new(vec![1, 2, 3]));
+        assert_ne!(a, EffectState::new(vec![1]));
+        assert_eq!(a.clone().as_bytes(), &[1, 2, 3]);
+    }
+}
+```
+
+`crates/application/src/plugin_ports.rs` gets no `#[cfg(test)]` module of its own — its behaviour
+is tested through the catalog adapter, and the `tests/catalog.rs` written in Step 2 is its red: it
+imports `infamous_application::{LocateError, PluginCatalog, PluginLocator, PluginOrigin,
+PluginStatus}`, none of which exists until Step 4 creates the file.
+
+- [x] **Step 2: Write the failing tests**
 
 Extend `crates/adapters/plugins/src/lib.rs` with this task's two modules — the finished file
 (Task 12 adds `process_scanner`):
@@ -549,15 +605,187 @@ fn the_real_compressor_goes_from_available_to_locatable() {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 3: Run to verify failure**
 
-Run: `cargo test -p infamous-adapter-plugins --lib --test catalog`
-Expected: FAIL to compile: `lib.rs` declares `mod catalog;` but `src/catalog.rs` does not exist
-yet, its `pub use catalog::{CatalogConfig, FolderCatalog}` names items that do not exist, and the
-`state.rs` tests call `CatalogState::load`, `save` and `recover_from_crash`, which do not exist.
-This command does not compile `tests/real_helper.rs` — that needs `ProcessScanner` (Task 12).
+Run: `cargo test -p infamous-domain`, then `cargo test -p infamous-adapter-plugins --lib --test
+catalog`.
+Expected: both FAIL to compile. `domain` reports `EffectKind::clap`, `PluginId` and `EffectState`
+not found in the new `plugin` module. The adapter crate reports `lib.rs` declares `mod catalog;`
+but `src/catalog.rs` does not exist yet, its `pub use catalog::{CatalogConfig, FolderCatalog}`
+names items that do not exist, the `state.rs` tests call `CatalogState::load`, `save` and
+`recover_from_crash`, which do not exist, and neither the catalog ports nor `PluginId` exist to
+import (Step 4 creates them). This command does not compile `tests/real_helper.rs` — that needs
+`ProcessScanner` (Task 12).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 4: Implement**
+
+`crates/domain/src/plugin.rs`, above the tests:
+
+```rust
+//! Identity of plugins and the saved state of an effect.
+
+use std::sync::Arc;
+
+use crate::stem::EffectKind;
+
+/// Prefix of an [`EffectKind`] that names a CLAP plugin: `clap:<plugin id>`.
+const CLAP_KIND_PREFIX: &str = "clap:";
+
+/// The CLAP id of a plugin, for example `com.hai-fai.infamous.compressor`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PluginId(pub String);
+
+/// The saved state of one effect: the opaque bytes its plugin wrote.
+///
+/// Cloning is cheap (shared bytes), so graphs that carry states stay cheap to copy and compare.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectState(Arc<[u8]>);
+
+impl EffectState {
+    /// A state made of `bytes`.
+    pub fn new(bytes: Vec<u8>) -> Self {
+        Self(bytes.into())
+    }
+
+    /// The saved bytes.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl EffectKind {
+    /// The kind of an effect that is the CLAP plugin `id`.
+    pub fn clap(id: &PluginId) -> Self {
+        Self(format!("{CLAP_KIND_PREFIX}{}", id.0))
+    }
+
+    /// The plugin this kind names, if it names one (built-in kinds return `None`).
+    pub fn plugin_id(&self) -> Option<PluginId> {
+        self.0
+            .strip_prefix(CLAP_KIND_PREFIX)
+            .filter(|id| !id.is_empty())
+            .map(|id| PluginId(id.to_owned()))
+    }
+}
+```
+
+`crates/application/src/plugin_ports.rs` in full (no `#[cfg(test)]` module of its own; its
+behaviour is tested through the catalog adapter of this task):
+
+```rust
+//! Ports for finding, installing and enabling plugins.
+
+use std::path::PathBuf;
+
+use infamous_domain::PluginId;
+
+use crate::ports::PortError;
+
+/// Who made a plugin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginOrigin {
+    /// Ships with the app and is verified by hash.
+    FirstParty,
+    /// Found in a system plugin folder; only usable with the experimental setting.
+    ThirdParty,
+}
+
+/// Where a plugin is in its life cycle (spec section 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginStatus {
+    /// Ships with the app but is not installed yet.
+    Available,
+    /// Installed and switched off; not loaded.
+    Disabled,
+    /// Installed and ready to load.
+    Enabled,
+    /// Cannot be used; the reason is shown to the user.
+    Broken {
+        /// Why.
+        reason: String,
+    },
+    /// Was active during a crash; enabling it again asks for confirmation first.
+    NeedsConfirmation,
+}
+
+/// What the catalog knows about one plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginInfo {
+    /// CLAP id.
+    pub id: PluginId,
+    /// Display name.
+    pub name: String,
+    /// Vendor.
+    pub vendor: String,
+    /// Version string of the installed or available file.
+    pub version: String,
+    /// One-line description.
+    pub description: Option<String>,
+    /// CLAP feature tags.
+    pub features: Vec<String>,
+    /// First or third party.
+    pub origin: PluginOrigin,
+    /// Life-cycle state.
+    pub status: PluginStatus,
+}
+
+/// The file to load for a plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginLocation {
+    /// The CLAP bundle.
+    pub path: PathBuf,
+    /// Version of the file at `path`.
+    pub version: String,
+}
+
+/// Why a plugin cannot be loaded right now.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LocateError {
+    /// No such plugin is installed.
+    #[error("plugin {0:?} is not installed")]
+    NotInstalled(PluginId),
+    /// The plugin is installed but switched off.
+    #[error("plugin {0:?} is disabled")]
+    Disabled(PluginId),
+    /// The plugin is installed but unusable (failed verification, scan failure, crash suspect).
+    #[error("plugin {id:?} cannot be used: {reason}")]
+    Unusable {
+        /// The plugin.
+        id: PluginId,
+        /// Why.
+        reason: String,
+    },
+}
+
+/// Finds the file of an enabled plugin. Used by the audio engine when it creates an effect.
+pub trait PluginLocator: Send + Sync {
+    /// The file to load for `id`, or why there is none.
+    fn locate(&self, id: &PluginId) -> Result<PluginLocation, LocateError>;
+}
+
+/// The plugin catalog: what exists, what is installed and what is enabled.
+pub trait PluginCatalog: PluginLocator {
+    /// Every known plugin.
+    fn list(&self) -> Vec<PluginInfo>;
+    /// Looks at the plugin folders again and returns the new list.
+    fn rescan(&self) -> Result<Vec<PluginInfo>, PortError>;
+    /// Installs an available plugin into the app-managed folder (disabled until enabled).
+    fn install(&self, id: &PluginId) -> Result<(), PortError>;
+    /// Removes an installed plugin; first-party plugins become available again.
+    fn uninstall(&self, id: &PluginId) -> Result<(), PortError>;
+    /// Enables or disables an installed plugin. Enabling a crash suspect confirms it.
+    fn set_enabled(&self, id: &PluginId, enabled: bool) -> Result<(), PortError>;
+}
+```
+
+`crates/application/src/lib.rs`: add `mod plugin_ports;` after `mod pipeline;`, and add:
+
+```rust
+pub use plugin_ports::{
+    LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PluginOrigin,
+    PluginStatus,
+};
+```
 
 `state.rs`, above the tests:
 
@@ -1076,21 +1304,25 @@ impl PluginCatalog for FolderCatalog {
 }
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 5: Run to verify they pass**
 
-Run: `cargo test -p infamous-adapter-plugins --lib --test catalog`
-Expected: PASS — 12 unit tests (3 layout, 4 manifest, 2 scanner, 3 state) and the 13 tests of
+Run: `cargo test -p infamous-domain -p infamous-application`, then `cargo test -p
+infamous-adapter-plugins --lib --test catalog`.
+Expected: PASS — the three `plugin.rs` tests and every existing test of `domain` and
+`application`; then 12 unit tests (3 layout, 4 manifest, 2 scanner, 3 state) and the 13 tests of
 `tests/catalog.rs`; `tests/real_helper.rs` runs from Task 12.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 6: Lint and commit**
 
-Run: `cargo clippy -p infamous-adapter-plugins --lib --test catalog --all-features -- -D warnings`,
-then `cargo fmt --all --check`, `cargo xtask arch-check` and `cargo deny check`.
-Expected: clean. The workspace-wide gates (`cargo clippy --workspace --all-targets` and
-`mise run rs-check`) also compile `tests/real_helper.rs`, which needs `ProcessScanner`; both are
-green from Task 12, and Task 10's workspace-wide run already covered every other crate.
+Run: `cargo clippy -p infamous-domain -p infamous-application --all-targets --all-features` with
+`-D warnings`, then `cargo clippy -p infamous-adapter-plugins --lib --test catalog
+--all-features -- -D warnings`, then `cargo fmt --all --check`, `cargo xtask arch-check` and
+`cargo deny check`. Expected: clean. The workspace-wide gates (`cargo clippy --workspace
+--all-targets` and `mise run rs-check`) also compile `tests/real_helper.rs`, which needs
+`ProcessScanner`; both are green from Task 12, and Task 10's workspace-wide run already covered
+every other crate.
 
 ```bash
-git add crates/adapters/plugins
-git commit -m "feat(plugins): add the folder plugin catalog with manifest verification"
+git add crates/domain crates/application crates/adapters/plugins
+git commit -m "feat(application): add the plugin ports and the folder catalog"
 ```

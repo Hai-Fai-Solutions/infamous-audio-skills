@@ -6,8 +6,10 @@
 
 mod backend;
 mod chain;
+mod clap;
 mod compile;
 mod core;
+mod effect_control;
 mod engine;
 mod input;
 mod live;
@@ -31,7 +33,11 @@ mod testing;
 pub use backend::{
     AudioBackend, BackendError, CpalBackend, DeviceRequest, FakeBackend, OpenedDevice, negotiate,
 };
+pub use clap::{ClapEffectResolver, ClapError, ScanReport, ScannedPlugin, scan_bundle};
+pub use effect_control::{ControlError, ControlEvent, EffectControl, SlotControls};
 pub use engine::{EngineConfig, EngineEvent, NativeEngine};
 pub use memory::MemorySourceOpener;
-pub use registry::{CompileError, EffectBuilder, EffectRegistry};
+pub use registry::{
+    CompileError, CreateRequest, CreatedEffect, EffectBuilder, EffectRegistry, EffectResolver,
+};
 pub use render::OfflineEngine;

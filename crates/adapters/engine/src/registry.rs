@@ -1,10 +1,13 @@
 //! Maps effect kinds to constructors.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use infamous_domain::{EffectSlot, GraphError, StemId};
 use infamous_dsp::{AudioEffect, GainEffect, LowPass};
 use infamous_units::{Db, Hz, SampleRate};
+
+use crate::effect_control::EffectControl;
 
 /// Builds an effect from its slot parameters.
 pub type EffectBuilder = Box<
@@ -12,6 +15,31 @@ pub type EffectBuilder = Box<
         + Send
         + Sync,
 >;
+
+/// What a resolver is asked to build.
+pub struct CreateRequest<'a> {
+    /// The slot, including its saved state.
+    pub slot: &'a EffectSlot,
+    /// Project sample rate.
+    pub rate: SampleRate,
+    /// Channels of the signal at this point of the chain (1 or 2). A resolver builds the effect
+    /// for exactly this layout when the plugin allows it.
+    pub channels: usize,
+}
+
+/// A freshly built effect and, for plugins, its main-thread control.
+pub struct CreatedEffect {
+    /// Runs on the audio thread.
+    pub effect: Box<dyn AudioEffect>,
+    /// Stays on the main thread.
+    pub control: Option<Box<dyn EffectControl>>,
+}
+
+/// Builds the effects of one family of kinds (for example every `clap:` kind).
+pub trait EffectResolver: Send + Sync {
+    /// Builds the effect for `request`, or says why not.
+    fn create(&self, request: &CreateRequest<'_>) -> Result<CreatedEffect, String>;
+}
 
 /// Why a graph could not be turned into a runnable schedule.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -44,6 +72,7 @@ pub enum CompileError {
 #[derive(Default)]
 pub struct EffectRegistry {
     builders: HashMap<String, EffectBuilder>,
+    resolvers: Vec<(String, Arc<dyn EffectResolver>)>,
 }
 
 impl EffectRegistry {
@@ -85,19 +114,48 @@ impl EffectRegistry {
         self.builders.insert(kind.into(), builder);
     }
 
+    /// Hands every kind that starts with `prefix` (for example `clap:`) to `resolver`. Kinds with
+    /// a registered builder keep using the builder.
+    pub fn register_resolver(
+        &mut self,
+        prefix: impl Into<String>,
+        resolver: Arc<dyn EffectResolver>,
+    ) {
+        self.resolvers.push((prefix.into(), resolver));
+    }
+
     pub(crate) fn create(
         &self,
         slot: &EffectSlot,
         rate: SampleRate,
-    ) -> Result<Box<dyn AudioEffect>, CompileError> {
-        let builder = self
-            .builders
-            .get(&slot.kind.0)
-            .ok_or_else(|| CompileError::UnknownEffect(slot.kind.0.clone()))?;
-        builder(&slot.params, rate).map_err(|message| CompileError::EffectFailed {
+        channels: usize,
+    ) -> Result<CreatedEffect, CompileError> {
+        let failed = |message: String| CompileError::EffectFailed {
             kind: slot.kind.0.clone(),
             message,
-        })
+        };
+        if let Some(builder) = self.builders.get(&slot.kind.0) {
+            return builder(&slot.params, rate)
+                .map(|effect| CreatedEffect {
+                    effect,
+                    control: None,
+                })
+                .map_err(failed);
+        }
+        if let Some((_, resolver)) = self
+            .resolvers
+            .iter()
+            .find(|(prefix, _)| slot.kind.0.starts_with(prefix.as_str()))
+        {
+            return resolver
+                .create(&CreateRequest {
+                    slot,
+                    rate,
+                    channels,
+                })
+                .map_err(failed);
+        }
+        Err(CompileError::UnknownEffect(slot.kind.0.clone()))
     }
 }
 
@@ -106,12 +164,69 @@ mod tests {
     use super::*;
     use infamous_domain::{EffectKind, SlotId};
     use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    struct StubResolver {
+        fail: bool,
+    }
+
+    impl EffectResolver for StubResolver {
+        fn create(&self, request: &CreateRequest<'_>) -> Result<CreatedEffect, String> {
+            if self.fail {
+                return Err("plugin missing".to_owned());
+            }
+            assert_eq!(request.channels, 2);
+            Ok(CreatedEffect {
+                effect: Box::new(GainEffect::new(Db(-6.0))),
+                control: None,
+            })
+        }
+    }
+
+    #[test]
+    fn kinds_with_a_registered_prefix_go_to_the_resolver() {
+        let mut registry = EffectRegistry::with_builtin();
+        registry.register_resolver("clap:", Arc::new(StubResolver { fail: false }));
+        let created = registry
+            .create(&slot("clap:com.example.x", &[]), SampleRate(48_000), 2)
+            .unwrap();
+        assert!(created.control.is_none());
+    }
+
+    #[test]
+    fn built_in_builders_win_over_resolvers_and_unknown_kinds_still_fail() {
+        let mut registry = EffectRegistry::with_builtin();
+        registry.register_resolver("", Arc::new(StubResolver { fail: true }));
+        // `gain` has a builder, so the failing catch-all resolver is never asked.
+        assert!(
+            registry
+                .create(&slot("gain", &[]), SampleRate(48_000), 2)
+                .is_ok()
+        );
+        let plain = EffectRegistry::with_builtin();
+        assert!(matches!(
+            plain.create(&slot("clap:x", &[]), SampleRate(48_000), 2),
+            Err(CompileError::UnknownEffect(kind)) if kind == "clap:x"
+        ));
+    }
+
+    #[test]
+    fn a_resolver_failure_names_the_kind() {
+        let mut registry = EffectRegistry::new();
+        registry.register_resolver("clap:", Arc::new(StubResolver { fail: true }));
+        assert!(matches!(
+            registry.create(&slot("clap:x", &[]), SampleRate(48_000), 2),
+            Err(CompileError::EffectFailed { kind, message })
+                if kind == "clap:x" && message == "plugin missing"
+        ));
+    }
 
     fn slot(kind: &str, params: &[(&str, f32)]) -> EffectSlot {
         EffectSlot {
             id: SlotId(1),
             kind: EffectKind(kind.into()),
             bypassed: false,
+            state: None,
             params: params
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), *v))
@@ -124,11 +239,11 @@ mod tests {
         let registry = EffectRegistry::with_builtin();
         let rate = SampleRate(48_000);
         assert!(matches!(
-            registry.create(&slot("gain", &[("db", f32::NAN)]), rate),
+            registry.create(&slot("gain", &[("db", f32::NAN)]), rate, 1),
             Err(CompileError::EffectFailed { kind, .. }) if kind == "gain"
         ));
         assert!(matches!(
-            registry.create(&slot("lowpass", &[("hz", f32::NAN), ("q", 0.7)]), rate),
+            registry.create(&slot("lowpass", &[("hz", f32::NAN), ("q", 0.7)]), rate, 1),
             Err(CompileError::EffectFailed { kind, .. }) if kind == "lowpass"
         ));
     }
@@ -138,11 +253,11 @@ mod tests {
         let registry = EffectRegistry::with_builtin();
         let rate = SampleRate(48_000);
         assert!(matches!(
-            registry.create(&slot("gain", &[("db", 800.0)]), rate),
+            registry.create(&slot("gain", &[("db", 800.0)]), rate, 1),
             Err(CompileError::EffectFailed { kind, .. }) if kind == "gain"
         ));
         assert!(matches!(
-            registry.create(&slot("lowpass", &[("hz", 1_000.0), ("q", 1e-41)]), rate),
+            registry.create(&slot("lowpass", &[("hz", 1_000.0), ("q", 1e-41)]), rate, 1),
             Err(CompileError::EffectFailed { kind, .. }) if kind == "lowpass"
         ));
     }

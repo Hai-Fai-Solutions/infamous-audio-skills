@@ -43,7 +43,7 @@ and `a_plugin_may_use_the_sdk_but_not_the_domain` — so a stray edge fails the 
 surviving as a convention. `crates/plugin-sdk` does not exist on disk until this task, so Task 1's
 rules could only be tested on synthetic data; here they become real.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create the crate with only its `#[cfg(test)]` modules, wire it into the workspace, and give
 `lib.rs` its final content. If `nice-plug` is missing from `[workspace.dependencies]`, Task 5 has
@@ -160,14 +160,14 @@ mod tests {
 The `.unwrap()` in `ratio_parameters_round_trip_through_text` is inside `#[cfg(test)]`, which
 `clippy.toml` exempts from `unwrap_used`.
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-plugin-sdk`
 Expected: FAIL to compile — `lib.rs` cannot resolve `ids::{CLAP_ID_PREFIX, EMAIL, URL, VENDOR}`
 nor `params::{db_param, milliseconds_param, percent_param, ratio_param}`, and the test bodies
 cannot find `clap_id!`, `db_param`, `milliseconds_param`, `ratio_param` or `percent_param`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `crates/plugin-sdk/src/ids.rs`, above the tests:
 
@@ -272,13 +272,13 @@ pub fn percent_param(name: &str, default: f32, range: (f32, f32)) -> FloatParam 
 }
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-plugin-sdk`
 Expected: PASS — `the_macro_agrees_with_the_prefix_constant`, the four parameter tests, and the
 `clap_id!` doctest (six in total).
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings`, then
 `cargo fmt --all --check`, `cargo xtask arch-check` and `cargo deny check`.

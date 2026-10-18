@@ -3,6 +3,7 @@
 //! Rules (architecture spec, section 1): no allocation inside `process()`, no I/O, no logging;
 //! the only dependency on another crate of this workspace is `infamous-units`.
 
+mod compressor;
 mod crossfade;
 mod delay;
 mod effect;
@@ -13,6 +14,10 @@ mod pan;
 mod ramp;
 mod true_peak;
 
+pub use compressor::{
+    ATTACK_RANGE, Compressor, CompressorPreset, CompressorSettings, MAKEUP_RANGE, RATIO_RANGE,
+    RELEASE_RANGE, THRESHOLD_MAX, THRESHOLD_MIN, WET_RANGE, auto_makeup,
+};
 pub use crossfade::{Crossfade, FadeShape};
 pub use delay::DelayLine;
 pub use effect::{AudioEffect, ChannelSupport};

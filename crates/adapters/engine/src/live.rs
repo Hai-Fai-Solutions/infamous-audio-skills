@@ -6,13 +6,14 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 use infamous_application::SourceOpener;
-use infamous_domain::{MAX_STEMS, StemId, StemMix};
+use infamous_domain::{MAX_STEMS, SlotId, StemId, StemMix};
 use infamous_dsp::Ramp;
 use rtrb::{Consumer, Producer};
 
 use crate::chain::{ChainRuntime, Compensation};
 use crate::compile::{CompileContext, build_master, build_voices};
 use crate::core::RealtimeCore;
+use crate::effect_control::{ControlSink, SlotControls};
 use crate::input::StemInput;
 use crate::prefetch::{Prefetcher, open_stream};
 use crate::registry::EffectRegistry;
@@ -447,6 +448,15 @@ impl LiveCore {
     }
 
     fn process_chunk(&mut self, out: &mut [f32], frames: usize) {
+        // The paused and syncing arms below produce silence without ever calling
+        // `core.process_block`, so the effects' `process` never drains their parameter
+        // queues. The parameter flush is the audio-thread call that delivers changes to an
+        // active plugin outside `process`: without it a change made while stopped would be
+        // reported as current, silently never arrive, and be lost by the next
+        // `state.save` (review finding H-1).
+        if matches!(self.phase, Phase::Paused | Phase::Syncing) {
+            self.core.flush_params();
+        }
         match self.phase {
             Phase::Paused => out[..frames * 2].fill(0.0),
             Phase::Syncing => {
@@ -539,7 +549,8 @@ impl LiveCore {
     }
 }
 
-/// Everything the live tests need to build a core from a graph and an opener.
+/// Builds a core from a graph and an opener; the controls of plugin effects are dropped.
+#[cfg(test)]
 pub(crate) fn build_live(
     spec: &infamous_domain::GraphSpec,
     registry: &EffectRegistry,
@@ -549,10 +560,33 @@ pub(crate) fn build_live(
     messages: MessageConsumer,
     shared: Arc<Shared>,
 ) -> Result<LiveCore, crate::CompileError> {
+    build_live_with_controls(
+        spec,
+        registry,
+        opener,
+        prefetcher,
+        ring_frames,
+        messages,
+        shared,
+    )
+    .map(|(core, _controls)| core)
+}
+
+/// Like `build_live`, and also returns the main-thread controls of the plugin effects.
+pub(crate) fn build_live_with_controls(
+    spec: &infamous_domain::GraphSpec,
+    registry: &EffectRegistry,
+    opener: &Arc<dyn SourceOpener>,
+    prefetcher: &Prefetcher,
+    ring_frames: usize,
+    messages: MessageConsumer,
+    shared: Arc<Shared>,
+) -> Result<(LiveCore, HashMap<SlotId, SlotControls>), crate::CompileError> {
     let ctx = CompileContext {
         registry,
         max_block: MAX_BLOCK,
         ramp_frames: 240,
+        controls: ControlSink::default(),
     };
     let voices = build_voices(spec, &ctx, &mut |stem| {
         let reader = opener
@@ -574,8 +608,9 @@ pub(crate) fn build_live(
     shared
         .latency
         .store(u64::from(core.latency()), Ordering::Relaxed);
-    Ok(LiveCore::new(core, messages, shared, 240)
-        .with_mixes(spec.stems.iter().map(|s| (s.id, s.mix)).collect()))
+    let live = LiveCore::new(core, messages, shared, 240)
+        .with_mixes(spec.stems.iter().map(|s| (s.id, s.mix)).collect());
+    Ok((live, ctx.controls.take()))
 }
 
 /// Telemetry snapshot of the DSP load for a measured callback.
@@ -640,6 +675,7 @@ mod tests {
             registry: &registry,
             max_block: 512,
             ramp_frames: 240,
+            controls: ControlSink::default(),
         };
         let voices = build_voices(&spec, &ctx, &mut |s| {
             let reader = opener
@@ -1179,6 +1215,7 @@ mod tests {
                     id: infamous_domain::SlotId(1),
                     kind: infamous_domain::EffectKind("lowpass".into()),
                     bypassed: false,
+                    state: None,
                     params: std::collections::BTreeMap::from([("hz".to_owned(), 5.0)]),
                 });
         });

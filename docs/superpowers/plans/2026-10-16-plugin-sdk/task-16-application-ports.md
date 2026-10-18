@@ -1,91 +1,43 @@
-# Task 16 — Application plugin ports, the engine effect API, fakes
+# Task 16 — The engine effect API and the fakes
 
 > This is Task 16 of the plugin SDK plan. Tasks run test-first, in order. Global constraints,
 > design decisions, review focus and the file structure live in
 > [`shared-constraints.md`](shared-constraints.md); the index and the orchestrator prompt are
 > [`README.md`](README.md).
 
-### Task 16: Application plugin ports, the engine effect API, fakes
+### Task 16: the engine effect API and the fakes
 
 **Files:**
-- Create: `crates/domain/src/plugin.rs`, `crates/application/src/plugin_ports.rs`
-- Modify: `crates/domain/src/lib.rs`, `crates/domain/src/stem.rs`, `crates/domain/src/graph.rs`,
+- Modify: `crates/domain/src/stem.rs`, `crates/domain/src/graph.rs`,
   `crates/application/src/lib.rs`, `crates/application/src/engine_ports.rs`,
   `crates/application/src/fakes.rs`, and — compiler-driven — every remaining `EffectSlot` struct
   literal in the workspace (mostly `crates/adapters/engine` test helpers and benches)
 
 **Interfaces:**
-- Consumes: `infamous_application::PortError` (exists since sub-project 1); `thiserror` in
-  `application` (already a dependency).
-- Produces (`infamous_domain`): `PluginId(pub String)`; `EffectState(Arc<[u8]>)` with
-  `EffectState::new(Vec<u8>)` and `as_bytes(&self) -> &[u8]`;
-  `EffectKind::clap(&PluginId) -> EffectKind` producing the kind `clap:<plugin id>`;
-  `EffectKind::plugin_id(&self) -> Option<PluginId>`; `EffectSlot` gains a fifth field
-  `pub state: Option<EffectState>`.
-- Produces (`infamous_application`): `PluginOrigin::{FirstParty, ThirdParty}`;
-  `PluginStatus::{Available, Disabled, Enabled, Broken { reason }, NeedsConfirmation}`;
-  `PluginInfo { id, name, vendor, version, description, features, origin, status }`;
-  `PluginLocation { path, version }`; `LocateError::{NotInstalled, Disabled, Unusable}`;
-  `trait PluginLocator: Send + Sync { fn locate(&self, &PluginId) -> Result<PluginLocation,
-  LocateError> }`; `trait PluginCatalog: PluginLocator { list, rescan, install, uninstall,
-  set_enabled }`; `EffectParam { id: u32, name, module: String, min, max, default, value: f64,
-  text: String, stepped: bool }`; `LoadedEffect { slot: SlotId, plugin: Option<PluginId>, name:
-  String, latency: u32, available: bool }`; four new `AudioEngine` methods:
-  `effect_params(SlotId) -> Result<Vec<EffectParam>, PortError>`,
+- Consumes: `infamous_application::PortError` (exists since sub-project 1); Task 11's
+  `infamous_domain::{EffectState, PluginId}` and its `EffectKind::clap` /
+  `EffectKind::plugin_id` helpers; Task 11's `infamous_application` plugin ports —
+  `PluginCatalog`, `PluginLocator`, `PluginInfo`, `PluginLocation`, `PluginOrigin`,
+  `PluginStatus` and `LocateError` in `plugin_ports.rs` — which the catalog fake of this task
+  implements.
+- Produces (`infamous_domain`): `EffectSlot` gains a fifth field `pub state: Option<EffectState>`
+  (the `EffectState` type itself is Task 11's).
+- Produces (`infamous_application`): `EffectParam { id: u32, name, module: String, min, max,
+  default, value: f64, text: String, stepped: bool }`; `LoadedEffect { slot: SlotId, plugin:
+  Option<PluginId>, name: String, latency: u32, available: bool }`; four new `AudioEngine`
+  methods: `effect_params(SlotId) -> Result<Vec<EffectParam>, PortError>`,
   `set_effect_param(SlotId, u32, f64) -> Result<EffectParam, PortError>`,
   `effect_state(SlotId) -> Result<EffectState, PortError>`,
   `loaded_effects(&mut self) -> Vec<LoadedEffect>`.
 
-**Read this before you start.** `EffectState` is `Arc<[u8]>`: `EffectSlot` derives `PartialEq` and
-graphs are cloned and diffed on every `load`, so states stay cheap to copy and compare.
-`crates/domain` gaining a module is fine under the layer rules: domain depends on `units` only,
-and `plugin.rs` uses nothing but `std` and `crate::stem::EffectKind`. The `clap:` kind prefix
-written by
-`EffectKind::clap` is the seam the next task hangs a resolver on: kinds are plain strings, so the
-engine keeps resolving built-ins from its registry and routes `clap:*` to the plugin host without
-domain ever learning about CLAP.
-
-`EffectSlot` currently has **four** fields and no `state`. After you add the fifth, the compiler
-will enumerate every `EffectSlot` struct literal that needs `state: None` — let it list them
-(`cargo check --workspace --all-targets`) and fix exactly what it names; do not grep for them.
-One thing stays deliberately broken after this task: `NativeEngine` in
+**Read this before you start.** `EffectSlot` currently has **four** fields and no `state`. After
+you add the fifth, the compiler will enumerate every `EffectSlot` struct literal that needs
+`state: None` — let it list them (`cargo check --workspace --all-targets`) and fix exactly what it
+names; do not grep for them. One thing stays deliberately broken after this task: `NativeEngine` in
 `crates/adapters/engine/src/engine.rs` does not yet implement the four new `AudioEngine` methods.
 Task 17 implements them with the real control plumbing; do not stub them here.
 
-- [ ] **Step 1: Write the failing tests**
-
-Create `crates/domain/src/plugin.rs` with **only** its `#[cfg(test)]` module, and declare the
-module in `crates/domain/src/lib.rs` (`mod plugin;` after `mod graph;` and
-`pub use plugin::{EffectState, PluginId};` after the `graph` re-export):
-
-```rust
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_clap_kind_round_trips_to_its_plugin_id() {
-        let id = PluginId("com.hai-fai.infamous.compressor".into());
-        let kind = EffectKind::clap(&id);
-        assert_eq!(kind.0, "clap:com.hai-fai.infamous.compressor");
-        assert_eq!(kind.plugin_id(), Some(id));
-    }
-
-    #[test]
-    fn built_in_and_empty_kinds_name_no_plugin() {
-        assert_eq!(EffectKind("gain".into()).plugin_id(), None);
-        assert_eq!(EffectKind("clap:".into()).plugin_id(), None);
-    }
-
-    #[test]
-    fn states_compare_by_content_and_clone_cheaply() {
-        let a = EffectState::new(vec![1, 2, 3]);
-        assert_eq!(a, EffectState::new(vec![1, 2, 3]));
-        assert_ne!(a, EffectState::new(vec![1]));
-        assert_eq!(a.clone().as_bytes(), &[1, 2, 3]);
-    }
-}
-```
+- [x] **Step 1: Write the failing tests**
 
 Append this test module to the end of `crates/application/src/fakes.rs` (it tests the catalog fake
 of Step 3; it needs the `plugin_ports` imports of Step 3, which is part of the red):
@@ -157,65 +109,15 @@ mod plugin_catalog_tests {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
-Run: `cargo test -p infamous-domain -p infamous-application`
-Expected: FAIL to compile. `domain` reports `EffectKind::clap` and `PluginId` not found in the new
-`plugin` module; `application` reports `FakePluginCatalog`, `CatalogCall`, `LocateError`,
-`PluginCatalog`, `PluginInfo`, `PluginLocation`, `PluginStatus` and `PluginOrigin` not found in
-`fakes.rs`.
+Run: `cargo test -p infamous-domain -p infamous-application`.
+Expected: `domain` compiles and passes unchanged; `application` FAILS to compile — `fakes.rs`
+reports `FakePluginCatalog` and `CatalogCall` not found, and the new test module reports
+`PluginStatus`, `PluginInfo` and `LocateError` not in scope (the `plugin_ports` imports of Step 3
+are part of the red).
 
-- [ ] **Step 3: Implement**
-
-`crates/domain/src/plugin.rs`, above the tests:
-
-```rust
-//! Identity of plugins and the saved state of an effect.
-
-use std::sync::Arc;
-
-use crate::stem::EffectKind;
-
-/// Prefix of an [`EffectKind`] that names a CLAP plugin: `clap:<plugin id>`.
-const CLAP_KIND_PREFIX: &str = "clap:";
-
-/// The CLAP id of a plugin, for example `com.hai-fai.infamous.compressor`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct PluginId(pub String);
-
-/// The saved state of one effect: the opaque bytes its plugin wrote.
-///
-/// Cloning is cheap (shared bytes), so graphs that carry states stay cheap to copy and compare.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EffectState(Arc<[u8]>);
-
-impl EffectState {
-    /// A state made of `bytes`.
-    pub fn new(bytes: Vec<u8>) -> Self {
-        Self(bytes.into())
-    }
-
-    /// The saved bytes.
-    pub fn as_bytes(&self) -> &[u8] {
-        &self.0
-    }
-}
-
-impl EffectKind {
-    /// The kind of an effect that is the CLAP plugin `id`.
-    pub fn clap(id: &PluginId) -> Self {
-        Self(format!("{CLAP_KIND_PREFIX}{}", id.0))
-    }
-
-    /// The plugin this kind names, if it names one (built-in kinds return `None`).
-    pub fn plugin_id(&self) -> Option<PluginId> {
-        self.0
-            .strip_prefix(CLAP_KIND_PREFIX)
-            .filter(|id| !id.is_empty())
-            .map(|id| PluginId(id.to_owned()))
-    }
-}
-```
+- [x] **Step 3: Implement**
 
 `crates/domain/src/stem.rs`: add `use crate::plugin::EffectState;` after the `infamous_units::Db`
 import, and give `EffectSlot` its fifth field (the whole struct, unchanged fields and all):
@@ -241,115 +143,6 @@ pub struct EffectSlot {
 `bypassed: false,`. That is the first entry of the compiler-driven sweep — fix the rest exactly as
 the compiler lists them, one `state: None,` each, mostly in `crates/adapters/engine` test helpers
 and benches.
-
-Create `crates/application/src/plugin_ports.rs` in full (no `#[cfg(test)]` module of its own; its
-behaviour is tested through the catalog fakes and the catalog adapter):
-
-```rust
-//! Ports for finding, installing and enabling plugins.
-
-use std::path::PathBuf;
-
-use infamous_domain::PluginId;
-
-use crate::ports::PortError;
-
-/// Who made a plugin.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PluginOrigin {
-    /// Ships with the app and is verified by hash.
-    FirstParty,
-    /// Found in a system plugin folder; only usable with the experimental setting.
-    ThirdParty,
-}
-
-/// Where a plugin is in its life cycle (spec section 6).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PluginStatus {
-    /// Ships with the app but is not installed yet.
-    Available,
-    /// Installed and switched off; not loaded.
-    Disabled,
-    /// Installed and ready to load.
-    Enabled,
-    /// Cannot be used; the reason is shown to the user.
-    Broken {
-        /// Why.
-        reason: String,
-    },
-    /// Was active during a crash; enabling it again asks for confirmation first.
-    NeedsConfirmation,
-}
-
-/// What the catalog knows about one plugin.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginInfo {
-    /// CLAP id.
-    pub id: PluginId,
-    /// Display name.
-    pub name: String,
-    /// Vendor.
-    pub vendor: String,
-    /// Version string of the installed or available file.
-    pub version: String,
-    /// One-line description.
-    pub description: Option<String>,
-    /// CLAP feature tags.
-    pub features: Vec<String>,
-    /// First or third party.
-    pub origin: PluginOrigin,
-    /// Life-cycle state.
-    pub status: PluginStatus,
-}
-
-/// The file to load for a plugin.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PluginLocation {
-    /// The CLAP bundle.
-    pub path: PathBuf,
-    /// Version of the file at `path`.
-    pub version: String,
-}
-
-/// Why a plugin cannot be loaded right now.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum LocateError {
-    /// No such plugin is installed.
-    #[error("plugin {0:?} is not installed")]
-    NotInstalled(PluginId),
-    /// The plugin is installed but switched off.
-    #[error("plugin {0:?} is disabled")]
-    Disabled(PluginId),
-    /// The plugin is installed but unusable (failed verification, scan failure, crash suspect).
-    #[error("plugin {id:?} cannot be used: {reason}")]
-    Unusable {
-        /// The plugin.
-        id: PluginId,
-        /// Why.
-        reason: String,
-    },
-}
-
-/// Finds the file of an enabled plugin. Used by the audio engine when it creates an effect.
-pub trait PluginLocator: Send + Sync {
-    /// The file to load for `id`, or why there is none.
-    fn locate(&self, id: &PluginId) -> Result<PluginLocation, LocateError>;
-}
-
-/// The plugin catalog: what exists, what is installed and what is enabled.
-pub trait PluginCatalog: PluginLocator {
-    /// Every known plugin.
-    fn list(&self) -> Vec<PluginInfo>;
-    /// Looks at the plugin folders again and returns the new list.
-    fn rescan(&self) -> Result<Vec<PluginInfo>, PortError>;
-    /// Installs an available plugin into the app-managed folder (disabled until enabled).
-    fn install(&self, id: &PluginId) -> Result<(), PortError>;
-    /// Removes an installed plugin; first-party plugins become available again.
-    fn uninstall(&self, id: &PluginId) -> Result<(), PortError>;
-    /// Enables or disables an installed plugin. Enabling a crash suspect confirms it.
-    fn set_enabled(&self, id: &PluginId, enabled: bool) -> Result<(), PortError>;
-}
-```
 
 `crates/application/src/engine_ports.rs`: widen the `infamous_domain` import to
 `{EffectState, GraphSpec, LoopRegion, PluginId, SlotId, StemId, StemMix}`, add these two structs
@@ -413,17 +206,9 @@ pub struct LoadedEffect {
     fn loaded_effects(&mut self) -> Vec<LoadedEffect>;
 ```
 
-`crates/application/src/lib.rs`: add `mod plugin_ports;` after `mod pipeline;`, change the
-`engine_ports` re-export to
+`crates/application/src/lib.rs`: change the `engine_ports` re-export to
 `pub use engine_ports::{AudioEngine, EffectParam, EngineHealth, LoadedEffect, OfflineRenderer,
-RenderRequest, RenderSink};`, and add:
-
-```rust
-pub use plugin_ports::{
-    LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PluginOrigin,
-    PluginStatus,
-};
-```
+RenderRequest, RenderSink};`.
 
 `crates/application/src/fakes.rs`. First the imports: the `engine_ports` import gains `EffectParam`
 and `LoadedEffect`, add `use crate::plugin_ports::{LocateError, PluginCatalog, PluginInfo,
@@ -651,11 +436,10 @@ impl PluginCatalog for FakePluginCatalog {
 }
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
-Run: `cargo test -p infamous-domain -p infamous-application`
-Expected: PASS — the three `plugin.rs` tests, the four `plugin_catalog_tests` and every existing
-test of both crates.
+Run: `cargo test -p infamous-domain -p infamous-application`.
+Expected: PASS — the four `plugin_catalog_tests` and every existing test of both crates.
 
 Then run `cargo check --workspace --all-targets`. Fix each `EffectSlot` struct literal the compiler
 lists with `state: None,` (there are no saved states anywhere yet), and re-run. Expected: the
@@ -664,7 +448,7 @@ lists with `state: None,` (there are no saved states anywhere yet), and re-run. 
 and `loaded_effects`. That red is deliberate: it is Task 17's implementation, and it is exactly
 what this task's new tests cannot cover.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy -p infamous-domain -p infamous-application --all-targets --all-features`
 with `-D warnings`, then `cargo fmt --all --check && cargo xtask arch-check`.
@@ -673,5 +457,5 @@ implements the new methods; everything this task touched is lint-clean now.)
 
 ```bash
 git add crates/domain crates/application crates/adapters/engine
-git commit -m "feat(application): add the plugin catalog ports, the engine effect API and fakes"
+git commit -m "feat(application): add the engine effect API and the catalog fake"
 ```

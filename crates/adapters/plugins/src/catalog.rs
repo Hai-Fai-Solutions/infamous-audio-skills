@@ -1,0 +1,620 @@
+//! The folder-based plugin catalog.
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use infamous_application::{
+    LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PluginOrigin,
+    PluginStatus, PortError,
+};
+use infamous_domain::PluginId;
+
+use crate::layout::PluginDirs;
+use crate::manifest::{MANIFEST_FILE, Manifest, ManifestEntry, hash_bundle};
+use crate::scanner::{BundleScanner, ScannedPlugin};
+use crate::state::CatalogState;
+
+/// Where the catalog looks and what it may use.
+#[derive(Debug, Clone)]
+pub struct CatalogConfig {
+    /// Read-only folder with the first-party bundles that ship with the app, and their manifest.
+    pub bundled_dir: PathBuf,
+    /// Installed-plugin folder, state file and third-party folders.
+    pub dirs: PluginDirs,
+    /// The experimental setting: list and load third-party plugins.
+    pub allow_third_party: bool,
+}
+
+struct Entry {
+    info: PluginInfo,
+    path: PathBuf,
+}
+
+struct Inner {
+    entries: Vec<Entry>,
+    state: CatalogState,
+}
+
+/// The catalog over the bundled, installed and (optionally) third-party plugin folders.
+pub struct FolderCatalog {
+    config: CatalogConfig,
+    scanner: Box<dyn BundleScanner>,
+    /// True when opened read-only: it then never touches the state file (no crash
+    /// recovery, no save, no shutdown write) and refuses every mutation.
+    read_only: bool,
+    /// True when this catalog answers scans: it refreshes the entries from the folders at
+    /// open and on `rescan`, which spawns the scan helpers but still never writes the
+    /// state file. Only the inert read-only view for diagnostics commands sets this false.
+    scans: bool,
+    inner: Mutex<Inner>,
+}
+
+fn port(message: impl Into<String>) -> PortError {
+    PortError(message.into())
+}
+
+fn io_error(context: &str, error: io::Error) -> PortError {
+    port(format!("{context}: {error}"))
+}
+
+/// The `.clap` files and directories in `dir`, sorted by name; a missing folder has none.
+fn bundles_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(read) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut found: Vec<PathBuf> = read
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "clap"))
+        .collect();
+    found.sort();
+    found
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+/// Checks a first-party bundle against the manifest of its folder.
+fn verify(bundle: &Path, manifest: Option<&Manifest>) -> Result<(), String> {
+    let manifest = manifest.ok_or("the folder has no manifest")?;
+    let entry = manifest
+        .entry_for_file(&file_name(bundle))
+        .ok_or("the manifest does not list this file")?;
+    let hash = hash_bundle(bundle).map_err(|e| format!("cannot read the file: {e}"))?;
+    if hash == entry.sha256 {
+        Ok(())
+    } else {
+        Err("the file does not match the manifest (changed or damaged)".to_owned())
+    }
+}
+
+/// Re-checks the bundle's bytes against the manifest of its folder, right before they are
+/// handed to the loader. `refresh` verified them once, but `locate` returns a path that
+/// the host loads in the application process some time later; nothing ties those bytes to
+/// the ones that were hashed back then. This call closes that gap.
+///
+/// Cost: one read plus a SHA-256 of the bundle — a few milliseconds for a typical plugin,
+/// far below the `dlopen` the caller is about to do — so it is cheap enough for every
+/// effect creation. It runs while the catalog lock is held, like the scans in `refresh`.
+fn verify_at_load(entry: &Entry) -> Result<(), String> {
+    let bundle = &entry.path;
+    let folder = bundle
+        .parent()
+        .ok_or_else(|| "the bundle has no containing folder".to_owned())?;
+    let manifest = Manifest::read(folder).map_err(|e| format!("cannot read the manifest: {e}"))?;
+    if entry.info.origin == PluginOrigin::FirstParty {
+        // Fail closed: first-party means "verified by hash", so a missing manifest or
+        // entry, an unreadable manifest, or a mismatch all make the bundle unusable.
+        return verify(bundle, manifest.as_ref());
+    }
+    // Trust model for third-party bundles (D6): they are gated behind the experimental
+    // opt-in and the scan, and there is no hash pinned for them — a system plugin folder
+    // ships no manifest, and its contents belong to other software. When such a folder
+    // does list the file in a manifest, we honour that pin; when it does not, the user's
+    // opt-in is the only trust anchor and re-hashing would verify nothing.
+    match manifest {
+        Some(manifest) if manifest.entry_for_file(&file_name(bundle)).is_some() => {
+            verify(bundle, Some(&manifest))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn info_from(scanned: ScannedPlugin, origin: PluginOrigin, status: PluginStatus) -> PluginInfo {
+    PluginInfo {
+        id: PluginId(scanned.id),
+        name: scanned.name,
+        vendor: scanned.vendor,
+        version: scanned.version,
+        description: scanned.description,
+        features: scanned.features,
+        origin,
+        status,
+    }
+}
+
+fn broken(bundle: &Path, origin: PluginOrigin, reason: String) -> Entry {
+    Entry {
+        info: PluginInfo {
+            id: PluginId(stem(bundle)),
+            name: file_name(bundle),
+            vendor: String::new(),
+            version: String::new(),
+            description: None,
+            features: Vec::new(),
+            origin,
+            status: PluginStatus::Broken { reason },
+        },
+        path: bundle.to_path_buf(),
+    }
+}
+
+fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    if from.is_dir() {
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        }
+        Ok(())
+    } else {
+        fs::copy(from, to).map(|_| ())
+    }
+}
+
+fn remove_tree(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// The temporary file [`FolderCatalog::write_installed_manifest`] renames into place.
+///
+/// The name carries this process's id: two concurrent install or uninstall operations
+/// (two CLI invocations at once) must not rename each other's temporary file away —
+/// the same pattern as `CatalogState::save` (review finding M6).
+///
+/// The unique name fixes the collision, not the read-modify-write race underneath: each
+/// concurrent install builds the whole manifest from its own read of the previous one, so
+/// of two simultaneous installs the last rename wins and the loser's entry is missing
+/// from the final document (final review L-4). That fails closed — the bundle left on disk
+/// without its entry is listed Broken ("the manifest does not list this file") and can
+/// never be loaded — and reinstalling the plugin re-adds the entry, so the catalog heals.
+fn temporary_manifest(dir: &Path) -> PathBuf {
+    dir.join(format!("{MANIFEST_FILE}.tmp.{}", std::process::id()))
+}
+
+impl FolderCatalog {
+    /// Opens the catalog: reads the saved state, treats plugins that were active at the last
+    /// (unclean) exit as crash suspects, and scans the folders.
+    pub fn open(config: CatalogConfig, scanner: Box<dyn BundleScanner>) -> Result<Self, PortError> {
+        let mut state = CatalogState::load(&config.dirs.state_file);
+        state.recover_from_crash();
+        state
+            .save(&config.dirs.state_file)
+            .map_err(|e| io_error("cannot save the plugin state", e))?;
+        let catalog = Self {
+            config,
+            scanner,
+            read_only: false,
+            scans: true,
+            inner: Mutex::new(Inner {
+                entries: Vec::new(),
+                state,
+            }),
+        };
+        catalog.refresh(&mut catalog.lock());
+        Ok(catalog)
+    }
+
+    /// Opens the catalog for reading only: no crash recovery, no state write, no scan.
+    ///
+    /// Commands that do not manage plugins must not mutate the crash ledger. [`Self::open`]
+    /// moves every plugin that was active at the last unclean exit to the suspects and
+    /// rewrites the state file — correct for the process that manages plugins, but
+    /// corruptive for any other process running beside the application: a `logs query`
+    /// would wipe the *running* app's `active` list and with it the crash detection that
+    /// gates third-party plugins (review finding M5). A read-only catalog therefore loads
+    /// no state, scans no folders (no scan helpers are spawned) and lists nothing; every
+    /// mutation is refused, and dropping it writes nothing.
+    pub fn open_read_only(config: CatalogConfig, scanner: Box<dyn BundleScanner>) -> Self {
+        Self {
+            config,
+            scanner,
+            read_only: true,
+            scans: false,
+            inner: Mutex::new(Inner {
+                entries: Vec::new(),
+                state: CatalogState::default(),
+            }),
+        }
+    }
+
+    /// Opens the catalog read-only for the commands that only *look*: `plugin list` and
+    /// `plugin scan`.
+    ///
+    /// The difference to [`Self::open_read_only`] is the scan: these commands must show
+    /// the real entries, so the folders are read (and scan helpers spawned, as a scan must
+    /// do), but the crash ledger is only *loaded* — never recovered or rewritten. Crash
+    /// recovery belongs to the process that manages plugins (`install`, `uninstall`,
+    /// `enable`, `disable`), which is what keeps a `plugin list` run beside the running
+    /// application from wiping that application's `active` list and disarming the D6
+    /// confirmation gate (final review Fix 2). Mutations stay refused and dropping the
+    /// catalog writes nothing.
+    pub fn open_read_only_scanning(config: CatalogConfig, scanner: Box<dyn BundleScanner>) -> Self {
+        let state = CatalogState::load(&config.dirs.state_file);
+        let catalog = Self {
+            config,
+            scanner,
+            read_only: true,
+            scans: true,
+            inner: Mutex::new(Inner {
+                entries: Vec::new(),
+                state,
+            }),
+        };
+        catalog.refresh(&mut catalog.lock());
+        catalog
+    }
+
+    /// Records a clean exit: no plugin is any more active, and the state file was just
+    /// rewritten in a known-good shape, so a corrupt file's fail-closed flag is cleared.
+    /// Also done on drop.
+    pub fn shutdown(&self) {
+        if self.read_only {
+            return;
+        }
+        let mut inner = self.lock();
+        if inner.state.active.is_empty() && !inner.state.unverified {
+            return;
+        }
+        inner.state.active.clear();
+        inner.state.unverified = false;
+        if let Err(error) = inner.state.save(&self.config.dirs.state_file) {
+            tracing::warn!(%error, "cannot save the plugin state at shutdown");
+        }
+    }
+
+    /// The error every mutating operation fails with on a read-only catalog.
+    fn refuse_mutation(&self) -> Result<(), PortError> {
+        if self.read_only {
+            Err(port(
+                "the catalog was opened read-only; plugin commands manage the catalog",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn save(&self, inner: &Inner) -> Result<(), PortError> {
+        inner
+            .state
+            .save(&self.config.dirs.state_file)
+            .map_err(|e| io_error("cannot save the plugin state", e))
+    }
+
+    /// Rebuilds the entry list from the folders.
+    fn refresh(&self, inner: &mut Inner) {
+        let mut entries: Vec<Entry> = Vec::new();
+        let installed = self.first_party(&self.config.dirs.managed, true, &inner.state);
+        let available = self.first_party(&self.config.bundled_dir, false, &inner.state);
+        let third_party = if self.config.allow_third_party {
+            self.third_party(&inner.state)
+        } else {
+            Vec::new()
+        };
+        for entry in installed.into_iter().chain(available).chain(third_party) {
+            if entries.iter().any(|e| e.info.id == entry.info.id) {
+                tracing::debug!(id = %entry.info.id.0, "ignoring a second plugin with the same id");
+            } else {
+                entries.push(entry);
+            }
+        }
+        entries.sort_by(|a, b| a.info.name.cmp(&b.info.name));
+        inner.entries = entries;
+    }
+
+    fn first_party(&self, dir: &Path, installed: bool, state: &CatalogState) -> Vec<Entry> {
+        let manifest = match Manifest::read(dir) {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                tracing::warn!(dir = %dir.display(), %error, "unreadable plugin manifest");
+                None
+            }
+        };
+        let mut entries = Vec::new();
+        for bundle in bundles_in(dir) {
+            if let Err(reason) = verify(&bundle, manifest.as_ref()) {
+                entries.push(broken(&bundle, PluginOrigin::FirstParty, reason));
+                continue;
+            }
+            match self.scanner.scan(&bundle) {
+                Ok(plugins) => {
+                    for scanned in plugins {
+                        let status = match (installed, state.enabled.contains(&scanned.id)) {
+                            (false, _) => PluginStatus::Available,
+                            (true, true) => PluginStatus::Enabled,
+                            (true, false) => PluginStatus::Disabled,
+                        };
+                        entries.push(Entry {
+                            info: info_from(scanned, PluginOrigin::FirstParty, status),
+                            path: bundle.clone(),
+                        });
+                    }
+                }
+                Err(error) => entries.push(broken(&bundle, PluginOrigin::FirstParty, error.0)),
+            }
+        }
+        entries
+    }
+
+    fn third_party(&self, state: &CatalogState) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        for dir in &self.config.dirs.third_party {
+            for bundle in bundles_in(dir) {
+                match self.scanner.scan(&bundle) {
+                    Ok(plugins) => {
+                        for scanned in plugins {
+                            // Fail closed on a corrupt state file (`unverified`): the
+                            // lost file may have held suspects, so everything the user
+                            // has not explicitly re-enabled needs confirmation again.
+                            let status = if state.suspects.contains(&scanned.id)
+                                || (state.unverified && !state.enabled.contains(&scanned.id))
+                            {
+                                PluginStatus::NeedsConfirmation
+                            } else if state.enabled.contains(&scanned.id) {
+                                PluginStatus::Enabled
+                            } else {
+                                PluginStatus::Disabled
+                            };
+                            entries.push(Entry {
+                                info: info_from(scanned, PluginOrigin::ThirdParty, status),
+                                path: bundle.clone(),
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        entries.push(broken(&bundle, PluginOrigin::ThirdParty, error.0));
+                    }
+                }
+            }
+        }
+        entries
+    }
+
+    fn write_installed_manifest(&self, manifest: &Manifest) -> Result<(), PortError> {
+        let dir = &self.config.dirs.managed;
+        fs::create_dir_all(dir).map_err(|e| io_error("cannot create the plugin folder", e))?;
+        let json = serde_json::to_vec_pretty(manifest).map_err(|e| port(e.to_string()))?;
+        let temporary = temporary_manifest(dir);
+        fs::write(&temporary, json).map_err(|e| io_error("cannot write the manifest", e))?;
+        fs::rename(temporary, dir.join(MANIFEST_FILE))
+            .map_err(|e| io_error("cannot write the manifest", e))
+    }
+
+    fn installed_manifest(&self) -> Manifest {
+        Manifest::read(&self.config.dirs.managed)
+            .ok()
+            .flatten()
+            .unwrap_or(Manifest {
+                schema: Manifest::SCHEMA,
+                plugins: Vec::new(),
+            })
+    }
+}
+
+impl Drop for FolderCatalog {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn find<'a>(inner: &'a Inner, id: &PluginId) -> Result<&'a Entry, PortError> {
+    inner
+        .entries
+        .iter()
+        .find(|e| &e.info.id == id)
+        .ok_or_else(|| port(format!("unknown plugin {}", id.0)))
+}
+
+impl PluginLocator for FolderCatalog {
+    fn locate(&self, id: &PluginId) -> Result<PluginLocation, LocateError> {
+        // A read-only catalog never records an active plugin (that would write the state
+        // file), so it cannot be used as a loader at all — reporting NotInstalled keeps
+        // both the inert view and the `list`/`scan` view from loading anything.
+        if self.read_only {
+            return Err(LocateError::NotInstalled(id.clone()));
+        }
+        let mut inner = self.lock();
+        let entry = inner
+            .entries
+            .iter()
+            .find(|e| &e.info.id == id)
+            .ok_or_else(|| LocateError::NotInstalled(id.clone()))?;
+        let location = PluginLocation {
+            path: entry.path.clone(),
+            version: entry.info.version.clone(),
+        };
+        let third_party = entry.info.origin == PluginOrigin::ThirdParty;
+        match &entry.info.status {
+            PluginStatus::Enabled => {}
+            PluginStatus::Available => return Err(LocateError::NotInstalled(id.clone())),
+            PluginStatus::Disabled => return Err(LocateError::Disabled(id.clone())),
+            PluginStatus::Broken { reason } => {
+                return Err(LocateError::Unusable {
+                    id: id.clone(),
+                    reason: reason.clone(),
+                });
+            }
+            PluginStatus::NeedsConfirmation => {
+                return Err(LocateError::Unusable {
+                    id: id.clone(),
+                    reason: "it was active during a crash; confirm it before loading it again"
+                        .to_owned(),
+                });
+            }
+        }
+        // The catalog verified this bundle when it scanned the folder; the host loads the
+        // bytes at `path` some time later, so refuse if the file changed in between.
+        if let Err(reason) = verify_at_load(entry) {
+            return Err(LocateError::Unusable {
+                id: id.clone(),
+                reason,
+            });
+        }
+        if third_party
+            && inner.state.active.insert(id.0.clone())
+            && let Err(error) = inner.state.save(&self.config.dirs.state_file)
+        {
+            tracing::warn!(%error, "cannot record the active plugin for crash detection");
+        }
+        Ok(location)
+    }
+}
+
+impl PluginCatalog for FolderCatalog {
+    fn list(&self) -> Vec<PluginInfo> {
+        self.lock().entries.iter().map(|e| e.info.clone()).collect()
+    }
+
+    fn rescan(&self) -> Result<Vec<PluginInfo>, PortError> {
+        // Rescanning only re-reads the folders — it never writes the state file — so the
+        // read-only scanning catalog answers it; the inert view (no scan ever) refuses.
+        if !self.scans {
+            return Err(port(
+                "the catalog was opened without scanning; plugin commands manage the catalog",
+            ));
+        }
+        let mut inner = self.lock();
+        self.refresh(&mut inner);
+        Ok(inner.entries.iter().map(|e| e.info.clone()).collect())
+    }
+
+    fn install(&self, id: &PluginId) -> Result<(), PortError> {
+        self.refuse_mutation()?;
+        let mut inner = self.lock();
+        let entry = find(&inner, id)?;
+        if entry.info.origin != PluginOrigin::FirstParty
+            || entry.info.status != PluginStatus::Available
+        {
+            return Err(port(format!("{} is not available for installation", id.0)));
+        }
+        let source = entry.path.clone();
+        let name = file_name(&source);
+        let bundled = Manifest::read(&self.config.bundled_dir)
+            .map_err(|e| io_error("cannot read the bundled manifest", e))?
+            .and_then(|m| m.entry_for_file(&name).cloned())
+            .ok_or_else(|| port("the bundled manifest does not list this plugin"))?;
+
+        let managed = &self.config.dirs.managed;
+        fs::create_dir_all(managed).map_err(|e| io_error("cannot create the plugin folder", e))?;
+        let partial = managed.join(format!("{name}.partial"));
+        let target = managed.join(&name);
+        let _ = remove_tree(&partial);
+        copy_tree(&source, &partial).map_err(|e| io_error("cannot copy the plugin", e))?;
+        let copied = hash_bundle(&partial).map_err(|e| io_error("cannot read the copy", e))?;
+        if copied != bundled.sha256 {
+            let _ = remove_tree(&partial);
+            return Err(port(
+                "the copy does not match the manifest; nothing was installed",
+            ));
+        }
+        let _ = remove_tree(&target);
+        fs::rename(&partial, &target).map_err(|e| io_error("cannot install the plugin", e))?;
+
+        let mut manifest = self.installed_manifest();
+        manifest.plugins.retain(|e| e.file != name);
+        manifest.plugins.push(ManifestEntry { ..bundled });
+        self.write_installed_manifest(&manifest)?;
+        self.refresh(&mut inner);
+        Ok(())
+    }
+
+    fn uninstall(&self, id: &PluginId) -> Result<(), PortError> {
+        self.refuse_mutation()?;
+        let mut inner = self.lock();
+        let entry = find(&inner, id)?;
+        let managed = &self.config.dirs.managed;
+        if entry.info.origin != PluginOrigin::FirstParty || !entry.path.starts_with(managed) {
+            return Err(port(format!("{} is not an installed plugin", id.0)));
+        }
+        let name = file_name(&entry.path);
+        remove_tree(&entry.path).map_err(|e| io_error("cannot remove the plugin", e))?;
+        let mut manifest = self.installed_manifest();
+        manifest.plugins.retain(|e| e.file != name);
+        self.write_installed_manifest(&manifest)?;
+        inner.state.enabled.remove(&id.0);
+        self.save(&inner)?;
+        self.refresh(&mut inner);
+        Ok(())
+    }
+
+    fn set_enabled(&self, id: &PluginId, enabled: bool) -> Result<(), PortError> {
+        self.refuse_mutation()?;
+        let mut inner = self.lock();
+        match &find(&inner, id)?.info.status {
+            PluginStatus::Available => {
+                return Err(port(format!("{} is not installed", id.0)));
+            }
+            PluginStatus::Broken { reason } => {
+                return Err(port(format!("{} cannot be used: {reason}", id.0)));
+            }
+            _ => {}
+        }
+        if enabled {
+            inner.state.enabled.insert(id.0.clone());
+            inner.state.suspects.remove(&id.0);
+        } else {
+            inner.state.enabled.remove(&id.0);
+            inner.state.active.remove(&id.0);
+        }
+        self.save(&inner)?;
+        let status = if enabled {
+            PluginStatus::Enabled
+        } else {
+            PluginStatus::Disabled
+        };
+        if let Some(entry) = inner.entries.iter_mut().find(|e| &e.info.id == id) {
+            entry.info.status = status;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The manifest's temporary file is renamed into place; with a fixed name two
+    /// concurrent install or uninstall operations (two CLI invocations) could rename
+    /// each other's temporary away, leaving a half-written manifest. The name must
+    /// therefore carry the process id, the same way `CatalogState::save` does
+    /// (review finding M6).
+    #[test]
+    fn the_manifest_temporary_name_carries_the_process_id() {
+        let dir = Path::new("/plugins");
+        assert_eq!(
+            temporary_manifest(dir),
+            dir.join(format!("{MANIFEST_FILE}.tmp.{}", std::process::id()))
+        );
+        assert_ne!(
+            temporary_manifest(dir),
+            dir.join(format!("{MANIFEST_FILE}.tmp"))
+        );
+    }
+}

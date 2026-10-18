@@ -1,6 +1,6 @@
 //! Commands: the single way to ask the application to do something (spec section 2).
 
-use infamous_domain::{GraphSpec, LoopRegion, StemId};
+use infamous_domain::{GraphSpec, LoopRegion, PluginId, StemId};
 use infamous_units::{Db, FrameCount};
 
 use crate::diagnostics::{LogQuery, LogSettings};
@@ -16,6 +16,8 @@ pub enum CommandTarget {
     Diagnostics,
     /// The audio engine.
     Engine,
+    /// The plugin catalog.
+    Plugins,
 }
 
 /// Every action the application accepts. Later sub-projects add variants.
@@ -76,6 +78,21 @@ pub enum Command {
     SetSafetyLimiter(bool),
     /// Report the engine health.
     GetEngineHealth,
+    /// List the known plugins with their status.
+    ListPlugins,
+    /// Look at the plugin folders again and report what they hold.
+    RescanPlugins,
+    /// Install an available plugin into the app-managed folder.
+    InstallPlugin(PluginId),
+    /// Remove an installed plugin; first-party plugins become available again.
+    UninstallPlugin(PluginId),
+    /// Enable or disable an installed plugin.
+    SetPluginEnabled {
+        /// Target plugin (CLAP id).
+        id: PluginId,
+        /// New state.
+        enabled: bool,
+    },
 }
 
 impl Command {
@@ -97,6 +114,11 @@ impl Command {
             Self::Solo { .. } => "Solo",
             Self::SetSafetyLimiter(_) => "SetSafetyLimiter",
             Self::GetEngineHealth => "GetEngineHealth",
+            Self::ListPlugins => "ListPlugins",
+            Self::RescanPlugins => "RescanPlugins",
+            Self::InstallPlugin(_) => "InstallPlugin",
+            Self::UninstallPlugin(_) => "UninstallPlugin",
+            Self::SetPluginEnabled { .. } => "SetPluginEnabled",
         }
     }
 
@@ -106,7 +128,44 @@ impl Command {
             Self::GetLogSettings | Self::SetLogSettings(_) | Self::QueryLogs(_) => {
                 CommandTarget::Diagnostics
             }
+            Self::ListPlugins
+            | Self::RescanPlugins
+            | Self::InstallPlugin(_)
+            | Self::UninstallPlugin(_)
+            | Self::SetPluginEnabled { .. } => CommandTarget::Plugins,
             _ => CommandTarget::Engine,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugin_commands_have_stable_names_and_the_plugin_target() {
+        let cases = [
+            (Command::ListPlugins, "ListPlugins"),
+            (Command::RescanPlugins, "RescanPlugins"),
+            (
+                Command::InstallPlugin(PluginId("com.example.a".into())),
+                "InstallPlugin",
+            ),
+            (
+                Command::UninstallPlugin(PluginId("com.example.a".into())),
+                "UninstallPlugin",
+            ),
+            (
+                Command::SetPluginEnabled {
+                    id: PluginId("com.example.a".into()),
+                    enabled: true,
+                },
+                "SetPluginEnabled",
+            ),
+        ];
+        for (command, name) in cases {
+            assert_eq!(command.kind(), name);
+            assert_eq!(command.target(), CommandTarget::Plugins);
         }
     }
 }

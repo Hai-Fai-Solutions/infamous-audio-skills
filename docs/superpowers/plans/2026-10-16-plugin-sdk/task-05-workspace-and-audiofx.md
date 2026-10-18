@@ -80,7 +80,7 @@ whole workspace, while a dependency line with no consumer hides which task owns 
 - **Task 10:** member `crates/adapters/plugins`, dependency `infamous-adapter-plugins`, and
   `sha2 = "0.10"`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 This task changes wiring, not code: there is no Rust test to add, so the failing test is the
 acceptance check that encodes P6. Run the block for the branch you are taking — paste it into the
@@ -120,7 +120,7 @@ fi
 echo "OK: rust/audiofx is kept and wired into CI, rs-check and .gitignore"
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: the branch A check.
 Expected: FAIL with `FAIL: rust/audiofx still exists`, exit status 1.
@@ -130,7 +130,7 @@ Expected: FAIL on the last guard with `FAIL: ARCHITECTURE.md still promises a sp
 and 4 already did`, exit status 1. The four file guards before it already pass, and they must
 still pass after the edit — that is precisely the half of the invariant the reference broke.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 First confirm the precondition of review task G6. Run
 `cargo test --manifest-path rust/audiofx/Cargo.toml`, `cargo test -p infamous-dsp` and
@@ -203,7 +203,7 @@ its port lives in `crates/dsp` and CI runs its suite directly.
 
 Leave `Cargo.toml`, `.github/workflows/ci.yml`, `mise.toml`, `.gitignore` and `rust/` untouched.
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: the branch check from Step 1 again, then `mise run rs-check`.
 Expected: the check prints its final `OK:` line and exits 0; `mise run rs-check` is green —
@@ -211,7 +211,7 @@ format, clippy, workspace tests, `cargo xtask arch-check` and `cargo deny check`
 additionally shows no `rust/` directory; branch B additionally still runs `cargo test
 --manifest-path rust/audiofx/Cargo.toml` inside `rs-check`.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `mise run rs-check`.
 Expected: green. It is the gate for both branches, and `cargo deny check` inside it covers the

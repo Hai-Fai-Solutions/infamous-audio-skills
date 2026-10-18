@@ -46,7 +46,7 @@ graveyard, and the drop-order rule in `shared-constraints.md` forbids "tidying" 
 stereo signal; each copy owns its own plugin instance and control. Edits go to every copy, answers
 come from the primary, and `in_use` is true while *any* copy's audio half still exists.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/adapters/engine/src/effect_control.rs` with only its `#[cfg(test)]` module (below),
 declare it in `crates/adapters/engine/src/lib.rs` (`mod effect_control;` after `mod core;`), and
@@ -121,14 +121,14 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile. `effect_control.rs` reports `ControlError`, `ControlEvent`,
 `EffectControl` and `SlotControls` not found (the tests name them, Step 3 defines them), and
 `EffectParam` not found (Task 16).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `crates/adapters/engine/src/effect_control.rs`, above the tests:
 
@@ -270,7 +270,7 @@ impl ControlSink {
 }
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-adapter-engine`
 Expected: FAIL to compile with exactly one unresolved item left — `EffectParam` in
@@ -278,7 +278,7 @@ Expected: FAIL to compile with exactly one unresolved item left — `EffectParam
 the sink test goes green with it. Nothing else in this task's code can fail: the test drives the
 sink, the copies and the edit fan-out directly.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy -p infamous-adapter-engine --all-targets --all-features -- -D warnings`, then
 `cargo fmt --all --check && cargo xtask arch-check`.

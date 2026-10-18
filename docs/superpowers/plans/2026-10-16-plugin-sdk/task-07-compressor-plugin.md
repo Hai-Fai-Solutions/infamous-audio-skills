@@ -51,7 +51,7 @@ Behaviour the tests pin down:
   layout alike. No allocation, no locking, no logging. `reset` clears the DSP state on seek. There
   is no editor: hosts show their generic parameter UI until sub-project 3's `ui-kit` arrives.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create the crate with only its `#[cfg(test)]` modules and wire it into the workspace. If
 `infamous-plugin-sdk` or `nice-plug` is missing from `[workspace.dependencies]`, Tasks 5 and 6
@@ -177,14 +177,14 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-plugin-compressor`
 Expected: FAIL to compile — `lib.rs` cannot resolve `params::CompressorParams` nor
 `plugin::InfamousCompressor`, and the test bodies cannot find `CompressorParams`,
 `CompressorSettings`, `LAYOUTS` or `InfamousCompressor`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `plugins/compressor/src/params.rs`, above the tests:
 
@@ -378,7 +378,7 @@ Now that `InfamousCompressor` exists, add this last line to `plugins/compressor/
 nice_plug::nice_export_clap!(InfamousCompressor);
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-plugin-compressor`, then `cargo build -p infamous-plugin-compressor`
 Expected: PASS — `parameter_ids_are_stable`, `defaults_map_to_the_dsp_defaults_except_wet`,
@@ -386,7 +386,7 @@ Expected: PASS — `parameter_ids_are_stable`, `defaults_map_to_the_dsp_defaults
 `stereo_is_the_default_layout_and_mono_is_offered`, `the_plugin_reports_the_workspace_version`;
 and the build produces the `infamous_compressor` cdylib next to the rlib.
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings`, then
 `cargo fmt --all --check`, `cargo xtask arch-check` and `mise run rs-check`.

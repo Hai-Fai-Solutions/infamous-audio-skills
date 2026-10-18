@@ -1,21 +1,26 @@
 //! The engine facade: owns the device, the prefetcher and the running graph.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use infamous_application::{AudioEngine, EngineHealth, PortError, SourceOpener};
-use infamous_domain::{GraphSpec, LoopRegion, StemId, StemMix, StemSpec};
+use infamous_application::{
+    AudioEngine, EffectParam, EngineHealth, LoadedEffect, PortError, SourceOpener,
+};
+use infamous_domain::{
+    EffectSlot, EffectState, GraphSpec, LoopRegion, SlotId, StemId, StemMix, StemSpec,
+};
 use infamous_units::{FrameCount, SampleRate};
 use rtrb::Consumer;
 
 use crate::backend::{AudioBackend, AudioCallback, DeviceRequest, OpenedDevice, negotiate};
 use crate::chain::{ChainRuntime, Compensation};
 use crate::compile::{CompileContext, stem_chain};
+use crate::effect_control::{ControlEvent, ControlSink, SlotControls};
 use crate::input::StemInput;
 use crate::live::{
-    LiveCore, Message, MessageProducer, Shared, build_live, message_ring, record_load,
+    LiveCore, Message, MessageProducer, Shared, build_live_with_controls, message_ring, record_load,
 };
 use crate::output_resampler::OutputResampler;
 use crate::prefetch::{Prefetcher, open_stream};
@@ -27,6 +32,41 @@ use crate::voice::Voice;
 const MAX_BLOCK: usize = 4_096;
 const RAMP_FRAMES: u32 = 240;
 const MAX_DEVICE_BLOCK: usize = 8_192;
+
+/// Restart rebuilds one slot may ask for within [`RESTART_WINDOW`].
+///
+/// A legitimate latency change re-announces once — the re-announcement from `activate` is
+/// absorbed in `factory::start` — so a healthy plugin never needs more than one rebuild
+/// per change. The bound exists for the broken or hostile one that announces a new
+/// latency from `process` on *every* block: without it, every poll would re-instantiate
+/// the whole chain, crossfade, churn the graveyard and re-activate the plugin on the main
+/// thread, forever (review finding M3).
+///
+/// A request the budget refuses is **deferred, not dropped**: it stays
+/// [`RestartBudget::pending`] and is retried as soon as the window allows, so a
+/// legitimate fourth change in one window (a dragged stepped lookahead knob) is applied
+/// late rather than never (Review Focus 5, final review Fix 1).
+const MAX_RESTART_REBUILDS: u32 = 3;
+
+/// How long a slot's restart-rebuild budget lasts; afterwards a rebuild is allowed again,
+/// so a plugin that flaps slowly still gets its latency changes through.
+const RESTART_WINDOW: Duration = Duration::from_secs(10);
+
+/// How many restart rebuilds a slot used in the current [`RESTART_WINDOW`].
+struct RestartBudget {
+    /// Rebuilds allowed and used since the window opened. Only a rebuild that was actually
+    /// *delivered* keeps its charge: a refusal never charges, and an attempt that bails on
+    /// the message ring refunds itself.
+    rebuilt: u32,
+    /// When the current window opened.
+    window: Instant,
+    /// Whether the refusal has already been warned about in this window.
+    warned: bool,
+    /// A restart request that was refused (or whose rebuild could not be delivered) and
+    /// must be retried instead of lost: the control already consumed the request, so this
+    /// bit is the only place it still exists until a poll picks it up again.
+    pending: bool,
+}
 
 /// Engine settings.
 #[derive(Debug, Clone, PartialEq)]
@@ -72,6 +112,25 @@ pub enum EngineEvent {
     SourceReadErrors(u64),
     /// Callbacks over budget since the last poll.
     XrunsIncreased(u64),
+    /// A plugin changed its own state, for example from its own editor. The engine saves it.
+    PluginStateChanged {
+        /// The slot whose plugin changed.
+        slot: SlotId,
+    },
+    /// A plugin asked to be restarted, for example because its latency changed. The engine has
+    /// rebuilt the effect and carried its state over.
+    PluginRestarted {
+        /// The slot that was rebuilt.
+        slot: SlotId,
+    },
+    /// `process` failed `count` more times for this slot since the last poll. Audio passes
+    /// through unchanged while a plugin fails.
+    PluginProcessFailures {
+        /// The slot whose plugin failed.
+        slot: SlotId,
+        /// Failures since the last poll.
+        count: u64,
+    },
 }
 
 /// Transport state carried over when the output stream is rebuilt: position, playing, loop, in
@@ -115,6 +174,16 @@ struct Running {
     /// The leaked count last written to the log, so a steady count is logged once.
     logged_leaked: u64,
     last_warn: Instant,
+    // The controls come last on purpose: a plugin instance is destroyed by whichever of its two
+    // halves is dropped last, and that must be a control on the main thread, so the controls are
+    // dropped after the retire queue (and, because the stream is closed first, after the audio
+    // callback) have released their effects.
+    /// Main-thread controls of the plugin effects, by slot.
+    controls: HashMap<SlotId, SlotControls>,
+    /// Replaced controls, kept until the audio-side effect they belong to has been dropped.
+    graveyard: Vec<SlotControls>,
+    /// Restart-rebuild budget per slot, so a flapping plugin cannot rebuild forever (M3).
+    restart_budget: HashMap<SlotId, RestartBudget>,
 }
 
 /// The real-time engine behind the `AudioEngine` port.
@@ -129,6 +198,296 @@ pub struct NativeEngine<B: AudioBackend> {
 
 fn port(e: impl std::fmt::Display) -> PortError {
     PortError(e.to_string())
+}
+
+/// Rebuilds the chains of the slots that asked for a restart, carrying their state over.
+///
+/// A plugin that raises `request_restart` (usually because its latency changed) has to be
+/// re-created — that is how a new latency reaches the host — so every chain holding such a
+/// slot is compiled again from the running spec with each of its plugin slots' *current*
+/// state saved into it first; a slot whose plugin cannot be snapshotted (no `state`
+/// extension, or a failed save) carries its current parameter values instead, which the
+/// creation re-applies. The rebuilt chain gets its compensation from the recomputed
+/// PDC, other stems are retimed when their compensation moved, and the new controls replace
+/// the old ones the way `apply_diff` does it: the replaced controls wait in the graveyard
+/// until their effects have been retired, so a plugin instance is only ever destroyed by a
+/// main-thread control (the drop-order contract).
+///
+/// A slot that keeps asking is bounded to [`MAX_RESTART_REBUILDS`] rebuilds per
+/// [`RESTART_WINDOW`], so a plugin announcing a new latency on every block cannot keep the
+/// main thread rebuilding forever (review finding M3). The bound never loses a request:
+/// a refused slot stays `pending` and joins the candidates of the following polls until
+/// the window allows its rebuild, and an attempt that bails on the message ring refunds
+/// its budget charge and stays `pending` too (Review Focus 5, final review Fix 1).
+fn rebuild_restarted(
+    running: &mut Running,
+    registry: &EffectRegistry,
+    restarts: &[SlotId],
+    events: &mut Vec<EngineEvent>,
+) {
+    // Bound the rebuilds per slot (M3, see `MAX_RESTART_REBUILDS`): a plugin announcing a
+    // new latency on every block must not rebuild the chain on every poll forever. Each
+    // slot gets its budget of rebuilds per window; the first refusal in a window is
+    // warned about, and one window's worth of changes always gets through. Deferred
+    // requests from earlier refusals join the fresh ones here — this function is also
+    // called for them alone, when a poll sees nothing new from any control.
+    let now = Instant::now();
+    let mut candidates: Vec<SlotId> = restarts.to_vec();
+    for (&slot, budget) in &running.restart_budget {
+        if budget.pending && !candidates.contains(&slot) {
+            candidates.push(slot);
+        }
+    }
+    let allowed: Vec<SlotId> = candidates
+        .iter()
+        .copied()
+        .filter(|slot| {
+            let budget = running
+                .restart_budget
+                .entry(*slot)
+                .or_insert(RestartBudget {
+                    rebuilt: 0,
+                    window: now,
+                    warned: false,
+                    pending: false,
+                });
+            if now.duration_since(budget.window) >= RESTART_WINDOW {
+                // A new window re-opens the budget. A pending request rides along: this
+                // reset is exactly what it was waiting for.
+                let pending = budget.pending;
+                *budget = RestartBudget {
+                    rebuilt: 0,
+                    window: now,
+                    warned: false,
+                    pending,
+                };
+            }
+            if budget.rebuilt >= MAX_RESTART_REBUILDS {
+                if !budget.warned {
+                    budget.warned = true;
+                    tracing::warn!(
+                        slot = slot.0,
+                        "a plugin keeps asking to be restarted; its rebuilds are deferred \
+                         until the restart window allows them again"
+                    );
+                }
+                // Deferred, not dropped: the control consumed the request when it
+                // reported it, so refusing it here without this bit would lose the
+                // change until the plugin happens to announce again (Fix 1).
+                budget.pending = true;
+                return false;
+            }
+            budget.rebuilt += 1;
+            budget.pending = false;
+            true
+        })
+        .collect();
+    if allowed.is_empty() {
+        return;
+    }
+    let restarts = allowed.as_slice();
+    // Which chains hold the restarted slots: `SlotId` is graph-wide unique, so each restart
+    // names exactly one chain, and two restarted slots of one chain must not compile it twice.
+    let mut stems: Vec<StemId> = Vec::new();
+    let mut master = false;
+    for &slot in restarts {
+        if running.spec.master.slots.iter().any(|s| s.id == slot) {
+            master = true;
+        } else if let Some(stem) = running.spec.stems.iter().find(|stem| {
+            stem.input_slots
+                .iter()
+                .chain(&stem.insert_slots)
+                .any(|s| s.id == slot)
+        }) && !stems.contains(&stem.id)
+        {
+            stems.push(stem.id);
+        }
+    }
+    if stems.is_empty() && !master {
+        return;
+    }
+
+    // Carry the current state of every plugin slot of those chains over: a chain rebuild
+    // re-creates every instance of the chain, not just the one that asked for the restart.
+    let mut spec = running.spec.clone();
+    let mut chain_slots: Vec<SlotId> = Vec::new();
+    if master {
+        chain_slots.extend(running.spec.master.slots.iter().map(|s| s.id));
+    }
+    for &stem_id in &stems {
+        if let Some(stem) = running.spec.stem(stem_id) {
+            chain_slots.extend(
+                stem.input_slots
+                    .iter()
+                    .chain(&stem.insert_slots)
+                    .map(|s| s.id),
+            );
+        }
+    }
+    for &slot_id in &chain_slots {
+        let Some(controls) = running.controls.get_mut(&slot_id) else {
+            continue;
+        };
+        let (state, params) = match controls.primary().save_state() {
+            Ok(bytes) => (Some(EffectState::new(bytes)), BTreeMap::new()),
+            Err(error) => {
+                // A plugin that cannot be snapshotted — no CLAP `state` extension, or a
+                // failed save — must not lose the user's edits on a rebuild: its *current
+                // parameter values* are carried into the slot instead, and the creation
+                // re-applies them (M4). Keeping the spec's stale load-time state (or
+                // nothing at all) would silently revert every change since load.
+                let values = controls
+                    .primary()
+                    .params()
+                    .into_iter()
+                    .map(|p| (p.slot_key(), p.value as f32))
+                    .collect();
+                tracing::warn!(
+                    slot = slot_id.0,
+                    %error,
+                    "the plugin could not save its state; its parameters carry over to the rebuild"
+                );
+                (None, values)
+            }
+        };
+        let mut every = spec.master.slots.iter_mut().chain(
+            spec.stems
+                .iter_mut()
+                .flat_map(|s| s.input_slots.iter_mut().chain(s.insert_slots.iter_mut())),
+        );
+        if let Some(entry) = every.find(|e| e.id == slot_id) {
+            entry.state = state;
+            entry.params = params;
+        }
+    }
+
+    // Compile the chains — one build per chain, collecting the new controls as
+    // `build_collecting` produces them. A failed build keeps the running chain in place;
+    // its half-built controls drop with their context right here, on the main thread.
+    // The controls are declared *before* the chains on purpose: locals drop in reverse
+    // declaration order, so on any early return the freshly built effects are destroyed
+    // before the controls that own the plugin's main half — never the other way round
+    // (the drop-order contract, review finding M2).
+    let mut collected: HashMap<SlotId, SlotControls> = HashMap::new();
+    let mut built: Vec<(StemId, ChainRuntime)> = Vec::new();
+    let mut master_chain: Option<Box<ChainRuntime>> = None;
+    for &stem_id in &stems {
+        let Some(stem_spec) = spec.stem(stem_id) else {
+            continue;
+        };
+        let ctx = CompileContext {
+            registry,
+            max_block: MAX_BLOCK,
+            ramp_frames: RAMP_FRAMES,
+            controls: ControlSink::default(),
+        };
+        let Ok(chain) = stem_chain(stem_spec, &ctx, spec.sample_rate) else {
+            continue;
+        };
+        collected.extend(ctx.controls.take());
+        built.push((stem_id, chain));
+    }
+    if master {
+        let slots: Vec<&EffectSlot> = spec.master.slots.iter().collect();
+        let ctx = CompileContext {
+            registry,
+            max_block: MAX_BLOCK,
+            ramp_frames: RAMP_FRAMES,
+            controls: ControlSink::default(),
+        };
+        if let Ok(chain) =
+            ChainRuntime::build_collecting(&slots, 2, registry, spec.sample_rate, &ctx.controls)
+        {
+            collected.extend(ctx.controls.take());
+            master_chain = Some(Box::new(chain));
+        }
+    }
+
+    // Recompute the PDC: a rebuilt chain usually brings a new latency, and that moves every
+    // other stem's compensation as well — a latency change must never be silently wrong
+    // (Review Focus 5). The new latencies are kept aside until the rebuild is actually
+    // delivered: on the bail path below nothing changes hands, so the stored map must go
+    // on describing the chains that are still running — writing it early made the next
+    // rebuild or `apply_diff` compute the PDC from a corrupted map (review finding M1).
+    let old_pdc = compensation(&running.latencies);
+    let mut messages: Vec<Message> = Vec::new();
+    let mut latencies = running.latencies.clone();
+    for (stem_id, chain) in &built {
+        latencies.insert(*stem_id, chain.latency());
+    }
+    let new_pdc = compensation(&latencies);
+    for (stem_id, chain) in &mut built {
+        if let Some(frames) = new_pdc.get(stem_id) {
+            chain.set_pdc(*frames);
+        }
+    }
+    let rebuilt: Vec<StemId> = built.iter().map(|(id, _)| *id).collect();
+    for (stem_id, chain) in built {
+        messages.push(Message::ReplaceChain {
+            stem: stem_id,
+            chain: Box::new(chain),
+        });
+    }
+    for (&stem_id, frames) in &new_pdc {
+        if !rebuilt.contains(&stem_id) && old_pdc.get(&stem_id) != Some(frames) {
+            messages.push(Message::SetPdc {
+                stem: stem_id,
+                compensation: Compensation::new(*frames),
+            });
+        }
+    }
+    let built_master = master_chain.is_some();
+    if let Some(chain) = master_chain {
+        messages.push(Message::ReplaceMaster(chain));
+    }
+
+    // Only hand the rebuild over when the message ring has room: a rebuild that cannot be
+    // delivered must leave the graph and its controls exactly as they were.
+    if messages.len() > running.messages.slots() {
+        // The messages own the freshly built chains (and their audio halves); drop them
+        // here, explicitly, before `collected` drops the controls on the way out: a plugin
+        // instance may only be destroyed by its main-thread control once its audio half is
+        // gone (the drop-order contract, review finding M2).
+        drop(messages);
+        // Nothing was delivered, so nothing was rebuilt: every slot charged above gets its
+        // budget back and stays pending, so the attempt is retried instead of silently
+        // eating the budget — three bails must not exhaust a healthy plugin's window
+        // (Review Focus 5, final review Fix 1).
+        for &slot in restarts {
+            if let Some(budget) = running.restart_budget.get_mut(&slot) {
+                budget.rebuilt = budget.rebuilt.saturating_sub(1);
+                budget.pending = true;
+            }
+        }
+        return;
+    }
+    for message in messages {
+        let _ = running.messages.push(message);
+    }
+    // Every message was accepted, so the stored latencies may describe the new chains.
+    running.latencies = latencies;
+    // Swap in the new controls; the replaced ones wait in the graveyard until their effects
+    // have been retired (drop-order contract).
+    for (slot, controls) in collected {
+        if let Some(old) = running.controls.insert(slot, controls) {
+            running.graveyard.push(old);
+        }
+    }
+    // Report every restart whose chain was actually rebuilt.
+    for &slot in restarts {
+        let in_built = (master && built_master && spec.master.slots.iter().any(|s| s.id == slot))
+            || rebuilt.iter().any(|stem_id| {
+                spec.stem(*stem_id).is_some_and(|stem| {
+                    stem.input_slots
+                        .iter()
+                        .chain(&stem.insert_slots)
+                        .any(|s| s.id == slot)
+                })
+            });
+        if in_built {
+            events.push(EngineEvent::PluginRestarted { slot });
+        }
+    }
 }
 
 impl<B: AudioBackend> NativeEngine<B> {
@@ -160,6 +519,13 @@ impl<B: AudioBackend> NativeEngine<B> {
         self.running
             .as_mut()
             .ok_or_else(|| PortError("no graph is loaded".into()))
+    }
+
+    fn controls_of(&mut self, slot: SlotId) -> Result<&mut SlotControls, PortError> {
+        self.running_mut()?
+            .controls
+            .get_mut(&slot)
+            .ok_or_else(|| PortError(format!("slot {} has no plugin effect", slot.0)))
     }
 
     fn send(&mut self, message: Message) -> Result<(), PortError> {
@@ -212,7 +578,7 @@ impl<B: AudioBackend> NativeEngine<B> {
         let (retire_tx, retired) = queue::<Retired>(256);
         let shared = Arc::new(Shared::default());
         let ring = self.ring_frames(spec.sample_rate);
-        let live = build_live(
+        let (live, controls) = build_live_with_controls(
             spec,
             &self.registry,
             &self.opener,
@@ -221,8 +587,8 @@ impl<B: AudioBackend> NativeEngine<B> {
             message_rx,
             Arc::clone(&shared),
         )
-        .map_err(port)?
-        .with_retirer(Retirer::new(retire_tx));
+        .map_err(port)?;
+        let live = live.with_retirer(Retirer::new(retire_tx));
         let latencies = live.effect_latencies();
         let callback = Self::callback(live, Arc::clone(&shared), spec.sample_rate.0, device_rate)?;
         // Only now, with the new graph built, stop the old stream: an invalid graph or an unknown
@@ -264,6 +630,9 @@ impl<B: AudioBackend> NativeEngine<B> {
             seen_xruns: 0,
             logged_leaked: 0,
             last_warn: Instant::now(),
+            controls,
+            graveyard: Vec::new(),
+            restart_budget: HashMap::new(),
         };
         if let Some((position, playing, region)) = resume {
             running.loop_region = region;
@@ -303,6 +672,7 @@ impl<B: AudioBackend> NativeEngine<B> {
             registry: &registry,
             max_block: MAX_BLOCK,
             ramp_frames: RAMP_FRAMES,
+            controls: ControlSink::default(),
         };
         let rate = spec.sample_rate;
         let running = self
@@ -427,7 +797,8 @@ impl<B: AudioBackend> NativeEngine<B> {
         }
         if old.master.slots != spec.master.slots {
             let slots: Vec<&infamous_domain::EffectSlot> = spec.master.slots.iter().collect();
-            let chain = ChainRuntime::build(&slots, 2, &registry, rate).map_err(port)?;
+            let chain = ChainRuntime::build_collecting(&slots, 2, &registry, rate, &ctx.controls)
+                .map_err(port)?;
             messages.push(Message::ReplaceMaster(Box::new(chain)));
         }
         if old.master.safety_limiter != spec.master.safety_limiter {
@@ -437,12 +808,36 @@ impl<B: AudioBackend> NativeEngine<B> {
             messages.push(Message::SetCompensation(spec.mono_pan_compensation));
         }
 
+        let new_controls = ctx.controls.take();
         let running = self.running_mut()?;
         if running.messages.slots() < messages.len() {
             return Err(PortError("the engine is busy; try again".into()));
         }
         for message in messages {
             let _ = running.messages.push(message);
+        }
+        // Controls of rebuilt chains replace the old ones, which wait in the graveyard until their
+        // effects have been retired; controls of slots that no longer run go there as well.
+        for (slot, controls) in new_controls {
+            if let Some(old) = running.controls.insert(slot, controls) {
+                running.graveyard.push(old);
+            }
+        }
+        let live: std::collections::HashSet<SlotId> = spec
+            .slots()
+            .filter(|slot| !slot.bypassed)
+            .map(|slot| slot.id)
+            .collect();
+        let gone: Vec<SlotId> = running
+            .controls
+            .keys()
+            .filter(|slot| !live.contains(slot))
+            .copied()
+            .collect();
+        for slot in gone {
+            if let Some(controls) = running.controls.remove(&slot) {
+                running.graveyard.push(controls);
+            }
         }
         running.spec = spec.clone();
         running.latencies = latencies;
@@ -455,6 +850,7 @@ impl<B: AudioBackend> NativeEngine<B> {
         let mut recover = None;
         if let Some(running) = self.running.as_mut() {
             while running.retired.pop().is_ok() {}
+            running.graveyard.retain(SlotControls::in_use);
             let underruns = running.shared.underruns.load(Ordering::Relaxed);
             if underruns > running.seen_underruns {
                 events.push(EngineEvent::UnderrunsIncreased(
@@ -479,6 +875,41 @@ impl<B: AudioBackend> NativeEngine<B> {
             if should_log_leaked(leaked, running.logged_leaked) {
                 running.logged_leaked = leaked;
                 tracing::error!(count = leaked, "retired objects leaked on the audio thread");
+            }
+            // Plugin controls are main-thread handles: their requests are collected here, not
+            // on the audio thread. A restart rebuilds the slot so the PDC cannot go stale.
+            let mut restarts: Vec<SlotId> = Vec::new();
+            let slots: Vec<SlotId> = running.controls.keys().copied().collect();
+            for slot in slots {
+                let Some(controls) = running.controls.get_mut(&slot) else {
+                    continue;
+                };
+                for event in controls.poll() {
+                    match event {
+                        ControlEvent::StateChanged => {
+                            events.push(EngineEvent::PluginStateChanged { slot });
+                        }
+                        ControlEvent::ProcessFailed { count } => {
+                            events.push(EngineEvent::PluginProcessFailures { slot, count });
+                        }
+                        ControlEvent::RestartRequested => restarts.push(slot),
+                        ControlEvent::DroppedChanges { count } => {
+                            // Only reachable if a change with `CLAP_INVALID_ID` ever entered
+                            // the queue; `set_param` validates ids, so this is defensive —
+                            // but it must not vanish without a trace (D7).
+                            tracing::warn!(
+                                count,
+                                "parameter changes with an invalid CLAP id were dropped"
+                            );
+                        }
+                    }
+                }
+            }
+            if !restarts.is_empty() || running.restart_budget.values().any(|b| b.pending) {
+                // Deferred requests are retried here even when no control reports anything
+                // new: the refusal (or a delivery bail) is the only trace the request has
+                // left, and dropping it would leave a latency change silently wrong.
+                rebuild_restarted(running, &self.registry, &restarts, &mut events);
             }
             if running.lost.load(Ordering::Relaxed) {
                 events.push(EngineEvent::DeviceLost);
@@ -508,6 +939,12 @@ impl<B: AudioBackend> NativeEngine<B> {
                 }
                 EngineEvent::XrunsIncreased(n) if warn_now => {
                     tracing::warn!(count = *n, "audio callbacks over budget")
+                }
+                EngineEvent::PluginProcessFailures { count, .. } if warn_now => {
+                    tracing::warn!(
+                        count = *count,
+                        "plugin process failed; audio passes through"
+                    )
                 }
                 EngineEvent::DeviceLost => tracing::warn!("audio device lost"),
                 _ => {}
@@ -552,6 +989,21 @@ fn compensation(latencies: &HashMap<StemId, u32>) -> HashMap<StemId, u32> {
 }
 
 /// True when both specs describe the same effect chain, so the compiled latency is the same.
+///
+/// Whole `EffectSlot`s are compared, `params` and `state` included — and that is where M4's
+/// parameter carry-over stops (final review L-2, document-only): a restart rebuild writes a
+/// slot's current `state`/`params` into the local clone of `running.spec` it compiles from
+/// and thereby into the rebuilt *instances*, but never back into `running.spec`, and the
+/// caller's spec predates the carry-over even more. The first `apply_diff` that
+/// re-compiles this stem — for any reason: a bypass toggled, a slot added or removed, an
+/// edited parameter — re-creates every plugin in it from the caller's snapshot, silently
+/// reverting the carried values. It bites whenever the caller's spec predates a
+/// carry-over, which is every caller today: the fix needs sub-project 4's app shell to
+/// consume `EngineEvent::PluginRestarted` (and `EngineEvent::PluginStateChanged`) and
+/// write the refreshed values back into the project, so callers stop being stale. Writing
+/// the carried values into `running.spec` would not fix it either: `same_effects` would
+/// then see the stale caller as unequal and rebuild anyway — only a caller that is no
+/// longer stale keeps the carried values.
 fn same_effects(a: &StemSpec, b: &StemSpec) -> bool {
     a.channels == b.channels && a.input_slots == b.input_slots && a.insert_slots == b.insert_slots
 }
@@ -633,6 +1085,61 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
         Ok(())
     }
 
+    fn effect_params(&mut self, slot: SlotId) -> Result<Vec<EffectParam>, PortError> {
+        Ok(self.controls_of(slot)?.primary().params())
+    }
+
+    fn set_effect_param(
+        &mut self,
+        slot: SlotId,
+        param: u32,
+        value: f64,
+    ) -> Result<EffectParam, PortError> {
+        // With the device lost no callback runs, so nothing could ever deliver a queued
+        // change: refusing is honest, where queueing would fill the queue and then lose the
+        // change in the recovery rebuild (review finding H-1).
+        let lost = self
+            .running
+            .as_ref()
+            .is_some_and(|r| r.lost.load(Ordering::Relaxed));
+        if lost {
+            return Err(PortError(
+                "the audio device is lost; parameter changes cannot be delivered".to_owned(),
+            ));
+        }
+        self.controls_of(slot)?
+            .set_param(param, value)
+            .map_err(port)
+    }
+
+    fn effect_state(&mut self, slot: SlotId) -> Result<EffectState, PortError> {
+        self.controls_of(slot)?
+            .primary()
+            .save_state()
+            .map(EffectState::new)
+            .map_err(port)
+    }
+
+    fn loaded_effects(&mut self) -> Vec<LoadedEffect> {
+        let Some(running) = self.running.as_mut() else {
+            return Vec::new();
+        };
+        let mut loaded = Vec::new();
+        for slot in running.spec.slots() {
+            if let Some(controls) = running.controls.get_mut(&slot.id) {
+                let control = controls.primary();
+                loaded.push(LoadedEffect {
+                    slot: slot.id,
+                    plugin: slot.kind.plugin_id(),
+                    name: control.name(),
+                    latency: control.latency(),
+                    available: control.available(),
+                });
+            }
+        }
+        loaded
+    }
+
     fn health(&self) -> EngineHealth {
         match &self.running {
             Some(r) => {
@@ -672,6 +1179,7 @@ mod tests {
     use super::*;
     use crate::MemorySourceOpener;
     use crate::backend::FakeBackend;
+    use crate::live::build_live;
     use crate::testing::*;
     use infamous_application::{AudioEngine, SourceOpener};
     use infamous_domain::{Channels, EffectKind, EffectSlot, SlotId};
@@ -701,6 +1209,518 @@ mod tests {
 
     fn one_stem(frames: u64) -> infamous_domain::GraphSpec {
         graph(vec![stem(1, "a", Channels::Mono, frames)])
+    }
+
+    /// Controllable fake plugin halves for the restart-rebuild tests: a resolver that hands
+    /// out effects with a chosen latency and controls that can fail snapshots and request
+    /// restarts, while recording what the engine created and in which order the two halves
+    /// of each instance are dropped.
+    mod restart_fakes {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicBool, AtomicU32};
+
+        use infamous_application::EffectParam;
+        use infamous_dsp::{AudioEffect, ChannelSupport};
+
+        use super::*;
+        use crate::effect_control::{ControlError, ControlEvent, EffectControl};
+        use crate::registry::{CreateRequest, CreatedEffect, EffectResolver};
+
+        /// What the fake plugin does in one test.
+        #[derive(Clone)]
+        pub(super) struct FakePlugin {
+            /// Latency of the next created effects; settable while the engine runs.
+            pub latency: Arc<AtomicU32>,
+            pub save_state: Result<Vec<u8>, String>,
+            pub params: Vec<EffectParam>,
+            /// Announce a restart on *every* poll: the flapping, hostile plugin.
+            pub request_restart: bool,
+            /// A one-shot restart announcement, consumed by the first `poll` that sees it —
+            /// exactly how the real control consumes `flags.restart`.
+            pub restart_once: Arc<AtomicBool>,
+            /// `(instance id, "effect" | "control")` in drop order.
+            pub drops: Arc<Mutex<Vec<(u32, &'static str)>>>,
+            /// The slot of every creation, in order.
+            pub created: Arc<Mutex<Vec<EffectSlot>>>,
+        }
+
+        impl FakePlugin {
+            pub(super) fn new() -> Self {
+                Self {
+                    latency: Arc::new(AtomicU32::new(0)),
+                    save_state: Ok(vec![1]),
+                    params: Vec::new(),
+                    request_restart: false,
+                    restart_once: Arc::new(AtomicBool::new(false)),
+                    drops: Arc::default(),
+                    created: Arc::default(),
+                }
+            }
+        }
+
+        /// One parameter as this plugin reports it.
+        pub(super) fn effect_param(name: &str, value: f64) -> EffectParam {
+            EffectParam {
+                id: 1,
+                name: name.to_owned(),
+                module: String::new(),
+                min: 0.0,
+                max: 1.0,
+                default: 0.0,
+                value,
+                text: value.to_string(),
+                stepped: false,
+            }
+        }
+
+        /// One parameter inside a group (the CLAP module), e.g. `Env`/`Amount`.
+        pub(super) fn effect_param_in(module: &str, name: &str, value: f64) -> EffectParam {
+            EffectParam {
+                module: module.to_owned(),
+                ..effect_param(name, value)
+            }
+        }
+
+        pub(super) struct FakeResolver(pub FakePlugin);
+
+        impl EffectResolver for FakeResolver {
+            fn create(&self, request: &CreateRequest<'_>) -> Result<CreatedEffect, String> {
+                self.0.created.lock().unwrap().push(request.slot.clone());
+                static NEXT: AtomicU32 = AtomicU32::new(1);
+                let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                Ok(CreatedEffect {
+                    effect: Box::new(FakeEffect {
+                        latency: self.0.latency.load(Ordering::Relaxed),
+                        id,
+                        drops: Arc::clone(&self.0.drops),
+                    }),
+                    control: Some(Box::new(FakeControl {
+                        plugin: self.0.clone(),
+                        id,
+                    })),
+                })
+            }
+        }
+
+        struct FakeEffect {
+            latency: u32,
+            id: u32,
+            drops: Arc<Mutex<Vec<(u32, &'static str)>>>,
+        }
+
+        impl AudioEffect for FakeEffect {
+            fn channel_support(&self) -> ChannelSupport {
+                ChannelSupport::Either
+            }
+            fn latency(&self) -> u32 {
+                self.latency
+            }
+            fn reset(&mut self) {}
+            fn process(&mut self, _channels: &mut [&mut [f32]]) {}
+        }
+
+        impl Drop for FakeEffect {
+            fn drop(&mut self) {
+                self.drops.lock().unwrap().push((self.id, "effect"));
+            }
+        }
+
+        struct FakeControl {
+            plugin: FakePlugin,
+            id: u32,
+        }
+
+        impl EffectControl for FakeControl {
+            fn available(&self) -> bool {
+                true
+            }
+            fn name(&self) -> String {
+                "fake".to_owned()
+            }
+            fn latency(&self) -> u32 {
+                self.plugin.latency.load(Ordering::Relaxed)
+            }
+            fn params(&mut self) -> Vec<EffectParam> {
+                self.plugin.params.clone()
+            }
+            fn set_param(&mut self, id: u32, value: f64) -> Result<EffectParam, ControlError> {
+                Ok(effect_param(&format!("p{id}"), value))
+            }
+            fn save_state(&mut self) -> Result<Vec<u8>, ControlError> {
+                self.plugin.save_state.clone().map_err(ControlError)
+            }
+            fn poll(&mut self) -> Vec<ControlEvent> {
+                if self.plugin.request_restart {
+                    return vec![ControlEvent::RestartRequested];
+                }
+                // Like the real `ClapControl::poll`, which consumes `flags.restart` with a
+                // swap: once polled, the request exists nowhere unless the engine re-arms it.
+                if self.plugin.restart_once.swap(false, Ordering::Relaxed) {
+                    vec![ControlEvent::RestartRequested]
+                } else {
+                    Vec::new()
+                }
+            }
+        }
+
+        impl Drop for FakeControl {
+            fn drop(&mut self) {
+                self.plugin.drops.lock().unwrap().push((self.id, "control"));
+            }
+        }
+    }
+
+    use restart_fakes::{FakePlugin, FakeResolver};
+
+    /// An engine over one mono stem whose insert slot 1 resolves through `plugin`.
+    fn fake_engine(plugin: FakePlugin) -> NativeEngine<FakeBackend> {
+        fake_engine_with_backend(plugin).0
+    }
+
+    /// [`fake_engine`] plus its backend, for tests that drive the device callback themselves
+    /// (to drain the message ring, for example).
+    fn fake_engine_with_backend(plugin: FakePlugin) -> (NativeEngine<FakeBackend>, FakeBackend) {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let opener: Arc<dyn SourceOpener> =
+            Arc::new(opener(vec![("a", Channels::Mono, vec![0.2; 10_000])]));
+        let mut registry = EffectRegistry::with_builtin();
+        registry.register_resolver("fake:", Arc::new(FakeResolver(plugin)));
+        let mut e = NativeEngine::new(
+            EngineConfig::default(),
+            Arc::new(registry),
+            opener,
+            backend.clone(),
+        );
+        let mut spec = one_stem(10_000);
+        spec.stems[0].insert_slots = vec![EffectSlot {
+            id: SlotId(1),
+            kind: EffectKind("fake:thing".into()),
+            bypassed: false,
+            state: None,
+            params: BTreeMap::new(),
+        }];
+        e.load(&spec).unwrap();
+        (e, backend)
+    }
+
+    /// A plugin that cannot be snapshotted — its `save_state` fails, exactly as for a CLAP
+    /// plugin without the `state` extension — must not lose its current parameter values on
+    /// a restart rebuild: they are carried into the slot and re-applied at creation (M4).
+    /// Restoring the spec's stale load-time state, or nothing at all, would silently revert
+    /// every edit made since load.
+    #[test]
+    fn a_rebuild_that_cannot_snapshot_carries_the_current_parameters() {
+        let plugin = FakePlugin {
+            save_state: Err("the plugin cannot save its state".to_owned()),
+            params: vec![restart_fakes::effect_param("Gain", 0.75)],
+            request_restart: true,
+            ..FakePlugin::new()
+        };
+        let created = Arc::clone(&plugin.created);
+        let mut e = fake_engine(plugin);
+        let events = e.poll();
+        assert!(
+            events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "{events:?}"
+        );
+        let created = created.lock().unwrap();
+        assert_eq!(created.len(), 2, "the slot was not rebuilt: {created:?}");
+        let rebuilt = &created[1];
+        assert!(
+            rebuilt.state.is_none(),
+            "stale spec state must not be restored: {:?}",
+            rebuilt.state
+        );
+        assert_eq!(
+            rebuilt.params.get("Gain"),
+            Some(&0.75_f32),
+            "the current parameter values must be carried into the rebuilt slot"
+        );
+    }
+
+    /// A rebuild whose messages cannot be delivered must leave the latency bookkeeping
+    /// exactly as it was: on the capacity-bail path nothing was delivered, the running
+    /// chains keep their old latencies, so the stored map must keep describing them —
+    /// otherwise the next rebuild or `apply_diff` computes the PDC from a corrupted map
+    /// and the stems are silently misaligned (M1).
+    #[test]
+    fn a_rebuild_that_cannot_be_delivered_leaves_the_latency_map_untouched() {
+        let plugin = FakePlugin {
+            request_restart: true,
+            ..FakePlugin::new()
+        };
+        let latency = Arc::clone(&plugin.latency);
+        let mut e = fake_engine(plugin);
+        assert_eq!(
+            e.running.as_ref().unwrap().latencies.get(&StemId(1)),
+            Some(&0),
+            "the loaded chain starts without latency"
+        );
+        // The plugin changes its latency, which is what asks for the rebuild.
+        latency.store(128, Ordering::Relaxed);
+        // Fill the message ring to the brim: the rebuild's ReplaceChain cannot be pushed.
+        while e.set_loop(None).is_ok() {}
+        let events = e.poll();
+        assert!(
+            !events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "the rebuild claimed success although nothing was delivered: {events:?}"
+        );
+        let running = e.running.as_ref().unwrap();
+        assert_eq!(
+            running.latencies.get(&StemId(1)),
+            Some(&0),
+            "the latency map claims the rebuilt latency although the old chain still runs"
+        );
+    }
+
+    /// On the capacity-bail path the freshly built effects must be dropped *before* their
+    /// controls: a plugin instance's main half is destroyed by its control, and the
+    /// drop-order contract says the audio half must already be gone by then — the
+    /// graveyard mechanism exists to keep that inversion from ever happening (M2).
+    #[test]
+    fn a_rebuild_that_cannot_be_delivered_drops_its_effects_before_its_controls() {
+        let plugin = FakePlugin {
+            request_restart: true,
+            ..FakePlugin::new()
+        };
+        let drops = Arc::clone(&plugin.drops);
+        let mut e = fake_engine(plugin);
+        // Fill the message ring to the brim, then trigger a rebuild that cannot be delivered.
+        while e.set_loop(None).is_ok() {}
+        e.poll();
+        let drops = drops.lock().unwrap();
+        assert!(!drops.is_empty(), "the bailed rebuild dropped nothing");
+        let ids: std::collections::BTreeSet<u32> = drops.iter().map(|(id, _)| *id).collect();
+        for id in ids {
+            let effect_at = drops
+                .iter()
+                .position(|(i, kind)| *i == id && *kind == "effect")
+                .unwrap_or_else(|| panic!("the effect of instance {id} was never dropped"));
+            let control_at = drops
+                .iter()
+                .position(|(i, kind)| *i == id && *kind == "control")
+                .unwrap_or_else(|| panic!("the control of instance {id} was never dropped"));
+            assert!(
+                effect_at < control_at,
+                "the control of instance {id} was dropped before its effect: {drops:?}"
+            );
+        }
+    }
+
+    /// A plugin that announces a restart on every block — broken or hostile — must not
+    /// keep the main thread rebuilding forever: rebuilds are bounded per slot within a
+    /// window (M3). A plugin that changes its latency once is unaffected (the tests above
+    /// rebuild exactly once).
+    #[test]
+    fn repeated_restart_requests_are_capped_so_a_flapping_plugin_cannot_rebuild_forever() {
+        let plugin = FakePlugin {
+            request_restart: true,
+            ..FakePlugin::new()
+        };
+        let created = Arc::clone(&plugin.created);
+        let mut e = fake_engine(plugin);
+        let polls = MAX_RESTART_REBUILDS + 5;
+        let mut rebuilds = 0;
+        for _ in 0..polls {
+            if e.poll()
+                .contains(&EngineEvent::PluginRestarted { slot: SlotId(1) })
+            {
+                rebuilds += 1;
+            }
+        }
+        assert_eq!(
+            rebuilds, MAX_RESTART_REBUILDS,
+            "restart rebuilds must be bounded within the window"
+        );
+        // The instance churn stopped with the rebuilds: only the bounded number was built.
+        assert_eq!(
+            created.lock().unwrap().len(),
+            1 + MAX_RESTART_REBUILDS as usize,
+            "the flapping plugin kept the engine instantiating new instances"
+        );
+        // The cap defers instead of dropping: the last refused request is kept pending, so
+        // a legitimate change cannot be lost with it (final review Fix 1).
+        {
+            let budget = e
+                .running
+                .as_ref()
+                .unwrap()
+                .restart_budget
+                .get(&SlotId(1))
+                .expect("the flapping slot has a budget");
+            assert!(
+                budget.pending,
+                "a refused restart must be deferred, not dropped"
+            );
+        }
+        // And once the window allows rebuilds again, the deferred request goes through —
+        // the budget refills instead of the plugin staying dead until it re-announces.
+        rewind_restart_window(&mut e);
+        let events = e.poll();
+        assert!(
+            events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "the deferred restart was not applied when the window reset: {events:?}"
+        );
+        assert_eq!(
+            created.lock().unwrap().len(),
+            1 + MAX_RESTART_REBUILDS as usize + 1,
+            "the window reset did not resume the bounded rebuilds"
+        );
+    }
+
+    /// A legitimate latency change that arrives while the budget is spent — the fourth
+    /// change inside one window, as when a stepped lookahead knob is dragged — must be
+    /// deferred, not dropped: the control already consumed the request, so unless the
+    /// engine re-arms it, the knob stays dead until the plugin happens to announce again
+    /// (Review Focus 5: a latency change is never silently wrong).
+    #[test]
+    fn a_latency_change_after_the_budget_is_exhausted_is_applied_once_the_window_allows() {
+        let plugin = FakePlugin::new();
+        let announce = Arc::clone(&plugin.restart_once);
+        let created = Arc::clone(&plugin.created);
+        let mut e = fake_engine(plugin);
+        // Three legitimate changes in a row: each is announced once and rebuilt.
+        for change in 0..MAX_RESTART_REBUILDS {
+            announce.store(true, Ordering::Relaxed);
+            let events = e.poll();
+            assert!(
+                events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+                "change {change} was not rebuilt: {events:?}"
+            );
+        }
+        // The fourth arrives inside the same window: the budget refuses it. The request is
+        // consumed by this poll, so nothing outside the engine still holds it.
+        announce.store(true, Ordering::Relaxed);
+        let events = e.poll();
+        assert!(
+            !events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "the cap must still hold inside the window: {events:?}"
+        );
+        // The window passes (simulated instead of sleeping ten seconds). No new
+        // announcement arrives: the deferred request alone must produce the rebuild.
+        rewind_restart_window(&mut e);
+        let events = e.poll();
+        assert!(
+            events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "the refused restart was dropped instead of deferred: {events:?}"
+        );
+        assert_eq!(
+            created.lock().unwrap().len(),
+            1 + MAX_RESTART_REBUILDS as usize + 1,
+            "the legitimate change after the window was never applied"
+        );
+    }
+
+    /// A rebuild whose messages cannot fit into the message ring never reaches the audio
+    /// thread — it must not charge the restart budget either, or three bailed attempts
+    /// would exhaust the budget of a healthy plugin and its latency change would be lost
+    /// (Review Focus 5).
+    #[test]
+    fn a_rebuild_that_bails_on_capacity_does_not_consume_the_restart_budget() {
+        let plugin = FakePlugin::new();
+        let announce = Arc::clone(&plugin.restart_once);
+        let (mut e, backend) = fake_engine_with_backend(plugin);
+        let capacity = e.running.as_ref().unwrap().messages.slots();
+        // Fill the message ring to the brim: no rebuild message can be pushed.
+        while e.set_loop(None).is_ok() {}
+        assert_eq!(
+            e.running.as_ref().unwrap().messages.slots(),
+            0,
+            "the message ring must be full for this test"
+        );
+        // More attempts than the whole budget: every one bails on capacity.
+        for attempt in 0..MAX_RESTART_REBUILDS + 1 {
+            announce.store(true, Ordering::Relaxed);
+            let events = e.poll();
+            assert!(
+                !events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+                "attempt {attempt} claimed success although nothing was delivered: {events:?}"
+            );
+        }
+        assert_eq!(
+            e.running.as_ref().unwrap().restart_budget[&SlotId(1)].rebuilt,
+            0,
+            "bailed attempts consumed the restart budget"
+        );
+        // The audio callback drains the ring; the next attempt must go through — it could
+        // only be refused if the bails had spent the budget.
+        assert!(
+            wait_until(|| {
+                backend.drive(256);
+                e.running.as_ref().unwrap().messages.slots() == capacity
+            }),
+            "the message ring never drained"
+        );
+        announce.store(true, Ordering::Relaxed);
+        let events = e.poll();
+        assert!(
+            events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "the restart after the ring drained was refused although the bails must not \
+             consume the budget: {events:?}"
+        );
+    }
+
+    /// Simulates [`RESTART_WINDOW`] having passed for slot 1, so the tests do not sleep
+    /// ten seconds to watch a window-based budget reset.
+    fn rewind_restart_window(e: &mut NativeEngine<FakeBackend>) {
+        let running = e.running.as_mut().expect("a graph is loaded");
+        let budget = running
+            .restart_budget
+            .get_mut(&SlotId(1))
+            .expect("the restarted slot has a budget");
+        budget.window = Instant::now() - RESTART_WINDOW;
+    }
+
+    /// A plugin that cannot be snapshotted must carry its parameter values over by
+    /// *module-qualified* keys: two parameters with the same display name in different
+    /// groups (the CLAP modules — `EffectParam.module`, final review L-3) are distinct
+    /// parameters, and a plain display-name key would collapse them into whichever the
+    /// iteration reached last, binding saved values to the wrong parameter.
+    #[test]
+    fn carried_parameters_are_keyed_by_module_and_name() {
+        let plugin = FakePlugin {
+            save_state: Err("the plugin cannot save its state".to_owned()),
+            params: vec![
+                restart_fakes::effect_param_in("Amp", "Amount", 0.25),
+                restart_fakes::effect_param_in("Env", "Amount", 0.75),
+                restart_fakes::effect_param("Amount", 0.5),
+            ],
+            request_restart: true,
+            ..FakePlugin::new()
+        };
+        let created = Arc::clone(&plugin.created);
+        let mut e = fake_engine(plugin);
+        assert!(
+            e.poll()
+                .contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "the slot must be rebuilt for its values to carry over"
+        );
+        let created = created.lock().unwrap();
+        let rebuilt = &created[1];
+        assert_eq!(
+            rebuilt.params.len(),
+            3,
+            "same-name parameters collided in the slot map: {:?}",
+            rebuilt.params
+        );
+        assert_eq!(
+            rebuilt.params.get("Amp/Amount"),
+            Some(&0.25),
+            "the Amp/Amount value was not keyed by module+name: {:?}",
+            rebuilt.params
+        );
+        assert_eq!(
+            rebuilt.params.get("Env/Amount"),
+            Some(&0.75),
+            "the Env/Amount value was not keyed by module+name: {:?}",
+            rebuilt.params
+        );
+        assert_eq!(
+            rebuilt.params.get("Amount"),
+            Some(&0.5),
+            "a top-level parameter keeps its plain display name as the key: {:?}",
+            rebuilt.params
+        );
     }
 
     #[test]
@@ -836,6 +1856,7 @@ mod tests {
             id: SlotId(1),
             kind: EffectKind("gain".into()),
             bypassed: false,
+            state: None,
             params: std::collections::BTreeMap::from([("db".to_owned(), -6.0206)]),
         }];
         a.stems.push(stem(2, "b", Channels::Mono, 400_000));
@@ -869,6 +1890,7 @@ mod tests {
             id: SlotId(9),
             kind: EffectKind("does-not-exist".into()),
             bypassed: false,
+            state: None,
             params: std::collections::BTreeMap::new(),
         }];
         assert!(e.load(&bad).is_err());
@@ -1006,6 +2028,7 @@ mod tests {
             registry: &registry,
             max_block: 4_096,
             ramp_frames: 240,
+            controls: ControlSink::default(),
         };
         let chain = stem_chain(&spec_b, &ctx, RATE).unwrap();
         let reader = opener.open(&spec_b.source).unwrap();
@@ -1210,6 +2233,7 @@ mod tests {
             id: SlotId(id),
             kind: EffectKind(kind.into()),
             bypassed: false,
+            state: None,
             params: std::collections::BTreeMap::new(),
         }
     }

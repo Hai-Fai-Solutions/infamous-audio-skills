@@ -37,7 +37,7 @@ Every task in this plan assumes the constraints below. Read this file once, then
   they pin:
   - `clack-host = "0.2"` and `clack-extensions = { version = "0.2", features = ["clack-host",
     "audio-ports", "audio-ports-config", "latency", "params", "state"] }` — MIT/Apache-2.0.
-  - `nice-plug = { version = "0.4", default-features = false }` — MIT/Apache-2.0. `default-features
+  - `nice-plug = { version = "0.4", default-features = false }` — ISC. `default-features
     = false` is deliberate: it keeps the GUI stack out of a headless build.
   - `sha2 = "0.10"`, `serde = { version = "1", features = ["derive"] }`.
   Do **not** add `nih-plug`: it is GPL-3.0-or-later with an exception, which overview decision D5
@@ -60,7 +60,7 @@ exist yet. Each is a candidate for "Decisions needing the user" if you disagree.
 
 | # | Decision | Reasoning |
 |---|----------|-----------|
-| D1 | **`nice-plug` for plugins, `clack-host` for hosting.** | Overview D5 left the choice open. `nice-plug` is MIT/Apache with no GPL or MPL, exports CLAP through one macro, and `default-features = false` keeps GUI out. `nih-plug` is GPL-3.0+ and would force the app to be relicensed to link it. |
+| D1 | **`nice-plug` for plugins, `clack-host` for hosting.** | Overview D5 left the choice open. `nice-plug` is ISC with no GPL or MPL, exports CLAP through one macro, and `default-features = false` keeps GUI out. `nih-plug` is GPL-3.0+ and would force the app to be relicensed to link it. |
 | D2 | **Plugins are `cdylib` crates under `plugins/`, built on `plugin-sdk`, never on `domain`.** | A plugin must be loadable by a foreign DAW, so it cannot depend on our domain types. `plugin-sdk` exposes ids and parameter helpers only. Enforced by an arch test. |
 | D3 | **Hosted plugins and built-in effects share `AudioEffect`.** | The seam sub-project 1 left open. The engine cannot tell them apart, so chains, PDC, retirement and the offline renderer all work unchanged. |
 | D4 | **A plugin that cannot load becomes a pass-through that keeps its state.** | A missing or broken plugin must not lose the user's project or stop playback. The placeholder preserves `EffectSlot.state` verbatim so a later load can restore it. |
@@ -109,9 +109,9 @@ crates/dsp/tests/
 crates/mir/src/preset_suggestion.rs               preset from an excerpt             (Task 4)
 crates/plugin-sdk/{Cargo.toml,src/}
   lib.rs  ids.rs  params.rs                       SDK surface                        (Task 6)
-crates/domain/src/plugin.rs                       PluginId, EffectState              (Task 16)
+crates/domain/src/plugin.rs                       PluginId, EffectState              (Task 11)
 crates/application/src/
-  plugin_ports.rs                                 PluginCatalog, PluginLocator       (Task 16)
+  plugin_ports.rs                                 PluginCatalog, PluginLocator       (Task 11)
   engine_ports.rs                                 effect param and state API         (Task 16)
   fakes.rs                                        catalog fakes                      (Task 16)
   command.rs  router.rs  plugin_handler.rs        plugin commands                    (Task 18)
@@ -150,3 +150,8 @@ ARCHITECTURE.md                                   the layer and main-thread rule
   only.
 - **Plugin distribution** (remote install, updates): sub-project 10.
 - **Presets and factory-state files** for first-party plugins beyond the compressor's built-ins.
+- **Parameter undo/redo.** `PluginHistory` (`push_preset`, `push_tweak`, `revert_to`) from the
+  removed `rust/audiofx` is deliberately dropped with the crate, not ported. It was dead even
+  there: neither bridge exposed it and no undo subsystem existed to attach it to. If undo/redo
+  of preset applications and manual tweaks is ever revived, it belongs in the application layer,
+  alongside the app shell's undo in sub-project 4.

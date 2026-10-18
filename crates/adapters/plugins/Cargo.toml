@@ -1,0 +1,28 @@
+[package]
+name = "infamous-adapter-plugins"
+description = "Plugin catalog adapter: plugin folders, install, enable and disable, crash list."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+infamous-application.workspace = true
+infamous-domain.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+# Unix-only: killing the scan helper's process group. rustix's API is safe, so the
+# crate's `unsafe_code = "forbid"` stays satisfied.
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

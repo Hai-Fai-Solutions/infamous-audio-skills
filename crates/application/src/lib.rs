@@ -14,6 +14,8 @@ mod event;
 mod health;
 mod middleware;
 mod pipeline;
+mod plugin_handler;
+mod plugin_ports;
 mod ports;
 mod prepare_source;
 mod render_mix;
@@ -30,12 +32,20 @@ pub use diagnostics::{
 };
 pub use diagnostics_handler::DiagnosticsHandler;
 pub use engine_handler::EngineHandler;
-pub use engine_ports::{AudioEngine, EngineHealth, OfflineRenderer, RenderRequest, RenderSink};
+pub use engine_ports::{
+    AudioEngine, EffectParam, EngineHealth, LoadedEffect, OfflineRenderer, RenderRequest,
+    RenderSink,
+};
 pub use error::AppError;
 pub use event::Event;
 pub use health::report_engine_health;
 pub use middleware::{MetricsMiddleware, TracingMiddleware};
 pub use pipeline::{CommandHandler, Middleware, Next, Pipeline};
+pub use plugin_handler::PluginHandler;
+pub use plugin_ports::{
+    LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PluginOrigin,
+    PluginStatus,
+};
 pub use ports::{Clock, LogControl, LogStore, Metrics, Outcome, PortError};
 pub use prepare_source::{PrepareError, PrepareSource, PreparedSource, cache_key};
 pub use render_mix::{

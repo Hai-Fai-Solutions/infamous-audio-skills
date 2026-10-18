@@ -6,14 +6,16 @@ members = [
     "crates/dsp",
     "crates/units",
     "crates/mir",
+    "crates/plugin-sdk",
     "crates/adapters/logging",
     "crates/adapters/audio-files",
     "crates/adapters/engine",
+    "crates/adapters/plugins",
     "apps/cli",
+    "plugins/compressor",
+    "plugins/test-fixture",
     "xtask",
 ]
-# The audiofx crate keeps its own maturin/wasm-pack builds until sub-project 2 splits it.
-exclude = ["rust/audiofx"]
 
 [workspace.package]
 version = "0.11.0"
@@ -28,20 +30,31 @@ infamous-application = { path = "crates/application" }
 infamous-domain = { path = "crates/domain" }
 infamous-dsp = { path = "crates/dsp" }
 infamous-mir = { path = "crates/mir" }
+infamous-plugin-sdk = { path = "crates/plugin-sdk" }
+infamous-plugin-compressor = { path = "plugins/compressor" }
+infamous-plugin-fixture = { path = "plugins/test-fixture" }
 infamous-units = { path = "crates/units" }
 infamous-adapter-logging = { path = "crates/adapters/logging" }
 infamous-adapter-audio-files = { path = "crates/adapters/audio-files" }
 infamous-adapter-engine = { path = "crates/adapters/engine" }
+infamous-adapter-plugins = { path = "crates/adapters/plugins" }
 anyhow = "1"
+clack-extensions = { version = "0.2", features = ["clack-host", "audio-ports", "audio-ports-config", "latency", "params", "state"] }
+clack-host = "0.2"
 assert_no_alloc = "1.1"
 blake3 = "1"
 clap = { version = "4", features = ["derive"] }
 cpal = "0.16"
 ebur128 = "0.1"
 hound = "3.5"
+nice-plug = { version = "0.4", default-features = false }
 rubato = "0.16"
 rtrb = "0.3"
+# Used on Unix only, for killing the scan helper's process group (safe API, no `unsafe` here).
+rustix = { version = "1", features = ["process"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 symphonia = { version = "0.5", default-features = false, features = ["all"] }
 thiserror = "2"
 tracing = "0.1"

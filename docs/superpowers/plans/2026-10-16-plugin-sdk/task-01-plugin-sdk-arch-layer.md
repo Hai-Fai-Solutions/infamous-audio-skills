@@ -24,7 +24,7 @@
     the SDK. That is the "The SDK is one-way" rule of `shared-constraints.md` — the host reaches
     plugins only through CLAP, and it is enforced here rather than by convention.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add the three tests below to `mod tests` in `xtask/src/arch.rs`, directly after
 `plugin_depending_on_application_is_a_violation` and before `unclassified_crate_is_a_violation`.
@@ -102,13 +102,13 @@ entry is itself the single violation — and must stay green after it.
     }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p xtask`
 Expected: FAIL to compile — `no variant or associated item named 'PluginSdk' found for enum
 'Layer'`.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Three edits in `xtask/src/arch.rs`, plus the documentation in `ARCHITECTURE.md` (one table row
 and one paragraph).
@@ -161,13 +161,13 @@ does — it reaches plugins through CLAP alone, which is what keeps a first-part
 third-party plugin indistinguishable to the engine.
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p xtask && cargo xtask arch-check`
 Expected: PASS — every `xtask` test green, `arch-check` reports no violations (the real
 workspace has no `crates/plugin-sdk` member yet, and no other layer's edges changed).
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings`, then
 `cargo fmt --all --check`, then `cargo xtask arch-check`.

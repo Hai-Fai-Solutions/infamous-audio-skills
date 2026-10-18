@@ -45,7 +45,7 @@ next to the shipped bundles; each entry records file name, SHA-256, CLAP id and 
 hash-mismatched is reported `Broken` by Task 11 and never loaded; the hash is SHA-256 via `sha2`,
 pinned by `shared-constraints.md`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Add the crate to the root `Cargo.toml`: `"crates/adapters/plugins",` after
 `"crates/adapters/engine",` and `infamous-adapter-plugins = { path = "crates/adapters/plugins" }`
@@ -239,14 +239,14 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run to verify failure**
+- [x] **Step 2: Run to verify failure**
 
 Run: `cargo test -p infamous-adapter-plugins`
 Expected: FAIL to compile: the `pub use` lines in `lib.rs` name types that do not exist yet, and
 the three test modules call `PluginDirs::for_os`, `hash_bundle`, `Manifest::read` and
 `parse_report`, none of which exist.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `layout.rs`, above the tests:
 
@@ -479,12 +479,12 @@ pub fn parse_report(json: &[u8]) -> Result<Vec<ScannedPlugin>, ScanError> {
 }
 ```
 
-- [ ] **Step 4: Run to verify they pass**
+- [x] **Step 4: Run to verify they pass**
 
 Run: `cargo test -p infamous-adapter-plugins`
 Expected: PASS — 9 unit tests (3 layout, 4 manifest, 2 scanner).
 
-- [ ] **Step 5: Lint and commit**
+- [x] **Step 5: Lint and commit**
 
 Run: `cargo clippy --workspace --all-targets --all-features -- -D warnings`, then
 `cargo fmt --all --check`, `cargo xtask arch-check`, `cargo deny check` and `mise run rs-check`.
