@@ -6,7 +6,47 @@ mod support;
 
 use std::process::Command;
 
-use infamous_adapter_engine::{ScanReport, scan_bundle};
+use infamous_adapter_engine::{ScanReport, ScannedPlugin, scan_bundle};
+
+const CONTRACT: &str = include_str!("../../../../contracts/scan-report-v1.json");
+
+fn expected_report() -> ScanReport {
+    ScanReport {
+        schema: ScanReport::SCHEMA,
+        plugins: vec![
+            ScannedPlugin {
+                id: "com.example.full".into(),
+                name: "Full".into(),
+                vendor: "Example Audio".into(),
+                version: "1.2.3".into(),
+                description: Some("A plugin with everything filled in".into()),
+                features: vec!["audio-effect".into(), "stereo".into()],
+            },
+            ScannedPlugin {
+                id: "com.example.minimal".into(),
+                name: "Minimal".into(),
+                vendor: String::new(),
+                version: String::new(),
+                description: None,
+                features: Vec::new(),
+            },
+        ],
+    }
+}
+
+/// Review finding M14: the helper's output is the wire format the plugins crate parses. Both sides
+/// are tested against `contracts/scan-report-v1.json`; this is the writing side.
+#[test]
+fn the_scan_report_matches_the_shared_contract() {
+    let parsed: ScanReport = serde_json::from_str(CONTRACT).unwrap();
+    assert_eq!(parsed, expected_report());
+    let written = serde_json::to_value(expected_report()).unwrap();
+    let contract: serde_json::Value = serde_json::from_str(CONTRACT).unwrap();
+    assert_eq!(
+        written, contract,
+        "the helper no longer writes the documented format"
+    );
+}
 
 #[test]
 fn the_compressor_describes_itself() {

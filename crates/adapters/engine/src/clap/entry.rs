@@ -43,7 +43,9 @@ pub struct ScannedPlugin {
     pub features: Vec<String>,
 }
 
-/// The output of the scan helper: one JSON object per bundle.
+/// The output of the scan helper: one JSON object per bundle. Written by the helper; the plugins adapter reads it.
+/// The two crates keep their own copies because adapters may not depend on each other; `contracts/scan-report-v1.json`
+/// is the shared reference both test against.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanReport {
     /// Version of this format; bump when fields change meaning.

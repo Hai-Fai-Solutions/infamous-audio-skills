@@ -135,9 +135,12 @@ Expected: PASS. If the `include_str!` path is wrong the compile error names it; 
 
 - [ ] **Step 3: Mutation check**
 
-In `crates/adapters/engine/src/clap/entry.rs` rename the serde field `vendor` to `maker` (rename the field in the
-struct), run the engine test → FAIL (`the helper no longer writes the documented format`, or a parse
-failure); restore. Do the same to `plugins/src/scanner.rs` → its test fails; restore with `git checkout`.
+In `crates/adapters/engine/src/clap/entry.rs` put `#[serde(rename = "maker")]` on the `vendor` field of
+`ScannedPlugin` (keep the Rust name), run the engine test → FAIL (a parse failure: the fixture has no `maker`
+field, so the `unwrap` on the fixture parse panics); restore. Do the same to `plugins/src/scanner.rs` → its test
+fails the same way; restore from a backup copy (not `git checkout`, which would also drop uncommitted edits).
+Renaming the Rust field `vendor` to `maker` instead does not reach the assertion: the test's struct literal
+stops compiling (E0560), so use the serde rename for the mutation.
 
 - [ ] **Step 4: Gate and commit**
 
