@@ -107,6 +107,13 @@ impl ClapEffect {
         }
     }
 
+    /// Whether a flush has to run now: host changes are waiting, or the plugin asked for one.
+    /// The request is consumed either way, so it is answered exactly once. Atomics only.
+    fn flush_wanted(waiting: bool, flags: &Flags) -> bool {
+        let asked = flags.flush.swap(false, Ordering::AcqRel);
+        waiting || asked
+    }
+
     /// Moves waiting parameter changes into the event buffer; `true` when there is at least
     /// one. Shared by `process` and [`ClapEffect::flush_params`]; `drain` keeps the capacity
     /// check before the pop (the M-1 race: a change may only leave the queue once the block
@@ -175,7 +182,7 @@ impl ClapEffect {
         }]);
         let steady = Some(self.steady_time);
         self.steady_time += frames as u64;
-        started
+        let ok = started
             .process(
                 &input,
                 &mut output,
@@ -184,7 +191,11 @@ impl ClapEffect {
                 steady,
                 None,
             )
-            .is_ok()
+            .is_ok();
+        if ok {
+            self.flags.flush.store(false, Ordering::Relaxed);
+        }
+        ok
     }
 }
 
@@ -250,7 +261,8 @@ impl AudioEffect for ClapEffect {
         };
         self.events_in.clear();
         self.events_out.clear();
-        if !Self::take_changes(&mut self.changes, &mut self.events_in, &self.flags) {
+        let waiting = Self::take_changes(&mut self.changes, &mut self.events_in, &self.flags);
+        if !Self::flush_wanted(waiting, &self.flags) {
             return;
         }
         let mut handle = self.processor.plugin_handle();
@@ -270,6 +282,30 @@ impl AudioEffect for ClapEffect {
 mod tests {
     use super::super::CHANGE_QUEUE;
     use super::*;
+
+    /// The flush decision: queued host changes flush as before; a plugin's own request flushes
+    /// even with nothing queued, and is consumed so it flushes once.
+    #[test]
+    fn a_flush_runs_for_waiting_changes_or_for_the_plugins_own_request() {
+        let flags = Flags::default();
+        assert!(!ClapEffect::flush_wanted(false, &flags), "nothing to do");
+        assert!(
+            ClapEffect::flush_wanted(true, &flags),
+            "queued host changes"
+        );
+
+        flags.flush.store(true, Ordering::Release);
+        assert!(ClapEffect::flush_wanted(false, &flags), "the plugin asked");
+        assert!(
+            !ClapEffect::flush_wanted(false, &flags),
+            "a request is answered once"
+        );
+
+        // A request is consumed even when host changes are waiting at the same time.
+        flags.flush.store(true, Ordering::Release);
+        assert!(ClapEffect::flush_wanted(true, &flags));
+        assert!(!flags.flush.load(Ordering::Acquire));
+    }
 
     /// The race of M-1 in unit form: the main thread pushed a change while the audio
     /// thread was draining, so the buffer is already full when the queue hands out the
