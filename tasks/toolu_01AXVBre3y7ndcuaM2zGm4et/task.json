@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01AXVBre3y7ndcuaM2zGm4et",
+  "agent_id": "a90b9264769b3aaf7",
+  "subagent_type": "general-purpose",
+  "task_description": "Follow-ups Task 0: baseline and probes",
+  "token_usage": {
+    "input_tokens": 52,
+    "cache_creation_tokens": 79867,
+    "cache_read_tokens": 1681083,
+    "output_tokens": 641,
+    "api_call_count": 26
+  },
+  "started_at": "2026-10-18T18:51:13.130658282+02:00",
+  "completed_at": "2026-10-18T18:53:42.702386416+02:00"
+}
