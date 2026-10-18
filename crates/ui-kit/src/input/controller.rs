@@ -165,7 +165,11 @@ mod tests {
         }
         assert_eq!(
             binding.calls(),
-            vec![BindingCall::Begin, BindingCall::Set(n(0.2)), BindingCall::End]
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(n(0.2)),
+                BindingCall::End
+            ]
         );
     }
 
