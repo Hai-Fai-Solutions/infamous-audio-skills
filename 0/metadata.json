@@ -1,0 +1,72 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M57HAF8QK20618F2K6PWYV2Z",
+  "session_id": "246a1bc7-4ae0-4ae3-a1ed-55cd7c83bd49",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-18T12:55:55.100389058Z",
+  "branch": "feat/ui-kit",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "deny.toml",
+    "docs/superpowers/plans/2026-10-16-ui-kit/README.md",
+    "docs/superpowers/plans/2026-10-16-ui-kit/shared-constraints.md",
+    "docs/superpowers/plans/2026-10-16-ui-kit/task-00-repo-and-api-inventory.md",
+    "docs/superpowers/plans/2026-10-16-ui-kit/task-02-licence-policy.md",
+    "docs/superpowers/specs/2026-10-16-ui-kit-design.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "d72c92de8f55",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 12,
+    "cache_creation_tokens": 39541,
+    "cache_read_tokens": 328533,
+    "output_tokens": 2755,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 100,
+      "cache_creation_tokens": 228523,
+      "cache_read_tokens": 7793992,
+      "output_tokens": 931,
+      "api_call_count": 50
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_012Bn99ithVEefHxS39YXsF3",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:requesting-code-review"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "d72c92de8f55",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 30,
+        "end": 31,
+        "entry_ids": [
+          "89defe90-b300-44c4-ab45-46cea635e855"
+        ],
+        "tool_use_id": "toolu_012Bn99ithVEefHxS39YXsF3"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_012Bn99ithVEefHxS39YXsF3"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:requesting-code-review",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 1
+  }
+}
