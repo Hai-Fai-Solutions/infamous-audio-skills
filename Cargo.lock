@@ -1089,7 +1089,6 @@ version = "0.11.0"
 dependencies = [
  "ebur128",
  "infamous-units",
- "sha2",
 ]
 
 [[package]]
