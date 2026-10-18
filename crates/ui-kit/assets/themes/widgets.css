@@ -1,0 +1,7 @@
+/* ui-kit widget rules. Colours come only from the ui tokens; sizes are plain lengths. */
+
+/* Base */
+.ui-surface {
+    background-color: var(--ui-surface);
+    color: var(--ui-text);
+}

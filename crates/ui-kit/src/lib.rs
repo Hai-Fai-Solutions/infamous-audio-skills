@@ -7,4 +7,5 @@
 pub mod binding;
 pub mod input;
 pub mod model;
+pub mod theme;
 pub mod value;
