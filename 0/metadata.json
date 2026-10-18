@@ -1,0 +1,59 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M57G8QBEH8THV84X528YQ67A",
+  "session_id": "dda6ea42-26ff-4055-a764-2d0820905842",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-18T12:37:30.802203857Z",
+  "branch": "feat/ui-kit",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/plans/2026-10-16-ui-kit/LEDGER.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "98bfd0195bba",
+  "checkpoint_transcript_start": 764,
+  "transcript_lines_at_start": 764,
+  "compact_transcript_start": 100,
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 5517,
+    "cache_read_tokens": 3072305,
+    "output_tokens": 4052,
+    "api_call_count": 5
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_019r8qMc9DD5ivgvLZY6EMjM",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:writing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "e6f20f8078fa",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 30,
+        "end": 31,
+        "entry_ids": [
+          "a99fe726-dd95-4bfa-b6ae-d35faed49b15"
+        ],
+        "tool_use_id": "toolu_019r8qMc9DD5ivgvLZY6EMjM"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_019r8qMc9DD5ivgvLZY6EMjM"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    }
+  ]
+}
