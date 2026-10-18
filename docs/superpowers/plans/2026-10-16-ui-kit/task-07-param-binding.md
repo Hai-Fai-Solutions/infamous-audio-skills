@@ -468,7 +468,7 @@ impl ParamBinding for MemoryBinding {
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 27 tests (20 value + 4 meta + 3 memory).
+Expected: PASS, 28 tests (21 value + 4 meta + 3 memory).
 
 - [ ] **Step 6: Gate and commit**
 

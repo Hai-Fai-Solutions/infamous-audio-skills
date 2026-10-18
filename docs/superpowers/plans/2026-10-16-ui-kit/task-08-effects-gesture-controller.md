@@ -386,7 +386,7 @@ impl Drop for Controller {
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 35 tests (27 + 4 gesture + 4 controller).
+Expected: PASS, 36 tests (28 + 4 gesture + 4 controller).
 
 - [ ] **Step 6: Gate and commit**
 

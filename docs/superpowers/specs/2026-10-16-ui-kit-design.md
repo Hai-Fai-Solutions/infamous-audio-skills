@@ -158,7 +158,8 @@ between plain and normalised values; `Scale` is `Linear`, `Logarithmic` (min > 0
 dB values use `Linear` over the dB range (already logarithmic in amplitude); a fader taper uses
 `Power`. Exact maths and tests: plan Tasks 4-6. `Steps` is an ascending list of plain values with
 `nearest`, `step_by` and the even index position of U12. `ValueFormat` renders plain values for the
-live status (`Db`, `Hz` with kHz switch at 1000, `Ms`, `Percent`, `Ratio` as `n:1`, `Plain`, each
+live status (`Db`, `Hz` with kHz switch at 1000, `Ms`, `Percent`, `Ratio` as `n:1`, `Number` with an
+optional suffix, each
 with precision and optional suffix) and is the single place that produces accessibility text.
 
 ## 5. Widget catalogue

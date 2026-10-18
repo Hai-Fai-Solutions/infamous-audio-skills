@@ -327,7 +327,7 @@ In `input/dial/mod.rs` make these four edits.
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 53 tests (47 + 6 stepped).
+Expected: PASS, 54 tests (48 + 6 stepped).
 
 - [ ] **Step 6: Gate and commit**
 

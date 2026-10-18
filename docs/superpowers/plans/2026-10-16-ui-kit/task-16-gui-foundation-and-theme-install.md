@@ -311,7 +311,7 @@ impl Model for ThemeManager {
 - [ ] **Step 4: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 79 unit tests (77 + 2 gui theme) and 3 `theme_contract` tests.
+Expected: PASS: 80 unit tests (78 + 2 gui theme) and 3 `theme_contract` tests.
 `the_root_class_selects_which_token_set_a_widget_sees` is the proof for decision U13: a probe
 element styled `background-color: var(--ui-surface)` resolves to `#1b1d21` under the dark class and
 to `#f4f5f7` after `ThemeEvent::Select(ThemeId::Light)`.

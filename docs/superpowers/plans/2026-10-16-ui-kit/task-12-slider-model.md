@@ -453,7 +453,7 @@ impl SliderModel {
 - [ ] **Step 4: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 60 tests (53 + 7 slider).
+Expected: PASS, 61 tests (54 + 7 slider).
 
 - [ ] **Step 5: Gate and commit**
 

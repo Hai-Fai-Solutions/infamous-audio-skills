@@ -554,7 +554,7 @@ impl DialModel {
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 47 tests (38 + 9 dial).
+Expected: PASS, 48 tests (39 + 9 dial).
 
 - [ ] **Step 6: Gate and commit**
 
