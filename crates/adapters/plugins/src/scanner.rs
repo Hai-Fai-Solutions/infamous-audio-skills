@@ -22,7 +22,9 @@ pub struct ScannedPlugin {
     pub features: Vec<String>,
 }
 
-/// The scan helper's output for one bundle.
+/// The scan helper's output for one bundle. Written by the helper; this adapter reads it.
+/// The two crates keep their own copies because adapters may not depend on each other; `contracts/scan-report-v1.json`
+/// is the shared reference both test against.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScanReport {
     /// Format version; this adapter understands [`ScanReport::SCHEMA`].
@@ -79,5 +81,34 @@ mod tests {
         assert!(parse_report(b"nope").is_err());
         let other = br#"{"schema":2,"plugins":[]}"#;
         assert!(parse_report(other).unwrap_err().0.contains("schema 2"));
+    }
+
+    const CONTRACT: &str = include_str!("../../../../contracts/scan-report-v1.json");
+
+    /// The reading side of the shared contract (`contracts/scan-report-v1.json`); the engine crate
+    /// tests the writing side against the same file.
+    #[test]
+    fn the_scan_report_matches_the_shared_contract() {
+        let plugins = parse_report(CONTRACT.as_bytes()).unwrap();
+        assert_eq!(plugins.len(), 2);
+        assert_eq!(plugins[0].id, "com.example.full");
+        assert_eq!(
+            plugins[0].description.as_deref(),
+            Some("A plugin with everything filled in")
+        );
+        assert_eq!(
+            plugins[0].features,
+            vec!["audio-effect".to_owned(), "stereo".to_owned()]
+        );
+        assert_eq!(plugins[1].description, None);
+        assert!(plugins[1].features.is_empty());
+
+        let report = ScanReport {
+            schema: ScanReport::SCHEMA,
+            plugins,
+        };
+        let written = serde_json::to_value(&report).unwrap();
+        let contract: serde_json::Value = serde_json::from_str(CONTRACT).unwrap();
+        assert_eq!(written, contract);
     }
 }
