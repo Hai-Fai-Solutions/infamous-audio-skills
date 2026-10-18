@@ -164,7 +164,7 @@ dylib paths; GUI/editor hosting and `nice-plug` internals; licence status of add
 | I4 | Closed by Task 17 (`45689a0`) |
 | M1 | Closed by Task 5 (`db43860`) |
 | M2 | Closed by Task 7 (`de49afc`); the release-profile tests are not in the gate (see below) |
-| M3 | Closed by Task 4 (`d69bd47`); a restart that turns a plugin into a placeholder is still reported as a restart (not changed) |
+| M3 | Closed by Task 4 (`d69bd47`); a restart that turns a plugin into a placeholder is now reported as `PluginRestartFailed` (decision 8, this commit) |
 | M4 | Closed by Task 15 (`bfd1bd0`) |
 | M5 | Closed by Task 14 (`826c338`); parallelism is a constant of 4 |
 | M6 | Closed by Task 16 (`6d7ad48`); the TOCTOU window and the unsigned manifest remain, documented in `manifest.rs` |
@@ -196,7 +196,7 @@ Recorded so that "closed" above is not read as "proven everywhere". Taken from t
   request that raced in between (Task 6).
 - The lease needs `flock` support (network-mounted home directories are out of scope, V8).
 - A clean CLI shutdown clears the state file's `unverified` flag.
-- A restart that turns a plugin into a placeholder is still reported as a restart (decision 8, Task 4).
+- Fixed (decision 8, this commit): a restart that turns a plugin into a placeholder is reported as `PluginRestartFailed`; the placeholder chain keeps running.
 
 **Could not be verified**
 

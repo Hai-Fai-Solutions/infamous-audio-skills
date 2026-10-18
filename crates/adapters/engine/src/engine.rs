@@ -125,11 +125,13 @@ pub enum EngineEvent {
     },
     /// A plugin asked to be restarted but the rebuilt effect chain could not be compiled. The
     /// running chain stays as it was (so its latency compensation may be stale) and the request
-    /// is not retried.
+    /// is not retried. Also sent when the rebuild succeeded but the resolver substituted a
+    /// pass-through placeholder for the plugin (it can no longer be started, for example
+    /// because it was disabled meanwhile): the new chain is running, as a pass-through.
     PluginRestartFailed {
         /// The slot that asked to be restarted.
         slot: SlotId,
-        /// Why the chain could not be built.
+        /// Why the chain could not be built, or why the plugin is now a placeholder.
         reason: String,
     },
     /// `process` failed `count` more times for this slot since the last poll. Audio passes
@@ -514,8 +516,20 @@ fn rebuild_restarted(
     running.latencies = latencies;
     // Swap in the new controls; the replaced ones wait in the graveyard until their effects
     // have been retired (drop-order contract).
-    for (slot, controls) in collected {
-        if let Some(old) = running.controls.insert(slot, controls) {
+    // A resolver may answer a plugin that can no longer start with a pass-through placeholder
+    // instead of failing the build (its file was disabled meanwhile, say): the build succeeds
+    // and the working plugin is silently gone. Note those slots (decision 8, review M3); a
+    // slot that was a placeholder before the restart is not one of them.
+    let mut placeholders: HashMap<SlotId, String> = HashMap::new();
+    for (slot, mut controls) in collected {
+        let now_unavailable = !controls.primary().available();
+        if now_unavailable {
+            placeholders.insert(slot, controls.primary().name());
+        }
+        if let Some(mut old) = running.controls.insert(slot, controls) {
+            if now_unavailable && !old.primary().available() {
+                placeholders.remove(&slot);
+            }
             running.graveyard.push(old);
         }
     }
@@ -528,7 +542,21 @@ fn rebuild_restarted(
                     .is_some_and(|stem| stem_holds(stem, slot))
             });
         if in_built {
-            events.push(EngineEvent::PluginRestarted { slot });
+            if let Some(detail) = placeholders.get(&slot) {
+                tracing::warn!(
+                    slot = slot.0,
+                    detail,
+                    "a plugin restart left a pass-through placeholder; the plugin is gone"
+                );
+                events.push(EngineEvent::PluginRestartFailed {
+                    slot,
+                    reason: format!(
+                        "the plugin could not be started again; it is now a pass-through ({detail})"
+                    ),
+                });
+            } else {
+                events.push(EngineEvent::PluginRestarted { slot });
+            }
             continue;
         }
         let reason = master_failure.clone().filter(|_| in_master).or_else(|| {
@@ -1321,6 +1349,10 @@ mod tests {
             pub created: Arc<Mutex<Vec<EffectSlot>>>,
             /// While set, the resolver refuses to create effects: how a rebuild fails.
             pub fail_creations: Arc<AtomicBool>,
+            /// While set, the resolver hands back a pass-through placeholder (an unavailable
+            /// control) instead of the plugin: how the real resolver degrades a plugin that
+            /// can no longer be started.
+            pub placeholder_creations: Arc<AtomicBool>,
             /// Process failures the next control `poll` reports (then reset to 0).
             pub process_failures: Arc<AtomicU64>,
         }
@@ -1336,6 +1368,7 @@ mod tests {
                     drops: Arc::default(),
                     created: Arc::default(),
                     fail_creations: Arc::new(AtomicBool::new(false)),
+                    placeholder_creations: Arc::new(AtomicBool::new(false)),
                     process_failures: Arc::new(AtomicU64::new(0)),
                 }
             }
@@ -1374,6 +1407,7 @@ mod tests {
                 }
                 static NEXT: AtomicU32 = AtomicU32::new(1);
                 let id = NEXT.fetch_add(1, Ordering::Relaxed);
+                let placeholder = self.0.placeholder_creations.load(Ordering::Relaxed);
                 Ok(CreatedEffect {
                     effect: Box::new(FakeEffect {
                         latency: self.0.latency.load(Ordering::Relaxed),
@@ -1383,6 +1417,7 @@ mod tests {
                     control: Some(Box::new(FakeControl {
                         plugin: self.0.clone(),
                         id,
+                        available: !placeholder,
                     })),
                 })
             }
@@ -1414,14 +1449,20 @@ mod tests {
         struct FakeControl {
             plugin: FakePlugin,
             id: u32,
+            /// False for the placeholder the resolver hands back when the plugin is gone.
+            available: bool,
         }
 
         impl EffectControl for FakeControl {
             fn available(&self) -> bool {
-                true
+                self.available
             }
             fn name(&self) -> String {
-                "fake".to_owned()
+                if self.available {
+                    "fake".to_owned()
+                } else {
+                    "fake (unavailable: the fake plugin is disabled)".to_owned()
+                }
             }
             fn latency(&self) -> u32 {
                 self.plugin.latency.load(Ordering::Relaxed)
@@ -1604,6 +1645,59 @@ mod tests {
             created.lock().unwrap().len(),
             2,
             "a failed rebuild must not be retried"
+        );
+    }
+
+    /// Decision 8 / M3: the real resolver never fails a build for a plugin that cannot start,
+    /// it substitutes a pass-through placeholder. A restart that ends that way must not be
+    /// reported as a successful restart.
+    #[test]
+    fn a_restart_that_turns_the_plugin_into_a_placeholder_is_reported_as_failed() {
+        let plugin = FakePlugin::new();
+        let restart_once = Arc::clone(&plugin.restart_once);
+        let placeholder = Arc::clone(&plugin.placeholder_creations);
+        let mut e = fake_engine(plugin);
+        assert!(e.loaded_effects().iter().all(|effect| effect.available));
+
+        placeholder.store(true, Ordering::Relaxed);
+        restart_once.store(true, Ordering::Relaxed);
+        let events = e.poll();
+
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                EngineEvent::PluginRestartFailed { slot, reason }
+                    if *slot == SlotId(1) && reason.contains("pass-through")
+                        && reason.contains("the fake plugin is disabled")
+            )),
+            "the placeholder was not reported as a failed restart: {events:?}"
+        );
+        assert!(
+            !events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "a restart that left a placeholder claimed success: {events:?}"
+        );
+        // The new chain keeps running, as a failed build's chain would.
+        assert_eq!(e.loaded_effects().len(), 1);
+        assert!(e.loaded_effects().iter().all(|effect| !effect.available));
+    }
+
+    /// Guard for the placeholder check: a normal restart is still a restart.
+    #[test]
+    fn a_restart_that_keeps_the_plugin_is_still_reported_as_restarted() {
+        let plugin = FakePlugin::new();
+        let restart_once = Arc::clone(&plugin.restart_once);
+        let mut e = fake_engine(plugin);
+        restart_once.store(true, Ordering::Relaxed);
+        let events = e.poll();
+        assert!(
+            events.contains(&EngineEvent::PluginRestarted { slot: SlotId(1) }),
+            "{events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, EngineEvent::PluginRestartFailed { .. })),
+            "{events:?}"
         );
     }
 

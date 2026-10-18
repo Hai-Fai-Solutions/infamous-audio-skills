@@ -24,9 +24,9 @@ changes again; the user can reload the project.)
 **Related, not fixed here.** With the real CLAP resolver a failed plugin start never fails the *build*: the
 resolver substitutes a pass-through placeholder (`placeholder()` in `clap/factory.rs`). So a rebuild can
 silently turn a working plugin into a placeholder (for example because its file was disabled meanwhile) and
-the engine still reports `PluginRestarted`. `loaded_effects()[..].available` shows it. Making the event
-reflect that is a separate decision (is a placeholder after a restart a failure?); it is listed in the
-README as an open question.
+the engine still reports `PluginRestarted`. `loaded_effects()[..].available` shows it. Decided
+(decision 8 / M3) and done in a follow-up commit: a restart whose rebuilt control is an unavailable
+placeholder is reported as `PluginRestartFailed` (the placeholder chain keeps running, as for a failed build).
 
 **Files:**
 - Modify: `crates/adapters/engine/src/engine.rs` (`EngineEvent` ~97–134, `rebuild_restarted` ~386–414 and ~450–470, tests: `restart_fakes::FakePlugin`/`FakeResolver` ~1218–1290)
