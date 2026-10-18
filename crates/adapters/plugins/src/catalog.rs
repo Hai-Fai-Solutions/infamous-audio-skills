@@ -3,7 +3,9 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread;
 
 use infamous_application::{
     LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PluginOrigin,
@@ -14,7 +16,7 @@ use infamous_domain::PluginId;
 use crate::layout::PluginDirs;
 use crate::ledger::{self, Lease};
 use crate::manifest::{MANIFEST_FILE, Manifest, ManifestEntry, hash_bundle};
-use crate::scanner::{BundleScanner, ScannedPlugin};
+use crate::scanner::{BundleScanner, ScanError, ScannedPlugin};
 use crate::state::CatalogState;
 
 /// Where the catalog looks and what it may use.
@@ -26,6 +28,45 @@ pub struct CatalogConfig {
     pub dirs: PluginDirs,
     /// The experimental setting: list and load third-party plugins.
     pub allow_third_party: bool,
+}
+
+/// How many scan helpers run at once. A scan is a child process that loads a plugin library, so
+/// memory rather than CPU is the limit; four keeps start-up short without a burst of libraries.
+pub const SCAN_PARALLELISM: usize = 4;
+
+/// What scanning one bundle answers.
+type ScanAnswer = Result<Vec<ScannedPlugin>, ScanError>;
+
+/// Scans every bundle, at most `parallelism` at a time, and returns the answers in input order.
+/// The scanner is `Sync`; the work is only waiting for helper processes.
+fn scan_all(
+    scanner: &dyn BundleScanner,
+    bundles: &[PathBuf],
+    parallelism: usize,
+) -> Vec<ScanAnswer> {
+    let next = AtomicUsize::new(0);
+    let answers: Mutex<Vec<Option<ScanAnswer>>> = Mutex::new(vec![None; bundles.len()]);
+    let workers = parallelism.clamp(1, bundles.len().max(1));
+    thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(bundle) = bundles.get(index) else {
+                        break;
+                    };
+                    let answer = scanner.scan(bundle);
+                    answers.lock().unwrap_or_else(PoisonError::into_inner)[index] = Some(answer);
+                }
+            });
+        }
+    });
+    answers
+        .into_inner()
+        .unwrap_or_else(PoisonError::into_inner)
+        .into_iter()
+        .map(|answer| answer.unwrap_or_else(|| Err(ScanError("the scan did not finish".into()))))
+        .collect()
 }
 
 #[derive(Clone)]
@@ -56,6 +97,54 @@ pub struct FolderCatalog {
     /// Proof that this process is alive; `None` for the read-only catalogs, which own nothing.
     lease: Option<Lease>,
     inner: Mutex<Inner>,
+}
+
+/// A bundle found in a plugin folder, before it is scanned. `verdict` is the result of the
+/// check that happens before any code of the bundle runs (the manifest hash of a first-party
+/// bundle); a bundle that fails it is listed as broken and never scanned.
+struct Candidate {
+    bundle: PathBuf,
+    origin: PluginOrigin,
+    /// Found in the app-managed folder (as opposed to the bundled one).
+    installed: bool,
+    verdict: Result<(), String>,
+}
+
+/// The catalog entries of one scanned candidate.
+fn entries_from(candidate: &Candidate, answer: ScanAnswer, state: &CatalogState) -> Vec<Entry> {
+    let scanned = match answer {
+        Ok(scanned) => scanned,
+        Err(error) => return vec![broken(&candidate.bundle, candidate.origin, error.0)],
+    };
+    scanned
+        .into_iter()
+        .map(|scanned| {
+            let enabled = state.enabled.contains(&scanned.id);
+            let status = match candidate.origin {
+                PluginOrigin::FirstParty => match (candidate.installed, enabled) {
+                    (false, _) => PluginStatus::Available,
+                    (true, true) => PluginStatus::Enabled,
+                    (true, false) => PluginStatus::Disabled,
+                },
+                // Fail closed on a corrupt state file (`unverified`): the lost file may have
+                // held suspects, so everything the user has not explicitly re-enabled needs
+                // confirmation again.
+                PluginOrigin::ThirdParty => {
+                    if state.suspects.contains(&scanned.id) || (state.unverified && !enabled) {
+                        PluginStatus::NeedsConfirmation
+                    } else if enabled {
+                        PluginStatus::Enabled
+                    } else {
+                        PluginStatus::Disabled
+                    }
+                }
+            };
+            Entry {
+                info: info_from(scanned, candidate.origin, status),
+                path: candidate.bundle.clone(),
+            }
+        })
+        .collect()
 }
 
 fn port(message: impl Into<String>) -> PortError {
@@ -408,8 +497,35 @@ impl FolderCatalog {
 
     /// Rebuilds the entry list from the folders.
     fn refresh(&self, inner: &mut Inner) {
-        let mut installed = self.first_party(&self.config.dirs.managed, true, &inner.state);
-        let available = self.first_party(&self.config.bundled_dir, false, &inner.state);
+        let mut candidates = self.first_party_candidates(&self.config.dirs.managed, true);
+        candidates.extend(self.first_party_candidates(&self.config.bundled_dir, false));
+        if self.config.allow_third_party {
+            candidates.extend(self.third_party_candidates());
+        }
+        // One parallel pass over every bundle that passed its pre-check (M5).
+        let to_scan: Vec<PathBuf> = candidates
+            .iter()
+            .filter(|candidate| candidate.verdict.is_ok())
+            .map(|candidate| candidate.bundle.clone())
+            .collect();
+        let mut answers = scan_all(&*self.scanner, &to_scan, SCAN_PARALLELISM).into_iter();
+        let (mut installed, mut available, mut third_party) = (Vec::new(), Vec::new(), Vec::new());
+        for candidate in &candidates {
+            let found = match &candidate.verdict {
+                Err(reason) => vec![broken(&candidate.bundle, candidate.origin, reason.clone())],
+                Ok(()) => {
+                    let answer = answers
+                        .next()
+                        .unwrap_or_else(|| Err(ScanError("the scan did not finish".into())));
+                    entries_from(candidate, answer, &inner.state)
+                }
+            };
+            match (candidate.origin, candidate.installed) {
+                (PluginOrigin::FirstParty, true) => installed.extend(found),
+                (PluginOrigin::FirstParty, false) => available.extend(found),
+                (PluginOrigin::ThirdParty, _) => third_party.extend(found),
+            }
+        }
         // An installed plugin whose bundled twin is newer is not hidden by it, but says so.
         for entry in &mut installed {
             entry.info.update_available = available
@@ -421,11 +537,6 @@ impl FolderCatalog {
                 })
                 .map(|bundled| bundled.info.version.clone());
         }
-        let third_party = if self.config.allow_third_party {
-            self.third_party(&inner.state)
-        } else {
-            Vec::new()
-        };
         let mut entries: Vec<Entry> = Vec::new();
         for entry in installed
             .into_iter()
@@ -443,7 +554,7 @@ impl FolderCatalog {
         inner.bundled = available;
     }
 
-    fn first_party(&self, dir: &Path, installed: bool, state: &CatalogState) -> Vec<Entry> {
+    fn first_party_candidates(&self, dir: &Path, installed: bool) -> Vec<Candidate> {
         let manifest = match Manifest::read(dir) {
             Ok(manifest) => manifest,
             Err(error) => {
@@ -451,64 +562,30 @@ impl FolderCatalog {
                 None
             }
         };
-        let mut entries = Vec::new();
-        for bundle in bundles_in(dir) {
-            if let Err(reason) = verify(&bundle, manifest.as_ref()) {
-                entries.push(broken(&bundle, PluginOrigin::FirstParty, reason));
-                continue;
-            }
-            match self.scanner.scan(&bundle) {
-                Ok(plugins) => {
-                    for scanned in plugins {
-                        let status = match (installed, state.enabled.contains(&scanned.id)) {
-                            (false, _) => PluginStatus::Available,
-                            (true, true) => PluginStatus::Enabled,
-                            (true, false) => PluginStatus::Disabled,
-                        };
-                        entries.push(Entry {
-                            info: info_from(scanned, PluginOrigin::FirstParty, status),
-                            path: bundle.clone(),
-                        });
-                    }
-                }
-                Err(error) => entries.push(broken(&bundle, PluginOrigin::FirstParty, error.0)),
-            }
-        }
-        entries
+        bundles_in(dir)
+            .into_iter()
+            .map(|bundle| Candidate {
+                verdict: verify(&bundle, manifest.as_ref()),
+                bundle,
+                origin: PluginOrigin::FirstParty,
+                installed,
+            })
+            .collect()
     }
 
-    fn third_party(&self, state: &CatalogState) -> Vec<Entry> {
-        let mut entries = Vec::new();
-        for dir in &self.config.dirs.third_party {
-            for bundle in bundles_in(dir) {
-                match self.scanner.scan(&bundle) {
-                    Ok(plugins) => {
-                        for scanned in plugins {
-                            // Fail closed on a corrupt state file (`unverified`): the
-                            // lost file may have held suspects, so everything the user
-                            // has not explicitly re-enabled needs confirmation again.
-                            let status = if state.suspects.contains(&scanned.id)
-                                || (state.unverified && !state.enabled.contains(&scanned.id))
-                            {
-                                PluginStatus::NeedsConfirmation
-                            } else if state.enabled.contains(&scanned.id) {
-                                PluginStatus::Enabled
-                            } else {
-                                PluginStatus::Disabled
-                            };
-                            entries.push(Entry {
-                                info: info_from(scanned, PluginOrigin::ThirdParty, status),
-                                path: bundle.clone(),
-                            });
-                        }
-                    }
-                    Err(error) => {
-                        entries.push(broken(&bundle, PluginOrigin::ThirdParty, error.0));
-                    }
-                }
-            }
-        }
-        entries
+    fn third_party_candidates(&self) -> Vec<Candidate> {
+        self.config
+            .dirs
+            .third_party
+            .iter()
+            .flat_map(|dir| bundles_in(dir))
+            .map(|bundle| Candidate {
+                bundle,
+                origin: PluginOrigin::ThirdParty,
+                installed: false,
+                verdict: Ok(()),
+            })
+            .collect()
     }
 
     fn write_installed_manifest(&self, manifest: &Manifest) -> Result<(), PortError> {
@@ -754,6 +831,47 @@ impl PluginCatalog for FolderCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Answers with the bundle's own name, so a test can see which answer belongs to which bundle.
+    struct Echo;
+
+    impl BundleScanner for Echo {
+        fn scan(&self, bundle: &Path) -> Result<Vec<ScannedPlugin>, ScanError> {
+            Ok(vec![ScannedPlugin {
+                id: file_name(bundle),
+                name: String::new(),
+                vendor: String::new(),
+                version: String::new(),
+                description: None,
+                features: Vec::new(),
+            }])
+        }
+    }
+
+    #[test]
+    fn scan_all_keeps_the_input_order_whatever_finishes_first() {
+        let bundles: Vec<PathBuf> = (0..10)
+            .map(|n| PathBuf::from(format!("b{n}.clap")))
+            .collect();
+        let answers = scan_all(&Echo, &bundles, 3);
+        let ids: Vec<String> = answers
+            .into_iter()
+            .map(|answer| answer.unwrap().remove(0).id)
+            .collect();
+        let expected: Vec<String> = (0..10).map(|n| format!("b{n}.clap")).collect();
+        assert_eq!(ids, expected);
+    }
+
+    #[test]
+    fn scan_all_handles_nothing_to_scan_and_a_zero_limit() {
+        assert!(scan_all(&Echo, &[], 4).is_empty());
+        let one = [PathBuf::from("only.clap")];
+        assert_eq!(
+            scan_all(&Echo, &one, 0).len(),
+            1,
+            "a limit of 0 still scans"
+        );
+    }
 
     /// The manifest's temporary file is renamed into place; with a fixed name two
     /// concurrent install or uninstall operations (two CLI invocations) could rename
