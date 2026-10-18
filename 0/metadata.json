@@ -1,0 +1,104 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M57T5T2P2T9QF97FBN449WBB",
+  "session_id": "246a1bc7-4ae0-4ae3-a1ed-55cd7c83bd49",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-18T15:30:39.312900327Z",
+  "branch": "fix/compressor-db-knee",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/plans/2026-10-16-plugin-sdk/LEDGER.md",
+    "docs/superpowers/plans/2026-10-16-plugin-sdk/task-02-dsp-compressor.md",
+    "docs/superpowers/plans/2026-10-16-plugin-sdk/task-03-compressor-golden.md",
+    "docs/superpowers/reviews/2026-10-18-subproject-2-plugin-sdk-conformance-review.md",
+    "docs/superpowers/specs/2026-10-18-plugin-sdk-design.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "55e041ba47a9",
+  "checkpoint_transcript_start": 347,
+  "transcript_lines_at_start": 347,
+  "compact_transcript_start": 53,
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 4862,
+    "cache_read_tokens": 580960,
+    "output_tokens": 1336,
+    "api_call_count": 3,
+    "subagent_tokens": {
+      "input_tokens": 34,
+      "cache_creation_tokens": 64940,
+      "cache_read_tokens": 1089800,
+      "output_tokens": 6249,
+      "api_call_count": 17
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_012Bn99ithVEefHxS39YXsF3",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:requesting-code-review"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "d72c92de8f55",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 30,
+        "end": 31,
+        "entry_ids": [
+          "89defe90-b300-44c4-ab45-46cea635e855"
+        ],
+        "tool_use_id": "toolu_012Bn99ithVEefHxS39YXsF3"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_012Bn99ithVEefHxS39YXsF3"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:requesting-code-review",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_017JrUL6HdEnvFauqtW811ZK",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:writing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "2560953d0e24",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 257,
+        "end": 258,
+        "entry_ids": [
+          "a5504dde-d37c-43be-8fd8-fda2b1bd0863"
+        ],
+        "tool_use_id": "toolu_017JrUL6HdEnvFauqtW811ZK"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_017JrUL6HdEnvFauqtW811ZK"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 11
+  }
+}
