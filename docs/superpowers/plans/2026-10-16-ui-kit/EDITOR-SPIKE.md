@@ -155,6 +155,9 @@ one, one reason to prefer calling `vizia_baseview` directly.
 
 ## Recommendation for U2
 
+**DECIDED 2026-10-19 by the human: accepted as written — (c) now, (a) as the committed route,
+(b) rejected.**
+
 **(c) now, with (a) as the committed route; (b) rejected.** Ship v1 with D13 exactly as decided:
 plugins open a floating window containing the generic `ui-kit` `param_panel`; no editor backend,
 no git dependencies, no `deny.toml` exception. When sub-project 2's "Plugin GUIs" follow-up
