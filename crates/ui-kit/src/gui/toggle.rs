@@ -149,6 +149,18 @@ impl View for Toggle {
                     }
                     meta.consume();
                 }
+                // Assistive tech flips the switch through an action request (I3):
+                // the same complete gesture a press or an activation key makes,
+                // through the same `toggle()` path — and a disabled toggle answers
+                // no action, so the binding never sees it either.
+                WindowEvent::ActionRequest(request) if request.action == Action::Click => {
+                    if !cx.is_disabled() {
+                        self.toggle();
+                    }
+                    // The request was addressed to this toggle (M8): it must not
+                    // bubble to a parent that would act on it too.
+                    meta.consume();
+                }
                 _ => {}
             }
         });
@@ -164,6 +176,7 @@ mod tests {
     use crate::binding::{BindingCall, BindingError, MemoryBinding, ParamBinding, ParamMeta};
     use crate::gui::testing::Harness;
     use crate::value::Normalized;
+    use vizia_core::backend::IntoNode;
 
     fn bypass_binding() -> Rc<MemoryBinding> {
         Rc::new(MemoryBinding::new(
@@ -574,6 +587,69 @@ mod tests {
         assert!(
             inner.calls().is_empty(),
             "a disabled toggle never reaches the binding again"
+        );
+    }
+
+    /// An accessibility `ActionRequest` for `kind`, aimed at `target`'s node — the
+    /// shape the platform bridge delivers one in (AccessKit's struct literal names
+    /// every field; there is no constructor).
+    fn action(kind: Action, target: Entity, data: Option<accesskit::ActionData>) -> WindowEvent {
+        WindowEvent::ActionRequest(accesskit::ActionRequest {
+            action: kind,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: target.accesskit_id(),
+            data,
+        })
+    }
+
+    #[test]
+    fn a_click_action_flips_the_toggle() {
+        let mut harness = Harness::new();
+        let binding = bypass_binding();
+        let toggle = Toggle::bypass(harness.cx(), Controller::new(binding.clone())).entity();
+        harness.send(toggle, action(Action::Click, toggle, None));
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::MAX),
+                BindingCall::End
+            ],
+            "a screen reader's click is one complete gesture, like a mouse press"
+        );
+        assert!(drawn(&mut harness, toggle), "the click action turned it on");
+        assert!(
+            is_checked(&mut harness, toggle),
+            "and drove `:checked`, what the CSS and the a11y tree read"
+        );
+        harness.send(toggle, action(Action::Click, toggle, None));
+        assert_eq!(
+            binding.calls().len(),
+            6,
+            "a second click action flips back: one gesture each"
+        );
+        assert!(
+            !drawn(&mut harness, toggle) && !is_checked(&mut harness, toggle),
+            "the second click action turned it off"
+        );
+    }
+
+    #[test]
+    fn a_click_action_on_a_disabled_toggle_does_nothing() {
+        let mut harness = Harness::new();
+        let binding = bypass_binding();
+        let toggle = Toggle::bypass(harness.cx(), Controller::new(binding.clone()))
+            .disabled(true)
+            .entity();
+        harness.send(toggle, action(Action::Click, toggle, None));
+        assert!(
+            binding.calls().is_empty(),
+            "a disabled toggle answers no action: {:?}",
+            binding.calls()
+        );
+        assert!(
+            !drawn(&mut harness, toggle) && !is_checked(&mut harness, toggle),
+            "and never turns on"
         );
     }
 }
