@@ -111,8 +111,15 @@ Add to `mise.toml` after `ui-kit-headless`:
 ```toml
 [tasks.gallery]
 description = "Run the ui-kit widget gallery"
-run = "cargo run -p infamous-gallery"
+run = "cargo run -p infamous-gallery --"
 ```
+
+**Deviation (mirrored 2026-10-19, Step 3 executed):** the snippet above was corrected to
+`run = "cargo run -p infamous-gallery --"` — mise appends user arguments raw to an inline
+command (its documented behaviour), so without the separator `mise run gallery -- --smoke-test`
+reaches cargo as `cargo run -p infamous-gallery --smoke-test` and cargo rejects it; with the
+separator the gallery's own flags (`--light`, `--smoke-test`, `--seconds N`) pass through, and
+a bare `mise run gallery` is unchanged. Verified locally both ways.
 
 - [ ] **Step 4: Validate the YAML and the commands**
 

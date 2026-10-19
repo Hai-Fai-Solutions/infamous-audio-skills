@@ -35,7 +35,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # 45, not 30: the first Skia build is slow (skia-bindings downloads a prebuilt Skia);
+    # the cache keeps later runs short.
+    timeout-minutes: 45
     permissions:
       contents: read
 
@@ -47,9 +49,15 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Audio development headers (Linux)
+      # The mapping from the gallery's linked libraries to these -dev packages is in
+      # docs/superpowers/plans/2026-10-16-ui-kit/CI-NOTES.md; xvfb/imagemagick/libgl1-mesa-dri
+      # are for the Xvfb smoke test only.
+      - name: System packages (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+        run: >
+          sudo apt-get update && sudo apt-get install -y
+          libasound2-dev libfontconfig1-dev libgl1-mesa-dev libx11-dev libxkbcommon-dev
+          libwayland-dev xvfb imagemagick libgl1-mesa-dri
 
       - uses: jdx/mise-action@v2
         with:
@@ -68,6 +76,41 @@ jobs:
 
       - name: Architecture rules
         run: cargo xtask arch-check
+
+      - name: ui-kit headless core (no Vizia, no Skia)
+        if: runner.os == 'Linux'
+        run: |
+          cargo test -p infamous-ui-kit --no-default-features
+          ! cargo tree -p infamous-ui-kit --no-default-features -e normal,dev,build | grep -i -E "vizia|skia"
+
+      - name: Gallery smoke test (Linux, Xvfb, software GL)
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          cargo build -p infamous-gallery
+          # `timeout 60` is the wall-clock guard: the gallery closes itself by counting
+          # SyncTicks (CloseAfterTicks), and a window may run at most ONE started timer
+          # (the modify_timer busy-loop hazard in shared-constraints' verified facts), so
+          # if the tick source ever stops there is no other clock to end the step with.
+          xvfb-run -a -s "-screen 0 1280x800x24" sh -c '
+            LIBGL_ALWAYS_SOFTWARE=1 timeout 60 target/debug/infamous-gallery --seconds 6 &
+            pid=$!
+            sleep 4
+            import -window root gallery.png
+            wait $pid'
+
+      - name: Gallery screenshot
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: gallery-screenshot
+          path: gallery.png
+          if-no-files-found: ignore
+
+      - name: Gallery smoke test (macOS)
+        if: runner.os == 'macOS'
+        continue-on-error: true
+        run: cargo run -p infamous-gallery -- --smoke-test
 
   plugin-validate:
     if: github.event_name == 'pull_request'

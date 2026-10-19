@@ -42,6 +42,14 @@ run = [
     "sh -c 'out=$(cargo tree -p infamous-ui-kit --no-default-features -e normal,dev,build) || exit 1; if printf \"%s\\n\" \"$out\" | grep -i -E \"vizia|skia\"; then echo \"ui-kit-headless: Vizia/Skia leaked into the headless tree\" >&2; exit 1; fi'",
 ]
 
+[tasks.gallery]
+description = "Run the ui-kit widget gallery"
+# The trailing `--` is required: mise appends user arguments raw to an inline command
+# (documented behaviour), so without it `mise run gallery -- --light` reaches `cargo run`
+# as `cargo run -p infamous-gallery --light`, which cargo rejects. With the separator the
+# flags land on the gallery. Verified 2026-10-19 (Task 24).
+run = "cargo run -p infamous-gallery --"
+
 [tasks.plugin-validate]
 description = "CLAP conformance of the first-party plugins (not part of rs-check: needs clap-validator and packaged bundles)"
 run = [
