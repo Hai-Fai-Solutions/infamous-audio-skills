@@ -1,12 +1,14 @@
 //! The Vizia view of a selector: segmented buttons or previous/next arrows.
 
+use std::time::Instant;
+
 use vizia_core::prelude::*;
 
 use super::dial::control_key;
-use super::sync::SyncTick;
+use super::sync::{SCROLL_IDLE, SyncTick};
 use crate::binding::ParamKind;
 use crate::input::{ControlKey, Controller};
-use crate::model::{SelectorInput, SelectorModel};
+use crate::model::{SelectorError, SelectorInput, SelectorModel};
 
 /// Events the selector's own buttons send to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,15 +26,21 @@ pub struct Selector {
     model: SelectorModel,
     controller: Controller,
     index: Signal<usize>,
+    last_scroll: Option<Instant>,
 }
 
 impl Selector {
-    /// Builds a selector for a `Choice` parameter; `None` for a parameter of another kind, or
-    /// for a `Choice` with fewer than two options (the model refuses those).
-    pub fn new(cx: &mut Context, controller: Controller) -> Option<Handle<'_, Self>> {
+    /// Builds a selector for a `Choice` parameter; [`SelectorError::NotAChoice`] for a
+    /// parameter of another kind, and the model's error for a `Choice` with fewer than
+    /// two options or a bad starting index.
+    pub fn new(
+        cx: &mut Context,
+        controller: Controller,
+    ) -> Result<Handle<'_, Self>, SelectorError> {
+        let controller = controller.widget("selector");
         let meta = controller.binding().meta().clone();
         let ParamKind::Choice(options) = meta.kind() else {
-            return None;
+            return Err(SelectorError::NotAChoice);
         };
         let options = options.clone();
         let mut model = SelectorModel::new(options.clone(), 0)?;
@@ -46,48 +54,47 @@ impl Selector {
         let steps = (options.len() - 1) as f64;
         let text_labels = options.clone();
 
-        Some(
-            Self {
-                model,
-                controller,
-                index,
-            }
-            .build(cx, move |cx| {
-                Label::new(cx, caption)
-                    .class("ui-selector-caption")
-                    .hoverable(false);
-                HStack::new(cx, move |cx| {
-                    if segmented {
-                        for (position, option) in options.iter().enumerate() {
-                            Label::new(cx, option.clone())
-                                .class("ui-selector-segment")
-                                .checked(index.map(move |i| *i == position))
-                                .on_press(move |cx| cx.emit(SelectorEvent::Pick(position)));
-                        }
-                    } else {
-                        let labels = options.clone();
-                        Label::new(cx, "<")
-                            .class("ui-selector-arrow")
-                            .on_press(|cx| cx.emit(SelectorEvent::Previous));
-                        Label::new(cx, index.map(move |i| labels[*i].clone()))
-                            .class("ui-selector-label")
-                            .hoverable(false);
-                        Label::new(cx, ">")
-                            .class("ui-selector-arrow")
-                            .on_press(|cx| cx.emit(SelectorEvent::Next));
+        Ok(Self {
+            model,
+            controller,
+            index,
+            last_scroll: None,
+        }
+        .build(cx, move |cx| {
+            Label::new(cx, caption)
+                .class("ui-selector-caption")
+                .hoverable(false);
+            HStack::new(cx, move |cx| {
+                if segmented {
+                    for (position, option) in options.iter().enumerate() {
+                        Label::new(cx, option.clone())
+                            .class("ui-selector-segment")
+                            .checked(index.map(move |i| *i == position))
+                            .on_press(move |cx| cx.emit(SelectorEvent::Pick(position)));
                     }
-                })
-                .class("ui-selector-row");
+                } else {
+                    let labels = options.clone();
+                    Label::new(cx, "<")
+                        .class("ui-selector-arrow")
+                        .on_press(|cx| cx.emit(SelectorEvent::Previous));
+                    Label::new(cx, index.map(move |i| labels[*i].clone()))
+                        .class("ui-selector-label")
+                        .hoverable(false);
+                    Label::new(cx, ">")
+                        .class("ui-selector-arrow")
+                        .on_press(|cx| cx.emit(SelectorEvent::Next));
+                }
             })
-            .class("ui-selector")
-            .navigable(true)
-            .role(Role::RadioGroup)
-            .name(name)
-            // Percent of range (option index / last index × 100) like the dial, and the
-            // current option's label as the human-readable text value.
-            .numeric_value(index.map(move |i| *i as f64 * 100.0 / steps))
-            .text_value(index.map(move |i| text_labels[*i].clone())),
-        )
+            .class("ui-selector-row");
+        })
+        .class("ui-selector")
+        .navigable(true)
+        .role(Role::RadioGroup)
+        .name(name)
+        // Percent of range (option index / last index × 100) like the dial, and the
+        // current option's label as the human-readable text value.
+        .numeric_value(index.map(move |i| *i as f64 * 100.0 / steps))
+        .text_value(index.map(move |i| text_labels[*i].clone())))
     }
 
     fn input(&mut self, input: SelectorInput) {
@@ -111,7 +118,28 @@ impl Selector {
     fn sync(&mut self) {
         self.model
             .set_host_value(self.controller.binding().normalized());
+        self.end_idle_scroll();
         self.refresh();
+    }
+
+    /// Re-reads the view's and the binding's availability and enables the model to
+    /// match, so a selector disabled or made unavailable stops accepting input on the
+    /// next event or tick instead of acting from stale state.
+    fn reconcile(&mut self, cx: &mut EventContext) {
+        self.model
+            .set_enabled(!cx.is_disabled() && !self.controller.is_unavailable());
+    }
+
+    /// Wheel residue that has outlived [`SCROLL_IDLE`] is forgotten on the next event
+    /// the selector sees, whatever it is — not only on a sync tick (the dial's check,
+    /// M9: 0.5 notch today must not combine with 0.5 notch next week).
+    fn end_idle_scroll(&mut self) {
+        if let Some(at) = self.last_scroll
+            && at.elapsed() >= SCROLL_IDLE
+        {
+            self.last_scroll = None;
+            self.input(SelectorInput::ScrollIdle);
+        }
     }
 }
 
@@ -121,9 +149,12 @@ impl View for Selector {
     }
 
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
-        event.map(|_: &SyncTick, _| self.sync());
+        event.map(|_: &SyncTick, _| {
+            self.reconcile(cx);
+            self.sync();
+        });
         event.map(|e: &SelectorEvent, meta| {
-            self.model.set_enabled(!cx.is_disabled());
+            self.reconcile(cx);
             match e {
                 SelectorEvent::Pick(position) => self.input(SelectorInput::Pick(*position)),
                 SelectorEvent::Next => self.input(SelectorInput::Next),
@@ -131,21 +162,41 @@ impl View for Selector {
             }
             meta.consume();
         });
-        event.map(|window_event, _| {
+        event.map(|window_event, meta| {
+            self.reconcile(cx);
+            self.end_idle_scroll();
             // No `MouseDown` arm: a press lands on a segment or an arrow, whose `on_press`
             // Vizia gates on the press's own target (`cx.current == meta.target`), so a
             // bubbled press can never act on the wrong option.
-            self.model.set_enabled(!cx.is_disabled());
             match window_event {
                 WindowEvent::MouseScroll(_, y) if *y != 0.0 => {
+                    self.last_scroll = Some(Instant::now());
                     self.input(SelectorInput::Scroll(*y));
+                    // The selector owns the wheel now (M8/V5): inside a scrollable strip
+                    // an un-consumed scroll would turn the control *and* scroll the page.
+                    meta.consume();
                 }
                 // Arrow keys step, and auto-repeat on purpose — each repeated step is one
                 // complete three-call gesture — so unlike a toggle's activation keys
                 // (which fire on release, never repeats) `KeyDown` is correct here.
+                // Home/End jump to the first/last option, likewise one gesture each.
                 WindowEvent::KeyDown(code, _) => match control_key(*code) {
-                    Some(ControlKey::Up) => self.input(SelectorInput::Next),
-                    Some(ControlKey::Down) => self.input(SelectorInput::Previous),
+                    Some(ControlKey::Up) => {
+                        self.input(SelectorInput::Next);
+                        meta.consume();
+                    }
+                    Some(ControlKey::Down) => {
+                        self.input(SelectorInput::Previous);
+                        meta.consume();
+                    }
+                    Some(ControlKey::Home) => {
+                        self.input(SelectorInput::Home);
+                        meta.consume();
+                    }
+                    Some(ControlKey::End) => {
+                        self.input(SelectorInput::End);
+                        meta.consume();
+                    }
                     _ => {}
                 },
                 _ => {}
@@ -156,12 +207,13 @@ impl View for Selector {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::rc::Rc;
 
     use super::*;
-    use crate::binding::{BindingCall, MemoryBinding, ParamBinding, ParamMeta};
+    use crate::binding::{BindingCall, BindingError, MemoryBinding, ParamBinding, ParamMeta};
     use crate::gui::testing::Harness;
-    use crate::value::Normalized;
+    use crate::value::{Normalized, ValueFormat, ValueRange};
 
     fn presets() -> Rc<MemoryBinding> {
         let options = ["Off", "Drums", "Bass", "Vocals", "Guitar", "Master", "Auto"];
@@ -499,5 +551,238 @@ mod tests {
             "a tick follows the host even while the selector is disabled"
         );
         assert_eq!(clicking.calls(), vec![], "…without echoing anything back");
+    }
+
+    /// A view that logs the window events it sees, to watch what bubbles past it.
+    struct Listener {
+        log: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Listener {
+        fn new(log: Rc<RefCell<Vec<String>>>) -> Self {
+            Self { log }
+        }
+    }
+
+    impl View for Listener {
+        fn element(&self) -> Option<&'static str> {
+            Some("listener")
+        }
+
+        fn event(&mut self, _: &mut EventContext, event: &mut Event) {
+            event.map(|window_event: &WindowEvent, _| match window_event {
+                WindowEvent::MouseScroll(_, _) | WindowEvent::KeyDown(_, _) => {
+                    self.log.borrow_mut().push(format!("{:?}", window_event))
+                }
+                _ => {}
+            });
+        }
+    }
+
+    /// Builds `selector` as a child of a logging listener; returns the listener's log.
+    fn under_a_listener(
+        harness: &mut Harness,
+        binding: Rc<MemoryBinding>,
+    ) -> (Rc<RefCell<Vec<String>>>, Entity) {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let parent = Listener::new(log.clone())
+            .build(harness.cx(), |_| {})
+            .entity();
+        let selector = harness.cx().with_current(parent, |cx| {
+            Selector::new(cx, Controller::new(binding))
+                .unwrap()
+                .entity()
+        });
+        (log, selector)
+    }
+
+    #[test]
+    fn scrolling_the_selector_does_not_scroll_the_parent() {
+        let mut harness = Harness::new();
+        let (log, selector) = under_a_listener(&mut harness, presets());
+        harness.set_bounds(selector, BoundingBox::from_min_max(0.0, 0.0, 200.0, 40.0));
+        harness.set_cursor(50.0, 20.0);
+        harness.route(WindowEvent::MouseScroll(0.0, 1.0));
+        assert_eq!(
+            drawn(&mut harness, selector),
+            1,
+            "the wheel stepped the selector itself"
+        );
+        assert_eq!(
+            log.borrow()
+                .iter()
+                .filter(|entry| entry.starts_with("MouseScroll"))
+                .count(),
+            0,
+            "the selector owns the wheel: inside a scrollable strip an un-consumed \
+             scroll turns the control *and* scrolls the page (M8/V5); log: {:?}",
+            *log.borrow()
+        );
+    }
+
+    #[test]
+    fn arrow_keys_are_consumed() {
+        let mut harness = Harness::new();
+        let binding = presets();
+        let (log, selector) = under_a_listener(&mut harness, binding.clone());
+        harness.cx().with_current(selector, |cx| cx.focus());
+        harness.route(WindowEvent::KeyDown(Code::ArrowRight, None));
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::new(1.0 / 6.0)),
+                BindingCall::End
+            ],
+            "the arrow reached the selector"
+        );
+        assert_eq!(drawn(&mut harness, selector), 1);
+        assert_eq!(
+            log.borrow()
+                .iter()
+                .filter(|entry| entry.starts_with("KeyDown"))
+                .count(),
+            0,
+            "a handled key must not bubble to a parent that would act on it too; \
+             log: {:?}",
+            *log.borrow()
+        );
+    }
+
+    #[test]
+    fn home_and_end_keys_jump_to_the_ends() {
+        let mut harness = Harness::new();
+        let binding = presets();
+        let selector = Selector::new(harness.cx(), Controller::new(binding.clone()))
+            .unwrap()
+            .entity();
+        harness.send(selector, WindowEvent::KeyDown(Code::End, None));
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::MAX),
+                BindingCall::End
+            ],
+            "End is one complete gesture to the last option"
+        );
+        assert_eq!(drawn(&mut harness, selector), 6);
+        harness.send(selector, WindowEvent::KeyDown(Code::Home, None));
+        assert_eq!(binding.calls().len(), 6, "Home is one gesture to the first");
+        assert_eq!(drawn(&mut harness, selector), 0);
+    }
+
+    #[test]
+    fn the_wheel_residue_is_cleared_by_the_idle_deadline_even_without_a_sync_tick() {
+        let mut harness = Harness::new();
+        let binding = presets();
+        let selector = Selector::new(harness.cx(), Controller::new(binding.clone()))
+            .unwrap()
+            .entity();
+        harness.send(selector, WindowEvent::MouseScroll(0.0, 0.5));
+        assert!(
+            binding.calls().is_empty(),
+            "half a notch is residue, not a gesture"
+        );
+        std::thread::sleep(SCROLL_IDLE + std::time::Duration::from_millis(100));
+        // Any event the selector sees — even one it ignores — fires the idle deadline.
+        harness.send(selector, WindowEvent::KeyDown(Code::KeyA, None));
+        harness.send(selector, WindowEvent::MouseScroll(0.0, 0.5));
+        assert!(
+            binding.calls().is_empty(),
+            "the residue died with its gesture: a half notch a week later is fresh, \
+             not a completed step"
+        );
+        harness.send(selector, WindowEvent::MouseScroll(0.0, 0.5));
+        assert_eq!(
+            binding.calls().len(),
+            3,
+            "only a second half notch completes the gesture"
+        );
+        assert_eq!(drawn(&mut harness, selector), 1);
+    }
+
+    /// A binding that always reports `Unavailable` on `begin_gesture`.
+    #[derive(Debug)]
+    struct UnavailableBinding {
+        inner: Rc<MemoryBinding>,
+    }
+
+    impl ParamBinding for UnavailableBinding {
+        fn meta(&self) -> &ParamMeta {
+            self.inner.meta()
+        }
+
+        fn normalized(&self) -> Normalized {
+            self.inner.normalized()
+        }
+
+        fn begin_gesture(&self) -> Result<(), BindingError> {
+            Err(BindingError::Unavailable)
+        }
+
+        fn set_normalized(&self, value: Normalized) -> Result<(), BindingError> {
+            self.inner.set_normalized(value)
+        }
+
+        fn end_gesture(&self) -> Result<(), BindingError> {
+            self.inner.end_gesture()
+        }
+    }
+
+    #[test]
+    fn an_unavailable_binding_disables_the_selector() {
+        let mut harness = Harness::new();
+        let inner = presets();
+        let reports = Rc::new(RefCell::new(0));
+        let counted = Rc::clone(&reports);
+        let binding = Rc::new(UnavailableBinding {
+            inner: inner.clone(),
+        });
+        let controller = Controller::new(binding).on_error(move |_| *counted.borrow_mut() += 1);
+        let selector = Selector::new(harness.cx(), controller).unwrap().entity();
+        harness.send(selector, WindowEvent::KeyDown(Code::ArrowRight, None));
+        assert!(
+            inner.calls().is_empty(),
+            "the refused gesture reaches the binding: nothing"
+        );
+        harness.sync();
+        harness.send(selector, WindowEvent::KeyDown(Code::ArrowRight, None));
+        assert_eq!(
+            *reports.borrow(),
+            1,
+            "once unavailable the selector stops trying: one report per binding, \
+             not one per key"
+        );
+        assert_eq!(
+            drawn(&mut harness, selector),
+            1,
+            "a selector step is one atomic gesture, so the refused first step moved \
+             the view — but the tick saw the unavailable binding and the second key \
+             moved nothing: the selector is disabled"
+        );
+    }
+
+    #[test]
+    fn a_parameter_that_is_not_a_choice_reports_why() {
+        // `param_panel`'s issue path cannot be driven through public constructors:
+        // `ParamMeta::choice` refuses a degenerate option list (Task 2), so the only
+        // `Selector::new` failure a caller can actually meet is this one — the task's
+        // stated fallback for the panel test.
+        let mut harness = Harness::new();
+        let binding = Rc::new(MemoryBinding::new(
+            ParamMeta::continuous(
+                "wet",
+                "Wet",
+                ValueRange::linear(0.0, 100.0).unwrap(),
+                50.0,
+                ValueFormat::Percent { precision: 0 },
+            )
+            .unwrap(),
+        ));
+        let Err(error) = Selector::new(harness.cx(), Controller::new(binding)) else {
+            panic!("a continuous parameter cannot build a selector");
+        };
+        assert_eq!(error, SelectorError::NotAChoice);
     }
 }

@@ -7,6 +7,20 @@ use crate::value::Normalized;
 /// Options up to this many are drawn as segmented buttons; more use previous/next arrows.
 pub const SEGMENTED_MAX: usize = 5;
 
+/// Why a selector could not be built.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SelectorError {
+    /// Fewer than two options.
+    #[error("a selector needs at least two options")]
+    TooFewOptions,
+    /// The starting index is not one of the options.
+    #[error("index {0} is not an option")]
+    IndexOutOfRange(usize),
+    /// The parameter is not a `Choice` (the view refuses to build for another kind).
+    #[error("a selector needs a Choice parameter")]
+    NotAChoice,
+}
+
 /// A window event for a selector.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SelectorInput {
@@ -18,6 +32,14 @@ pub enum SelectorInput {
     Pick(usize),
     /// Scroll wheel, positive upwards, in notches (fractions accumulate).
     Scroll(f32),
+    /// The wheel went idle: forget any fractional notch residue. The view sends this
+    /// from the same deadline check as the dial (on every sync tick and event), so
+    /// 0.5 notch today never combines with 0.5 notch next week.
+    ScrollIdle,
+    /// First option, as one complete gesture (Home).
+    Home,
+    /// Last option, as one complete gesture (End).
+    End,
 }
 
 /// State of one selector. The normalised value of option `i` is `i / (len - 1)`.
@@ -32,13 +54,17 @@ pub struct SelectorModel {
 }
 
 impl SelectorModel {
-    /// A selector over `options` (at least two) starting at `index`; `None` for fewer than two.
-    pub fn new(options: Vec<String>, index: usize) -> Option<Self> {
+    /// A selector over `options` starting at `index`: [`SelectorError::TooFewOptions`]
+    /// for fewer than two options, [`SelectorError::IndexOutOfRange`] when `index` is
+    /// not one of them.
+    pub fn new(options: Vec<String>, index: usize) -> Result<Self, SelectorError> {
         if options.len() < 2 {
-            return None;
+            return Err(SelectorError::TooFewOptions);
         }
-        let index = index.min(options.len() - 1);
-        Some(Self {
+        if index >= options.len() {
+            return Err(SelectorError::IndexOutOfRange(index));
+        }
+        Ok(Self {
             options,
             index,
             scroll_accumulated: 0.0,
@@ -93,6 +119,13 @@ impl SelectorModel {
 
     /// Handles one input as a complete gesture when the selection changes.
     pub fn handle(&mut self, input: SelectorInput) -> Vec<Effect> {
+        // Idle housekeeping, not input: the wheel's fractional residue dies with its
+        // gesture even while the selector is disabled (the residue could predate the
+        // disable), so 0.5 notch today never combines with 0.5 notch next week.
+        if matches!(input, SelectorInput::ScrollIdle) {
+            self.scroll_accumulated = 0.0;
+            return Vec::new();
+        }
         let mut out = Vec::new();
         if !self.enabled {
             return out;
@@ -102,6 +135,10 @@ impl SelectorModel {
             SelectorInput::Next => (self.index + 1).min(last),
             SelectorInput::Previous => self.index.saturating_sub(1),
             SelectorInput::Pick(index) => index.min(last),
+            SelectorInput::Home => 0,
+            SelectorInput::End => last,
+            // Handled above; the match must stay exhaustive.
+            SelectorInput::ScrollIdle => return out,
             SelectorInput::Scroll(notches) => {
                 // A non-finite notch count would poison the accumulator (NaN makes every
                 // later scroll truncate to zero), and a huge finite one saturates the i64
@@ -140,8 +177,18 @@ mod tests {
     }
 
     #[test]
-    fn fewer_than_two_options_is_refused() {
-        assert!(SelectorModel::new(vec!["Only".to_owned()], 0).is_none());
+    fn new_reports_why() {
+        assert_eq!(
+            SelectorModel::new(vec!["Only".to_owned()], 0).unwrap_err(),
+            SelectorError::TooFewOptions
+        );
+        let two = vec!["A".to_owned(), "B".to_owned()];
+        assert_eq!(
+            SelectorModel::new(two.clone(), 5).unwrap_err(),
+            SelectorError::IndexOutOfRange(5),
+            "an out-of-range index is reported, not silently clamped"
+        );
+        assert!(SelectorModel::new(two, 1).is_ok());
     }
 
     #[test]
@@ -167,6 +214,66 @@ mod tests {
         let mut selector = presets();
         assert!(selector.handle(SelectorInput::Scroll(0.5)).is_empty());
         assert_eq!(selector.handle(SelectorInput::Scroll(0.5)).len(), 3);
+        assert_eq!(selector.index(), 1);
+    }
+
+    #[test]
+    fn two_half_notches_in_a_row_step_once() {
+        let mut selector = presets();
+        assert!(selector.handle(SelectorInput::Scroll(0.5)).is_empty());
+        assert_eq!(
+            selector.handle(SelectorInput::Scroll(0.5)).len(),
+            3,
+            "two halves are one notch, one three-call gesture"
+        );
+        assert_eq!(selector.index(), 1);
+    }
+
+    #[test]
+    fn half_a_notch_is_forgotten_after_the_idle() {
+        let mut selector = presets();
+        assert!(selector.handle(SelectorInput::Scroll(0.5)).is_empty());
+        selector.handle(SelectorInput::ScrollIdle);
+        assert!(
+            selector.handle(SelectorInput::Scroll(0.5)).is_empty(),
+            "the half notch after the idle is fresh residue, not a completed step"
+        );
+        assert_eq!(selector.index(), 0);
+        assert_eq!(selector.handle(SelectorInput::Scroll(0.5)).len(), 3);
+        assert_eq!(selector.index(), 1);
+    }
+
+    #[test]
+    fn home_and_end_select_first_and_last_as_one_gesture() {
+        let mut selector = presets();
+        selector.handle(SelectorInput::Pick(3));
+        let home = selector.handle(SelectorInput::Home);
+        assert_eq!(home.len(), 3, "Home is one complete three-call gesture");
+        assert_eq!(selector.index(), 0);
+        assert!(
+            selector.handle(SelectorInput::Home).is_empty(),
+            "already home: no empty gesture"
+        );
+        let end = selector.handle(SelectorInput::End);
+        assert_eq!(end.len(), 3, "End is one complete three-call gesture");
+        assert_eq!(selector.index(), 6);
+        assert!(
+            selector.handle(SelectorInput::End).is_empty(),
+            "already at the end: no empty gesture"
+        );
+    }
+
+    #[test]
+    fn a_nan_scroll_is_still_ignored() {
+        let mut selector = presets();
+        assert!(selector.handle(SelectorInput::Scroll(f32::NAN)).is_empty());
+        selector.handle(SelectorInput::ScrollIdle);
+        assert!(selector.handle(SelectorInput::Scroll(0.5)).is_empty());
+        assert_eq!(
+            selector.handle(SelectorInput::Scroll(0.5)).len(),
+            3,
+            "NaN neither steps nor poisons the residue, before or after an idle"
+        );
         assert_eq!(selector.index(), 1);
     }
 
