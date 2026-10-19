@@ -42,3 +42,4 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`. To record progress 
 ## Log
 
 - 2026-10-19 — Task 0 done at 90334b2: integration branch created from design/rust-rewrite@c52a36d; V1/V2/V4/V5 confirmed in registry source, V3 confirmed by running headless probe (exit 124 on timeout), baseline 123+6 / 96+6 tests passing, clippy and arch-check clean.
+- 2026-10-19 — Round 2 merged at 977b535: Tasks 1-4 done; counts 138+6 (gui) / 106+6 (headless); fmt, clippy, xtask tests, arch-check, and mise run rs-check all pass. Notes: Task 1 used a window-registered harness root because Context::hovered is pub(crate); Task 2's StepsOutsideRange is unreachable from public stepped() constructor; Task 3 removed the rust job's pull_request-only condition because push:branches:[main] already existed; Task 4 added #[allow(dead_code)] on Layer::ALL for xtask binary.
