@@ -441,7 +441,8 @@ pub struct Selector {
 }
 
 impl Selector {
-    /// Builds a selector for a `Choice` parameter; `None` for a parameter of another kind.
+    /// Builds a selector for a `Choice` parameter; `None` for a parameter of another kind, or
+    /// for a `Choice` with fewer than two options (the model refuses those).
     pub fn new(cx: &mut Context, controller: Controller) -> Option<Handle<'_, Self>> {
         let meta = controller.binding().meta().clone();
         let ParamKind::Choice(options) = &meta.kind else {

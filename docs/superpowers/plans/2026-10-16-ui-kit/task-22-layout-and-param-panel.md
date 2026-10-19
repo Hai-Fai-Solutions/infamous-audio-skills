@@ -221,7 +221,9 @@ pub fn param_panel<'a>(
                     Toggle::new(cx, controller);
                 }
                 ParamKind::Choice(_) => {
-                    Selector::new(cx, controller);
+                    // `Selector::new` returns `None` for a non-choice parameter, which this arm
+                    // already excluded; the Option is `#[must_use]`, so bind it explicitly.
+                    let _ = Selector::new(cx, controller);
                 }
             }
         }
