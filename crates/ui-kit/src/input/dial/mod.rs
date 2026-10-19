@@ -52,6 +52,26 @@ pub enum DialInput {
     },
     /// Left button double click: reset to the default.
     DoubleClick,
+    /// An absolute position — assistive tech's `SetValue`, percent of range
+    /// converted by [`DialInput::set_from_percent`]. One complete gesture:
+    /// `Begin`, `Set`, `End`, as for [`DialInput::DoubleClick`].
+    Set(Normalized),
+}
+
+impl DialInput {
+    /// The absolute set of an assistive-tech action carrying percent of range —
+    /// the same scale the dial's accessibility node reports (`numeric_value` is
+    /// position × 100).
+    ///
+    /// Out-of-range readings clamp into the range; a non-finite reading (NaN or
+    /// an infinity leaking through a platform action) is dropped, so a broken
+    /// action can never move the dial (M2).
+    pub fn set_from_percent(percent: f64) -> Option<Self> {
+        if !percent.is_finite() {
+            return None;
+        }
+        Some(Self::Set(Normalized::new((percent / 100.0) as f32)))
+    }
 }
 
 /// State and input handling of one dial.
@@ -206,6 +226,10 @@ impl DialModel {
                 let target = self.mode.reset_target(&self.meta);
                 self.complete(target, &mut out);
             }
+            // An absolute set is a one-shot change like a key press: normally its
+            // own `Begin, Set, End` (the gesture tracker folds it into an open
+            // gesture instead, so a drag the user still holds is not cut in half).
+            DialInput::Set(target) => self.complete(target, &mut out),
         }
         out
     }
@@ -535,6 +559,48 @@ mod tests {
             "a move pinned at the clamp emits no Set"
         );
         dial.handle(DialInput::PointerUp);
+    }
+
+    #[test]
+    fn set_is_one_complete_gesture() {
+        let mut dial = continuous();
+        let effects = dial.handle(DialInput::Set(n(0.7)));
+        assert_eq!(
+            effects,
+            vec![Effect::Begin, Effect::Set(n(0.7)), Effect::End],
+            "an absolute set from assistive tech is one whole gesture"
+        );
+        assert!((dial.value().get() - 0.7).abs() < 1e-6);
+    }
+
+    #[test]
+    fn set_clamps_and_ignores_nan() {
+        // The percent of range a `SetValue` action carries enters through
+        // `DialInput::set_from_percent`: out-of-range readings clamp into the range …
+        assert_eq!(
+            DialInput::set_from_percent(25.0),
+            Some(DialInput::Set(n(0.25)))
+        );
+        assert_eq!(
+            DialInput::set_from_percent(150.0),
+            Some(DialInput::Set(n(1.0)))
+        );
+        assert_eq!(
+            DialInput::set_from_percent(-20.0),
+            Some(DialInput::Set(n(0.0)))
+        );
+        // … and a non-finite reading never becomes a value (M2: nothing moves).
+        assert_eq!(DialInput::set_from_percent(f64::NAN), None);
+        assert_eq!(DialInput::set_from_percent(f64::INFINITY), None);
+        assert_eq!(DialInput::set_from_percent(f64::NEG_INFINITY), None);
+
+        let mut dial = continuous();
+        let clamped = DialInput::set_from_percent(150.0).expect("finite");
+        assert_eq!(
+            dial.handle(clamped),
+            vec![Effect::Begin, Effect::Set(n(1.0)), Effect::End],
+            "the clamped value reaches the binding as a complete gesture"
+        );
     }
 }
 

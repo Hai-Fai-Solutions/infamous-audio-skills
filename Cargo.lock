@@ -2132,6 +2132,7 @@ dependencies = [
 name = "infamous-ui-kit"
 version = "0.11.0"
 dependencies = [
+ "accesskit",
  "thiserror 2.0.21",
  "vizia_core",
 ]

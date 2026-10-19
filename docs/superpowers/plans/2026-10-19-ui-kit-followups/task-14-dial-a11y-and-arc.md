@@ -15,6 +15,10 @@ says the arc runs from the minimum "or from centre for bipolar ranges"; `ArcTrac
 
 **Files:**
 - Modify: `crates/ui-kit/src/gui/dial.rs`, `crates/ui-kit/src/input/dial/mod.rs`
+- Modify: `crates/ui-kit/src/gui/mod.rs` (one word: re-export `DialModifiers` — the Interfaces
+  block below produces a public trait, and `gui::dial` is a private module, so without the
+  re-export the modifier would be unreachable for the gallery; corrected here by Task 14,
+  whose commit carries it)
 - Dependency: `crates/ui-kit/Cargo.toml` already gained a `gui`-gated `accesskit` (see the
   `feat(xtask)!: allow AccessKit in ui-kit` commit) because `vizia_core` re-exports only
   `Action`/`Live`/`Role`; name `accesskit::{ActionRequest, ActionData, NodeId, TreeId}` directly.

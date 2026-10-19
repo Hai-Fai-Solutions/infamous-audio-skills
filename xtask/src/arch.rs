@@ -806,7 +806,11 @@ mod tests {
     #[test]
     fn the_domain_may_not_use_accesskit() {
         let ws = Workspace {
-            crates: vec![krate_using("infamous-domain", "crates/domain", &["accesskit"])],
+            crates: vec![krate_using(
+                "infamous-domain",
+                "crates/domain",
+                &["accesskit"],
+            )],
         };
         assert_eq!(
             check(&ws),
