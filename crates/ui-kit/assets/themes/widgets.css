@@ -102,7 +102,7 @@
     width: 1s;
 }
 .ui-slider-status {
-    color: var(--ui-accent);
+    color: var(--ui-accent-text);
     font-size: 13px;
 }
 .ui-slider-margins {
@@ -202,9 +202,11 @@
 }
 .ui-toggle:checked {
     background-color: var(--ui-accent);
+    color: var(--ui-on-accent);
 }
 .ui-toggle.bypass:checked {
     background-color: var(--ui-warn);
+    color: var(--ui-on-warn);
 }
 .ui-toggle:focus-visible {
     outline-width: 2px;
@@ -257,6 +259,7 @@
 }
 .ui-selector-segment:checked {
     background-color: var(--ui-accent);
+    color: var(--ui-on-accent);
 }
 .ui-selector-segment:hover,
 .ui-selector-arrow:hover {
