@@ -18,6 +18,23 @@ members = [
     "plugins/test-fixture",
     "xtask",
 ]
+default-members = [
+    "crates/domain",
+    "crates/application",
+    "crates/dsp",
+    "crates/units",
+    "crates/mir",
+    "crates/ui-kit",
+    "crates/plugin-sdk",
+    "crates/adapters/logging",
+    "crates/adapters/audio-files",
+    "crates/adapters/engine",
+    "crates/adapters/plugins",
+    "apps/cli",
+    "plugins/compressor",
+    "plugins/test-fixture",
+    "xtask",
+]
 
 [workspace.package]
 version = "0.11.0"
