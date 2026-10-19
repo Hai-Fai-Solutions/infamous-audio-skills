@@ -6,6 +6,33 @@
     color: var(--ui-text);
 }
 
+/* Layout helpers */
+.ui-panel {
+    background-color: var(--ui-panel);
+    corner-radius: 8px;
+    padding: 12px;
+    gap: 8px;
+    layout-type: column;
+    height: auto;
+    width: auto;
+}
+.ui-panel-title {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+}
+.ui-row {
+    layout-type: row;
+    gap: 12px;
+    height: auto;
+    width: auto;
+}
+.ui-column {
+    layout-type: column;
+    gap: 8px;
+    height: auto;
+    width: auto;
+}
+
 /* Dial */
 .ui-dial {
     layout-type: column;

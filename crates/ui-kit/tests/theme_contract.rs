@@ -27,6 +27,14 @@ fn every_token_the_widgets_use_is_defined_by_every_theme() {
 }
 
 #[test]
+fn every_defined_token_is_used_by_the_widgets() {
+    let used = used_tokens(widgets_css());
+    for token in defined_tokens(ThemeId::Dark.tokens()) {
+        assert!(used.contains(&token), "{token} is defined but never used");
+    }
+}
+
+#[test]
 fn widget_css_contains_no_literal_colours() {
     for (number, line) in stripped_code(widgets_css()).lines().enumerate() {
         assert!(
