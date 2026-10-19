@@ -255,8 +255,12 @@ classes and set layout; spacing comes from tokens.
 ## 8. Fonts and assets
 
 Inter Regular and SemiBold (OFL-1.1, U3) are embedded with `include_bytes!` and registered by
-`add_font_mem` in `install`; the token `--ui-font-family` names `"Inter"` first and falls back to
-system fonts so a missing font never blocks start. No images are needed: dials, thumbs and meters are
+`add_font_mem` in `install`; `.ui-surface` names `"Inter"` first in its `font-family` and falls
+back to system fonts for layout. **Amended 2026-10-19 (Task 25):** there is no `--ui-font-family`
+token (a plain `font-family` property on `.ui-surface`), and "a missing font never blocks start"
+was wrong — `add_font_mem` unwraps the parse, so a corrupt font would panic at startup; the
+bundled weights are pinned by SHA-256 in THIRD_PARTY.md and by a test that parses them through
+`FontMgr` and checks the family name. No images are needed: dials, thumbs and meters are
 drawn by CSS and Vizia's `ArcTrack`/`Ticks` views.
 
 ## 9. Testing

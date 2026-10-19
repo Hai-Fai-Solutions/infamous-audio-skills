@@ -86,8 +86,9 @@ generated `param_panel`. Design: `docs/superpowers/specs/2026-10-16-ui-kit-desig
 
 - **Binding.** A widget drives a `ParamBinding` through a `Controller`. The host implements the
   trait: a plugin forwards to its framework's parameter setter (`begin_gesture`, `set_normalized`,
-  `end_gesture`), the app sends `BeginGesture`/`SetParam`/`EndGesture` commands (spec section 10;
-  the app-side adapter is sub-project 4 — the commands are not in `crates/application` yet).
+  `end_gesture`), the app sends `BeginGesture`/`SetParam`/`EndGesture` commands (spec section 3,
+  parameter binding; the app-side adapter is sub-project 4 — the commands are not in
+  `crates/application` yet).
   Everything runs on
   the GUI thread; implementations must not block. Pass an error handler to the `Controller` and log
   with the fields `ui.widget`, `ui.param.id`, `ui.gesture`, `ui.value.normalized`, `ui.theme`,

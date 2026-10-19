@@ -132,6 +132,7 @@ crates/ui-kit/
 apps/gallery/{Cargo.toml,src/{main,options}.rs}   the widget gallery                            (Task 23)
 .github/workflows/ci.yml                          UI build, headless guard, smoke tests         (Task 24)
 docs/superpowers/plans/2026-10-16-ui-kit/{API-NOTES,CI-NOTES,EDITOR-SPIKE,LEDGER}.md          (Tasks 0, 24, 26)
+THIRD_PARTY.md                                                    font provenance + OFL    (Task 25)
 ```
 
 ## How this plan was verified (and what that does not prove)
