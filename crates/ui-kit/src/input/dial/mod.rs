@@ -161,6 +161,11 @@ impl DialModel {
             return out;
         }
         match input {
+            // A non-finite pointer or wheel reading moves nothing: dropped here so it
+            // never reaches the drag anchor or the travel accumulators (M2).
+            DialInput::PointerDown { y } if !y.is_finite() => {}
+            DialInput::PointerMove { y, fine: _ } if !y.is_finite() => {}
+            DialInput::Scroll { notches, fine: _ } if !notches.is_finite() => {}
             DialInput::PointerDown { y } => {
                 self.drag_last_y = Some(y);
                 self.mode.drag_started();
@@ -455,6 +460,52 @@ mod tests {
             .is_empty()
         );
         assert!((dial.value().get() - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_nan_pointer_move_changes_nothing_and_does_not_poison_the_drag() {
+        let mut dial = continuous();
+        dial.handle(DialInput::PointerDown { y: 100.0 });
+        assert!(
+            dial.handle(DialInput::PointerMove {
+                y: f32::NAN,
+                fine: false
+            })
+            .is_empty(),
+            "the NaN move is dropped"
+        );
+        assert!(
+            !dial
+                .handle(DialInput::PointerMove {
+                    y: 90.0,
+                    fine: false
+                })
+                .is_empty(),
+            "the next real move still measures from the press"
+        );
+        assert!(
+            (dial.value().get() - (0.5 + 10.0 * 1.0 / 200.0)).abs() < 1e-6,
+            "the value rose by exactly 10 px of travel"
+        );
+    }
+
+    #[test]
+    fn a_nan_scroll_is_ignored() {
+        let mut dial = continuous();
+        assert!(
+            dial.handle(DialInput::Scroll {
+                notches: f32::NAN,
+                fine: false
+            })
+            .is_empty(),
+            "a NaN scroll opens no gesture and moves nothing"
+        );
+        assert!((dial.value().get() - 0.5).abs() < 1e-6);
+        dial.handle(DialInput::Scroll {
+            notches: f32::INFINITY,
+            fine: false,
+        });
+        assert!((dial.value().get() - 0.5).abs() < 1e-6);
     }
 
     #[test]

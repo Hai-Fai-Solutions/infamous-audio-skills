@@ -40,6 +40,18 @@ pub fn fine_factor(fine: bool) -> f32 {
     if fine { FINE_FACTOR } else { 1.0 }
 }
 
+/// Converts a physical-pixel pointer position to logical pixels (V2: window events
+/// and `cx.mouse()` carry physical pixels; `cx.scale_factor()` is the divisor). A
+/// scale that is not finite or not positive means one; a non-finite `physical` is
+/// passed through — the model drops it.
+pub fn logical(physical: f32, scale: f64) -> f32 {
+    if scale.is_finite() && scale > 0.0 {
+        physical / (scale as f32)
+    } else {
+        physical
+    }
+}
+
 /// Where a key press takes a continuous control that is at `current`.
 pub fn key_target(current: Normalized, key: ControlKey, fine: bool) -> Normalized {
     let factor = fine_factor(fine);
@@ -87,5 +99,18 @@ mod tests {
             key_target(Normalized::MIN, ControlKey::PageDown, false),
             0.0,
         );
+    }
+
+    #[test]
+    fn logical_divides_by_the_scale() {
+        assert_eq!(logical(200.0, 2.0), 100.0);
+        assert_eq!(logical(100.0, 1.0), 100.0);
+    }
+
+    #[test]
+    fn a_bad_scale_means_one() {
+        for scale in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(logical(100.0, scale), 100.0);
+        }
     }
 }

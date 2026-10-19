@@ -37,7 +37,12 @@ impl SteppedMode {
 }
 
 /// Takes the whole part out of `travel` in units of `unit`, keeping the remainder in `travel`.
+/// A non-finite `travel` is a poisoned accumulator: reset it and take nothing (M2).
 fn take_whole(travel: &mut f32, unit: f32) -> i32 {
+    if !travel.is_finite() {
+        *travel = 0.0;
+        return 0;
+    }
     let whole = (*travel / unit).trunc();
     *travel -= whole * unit;
     whole as i32

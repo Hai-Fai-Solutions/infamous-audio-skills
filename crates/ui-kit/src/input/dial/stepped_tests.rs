@@ -164,6 +164,30 @@ fn stepped_double_click_goes_to_the_nearest_step_of_the_default() {
 }
 
 #[test]
+fn a_nan_stepped_move_does_not_poison_travel() {
+    let mut dial = stepped();
+    dial.handle(DialInput::PointerDown { y: 200.0 });
+    assert!(
+        dial.handle(DialInput::PointerMove {
+            y: f32::NAN,
+            fine: false
+        })
+        .is_empty(),
+        "the NaN move is dropped"
+    );
+    let moved = dial.handle(DialInput::PointerMove {
+        y: 176.0,
+        fine: false,
+    });
+    assert_eq!(
+        sets(&moved).len(),
+        1,
+        "24 px after the press is still one step"
+    );
+    assert_eq!(dial.plain(), 7.0);
+}
+
+#[test]
 fn disabling_clears_the_pending_scroll_residue() {
     let mut dial = stepped();
     let first = dial.handle(DialInput::Scroll {
