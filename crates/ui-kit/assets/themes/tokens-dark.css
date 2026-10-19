@@ -6,7 +6,10 @@
     --ui-text-dim: #8b919a;
     --ui-accent: #3ea6ff;
     --ui-accent-dim: #2a6fa8;
+    --ui-accent-text: #3ea6ff;
     --ui-warn: #f5a623;
+    --ui-on-accent: #1b1d21;
+    --ui-on-warn: #1b1d21;
     --ui-danger: #e5484d;
     --ui-track: #343841;
     --ui-tick: #5b616c;
