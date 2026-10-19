@@ -239,12 +239,15 @@ fn is_ui_toolkit_crate(name: &str) -> bool {
 
 /// Whether a direct dependency on `dependency` is allowed for `layer` under the UI-toolkit rule.
 ///
-/// `Layer::UiKit` may use `vizia_core` only (spec U6). `Layer::App` may use any UI toolkit.
+/// `Layer::UiKit` may use `vizia_core` (spec U6) and `accesskit`. AccessKit is not a rendering
+/// toolkit: it is the accessibility data model `vizia_core` itself depends on, and the widgets must
+/// name `accesskit::ActionRequest`/`ActionData` to answer a screen reader's actions (review I3,
+/// decisions D5 and the Task 14 amendment). `Layer::App` may use any UI toolkit.
 /// `Layer::Plugin` may use the route verified by EDITOR-SPIKE.md: the `vizia` umbrella crate with
 /// the `baseview` feature, plus `vizia_baseview` directly; everything else is forbidden.
 fn ui_toolkit_allowed(layer: Layer, dependency: &str) -> bool {
     match layer {
-        Layer::UiKit => dependency == "vizia_core",
+        Layer::UiKit => dependency == "vizia_core" || dependency.starts_with("accesskit"),
         Layer::App => true,
         // EDITOR-SPIKE.md prescribes `vizia` (baseview backend) and `vizia_baseview` for editors.
         Layer::Plugin => dependency == "vizia" || dependency == "vizia_baseview",
@@ -786,6 +789,33 @@ mod tests {
             )],
         };
         assert_eq!(check(&ws), vec![]);
+    }
+
+    #[test]
+    fn ui_kit_may_use_accesskit_for_screen_reader_actions() {
+        let ws = Workspace {
+            crates: vec![krate_using(
+                "infamous-ui-kit",
+                "crates/ui-kit",
+                &["vizia_core", "accesskit"],
+            )],
+        };
+        assert_eq!(check(&ws), vec![]);
+    }
+
+    #[test]
+    fn the_domain_may_not_use_accesskit() {
+        let ws = Workspace {
+            crates: vec![krate_using("infamous-domain", "crates/domain", &["accesskit"])],
+        };
+        assert_eq!(
+            check(&ws),
+            vec![Violation::UiToolkitOutsideUi {
+                krate: "infamous-domain".to_owned(),
+                layer: Layer::Domain,
+                dependency: "accesskit".to_owned(),
+            }]
+        );
     }
 
     #[test]

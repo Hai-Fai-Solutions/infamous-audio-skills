@@ -10,11 +10,15 @@ publish.workspace = true
 [features]
 # `gui` holds the Vizia views. Without it the crate is a headless core that builds in seconds.
 default = ["gui"]
-gui = ["dep:vizia_core"]
+gui = ["dep:vizia_core", "dep:accesskit"]
 
 [dependencies]
 thiserror.workspace = true
 vizia_core = { workspace = true, optional = true }
+# AccessKit is the accessibility data model `vizia_core` itself depends on. The widgets need to name
+# `accesskit::ActionRequest`/`ActionData` to answer a screen reader's actions (review I3, D5);
+# `vizia_core` re-exports only `Action`/`Live`/`Role`.
+accesskit = { workspace = true, optional = true }
 
 [lints]
 workspace = true
