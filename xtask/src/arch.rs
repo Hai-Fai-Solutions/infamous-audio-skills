@@ -35,6 +35,22 @@ pub enum Layer {
 }
 
 impl Layer {
+    /// Every layer variant, in the order they are declared.
+    #[allow(dead_code)] // Used by unit tests; kept public as the produced interface.
+    pub const ALL: [Layer; 11] = [
+        Layer::Units,
+        Layer::Domain,
+        Layer::Dsp,
+        Layer::Mir,
+        Layer::Application,
+        Layer::Adapter,
+        Layer::PluginSdk,
+        Layer::UiKit,
+        Layer::App,
+        Layer::Plugin,
+        Layer::Tool,
+    ];
+
     /// Classifies a crate by its directory relative to the workspace root.
     pub fn of(relative_dir: &Path) -> Option<Self> {
         let parts: Vec<&str> = relative_dir.iter().filter_map(|p| p.to_str()).collect();
@@ -134,6 +150,20 @@ pub enum Violation {
         /// The dependency.
         dependency: String,
     },
+    /// A UI-toolkit crate is used outside the UI layer and the apps.
+    UiToolkitOutsideUi {
+        /// Depending crate.
+        krate: String,
+        /// Its layer.
+        layer: Layer,
+        /// The UI-toolkit dependency.
+        dependency: String,
+    },
+    /// `crates/ui-kit` depends on the `vizia` umbrella crate instead of `vizia_core` (spec U6).
+    UiKitUsesUmbrella {
+        /// Depending crate.
+        krate: String,
+    },
 }
 
 impl fmt::Display for Violation {
@@ -169,6 +199,18 @@ impl fmt::Display for Violation {
                 f,
                 "{krate} ({layer:?}) must not depend on {dependency}: plugin formats are the adapters' business"
             ),
+            Self::UiToolkitOutsideUi {
+                krate,
+                layer,
+                dependency,
+            } => write!(
+                f,
+                "{krate} ({layer:?}) must not depend on {dependency}: UI toolkits belong in ui-kit and the apps"
+            ),
+            Self::UiKitUsesUmbrella { krate } => write!(
+                f,
+                "{krate} (UiKit) must not depend on vizia: use vizia_core directly (spec U6)"
+            ),
         }
     }
 }
@@ -184,6 +226,30 @@ fn knows_no_plugin_format(layer: Layer) -> bool {
 /// CLAP host/plugin frameworks: `clack-*` (hosting) and `nice-plug*`/`nih-plug*` (plugins).
 fn is_plugin_format_crate(name: &str) -> bool {
     name.starts_with("clack-") || name.starts_with("nice-plug") || name.starts_with("nih-plug")
+}
+
+/// UI-toolkit crates: Vizia, Skia, winit, AccessKit and baseview.
+fn is_ui_toolkit_crate(name: &str) -> bool {
+    name.starts_with("vizia")
+        || name.starts_with("skia")
+        || name.starts_with("winit")
+        || name.starts_with("accesskit")
+        || name.starts_with("baseview")
+}
+
+/// Whether a direct dependency on `dependency` is allowed for `layer` under the UI-toolkit rule.
+///
+/// `Layer::UiKit` may use `vizia_core` only (spec U6). `Layer::App` may use any UI toolkit.
+/// `Layer::Plugin` may use the route verified by EDITOR-SPIKE.md: the `vizia` umbrella crate with
+/// the `baseview` feature, plus `vizia_baseview` directly; everything else is forbidden.
+fn ui_toolkit_allowed(layer: Layer, dependency: &str) -> bool {
+    match layer {
+        Layer::UiKit => dependency == "vizia_core",
+        Layer::App => true,
+        // EDITOR-SPIKE.md prescribes `vizia` (baseview backend) and `vizia_baseview` for editors.
+        Layer::Plugin => dependency == "vizia" || dependency == "vizia_baseview",
+        _ => false,
+    }
 }
 
 /// Checks every crate's path dependencies against the layer table.
@@ -230,6 +296,21 @@ pub fn check(workspace: &Workspace) -> Vec<Violation> {
                         dependency: dep.clone(),
                     });
                 }
+            }
+        }
+        for dep in &krate.dependencies {
+            if is_ui_toolkit_crate(dep) && !ui_toolkit_allowed(from_layer, dep) {
+                violations.push(if from_layer == Layer::UiKit && dep == "vizia" {
+                    Violation::UiKitUsesUmbrella {
+                        krate: krate.name.clone(),
+                    }
+                } else {
+                    Violation::UiToolkitOutsideUi {
+                        krate: krate.name.clone(),
+                        layer: from_layer,
+                        dependency: dep.clone(),
+                    }
+                });
             }
         }
     }
@@ -596,22 +677,9 @@ mod tests {
 
     #[test]
     fn ui_kit_depends_on_nothing_of_ours() {
-        // Update when a Layer variant is added: this array must list every layer.
-        let everything = [
-            Layer::Units,
-            Layer::Domain,
-            Layer::Dsp,
-            Layer::Mir,
-            Layer::Application,
-            Layer::Adapter,
-            Layer::App,
-            Layer::Plugin,
-            Layer::PluginSdk,
-            Layer::Tool,
-        ];
-        for target in everything {
+        for target in Layer::ALL.iter().filter(|&&l| l != Layer::UiKit) {
             assert!(
-                !Layer::UiKit.may_depend_on(target),
+                !Layer::UiKit.may_depend_on(*target),
                 "ui-kit must not depend on {target:?}"
             );
         }
@@ -621,18 +689,10 @@ mod tests {
     fn only_plugins_and_apps_may_use_ui_kit() {
         assert!(Layer::Plugin.may_depend_on(Layer::UiKit));
         assert!(Layer::App.may_depend_on(Layer::UiKit));
-        // Update when a Layer variant is added: this array must list every other layer.
-        let inner = [
-            Layer::Units,
-            Layer::Domain,
-            Layer::Dsp,
-            Layer::Mir,
-            Layer::Application,
-            Layer::Adapter,
-            Layer::PluginSdk,
-            Layer::Tool,
-        ];
-        for layer in inner {
+        for layer in Layer::ALL
+            .iter()
+            .filter(|&&l| l != Layer::Plugin && l != Layer::App)
+        {
             assert!(
                 !layer.may_depend_on(Layer::UiKit),
                 "{layer:?} must not depend on ui-kit"
@@ -665,5 +725,113 @@ mod tests {
             Violation::ForbiddenEdge { from, to, .. }
                 if from == "infamous-adapter-engine" && to == "infamous-ui-kit"
         )));
+    }
+
+    #[test]
+    fn layer_all_lists_every_variant() {
+        for layer in Layer::ALL {
+            match layer {
+                Layer::Units
+                | Layer::Domain
+                | Layer::Dsp
+                | Layer::Mir
+                | Layer::Application
+                | Layer::Adapter
+                | Layer::App
+                | Layer::Plugin
+                | Layer::PluginSdk
+                | Layer::UiKit
+                | Layer::Tool => {}
+            }
+        }
+        assert_eq!(Layer::ALL.len(), 11);
+    }
+
+    #[test]
+    fn skia_and_winit_are_ui_toolkit_crates() {
+        assert!(is_ui_toolkit_crate("vizia_core"));
+        assert!(is_ui_toolkit_crate("vizia_baseview"));
+        assert!(is_ui_toolkit_crate("vizia"));
+        assert!(is_ui_toolkit_crate("skia-safe"));
+        assert!(is_ui_toolkit_crate("skia-bindings"));
+        assert!(is_ui_toolkit_crate("winit"));
+        assert!(is_ui_toolkit_crate("accesskit"));
+        assert!(is_ui_toolkit_crate("baseview"));
+        assert!(!is_ui_toolkit_crate("serde"));
+        assert!(!is_ui_toolkit_crate("clack-host"));
+    }
+
+    #[test]
+    fn a_vizia_dependency_in_the_domain_is_a_violation() {
+        let ws = Workspace {
+            crates: vec![krate_using("infamous-domain", "crates/domain", &["vizia"])],
+        };
+        assert_eq!(
+            check(&ws),
+            vec![Violation::UiToolkitOutsideUi {
+                krate: "infamous-domain".to_owned(),
+                layer: Layer::Domain,
+                dependency: "vizia".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn ui_kit_may_use_vizia_core() {
+        let ws = Workspace {
+            crates: vec![krate_using(
+                "infamous-ui-kit",
+                "crates/ui-kit",
+                &["vizia_core"],
+            )],
+        };
+        assert_eq!(check(&ws), vec![]);
+    }
+
+    #[test]
+    fn ui_kit_using_the_vizia_umbrella_is_a_violation() {
+        let ws = Workspace {
+            crates: vec![krate_using("infamous-ui-kit", "crates/ui-kit", &["vizia"])],
+        };
+        assert_eq!(
+            check(&ws),
+            vec![Violation::UiKitUsesUmbrella {
+                krate: "infamous-ui-kit".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn apps_may_use_vizia() {
+        let ws = Workspace {
+            crates: vec![krate_using("infamous-gallery", "apps/gallery", &["vizia"])],
+        };
+        assert_eq!(check(&ws), vec![]);
+    }
+
+    #[test]
+    fn a_plugin_crate_follows_the_spike() {
+        // Positive: the editor route verified by EDITOR-SPIKE.md.
+        let allowed = Workspace {
+            crates: vec![krate_using(
+                "plugin",
+                "plugins/x",
+                &["vizia", "vizia_baseview"],
+            )],
+        };
+        assert_eq!(check(&allowed), vec![]);
+
+        // Negative: a different UI-toolkit crate is still forbidden.
+        let forbidden = Workspace {
+            crates: vec![krate_using("plugin", "plugins/x", &["vizia_winit"])],
+        };
+        assert_eq!(
+            check(&forbidden),
+            vec![Violation::UiToolkitOutsideUi {
+                krate: "plugin".to_owned(),
+                layer: Layer::Plugin,
+                dependency: "vizia_winit".to_owned(),
+            }]
+        );
     }
 }
