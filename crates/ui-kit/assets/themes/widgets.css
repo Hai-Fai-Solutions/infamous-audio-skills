@@ -175,3 +175,43 @@
     color: var(--ui-text);
     font-size: 12px;
 }
+
+/* Selector */
+.ui-selector {
+    layout-type: row;
+    alignment: center;
+    height: 26px;
+    width: auto;
+    background-color: var(--ui-track);
+    corner-radius: 6px;
+}
+.ui-selector:focus-visible {
+    outline-width: 2px;
+    outline-color: var(--ui-focus);
+}
+.ui-selector:disabled {
+    opacity: 0.4;
+}
+.ui-selector-segment,
+.ui-selector-arrow {
+    color: var(--ui-text);
+    font-size: 12px;
+    padding-left: 10px;
+    padding-right: 10px;
+    height: 100%;
+    alignment: center;
+    corner-radius: 6px;
+}
+.ui-selector-segment:checked {
+    background-color: var(--ui-accent);
+}
+.ui-selector-segment:hover,
+.ui-selector-arrow:hover {
+    background-color: var(--ui-tick);
+}
+.ui-selector-label {
+    color: var(--ui-text);
+    font-size: 12px;
+    min-width: 72px;
+    text-align: center;
+}
