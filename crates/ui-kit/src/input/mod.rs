@@ -7,6 +7,7 @@ mod effect;
 mod gesture;
 mod slider;
 
+pub use crate::binding::{BindingFailure, GesturePhase};
 pub use continuous::*;
 pub use controller::{Controller, ErrorHandler};
 pub use dial::{DialInput, DialModel, SWEEP_DEG, SWEEP_START_DEG};

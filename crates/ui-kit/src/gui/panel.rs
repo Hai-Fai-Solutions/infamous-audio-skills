@@ -9,16 +9,13 @@ use crate::binding::{ParamBinding, ParamKind};
 use crate::input::{Controller, ErrorHandler};
 
 /// One control per binding: continuous -> labelled slider, stepped -> stepped dial, toggle ->
-/// toggle, choice -> selector. `on_error` receives every binding error.
+/// toggle, choice -> selector. `on_error` receives every binding failure with the parameter id,
+/// widget name and gesture phase.
 ///
 /// A degenerate `Choice` (fewer than two options) is skipped silently: `Selector::new` yields
 /// `None`, so that parameter renders no control — graceful (no crash, no leaked gesture) but
 /// silent, the v1 trade-off. `ParamMeta::choice` cannot build such a meta; only a hand-built
 /// one can reach this arm.
-///
-/// Errors reach `on_error` without the parameter id — `BindingError` carries none — so a
-/// composition root using this shared handler cannot log `ui.param.id` as the spec's logging
-/// table asks; a root that needs it must wrap each binding (or handle errors per widget).
 pub fn param_panel<'a>(
     cx: &'a mut Context,
     title: &str,
