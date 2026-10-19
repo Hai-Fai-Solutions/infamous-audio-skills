@@ -63,8 +63,9 @@ impl DialMode for SteppedMode {
             .collect()
     }
 
-    fn reset_target(&self, meta: &ParamMeta) -> Normalized {
-        self.normalized_of(meta, self.steps.nearest(meta.default_plain()))
+    fn reset_target(&self, meta: &ParamMeta) -> Option<Normalized> {
+        // A stepped dial rests on the step nearest the default.
+        Some(self.normalized_of(meta, self.steps.nearest(meta.default_plain())))
     }
 
     fn drag_started(&mut self) {
@@ -98,13 +99,12 @@ impl DialMode for SteppedMode {
         self.scroll_travel = 0.0;
     }
 
-    fn key(
+    fn step_key(
         &mut self,
         meta: &ParamMeta,
         value: Normalized,
         key: ControlKey,
-        _fine: bool,
-    ) -> Normalized {
+    ) -> Option<Normalized> {
         let index = self.index(meta, value);
         let next = match key {
             ControlKey::Up | ControlKey::PageUp => self.steps.step_by(index, 1),
@@ -112,6 +112,6 @@ impl DialMode for SteppedMode {
             ControlKey::Home => 0,
             ControlKey::End => self.steps.len() - 1,
         };
-        self.normalized_of(meta, next)
+        Some(self.normalized_of(meta, next))
     }
 }
