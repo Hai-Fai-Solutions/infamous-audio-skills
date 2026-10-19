@@ -1,6 +1,7 @@
 //! An in-memory binding for the gallery and for tests.
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 
 use super::{BindingError, ParamBinding, ParamMeta};
 use crate::value::Normalized;
@@ -23,6 +24,8 @@ pub struct MemoryBinding {
     value: Cell<Normalized>,
     calls: RefCell<Vec<BindingCall>>,
     fail_begin: Cell<bool>,
+    lag: Cell<usize>,
+    pending: RefCell<VecDeque<Normalized>>,
 }
 
 impl MemoryBinding {
@@ -34,6 +37,8 @@ impl MemoryBinding {
             value,
             calls: RefCell::new(Vec::new()),
             fail_begin: Cell::new(false),
+            lag: Cell::new(0),
+            pending: RefCell::new(VecDeque::new()),
         }
     }
 
@@ -52,9 +57,30 @@ impl MemoryBinding {
         self.fail_begin.set(true);
     }
 
+    /// Delays the effect of `set_normalized` by `ticks` calls.
+    ///
+    /// A lag of zero applies writes immediately. A lag of `N` means the value returned by
+    /// `normalized()` is the value written `N` calls ago, allowing tests to model a slow
+    /// host binding.
+    pub fn lag(&self, ticks: usize) {
+        self.lag.set(ticks);
+        self.drain_pending();
+    }
+
     /// Changes the value as the host would (automation, preset); records no call.
     pub fn set_from_host(&self, value: Normalized) {
         self.value.set(value);
+        self.pending.borrow_mut().clear();
+    }
+
+    fn drain_pending(&self) {
+        let lag = self.lag.get();
+        let mut pending = self.pending.borrow_mut();
+        while pending.len() > lag {
+            if let Some(value) = pending.pop_front() {
+                self.value.set(value);
+            }
+        }
     }
 }
 
@@ -76,7 +102,8 @@ impl ParamBinding for MemoryBinding {
     }
 
     fn set_normalized(&self, value: Normalized) -> Result<(), BindingError> {
-        self.value.set(value);
+        self.pending.borrow_mut().push_back(value);
+        self.drain_pending();
         self.calls.borrow_mut().push(BindingCall::Set(value));
         Ok(())
     }

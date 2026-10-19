@@ -5,6 +5,7 @@ mod controller;
 mod dial;
 mod effect;
 mod gesture;
+pub(crate) mod settle;
 mod slider;
 
 pub use crate::binding::{BindingFailure, GesturePhase};

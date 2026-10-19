@@ -331,7 +331,11 @@ mod tests {
             3,
             "the view shows the picked option"
         );
-        // A sync tick follows the host without echoing: the host's value is pulled in…
+        // A sync tick follows the host without echoing: the host's value is pulled in.
+        // The first tick after the gesture must match the written value to close the
+        // settle window; a later host change then reaches the view.
+        binding.set_from_host(Normalized::new(0.5));
+        harness.sync();
         binding.set_from_host(Normalized::MAX);
         harness.sync();
         assert_eq!(

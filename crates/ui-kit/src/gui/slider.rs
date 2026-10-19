@@ -302,6 +302,10 @@ mod tests {
         harness.send(entity, WindowEvent::KeyDown(Code::End, None));
         harness.send(entity, WindowEvent::MouseDoubleClick(MouseButton::Left));
         assert!((binding.normalized().get() - 0.5).abs() < 1e-6);
+        // The first tick after the gesture must match the written value to close the
+        // settle window; a later host change then reaches the view.
+        binding.set_from_host(Normalized::new(0.5));
+        harness.sync();
         binding.set_from_host(Normalized::new(0.25));
         harness.sync();
         assert_eq!(signals.status.get(), "-45.0 dB");

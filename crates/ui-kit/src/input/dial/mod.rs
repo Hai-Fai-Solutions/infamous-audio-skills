@@ -9,6 +9,7 @@ use self::mode::DialMode;
 use self::stepped::SteppedMode;
 use super::{ControlKey, Effect, GestureTracker};
 use crate::binding::{ParamKind, ParamMeta};
+use crate::input::settle::Settle;
 use crate::value::Normalized;
 
 /// Start of the sweep in degrees from 12 o'clock.
@@ -62,6 +63,7 @@ pub struct DialModel {
     gesture: GestureTracker,
     drag_last_y: Option<f32>,
     enabled: bool,
+    settle: Settle,
 }
 
 impl DialModel {
@@ -79,6 +81,7 @@ impl DialModel {
             gesture: GestureTracker::default(),
             drag_last_y: None,
             enabled: true,
+            settle: Settle::default(),
         }
     }
 
@@ -99,9 +102,13 @@ impl DialModel {
 
     /// Takes a value from the host. Ignored while the user holds the control.
     pub fn set_host_value(&mut self, value: Normalized) {
-        if !self.gesture.is_open() {
-            self.value = value;
+        if self.gesture.is_open() {
+            return;
         }
+        if !self.settle.accept(value) {
+            return;
+        }
+        self.value = value;
     }
 
     /// Enables or disables input; disabling mid-gesture ends it.
@@ -111,6 +118,7 @@ impl DialModel {
             self.drag_last_y = None;
             self.mode.scroll_ended();
             self.gesture.end(&mut out);
+            self.settle.ended();
         }
         self.enabled = enabled;
         out
@@ -169,6 +177,7 @@ impl DialModel {
             DialInput::PointerUp => {
                 self.drag_last_y = None;
                 self.gesture.end(&mut out);
+                self.settle.ended();
             }
             DialInput::Scroll { notches, fine } => {
                 if self.drag_last_y.is_none() {
@@ -180,6 +189,7 @@ impl DialModel {
                 self.mode.scroll_ended();
                 if self.drag_last_y.is_none() {
                     self.gesture.end(&mut out);
+                    self.settle.ended();
                 }
             }
             DialInput::Key { key, fine } => {
@@ -199,6 +209,7 @@ impl DialModel {
     fn move_to(&mut self, target: Normalized, out: &mut Vec<Effect>) {
         if target != self.value {
             self.value = target;
+            self.settle.wrote(target);
             self.gesture.set(target, out);
         }
     }
@@ -207,7 +218,11 @@ impl DialModel {
     fn complete(&mut self, target: Normalized, out: &mut Vec<Effect>) {
         if target != self.value {
             self.value = target;
+            self.settle.wrote(target);
             self.gesture.complete(target, out);
+            if !self.gesture.is_open() {
+                self.settle.ended();
+            }
         }
     }
 }
@@ -232,6 +247,35 @@ mod tests {
             )
             .unwrap(),
         )
+    }
+
+    #[test]
+    fn after_release_a_stale_host_value_does_not_snap_the_control_back() {
+        use crate::input::settle::SETTLE_TICKS;
+
+        let mut dial = continuous();
+        let old = dial.value();
+        dial.handle(DialInput::PointerDown { y: 300.0 });
+        dial.handle(DialInput::PointerMove {
+            y: 240.0,
+            fine: false,
+        });
+        dial.handle(DialInput::PointerUp);
+        assert!((dial.value().get() - 0.8).abs() < 1e-6);
+
+        dial.set_host_value(old);
+        assert!(
+            (dial.value().get() - 0.8).abs() < 1e-6,
+            "the first stale host value must be ignored"
+        );
+
+        for _ in 0..SETTLE_TICKS {
+            dial.set_host_value(old);
+        }
+        assert!(
+            (dial.value().get() - old.get()).abs() < 1e-6,
+            "the host value wins once the settle window closes"
+        );
     }
 
     #[test]

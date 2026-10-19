@@ -1,5 +1,6 @@
 //! A choice between named options.
 
+use crate::input::settle::Settle;
 use crate::input::{Effect, GestureTracker};
 use crate::value::Normalized;
 
@@ -27,6 +28,7 @@ pub struct SelectorModel {
     scroll_accumulated: f32,
     enabled: bool,
     gesture: GestureTracker,
+    settle: Settle,
 }
 
 impl SelectorModel {
@@ -42,6 +44,7 @@ impl SelectorModel {
             scroll_accumulated: 0.0,
             enabled: true,
             gesture: GestureTracker::default(),
+            settle: Settle::default(),
         })
     }
 
@@ -72,8 +75,10 @@ impl SelectorModel {
 
     /// Takes a value from the host.
     pub fn set_host_value(&mut self, value: Normalized) {
-        let last = (self.options.len() - 1) as f32;
-        self.index = (value.get() * last).round() as usize;
+        if self.settle.accept(value) {
+            let last = (self.options.len() - 1) as f32;
+            self.index = (value.get() * last).round() as usize;
+        }
     }
 
     /// Enables or disables input.
@@ -114,7 +119,12 @@ impl SelectorModel {
         };
         if target != self.index {
             self.index = target;
-            self.gesture.complete(self.normalized_of(target), &mut out);
+            let value = self.normalized_of(target);
+            self.settle.wrote(value);
+            self.gesture.complete(value, &mut out);
+            if !self.gesture.is_open() {
+                self.settle.ended();
+            }
         }
         out
     }
@@ -227,5 +237,33 @@ mod tests {
         assert!(selector.handle(SelectorInput::Scroll(0.5)).is_empty());
         assert_eq!(selector.handle(SelectorInput::Scroll(0.5)).len(), 3);
         assert_eq!(selector.index(), 1);
+    }
+
+    #[test]
+    fn after_release_a_stale_host_value_does_not_snap_the_control_back() {
+        use crate::input::settle::SETTLE_TICKS;
+
+        let names = ["A", "B", "C", "D", "E", "F"];
+        let mut selector =
+            SelectorModel::new(names.iter().map(|s| (*s).to_owned()).collect(), 0).unwrap();
+        selector.handle(SelectorInput::Pick(4));
+        assert_eq!(selector.index(), 4);
+        assert!((selector.normalized_of(4).get() - 0.8).abs() < 1e-6);
+
+        selector.set_host_value(Normalized::MIN);
+        assert_eq!(
+            selector.index(),
+            4,
+            "the first stale host value must be ignored"
+        );
+
+        for _ in 0..SETTLE_TICKS {
+            selector.set_host_value(Normalized::MIN);
+        }
+        assert_eq!(
+            selector.index(),
+            0,
+            "the host value wins once the settle window closes"
+        );
     }
 }

@@ -1,5 +1,6 @@
 //! The parameter-binding abstraction.
 
+pub mod conformance;
 mod error;
 mod memory;
 mod meta;
