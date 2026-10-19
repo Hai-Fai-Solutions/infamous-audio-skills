@@ -49,6 +49,10 @@ impl Selector {
         let segmented = model.is_segmented();
         let caption = meta.name().to_owned();
         let name = caption.clone();
+        // The arrows' accessible names: a bare "<"/">" reads as punctuation, so
+        // assistive tech is told which parameter the stepped variant steps (I3).
+        let previous_name = format!("Previous {caption}");
+        let next_name = format!("Next {caption}");
         // Percent-of-range denominator and the option labels for the text value; the
         // model refuses fewer than two options, so `steps` cannot be zero.
         let steps = (options.len() - 1) as f64;
@@ -67,21 +71,20 @@ impl Selector {
             HStack::new(cx, move |cx| {
                 if segmented {
                     for (position, option) in options.iter().enumerate() {
-                        Label::new(cx, option.clone())
-                            .class("ui-selector-segment")
-                            .checked(index.map(move |i| *i == position))
-                            .on_press(move |cx| cx.emit(SelectorEvent::Pick(position)));
+                        Segment::new(cx, position, option.clone(), index);
                     }
                 } else {
                     let labels = options.clone();
                     Label::new(cx, "<")
                         .class("ui-selector-arrow")
+                        .name(previous_name)
                         .on_press(|cx| cx.emit(SelectorEvent::Previous));
                     Label::new(cx, index.map(move |i| labels[*i].clone()))
                         .class("ui-selector-label")
                         .hoverable(false);
                     Label::new(cx, ">")
                         .class("ui-selector-arrow")
+                        .name(next_name)
                         .on_press(|cx| cx.emit(SelectorEvent::Next));
                 }
             })
@@ -143,6 +146,70 @@ impl Selector {
     }
 }
 
+/// One segment of the segmented variant: a radio button a screen reader can read
+/// and click. A plain `Label` swallows no action requests — the platform bridge
+/// delivers a segment's click straight to the segment's own entity, never to the
+/// group — so the segment is its own thin view (I3); its visuals hang on the
+/// `.ui-selector-segment` class like the label it replaces.
+struct Segment {
+    position: usize,
+}
+
+impl Segment {
+    /// Builds the segment for option `position`, drawing `text` and following the
+    /// selector's `index` signal.
+    fn new(
+        cx: &mut Context,
+        position: usize,
+        text: String,
+        index: Signal<usize>,
+    ) -> Handle<'_, Self> {
+        let name = text.clone();
+        Self { position }
+            .build(cx, |_| {})
+            .text(text)
+            .class("ui-selector-segment")
+            // `:checked` is the stylesheet's paint hook (`.ui-selector-segment:checked`,
+            // Task 8's contract); `selected` is the radio state assistive tech reads.
+            // Both follow the one index signal that already drove `checked` —
+            // `AccessNode` exposes no `set_selected`, so the state travels as the
+            // style property the accessibility system maps onto the node, the same
+            // seam as the slider's orientation.
+            .checked(index.map(move |i| *i == position))
+            .selected(index.map(move |i| *i == position))
+            .on_press(move |cx| cx.emit(SelectorEvent::Pick(position)))
+            // A radio button, not bare text: role and name make the segment
+            // announce as its option — the name lands on the node's label rather
+            // than its value because the role is no longer `Label`.
+            .role(Role::RadioButton)
+            .name(name)
+    }
+}
+
+impl View for Segment {
+    fn element(&self) -> Option<&'static str> {
+        // The element name the label this replaces carried, so any element-based
+        // styling keeps matching; the visuals hang on the class either way.
+        Some("label")
+    }
+
+    fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        event.map(|window_event, meta| match window_event {
+            // A screen reader clicks the segment's own node (I3): the bridge aims
+            // the request at this entity, so the segment turns it into the same
+            // `Pick` a mouse press emits and the selector takes the same gated,
+            // paired path.
+            WindowEvent::ActionRequest(request) if request.action == Action::Click => {
+                if !cx.is_disabled() {
+                    cx.emit(SelectorEvent::Pick(self.position));
+                }
+                meta.consume();
+            }
+            _ => {}
+        });
+    }
+}
+
 impl View for Selector {
     fn element(&self) -> Option<&'static str> {
         Some("selector")
@@ -199,6 +266,22 @@ impl View for Selector {
                     }
                     _ => {}
                 },
+                // Assistive tech steps the group through action requests (I3): an
+                // AT increment/decrement *is* one option step, through the same
+                // path an arrow key takes — so each is one complete three-call
+                // gesture. Segment clicks never land here: the bridge aims them
+                // at the segment's own node (see `Segment`).
+                WindowEvent::ActionRequest(request) => match request.action {
+                    Action::Increment => {
+                        self.input(SelectorInput::Next);
+                        meta.consume();
+                    }
+                    Action::Decrement => {
+                        self.input(SelectorInput::Previous);
+                        meta.consume();
+                    }
+                    _ => {}
+                },
                 _ => {}
             }
         });
@@ -214,6 +297,7 @@ mod tests {
     use crate::binding::{BindingCall, BindingError, MemoryBinding, ParamBinding, ParamMeta};
     use crate::gui::testing::Harness;
     use crate::value::{Normalized, ValueFormat, ValueRange};
+    use vizia_core::backend::IntoNode;
 
     fn presets() -> Rc<MemoryBinding> {
         let options = ["Off", "Drums", "Bass", "Vocals", "Guitar", "Master", "Auto"];
@@ -784,5 +868,221 @@ mod tests {
             panic!("a continuous parameter cannot build a selector");
         };
         assert_eq!(error, SelectorError::NotAChoice);
+    }
+
+    /// An accessibility `ActionRequest` for `kind`, aimed at `target`'s node — the
+    /// shape the platform bridge delivers one in (AccessKit's struct literal names
+    /// every field; there is no constructor).
+    fn action(kind: Action, target: Entity, data: Option<accesskit::ActionData>) -> WindowEvent {
+        WindowEvent::ActionRequest(accesskit::ActionRequest {
+            action: kind,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: target.accesskit_id(),
+            data,
+        })
+    }
+
+    /// The accessibility node `entity` currently carries, matched with `role`.
+    ///
+    /// Matched by id *and* role: vizia generates child nodes as `parent_id << 32 |
+    /// index`, so a root child's id (`0 << 32 | n`) collides with the id of entity
+    /// `n` (`IntoNode for Entity` is just `index()`). Every batch re-emits each
+    /// changed node whole, and the backend appends batches without draining them,
+    /// so the *last* emission of a node is its current state — nodes a change
+    /// left alone are not re-emitted and keep their latest one.
+    fn exposed_node(harness: &mut Harness, entity: Entity, role: Role) -> Option<accesskit::Node> {
+        harness.backend.process_tree_updates();
+        let id = entity.accesskit_id();
+        harness
+            .cx()
+            .tree_updates
+            .iter()
+            .flatten()
+            .flat_map(|update| update.nodes.iter())
+            .rfind(|(node_id, node)| *node_id == id && node.role() == role)
+            .map(|(_, node)| node.clone())
+    }
+
+    /// The selected state of every segment, in tree order: what assistive tech
+    /// reads off the radio buttons.
+    fn segment_states(harness: &mut Harness, segments: &[Entity]) -> Vec<bool> {
+        segments
+            .iter()
+            .map(|segment| {
+                exposed_node(harness, *segment, Role::RadioButton)
+                    .expect("the segment's node reaches the accessibility tree")
+                    .is_selected()
+                    .expect("a radio button carries a selected state")
+            })
+            .collect()
+    }
+
+    #[test]
+    fn segments_are_radio_buttons_and_exactly_one_is_selected() {
+        let mut harness = Harness::new();
+        let binding = routing();
+        let selector = Selector::new(harness.cx(), Controller::new(binding.clone()))
+            .unwrap()
+            .entity();
+        let segments = with_class(&mut harness, selector, "ui-selector-segment");
+        assert_eq!(segments.len(), 5, "five options are five segments");
+        assert_eq!(
+            segment_states(&mut harness, &segments),
+            vec![true, false, false, false, false],
+            "exactly the model's option starts selected"
+        );
+        harness.send(selector, SelectorEvent::Pick(2));
+        assert_eq!(
+            segment_states(&mut harness, &segments),
+            vec![false, false, true, false, false],
+            "the selected state follows the pick"
+        );
+    }
+
+    #[test]
+    fn the_group_is_a_radio_group_with_the_parameter_name() {
+        let mut harness = Harness::new();
+        let binding = routing();
+        Selector::new(harness.cx(), Controller::new(binding)).unwrap();
+        harness.backend.process_tree_updates();
+        assert!(
+            harness.cx().tree_updates.iter().flatten().any(|update| {
+                update.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::RadioGroup
+                        && node.label() == Some("Routing")
+                        && node.supports_action(Action::Focus)
+                })
+            }),
+            "the segmented selector is exposed as a focusable RadioGroup named \
+             after the parameter"
+        );
+    }
+
+    #[test]
+    fn clicking_a_segment_via_action_selects_it() {
+        let mut harness = Harness::new();
+        let binding = routing();
+        let selector = Selector::new(harness.cx(), Controller::new(binding.clone()))
+            .unwrap()
+            .entity();
+        let segments = with_class(&mut harness, selector, "ui-selector-segment");
+        // The platform bridge aims the click at the segment's own node, so the
+        // request is delivered straight to the segment entity — never to the group.
+        harness.send(segments[2], action(Action::Click, segments[2], None));
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::new(0.5)),
+                BindingCall::End
+            ],
+            "a segment's click action is the same one complete gesture as a press"
+        );
+        assert_eq!(
+            drawn(&mut harness, selector),
+            2,
+            "the clicked segment is now shown"
+        );
+        assert!(
+            is_checked(&mut harness, segments[2]),
+            "the picked segment is the checked one"
+        );
+    }
+
+    #[test]
+    fn the_arrows_have_names() {
+        let mut harness = Harness::new();
+        let binding = presets();
+        let selector = Selector::new(harness.cx(), Controller::new(binding))
+            .unwrap()
+            .entity();
+        let arrows = with_class(&mut harness, selector, "ui-selector-arrow");
+        assert_eq!(arrows.len(), 2, "the arrow layout builds two arrows");
+        // A `Role::Label` node carries its name in the node's *value* — vizia's
+        // accessibility system stores a label's name as its value and other roles'
+        // as their label (the slider's `exposed_labels` reads both for this).
+        let names: Vec<Option<String>> = arrows
+            .iter()
+            .map(|arrow| {
+                exposed_node(&mut harness, *arrow, Role::Label)
+                    .expect("the arrow's node reaches the accessibility tree")
+                    .value()
+                    .map(str::to_owned)
+            })
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                Some("Previous Preset".to_owned()),
+                Some("Next Preset".to_owned())
+            ],
+            "both arrows are named after the parameter, in tree order; {names:?}"
+        );
+    }
+
+    #[test]
+    fn increment_and_decrement_actions_move_the_selection() {
+        let mut harness = Harness::new();
+        let binding = presets();
+        let selector = Selector::new(harness.cx(), Controller::new(binding.clone()))
+            .unwrap()
+            .entity();
+        harness.send(selector, action(Action::Increment, selector, None));
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::new(1.0 / 6.0)),
+                BindingCall::End
+            ],
+            "Increment steps like ArrowRight: one complete gesture"
+        );
+        assert_eq!(drawn(&mut harness, selector), 1, "Increment stepped up");
+        harness.send(selector, action(Action::Decrement, selector, None));
+        assert_eq!(
+            binding.calls().len(),
+            6,
+            "Decrement is its own gesture: {:?}",
+            binding.calls()
+        );
+        assert_eq!(drawn(&mut harness, selector), 0, "Decrement stepped back");
+    }
+
+    #[test]
+    fn selection_changes_update_the_nodes() {
+        let mut harness = Harness::new();
+        let binding = routing();
+        let selector = Selector::new(harness.cx(), Controller::new(binding))
+            .unwrap()
+            .entity();
+        let segments = with_class(&mut harness, selector, "ui-selector-segment");
+        harness.backend.process_tree_updates();
+        let scanned = harness.cx().tree_updates.len();
+        harness.send(selector, SelectorEvent::Pick(2));
+        // The group: text value = the option's label, numeric value = its position
+        // in the range — what a screen reader announces for the RadioGroup itself.
+        harness.backend.process_tree_updates();
+        assert!(
+            harness.cx().tree_updates[scanned..]
+                .iter()
+                .flatten()
+                .any(|update| {
+                    update.nodes.iter().any(|(_, node)| {
+                        node.role() == Role::RadioGroup
+                            && node.value() == Some("Bus 2")
+                            && node
+                                .numeric_value()
+                                .is_some_and(|v| (v - 50.0).abs() < 1e-6)
+                    })
+                }),
+            "the group's text and numeric values follow the pick"
+        );
+        // The segments: the selected state moved with it. Segments the change
+        // left alone are not re-emitted — their last emission still reads back.
+        assert_eq!(
+            segment_states(&mut harness, &segments),
+            vec![false, false, true, false, false],
+            "exactly the picked segment is selected after the change"
+        );
     }
 }
