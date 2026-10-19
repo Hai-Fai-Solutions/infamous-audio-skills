@@ -2,10 +2,12 @@
 
 use std::time::Instant;
 
+use accesskit::ActionData;
 use vizia_core::prelude::*;
 
 use super::sync::{SCROLL_IDLE, SyncTick};
 use crate::input::{ControlKey, Controller, DialInput, DialModel, logical};
+use crate::value::ValueRange;
 
 /// Events a test or the application can send to a dial directly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +22,9 @@ pub struct Dial {
     controller: Controller,
     position: Signal<f32>,
     text: Signal<String>,
+    /// Whether the value label is drawn (spec §5, `show_value`); visual only —
+    /// the accessibility tree carries the value either way.
+    show: Signal<bool>,
     last_scroll: Option<Instant>,
 }
 
@@ -32,8 +37,10 @@ impl Dial {
         model.set_host_value(binding.normalized());
         let position = Signal::new(model.position().get());
         let text = Signal::new(model.text());
+        let show = Signal::new(true);
         let caption = model.meta().name().to_owned();
         let ticks = model.tick_positions().len();
+        let from_centre = arc_from_centre(model.meta().range());
         let name = caption.clone();
 
         Self {
@@ -41,6 +48,7 @@ impl Dial {
             controller,
             position,
             text,
+            show,
             last_scroll: None,
         }
         .build(cx, move |cx| {
@@ -61,7 +69,7 @@ impl Dial {
                 }
                 ArcTrack::new(
                     cx,
-                    false,
+                    from_centre,
                     Percentage(100.0),
                     Percentage(15.0),
                     -240.0,
@@ -80,7 +88,12 @@ impl Dial {
             })
             .class("ui-dial-face")
             .hoverable(false);
-            Label::new(cx, text).class("ui-dial-value").hoverable(false);
+            Label::new(cx, text)
+                .class("ui-dial-value")
+                .hoverable(false)
+                // Visual only: assistive tech reads the value off the dial's own
+                // node (`text_value`/`numeric_value`), which this does not touch.
+                .display(show.map(|shown| if *shown { Display::Flex } else { Display::None }));
         })
         .class("ui-dial")
         // Deliberate theming hook: themes may style `.ui-dial.stepped`, but v1 ships no rule.
@@ -138,6 +151,19 @@ impl Dial {
         self.controller.apply(&effects);
     }
 
+    /// The step assistive tech is told about, in percent of range — the scale
+    /// `numeric_value` travels in: one point per percent for a continuous dial,
+    /// one of the `steps - 1` equal intervals a stepped dial's positions sit on
+    /// for a stepped one.
+    fn access_step(&self) -> f64 {
+        let steps = self.model.tick_positions().len();
+        if steps > 1 {
+            100.0 / (steps - 1) as f64
+        } else {
+            1.0
+        }
+    }
+
     /// A wheel gesture that has outlived [`SCROLL_IDLE`](super::sync::SCROLL_IDLE)
     /// ends on the next event the dial sees, whatever it is — not only on a sync
     /// tick (I6).
@@ -187,13 +213,57 @@ fn translate(event: &WindowEvent, pointer: &PointerContext) -> Option<DialInput>
             key,
             fine: pointer.fine,
         }),
+        // Assistive tech drives the dial through action requests (I3): one step per
+        // increment/decrement — an AT action *is* one step, so it never carries the
+        // fine modifier — and `SetValue`'s payload is percent of range, the scale
+        // the accessibility node reports.
+        WindowEvent::ActionRequest(request) => match request.action {
+            Action::Increment => Some(DialInput::Key {
+                key: ControlKey::Up,
+                fine: false,
+            }),
+            Action::Decrement => Some(DialInput::Key {
+                key: ControlKey::Down,
+                fine: false,
+            }),
+            Action::SetValue => request.data.as_ref().and_then(|data| match data {
+                ActionData::NumericValue(percent) => DialInput::set_from_percent(*percent),
+                // A `Value` payload (a string) holds no position to set.
+                _ => None,
+            }),
+            _ => None,
+        },
         _ => None,
     }
+}
+
+/// Whether the arc of a dial for `range` draws from the centre of the sweep
+/// (spec §5: "arc from min, or from centre for bipolar ranges").
+///
+/// Vizia's `ArcTrack` in centre mode anchors its fill at `-90°` — the middle of
+/// our sweep, i.e. normalised 0.5, the dial's 12 o'clock. It derives that anchor
+/// from the *angles* alone and never from the range, so it is the range's zero
+/// only when the zero maps exactly onto the middle of the scale: a symmetric
+/// bipolar range on a linear scale. An asymmetric one (−12..24, zero at a third)
+/// or a symmetric one on a power scale (zero at 0.707) must keep the centre off,
+/// or the fill would grow against the wrong anchor.
+fn arc_from_centre(range: &ValueRange) -> bool {
+    range.is_bipolar() && range.to_normalized(0.0).get() == 0.5
 }
 
 impl View for Dial {
     fn element(&self) -> Option<&'static str> {
         Some("dial")
+    }
+
+    /// The range and step behind the value, so a screen reader says "slider 33 of
+    /// 100, step 1" instead of "slider 33.3" (I3). Copied from Vizia's own `Knob`
+    /// (`views/knob.rs:145–200`); percent of range, the scale `numeric_value`
+    /// travels in.
+    fn accessibility(&self, _cx: &mut AccessContext, node: &mut AccessNode) {
+        node.set_min_numeric_value(0.0);
+        node.set_max_numeric_value(100.0);
+        node.set_numeric_value_step(self.access_step());
     }
 
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
@@ -257,6 +327,23 @@ pub(super) fn control_key(code: Code) -> Option<ControlKey> {
     }
 }
 
+/// Builder modifiers of a [`Dial`] handle.
+pub trait DialModifiers {
+    /// Shows or hides the value label under the dial (spec §5); shown by default.
+    ///
+    /// Visual only: assistive tech keeps reading the value off the dial's
+    /// accessibility node either way.
+    fn show_value(self, show: bool) -> Self;
+}
+
+impl DialModifiers for Handle<'_, Dial> {
+    fn show_value(self, show: bool) -> Self {
+        // The label's `display` binding listens on the view's signal; flipping the
+        // signal applies on the next flush (the binding system runs inside it).
+        self.modify(|dial| dial.show.set(show))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -265,7 +352,8 @@ mod tests {
     use super::*;
     use crate::binding::{BindingCall, BindingError, MemoryBinding, ParamBinding, ParamMeta};
     use crate::gui::testing::Harness;
-    use crate::value::{Normalized, ValueFormat, ValueRange};
+    use crate::value::{Normalized, Steps, ValueFormat, ValueRange};
+    use vizia_core::backend::IntoNode;
 
     fn wet() -> Rc<MemoryBinding> {
         Rc::new(MemoryBinding::new(
@@ -695,6 +783,257 @@ mod tests {
         assert!(
             (drawn(&mut harness, dial) - 0.5).abs() < 1e-6,
             "the dial never moved: the unavailable binding disabled it"
+        );
+    }
+
+    /// An accessibility `ActionRequest` for `kind`, aimed at `target`'s node — the
+    /// shape the platform bridge delivers one in (AccessKit's struct literal names
+    /// every field; there is no constructor).
+    fn action(kind: Action, target: Entity, data: Option<accesskit::ActionData>) -> WindowEvent {
+        WindowEvent::ActionRequest(accesskit::ActionRequest {
+            action: kind,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: target.accesskit_id(),
+            data,
+        })
+    }
+
+    /// The min, max and step the accessibility tree exposes for `dial`'s slider node.
+    ///
+    /// Matched by id *and* role: vizia generates child nodes as
+    /// `parent_id << 32 | index`, so a root child's id (`0 << 32 | n`) collides
+    /// with the id of entity `n` (`IntoNode for Entity` is just `index()`).
+    fn access_range(
+        harness: &mut Harness,
+        dial: Entity,
+    ) -> (Option<f64>, Option<f64>, Option<f64>) {
+        harness.backend.process_tree_updates();
+        harness
+            .cx()
+            .tree_updates
+            .iter()
+            .flatten()
+            .flat_map(|update| update.nodes.iter())
+            .find(|(id, node)| *id == dial.accesskit_id() && node.role() == Role::Slider)
+            .map(|(_, node)| {
+                (
+                    node.min_numeric_value(),
+                    node.max_numeric_value(),
+                    node.numeric_value_step(),
+                )
+            })
+            .expect("the dial's node reaches the accessibility tree")
+    }
+
+    /// A four-step binding, for the stepped half of the range/step test.
+    fn reduction() -> Rc<MemoryBinding> {
+        Rc::new(MemoryBinding::new(
+            ParamMeta::stepped(
+                "gr",
+                "Reduction",
+                Steps::new([1.0, 3.0, 7.0, 10.0]).unwrap(),
+                3.0,
+                ValueFormat::Db { precision: 0 },
+            )
+            .unwrap(),
+        ))
+    }
+
+    #[test]
+    fn the_access_node_has_a_range_and_a_step() {
+        // A continuous dial reports its percent-of-range scale — the same scale
+        // `numeric_value` travels in — one point per percent.
+        let mut harness = Harness::new();
+        let dial = Dial::new(harness.cx(), Controller::new(wet())).entity();
+        assert_eq!(
+            access_range(&mut harness, dial),
+            (Some(0.0), Some(100.0), Some(1.0)),
+            "min, max and the one-point step of a continuous dial"
+        );
+
+        // A stepped dial's positions sit on `steps - 1` equal intervals, so one
+        // step of the scale is `100 / (steps - 1)` percent of the range.
+        let mut harness = Harness::new();
+        let dial = Dial::new(harness.cx(), Controller::new(reduction())).entity();
+        let (min, max, step) = access_range(&mut harness, dial);
+        assert_eq!((min, max), (Some(0.0), Some(100.0)));
+        assert_eq!(
+            step,
+            Some(100.0 / 3.0),
+            "four steps → three intervals of 100/3 percent"
+        );
+    }
+
+    #[test]
+    fn increment_and_decrement_actions_step_the_value() {
+        let mut harness = Harness::new();
+        let binding = wet();
+        let dial = Dial::new(harness.cx(), Controller::new(binding.clone())).entity();
+
+        harness.send(dial, action(Action::Increment, dial, None));
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::new(0.51)),
+                BindingCall::End
+            ],
+            "Increment steps like ArrowUp: one complete gesture"
+        );
+
+        harness.send(dial, action(Action::Decrement, dial, None));
+        let calls = binding.calls();
+        assert_eq!(calls.len(), 6, "Decrement is its own gesture: {calls:?}");
+        assert_eq!(calls[3], BindingCall::Begin);
+        assert_eq!(calls[5], BindingCall::End);
+        assert!(
+            matches!(calls[4], BindingCall::Set(v) if (v.get() - 0.5).abs() < 1e-6),
+            "Decrement steps back to where the dial started: {calls:?}"
+        );
+    }
+
+    #[test]
+    fn set_value_action_sets_an_absolute_value() {
+        let mut harness = Harness::new();
+        let binding = wet();
+        let dial = Dial::new(harness.cx(), Controller::new(binding.clone())).entity();
+        harness.send(
+            dial,
+            action(
+                Action::SetValue,
+                dial,
+                Some(accesskit::ActionData::NumericValue(25.0)),
+            ),
+        );
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::new(0.25)),
+                BindingCall::End
+            ],
+            "SetValue carries percent of range — 25 → a quarter, one gesture"
+        );
+    }
+
+    #[test]
+    fn actions_on_a_disabled_dial_do_nothing() {
+        let mut harness = Harness::new();
+        let binding = wet();
+        let disabled = Signal::new(false);
+        let dial = Dial::new(harness.cx(), Controller::new(binding.clone()))
+            .disabled(disabled)
+            .entity();
+        disabled.set(true);
+        // The style binding applies in the binding system at the end of a flush, so
+        // the disable is visible to the view on the next tick (as in
+        // `disabling_the_dial_mid_drag_ends_the_gesture_on_the_next_sync`).
+        harness.sync();
+        harness.sync();
+
+        harness.send(dial, action(Action::Increment, dial, None));
+        harness.send(
+            dial,
+            action(
+                Action::SetValue,
+                dial,
+                Some(accesskit::ActionData::NumericValue(75.0)),
+            ),
+        );
+        assert!(
+            binding.calls().is_empty(),
+            "a disabled dial answers no action: {:?}",
+            binding.calls()
+        );
+    }
+
+    #[test]
+    fn a_symmetric_bipolar_dial_draws_from_the_centre() {
+        // Symmetric bipolar: the range's zero sits exactly on the middle of the
+        // sweep, which is where Vizia's `ArcTrack` anchors a centred arc.
+        assert!(arc_from_centre(&ValueRange::linear(-12.0, 12.0).unwrap()));
+        // `-12..24` spans zero, but its zero sits a third into the range. Vizia's
+        // `ArcTrack` centres on the *middle of the sweep* (normalised 0.5, the
+        // dial's 12 o'clock) only — it has no notion of the range's zero — so the
+        // centred arc must stay off here or the fill would grow against an anchor
+        // that is not the zero.
+        assert!(!arc_from_centre(&ValueRange::linear(-12.0, 24.0).unwrap()));
+        // …and the anchor is the *normalised* middle, not `min == -max`: on a
+        // power scale the zero of `-12..12` lands at 0.707, not at 0.5.
+        let power = ValueRange::new(-12.0, 12.0, crate::value::Scale::Power(2.0)).unwrap();
+        assert!(!arc_from_centre(&power));
+        // Not bipolar: there is no centre to draw from.
+        assert!(!arc_from_centre(&ValueRange::linear(0.0, 1.0).unwrap()));
+    }
+
+    /// The value label of `dial` — the entity carrying its class. (Not
+    /// `last_child()`: a style binding's `Binding` view is also a child of the
+    /// dial, ignored and without a cache entry.)
+    fn value_label(harness: &mut Harness, dial: Entity) -> Entity {
+        EventContext::new_with_current(harness.cx(), dial)
+            .get_entities_by_class("ui-dial-value")
+            .into_iter()
+            .next()
+            .expect("the dial has a value label")
+    }
+
+    /// Flushes (so style bindings apply), runs one layout pass, and returns the
+    /// value label's layout bounds. Layout's `Node::visible` skips `Display::None`,
+    /// so a hidden label never receives bounds — `Style.display` itself is
+    /// `pub(crate)` in `vizia_core` 0.4 and cannot be read from here (probing note).
+    fn laid_out_label_bounds(harness: &mut Harness, dial: Entity) -> BoundingBox {
+        harness.sync();
+        harness.backend.process_visual_updates();
+        let label = value_label(harness, dial);
+        harness.backend.cache().get_bounds(label)
+    }
+
+    #[test]
+    fn show_value_defaults_to_true() {
+        let mut harness = Harness::new();
+        let binding = wet();
+        let dial = Dial::new(harness.cx(), Controller::new(binding)).entity();
+        assert!(
+            harness
+                .cx()
+                .with_current(dial, |cx| cx.try_data::<Dial>().expect("dial").show.get()),
+            "the value label is shown unless asked otherwise"
+        );
+        // Shown means laid out: the default build gives the label real bounds —
+        // the positive control that makes the hiding test below mean anything.
+        let bounds = laid_out_label_bounds(&mut harness, dial);
+        assert!(
+            bounds.w > 0.0 && bounds.h > 0.0,
+            "the default build lays the value label out: {bounds:?}"
+        );
+    }
+
+    #[test]
+    fn show_value_false_hides_the_value_label() {
+        let mut harness = Harness::new();
+        let binding = wet();
+        let dial = Dial::new(harness.cx(), Controller::new(binding.clone()))
+            .show_value(false)
+            .entity();
+        let bounds = laid_out_label_bounds(&mut harness, dial);
+        assert_eq!(
+            (bounds.w, bounds.h),
+            (0.0, 0.0),
+            "layout skipped the hidden label: it never receives bounds"
+        );
+
+        // Hiding is visual only: assistive tech still reads the value off the dial.
+        harness.backend.process_tree_updates();
+        let shown_text = binding.meta().format().format(50.0);
+        assert!(
+            harness.cx().tree_updates.iter().flatten().any(|update| {
+                update.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Slider
+                        && node.value() == Some(shown_text.as_str())
+                        && node.numeric_value() == Some(50.0)
+                })
+            }),
+            "the hidden dial still carries its text ({shown_text}) and numeric value"
         );
     }
 }

@@ -13,7 +13,7 @@ pub(crate) mod testing;
 mod theme;
 mod toggle;
 
-pub use dial::{Dial, DialEvent};
+pub use dial::{Dial, DialEvent, DialModifiers};
 pub use fonts::{REGULAR, SEMI_BOLD};
 pub use layout::{column, panel, row};
 pub use meter::Meter;
