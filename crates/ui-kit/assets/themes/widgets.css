@@ -115,3 +115,33 @@
     width: 8px;
     height: 100%;
 }
+
+/* Meter */
+.ui-meter {
+    width: 100%;
+    height: 10px;
+    background-color: var(--ui-track);
+    corner-radius: 3px;
+}
+.ui-meter-bar {
+    background-color: var(--ui-meter-low);
+    corner-radius: 3px;
+    height: 100%;
+}
+.ui-meter.hot .ui-meter-bar {
+    background-color: var(--ui-meter-mid);
+}
+.ui-meter.clipped .ui-meter-bar {
+    background-color: var(--ui-meter-high);
+}
+.ui-meter.gain-reduction .ui-meter-bar {
+    background-color: var(--ui-warn);
+}
+.ui-meter-hold {
+    background-color: var(--ui-thumb);
+    width: 2px;
+    height: 100%;
+}
+.ui-meter.clipped .ui-meter-hold {
+    background-color: var(--ui-danger);
+}
