@@ -22,6 +22,17 @@ pub enum MeterKind {
     GainReduction,
 }
 
+/// Why [`MeterBallistics::new`] rejected a range.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MeterError {
+    /// One of the bounds was NaN or infinite.
+    #[error("meter range must be finite")]
+    NotFinite,
+    /// The floor was not strictly below the ceiling (an empty or inverted range).
+    #[error("floor must be below ceiling")]
+    EmptyRange,
+}
+
 /// Fall rate of the bar and the held peak after the hold time, in dB per second.
 pub const FALL_DB_PER_SECOND: f32 = 20.0;
 /// How long a peak is held before it falls, in seconds.
@@ -41,7 +52,34 @@ pub struct MeterBallistics {
 
 impl MeterBallistics {
     /// A meter over `floor_db..ceiling_db`; larger readings are "more" for both kinds.
-    pub fn new(kind: MeterKind, floor_db: f32, ceiling_db: f32) -> Self {
+    ///
+    /// A non-finite bound ([`MeterError::NotFinite`]) or an empty/inverted range
+    /// ([`MeterError::EmptyRange`]) is rejected: equal bounds would divide by zero in
+    /// [`Self::fill`], and NaN/inverted bounds would make `f32::clamp` panic in
+    /// [`Self::advance`].
+    pub fn new(kind: MeterKind, floor_db: f32, ceiling_db: f32) -> Result<Self, MeterError> {
+        if !floor_db.is_finite() || !ceiling_db.is_finite() {
+            return Err(MeterError::NotFinite);
+        }
+        if floor_db >= ceiling_db {
+            return Err(MeterError::EmptyRange);
+        }
+        Ok(Self::raw(kind, floor_db, ceiling_db))
+    }
+
+    /// The default level meter, -60..0 dBFS.
+    pub fn level() -> Self {
+        Self::raw(MeterKind::Level, -60.0, 0.0)
+    }
+
+    /// The default gain-reduction meter, 0..24 dB.
+    pub fn gain_reduction() -> Self {
+        Self::raw(MeterKind::GainReduction, 0.0, 24.0)
+    }
+
+    /// Builds the ballistics over an already-known-valid range (the two defaults above,
+    /// or a [`Self::new`] result), skipping the validation every caller would pass.
+    fn raw(kind: MeterKind, floor_db: f32, ceiling_db: f32) -> Self {
         Self {
             kind,
             floor_db,
@@ -53,27 +91,19 @@ impl MeterBallistics {
         }
     }
 
-    /// The default level meter, -60..0 dBFS.
-    pub fn level() -> Self {
-        Self::new(MeterKind::Level, -60.0, 0.0)
-    }
-
-    /// The default gain-reduction meter, 0..24 dB.
-    pub fn gain_reduction() -> Self {
-        Self::new(MeterKind::GainReduction, 0.0, 24.0)
-    }
-
     /// Feeds one reading taken `dt` seconds after the previous one. A non-positive `dt`
     /// (a paused or rewound clock) advances nothing rather than extending the peak hold.
+    /// A non-finite reading (NaN or ±inf from a broken source) is no reading at all: the
+    /// level, the hold and the clip latch keep their state.
     pub fn advance(&mut self, reading_db: f32, dt: f32) {
+        if !reading_db.is_finite() {
+            return;
+        }
         let dt = dt.max(0.0);
-        let reading = if reading_db.is_nan() {
-            self.floor_db
-        } else {
-            // Headroom keeps extreme readings finite for later arithmetic while still letting an
-            // out-of-range peak drive the attack, the hold and the clip latch.
-            reading_db.clamp(self.floor_db - 1.0e3, self.ceiling_db + 1.0e3)
-        };
+        // Headroom keeps extreme readings finite for later arithmetic while still letting an
+        // out-of-range peak drive the attack, the hold and the clip latch. `new` guarantees
+        // finite, ordered bounds, so this clamp can never panic.
+        let reading = reading_db.clamp(self.floor_db - 1.0e3, self.ceiling_db + 1.0e3);
         let fall = FALL_DB_PER_SECOND * dt;
         self.level_db = reading.max(self.level_db - fall).max(self.floor_db);
         if reading >= self.hold_db {
@@ -131,6 +161,8 @@ impl MeterBallistics {
     }
 
     fn fraction(&self, db: f32) -> f32 {
+        // `new` rejects equal bounds, so the denominator is never zero; `db` and both
+        // bounds are finite (see `advance`), so the clamp never sees NaN either.
         ((db - self.floor_db) / (self.ceiling_db - self.floor_db)).clamp(0.0, 1.0)
     }
 }
@@ -212,5 +244,92 @@ mod tests {
         meter.advance(-40.0, f32::NAN);
         assert_eq!(meter.hold_db(), -3.0, "a NaN dt does not freeze the hold");
         assert_eq!(meter.level_db(), -3.0, "no release happened");
+    }
+
+    #[test]
+    fn a_nan_range_is_an_error() {
+        assert_eq!(
+            MeterBallistics::new(MeterKind::Level, f32::NAN, 0.0).err(),
+            Some(MeterError::NotFinite),
+            "a NaN bound cannot define a span"
+        );
+        assert_eq!(
+            MeterBallistics::new(MeterKind::GainReduction, 0.0, f32::INFINITY).err(),
+            Some(MeterError::NotFinite),
+            "an infinite bound cannot either"
+        );
+    }
+
+    #[test]
+    fn an_inverted_or_empty_range_is_an_error() {
+        assert_eq!(
+            MeterBallistics::new(MeterKind::Level, 0.0, -3000.0).err(),
+            Some(MeterError::EmptyRange),
+            "an inverted range has no meaningful fill"
+        );
+        assert_eq!(
+            MeterBallistics::new(MeterKind::Level, -10.0, -10.0).err(),
+            Some(MeterError::EmptyRange),
+            "equal bounds would divide by zero in `fraction`"
+        );
+    }
+
+    #[test]
+    fn advance_never_panics_on_nan_readings() {
+        let mut meter = MeterBallistics::level();
+        meter.advance(-24.0, 0.033);
+        let (level, hold) = (meter.level_db(), meter.hold_db());
+        for reading in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            meter.advance(reading, 0.033);
+            assert_eq!(
+                meter.level_db(),
+                level,
+                "a non-finite reading holds the last level"
+            );
+            assert_eq!(meter.hold_db(), hold, "and the held peak");
+            assert!(!meter.is_clipped(), "and never latches a clip");
+        }
+        assert!(
+            (meter.fill() - 0.6).abs() < 1e-6,
+            "the held level still maps to its fill"
+        );
+    }
+
+    #[test]
+    fn fill_stays_in_zero_to_one() {
+        let mut meter = MeterBallistics::level();
+        for reading in [-1.0e9, -60.0, -30.0, 0.0, 1.0e9, f32::NAN] {
+            meter.advance(reading, 0.033);
+            let (fill, hold) = (meter.fill(), meter.hold_fill());
+            assert!(
+                (0.0..=1.0).contains(&fill),
+                "fill {fill} is out of range for reading {reading}"
+            );
+            assert!(
+                (0.0..=1.0).contains(&hold),
+                "hold fill {hold} is out of range for reading {reading}"
+            );
+        }
+        let mut custom = MeterBallistics::new(MeterKind::Level, -30.0, 6.0)
+            .expect("a finite, non-empty range is valid");
+        custom.advance(1.0e9, 0.033);
+        assert_eq!(custom.fill(), 1.0, "a reading above the ceiling fills");
+        custom.advance(-1.0e9, 100.0);
+        assert_eq!(custom.fill(), 0.0, "a reading below the floor empties");
+    }
+
+    #[test]
+    fn a_custom_range_maps_the_reading_to_the_fill() {
+        let mut meter = MeterBallistics::new(MeterKind::Level, -30.0, 6.0)
+            .expect("a finite, non-empty range is valid");
+        meter.advance(-12.0, 0.033);
+        assert!(
+            (meter.fill() - 0.5).abs() < 1e-6,
+            "-12 dB is halfway through -30..6"
+        );
+        meter.advance(6.0, 0.033);
+        assert_eq!(meter.fill(), 1.0, "the ceiling fills the bar");
+        meter.advance(-30.0, 100.0);
+        assert_eq!(meter.fill(), 0.0, "the floor empties it");
     }
 }

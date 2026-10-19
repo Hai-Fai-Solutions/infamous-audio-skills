@@ -170,14 +170,19 @@
     corner-radius: 3px;
     height: 100%;
 }
+/* Kind colours before state colours: a gain-reduction meter never carries `hot` or
+   `clipped` (`hot` is gated on the kind in the view, the clip latch in the model, both
+   pinned by tests), so the groups are disjoint and no rule leans on declaration order
+   (M10). One order still matters for level meters: `clipped` after `hot`, so a latched
+   clip keeps the red bar. */
+.ui-meter.gain-reduction .ui-meter-bar {
+    background-color: var(--ui-warn);
+}
 .ui-meter.hot .ui-meter-bar {
     background-color: var(--ui-meter-mid);
 }
 .ui-meter.clipped .ui-meter-bar {
     background-color: var(--ui-meter-high);
-}
-.ui-meter.gain-reduction .ui-meter-bar {
-    background-color: var(--ui-warn);
 }
 .ui-meter-hold {
     background-color: var(--ui-thumb);
