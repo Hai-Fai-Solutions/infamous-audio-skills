@@ -3,20 +3,20 @@
 use crate::value::Normalized;
 
 /// Normalised change per pixel of vertical drag on a continuous dial (full range in 200 px).
-pub const DRAG_PER_PIXEL: f32 = 1.0 / 200.0;
+pub(crate) const DRAG_PER_PIXEL: f32 = 1.0 / 200.0;
 /// Multiplier applied while the fine-adjust modifier is held.
-pub const FINE_FACTOR: f32 = 0.1;
+pub(crate) const FINE_FACTOR: f32 = 0.1;
 /// Normalised change per scroll notch.
 pub const SCROLL_PER_NOTCH: f32 = 0.01;
 /// Normalised change per arrow key press.
-pub const KEY_STEP: f32 = 0.01;
+pub(crate) const KEY_STEP: f32 = 0.01;
 /// Normalised change per Page key press.
-pub const KEY_PAGE: f32 = 0.1;
+pub(crate) const KEY_PAGE: f32 = 0.1;
 /// Drag distance that moves a stepped dial by one step.
-pub const STEPPED_PIXELS_PER_STEP: f32 = 24.0;
+pub(crate) const STEPPED_PIXELS_PER_STEP: f32 = 24.0;
 /// Drag distance per step while the fine-adjust modifier is held: twice
 /// [`STEPPED_PIXELS_PER_STEP`](STEPPED_PIXELS_PER_STEP), i.e. fine halves the drag sensitivity.
-pub const STEPPED_FINE_PIXELS_PER_STEP: f32 = 48.0;
+pub(crate) const STEPPED_FINE_PIXELS_PER_STEP: f32 = 48.0;
 
 /// Keys every control understands. The view maps Left/Right to Down/Up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +36,7 @@ pub enum ControlKey {
 }
 
 /// `FINE_FACTOR` when `fine`, otherwise 1.
-pub fn fine_factor(fine: bool) -> f32 {
+pub(crate) fn fine_factor(fine: bool) -> f32 {
     if fine { FINE_FACTOR } else { 1.0 }
 }
 

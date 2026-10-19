@@ -2,7 +2,7 @@
 
 use super::mode::DialMode;
 use crate::binding::ParamMeta;
-use crate::input::{ControlKey, DRAG_PER_PIXEL, SCROLL_PER_NOTCH, fine_factor, key_target};
+use crate::input::{ControlKey, DRAG_PER_PIXEL, SCROLL_PER_NOTCH, fine_factor};
 use crate::value::Normalized;
 
 /// Stateless continuous behaviour.
@@ -22,8 +22,9 @@ impl DialMode for ContinuousMode {
         Vec::new()
     }
 
-    fn reset_target(&self, meta: &ParamMeta) -> Normalized {
-        meta.default_normalized()
+    fn reset_target(&self, _meta: &ParamMeta) -> Option<Normalized> {
+        // A continuous dial has no steps: the parameter's default applies.
+        None
     }
 
     fn drag_started(&mut self) {}
@@ -44,13 +45,13 @@ impl DialMode for ContinuousMode {
 
     fn scroll_ended(&mut self) {}
 
-    fn key(
+    fn step_key(
         &mut self,
         _meta: &ParamMeta,
-        value: Normalized,
-        key: ControlKey,
-        fine: bool,
-    ) -> Normalized {
-        key_target(value, key, fine)
+        _value: Normalized,
+        _key: ControlKey,
+    ) -> Option<Normalized> {
+        // A continuous dial has no steps: the shared key steps apply.
+        None
     }
 }

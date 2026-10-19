@@ -1,10 +1,8 @@
 //! The behaviour of a slider with a title, margin labels and a live status value.
 
-use super::{
-    ControlKey, Effect, FINE_FACTOR, GestureTracker, SCROLL_PER_NOTCH, fine_factor, key_target,
-};
+use super::scalar::Scalar;
+use super::{ControlKey, Effect, FINE_FACTOR, SCROLL_PER_NOTCH, fine_factor};
 use crate::binding::ParamMeta;
-use crate::input::settle::Settle;
 use crate::value::Normalized;
 
 /// A window event, translated into the slider's terms. `fraction` is the pointer position along the
@@ -91,29 +89,20 @@ struct Anchor {
 /// State and input handling of one slider.
 #[derive(Debug)]
 pub struct SliderModel {
-    meta: ParamMeta,
+    scalar: Scalar,
     left_label: Option<String>,
     right_label: Option<String>,
-    value: Normalized,
-    gesture: GestureTracker,
     anchor: Option<Anchor>,
-    enabled: bool,
-    settle: Settle,
 }
 
 impl SliderModel {
     /// A slider for `meta`, starting at its default.
     pub fn new(meta: ParamMeta) -> Self {
-        let value = meta.default_normalized();
         Self {
-            meta,
+            scalar: Scalar::new(meta),
             left_label: None,
             right_label: None,
-            value,
-            gesture: GestureTracker::default(),
             anchor: None,
-            enabled: true,
-            settle: Settle::default(),
         }
     }
 
@@ -126,70 +115,66 @@ impl SliderModel {
 
     /// The parameter description.
     pub fn meta(&self) -> &ParamMeta {
-        &self.meta
+        self.scalar.meta()
     }
 
     /// The title above the track.
     pub fn title(&self) -> &str {
-        self.meta.name()
+        self.scalar.meta().name()
     }
 
     /// Left margin label: the override, or the formatted minimum.
     pub fn left_label(&self) -> String {
-        self.left_label
-            .clone()
-            .unwrap_or_else(|| self.meta.format().format(self.meta.range().min()))
+        self.left_label.clone().unwrap_or_else(|| {
+            self.scalar
+                .meta()
+                .format()
+                .format(self.scalar.meta().range().min())
+        })
     }
 
     /// Right margin label: the override, or the formatted maximum.
     pub fn right_label(&self) -> String {
-        self.right_label
-            .clone()
-            .unwrap_or_else(|| self.meta.format().format(self.meta.range().max()))
+        self.right_label.clone().unwrap_or_else(|| {
+            self.scalar
+                .meta()
+                .format()
+                .format(self.scalar.meta().range().max())
+        })
     }
 
     /// The live status value, also the accessibility text.
     pub fn status(&self) -> String {
-        self.meta.display(self.value)
+        self.scalar.meta().display(self.scalar.value())
     }
 
     /// The binding's normalised value.
     pub fn value(&self) -> Normalized {
-        self.value
+        self.scalar.value()
     }
 
     /// Takes a value from the host. Ignored while the user holds the control.
     pub fn set_host_value(&mut self, value: Normalized) {
-        if self.gesture.is_open() {
-            return;
-        }
-        if !self.settle.accept(value) {
-            return;
-        }
-        self.value = value;
+        self.scalar.set_host_value(value);
     }
 
     /// Enables or disables input; disabling mid-gesture ends it.
     pub fn set_enabled(&mut self, enabled: bool) -> Vec<Effect> {
-        let mut out = Vec::new();
         if !enabled {
             self.anchor = None;
-            self.gesture.end(&mut out);
-            self.settle.ended();
         }
-        self.enabled = enabled;
-        out
+        self.scalar.set_enabled(enabled)
     }
 
     /// True when the slider accepts input.
     pub fn is_enabled(&self) -> bool {
-        self.enabled
+        self.scalar.is_enabled()
     }
 
     /// Handles one input and returns the effects for the binding.
     pub fn handle(&mut self, input: SliderInput) -> Vec<Effect> {
         let mut out = Vec::new();
-        if !self.enabled {
+        if !self.scalar.is_enabled() {
             return out;
         }
         match input {
@@ -202,12 +187,12 @@ impl SliderModel {
             SliderInput::PointerDown { fraction, fine } => {
                 self.anchor = Some(Anchor {
                     fraction,
-                    value: self.value,
+                    value: self.scalar.value(),
                     fine,
                 });
-                self.gesture.begin(&mut out);
+                self.scalar.begin(&mut out);
                 if !fine {
-                    self.move_to(Normalized::new(fraction), &mut out);
+                    self.scalar.move_to(Normalized::new(fraction), &mut out);
                 }
             }
             SliderInput::PointerMove { fraction, fine } => {
@@ -217,7 +202,7 @@ impl SliderModel {
                 if anchor.fine != fine {
                     *anchor = Anchor {
                         fraction,
-                        value: self.value,
+                        value: self.scalar.value(),
                         fine,
                     };
                 }
@@ -228,60 +213,37 @@ impl SliderModel {
                 } else {
                     Normalized::new(fraction)
                 };
-                self.move_to(target, &mut out);
+                self.scalar.move_to(target, &mut out);
             }
             SliderInput::PointerUp => {
                 self.anchor = None;
-                self.gesture.end(&mut out);
-                self.settle.ended();
+                self.scalar.end(&mut out);
             }
             SliderInput::Scroll { notches, fine } => {
                 if self.anchor.is_none() {
                     let delta = notches * SCROLL_PER_NOTCH * fine_factor(fine);
-                    self.move_to(self.value.offset(delta), &mut out);
+                    let value = self.scalar.value();
+                    self.scalar.move_to(value.offset(delta), &mut out);
                 }
             }
             SliderInput::ScrollIdle => {
                 if self.anchor.is_none() {
-                    self.gesture.end(&mut out);
-                    self.settle.ended();
+                    self.scalar.end(&mut out);
                 }
             }
             SliderInput::Key { key, fine } => {
-                let target = key_target(self.value, key, fine);
-                self.complete(target, &mut out);
+                out.extend(self.scalar.key(key, fine));
             }
             SliderInput::DoubleClick => {
                 self.anchor = None;
-                let target = self.meta.default_normalized();
-                self.complete(target, &mut out);
+                out.extend(self.scalar.reset());
             }
             // An absolute set is a one-shot change like a key press: normally its
             // own `Begin, Set, End` (the gesture tracker folds it into an open
             // gesture instead, so a drag the user still holds is not cut in half).
-            SliderInput::Set(target) => self.complete(target, &mut out),
+            SliderInput::Set(target) => out.extend(self.scalar.complete(target)),
         }
         out
-    }
-
-    /// A one-shot change: a whole gesture, or just a set inside an open one.
-    fn complete(&mut self, target: Normalized, out: &mut Vec<Effect>) {
-        if target != self.value {
-            self.value = target;
-            self.settle.wrote(target);
-            self.gesture.complete(target, out);
-            if !self.gesture.is_open() {
-                self.settle.ended();
-            }
-        }
-    }
-
-    fn move_to(&mut self, target: Normalized, out: &mut Vec<Effect>) {
-        if target != self.value {
-            self.value = target;
-            self.settle.wrote(target);
-            self.gesture.set(target, out);
-        }
     }
 }
 

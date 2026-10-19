@@ -7,9 +7,9 @@ mod stepped;
 use self::continuous::ContinuousMode;
 use self::mode::DialMode;
 use self::stepped::SteppedMode;
-use super::{ControlKey, Effect, GestureTracker};
+use super::scalar::Scalar;
+use super::{ControlKey, Effect};
 use crate::binding::{ParamKind, ParamMeta};
-use crate::input::settle::Settle;
 use crate::value::Normalized;
 
 /// Start of the sweep in degrees from 12 o'clock.
@@ -77,13 +77,9 @@ impl DialInput {
 /// State and input handling of one dial.
 #[derive(Debug)]
 pub struct DialModel {
-    meta: ParamMeta,
+    scalar: Scalar,
     mode: Box<dyn DialMode>,
-    value: Normalized,
-    gesture: GestureTracker,
     drag_last_y: Option<f32>,
-    enabled: bool,
-    settle: Settle,
 }
 
 impl DialModel {
@@ -93,21 +89,16 @@ impl DialModel {
             ParamKind::Stepped(steps) => Box::new(SteppedMode::new(steps.clone())),
             _ => Box::new(ContinuousMode),
         };
-        let value = meta.default_normalized();
         Self {
-            meta,
+            scalar: Scalar::new(meta),
             mode,
-            value,
-            gesture: GestureTracker::default(),
             drag_last_y: None,
-            enabled: true,
-            settle: Settle::default(),
         }
     }
 
     /// The parameter description.
     pub fn meta(&self) -> &ParamMeta {
-        &self.meta
+        self.scalar.meta()
     }
 
     /// True for a stepped dial.
@@ -117,41 +108,31 @@ impl DialModel {
 
     /// The binding's normalised value.
     pub fn value(&self) -> Normalized {
-        self.value
+        self.scalar.value()
     }
 
     /// Takes a value from the host. Ignored while the user holds the control.
     pub fn set_host_value(&mut self, value: Normalized) {
-        if self.gesture.is_open() {
-            return;
-        }
-        if !self.settle.accept(value) {
-            return;
-        }
-        self.value = value;
+        self.scalar.set_host_value(value);
     }
 
     /// Enables or disables input; disabling mid-gesture ends it.
     pub fn set_enabled(&mut self, enabled: bool) -> Vec<Effect> {
-        let mut out = Vec::new();
         if !enabled {
             self.drag_last_y = None;
             self.mode.scroll_ended();
-            self.gesture.end(&mut out);
-            self.settle.ended();
         }
-        self.enabled = enabled;
-        out
+        self.scalar.set_enabled(enabled)
     }
 
     /// True when the dial accepts input.
     pub fn is_enabled(&self) -> bool {
-        self.enabled
+        self.scalar.is_enabled()
     }
 
     /// Where the head is drawn on the sweep, `0..=1`. A stepped dial rests on a step.
     pub fn position(&self) -> Normalized {
-        self.mode.position(&self.meta, self.value)
+        self.mode.position(self.scalar.meta(), self.scalar.value())
     }
 
     /// Head angle in degrees from 12 o'clock.
@@ -166,18 +147,18 @@ impl DialModel {
 
     /// The plain value currently shown (a step value for a stepped dial).
     pub fn plain(&self) -> f32 {
-        self.mode.plain(&self.meta, self.value)
+        self.mode.plain(self.scalar.meta(), self.scalar.value())
     }
 
     /// Formatted value for the caption and accessibility text.
     pub fn text(&self) -> String {
-        self.meta.format().format(self.plain())
+        self.scalar.meta().format().format(self.plain())
     }
 
     /// Handles one input and returns the effects for the binding.
     pub fn handle(&mut self, input: DialInput) -> Vec<Effect> {
         let mut out = Vec::new();
-        if !self.enabled {
+        if !self.scalar.is_enabled() {
             return out;
         }
         match input {
@@ -190,69 +171,61 @@ impl DialModel {
                 self.drag_last_y = Some(y);
                 self.mode.drag_started();
                 self.mode.scroll_ended();
-                self.gesture.begin(&mut out);
+                self.scalar.begin(&mut out);
             }
             DialInput::PointerMove { y, fine } => {
                 if let Some(last) = self.drag_last_y {
                     self.drag_last_y = Some(y);
-                    let target = self.mode.drag(&self.meta, self.value, last - y, fine);
-                    self.move_to(target, &mut out);
+                    let target =
+                        self.mode
+                            .drag(self.scalar.meta(), self.scalar.value(), last - y, fine);
+                    self.scalar.move_to(target, &mut out);
                 }
             }
             DialInput::PointerUp => {
                 self.drag_last_y = None;
-                self.gesture.end(&mut out);
-                self.settle.ended();
+                self.scalar.end(&mut out);
             }
             DialInput::Scroll { notches, fine } => {
                 if self.drag_last_y.is_none() {
-                    let target = self.mode.scroll(&self.meta, self.value, notches, fine);
-                    self.move_to(target, &mut out);
+                    let target =
+                        self.mode
+                            .scroll(self.scalar.meta(), self.scalar.value(), notches, fine);
+                    self.scalar.move_to(target, &mut out);
                 }
             }
             DialInput::ScrollIdle => {
                 self.mode.scroll_ended();
                 if self.drag_last_y.is_none() {
-                    self.gesture.end(&mut out);
-                    self.settle.ended();
+                    self.scalar.end(&mut out);
                 }
             }
             DialInput::Key { key, fine } => {
-                let target = self.mode.key(&self.meta, self.value, key, fine);
-                self.complete(target, &mut out);
+                // A stepped dial has its own key semantics — one whole step; a
+                // continuous one takes the shared key steps.
+                match self
+                    .mode
+                    .step_key(self.scalar.meta(), self.scalar.value(), key)
+                {
+                    Some(target) => out.extend(self.scalar.complete(target)),
+                    None => out.extend(self.scalar.key(key, fine)),
+                }
             }
             DialInput::DoubleClick => {
                 self.drag_last_y = None;
-                let target = self.mode.reset_target(&self.meta);
-                self.complete(target, &mut out);
+                // A stepped dial rests on the step nearest the default; a continuous
+                // one on the default itself.
+                match self.mode.reset_target(self.scalar.meta()) {
+                    Some(target) => out.extend(self.scalar.complete(target)),
+                    None => out.extend(self.scalar.reset()),
+                }
             }
             // An absolute set is a one-shot change like a key press: normally its
             // own `Begin, Set, End` (the gesture tracker folds it into an open
             // gesture instead, so a drag the user still holds is not cut in half).
-            DialInput::Set(target) => self.complete(target, &mut out),
+            DialInput::Set(target) => out.extend(self.scalar.complete(target)),
         }
         out
-    }
-
-    /// A change inside the current gesture, opening one if needed.
-    fn move_to(&mut self, target: Normalized, out: &mut Vec<Effect>) {
-        if target != self.value {
-            self.value = target;
-            self.settle.wrote(target);
-            self.gesture.set(target, out);
-        }
-    }
-
-    /// A one-shot change: a whole gesture, or just a set inside an open one.
-    fn complete(&mut self, target: Normalized, out: &mut Vec<Effect>) {
-        if target != self.value {
-            self.value = target;
-            self.settle.wrote(target);
-            self.gesture.complete(target, out);
-            if !self.gesture.is_open() {
-                self.settle.ended();
-            }
-        }
     }
 }
 
