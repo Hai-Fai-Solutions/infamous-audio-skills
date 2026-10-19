@@ -252,7 +252,14 @@ fn main() -> Result<(), ApplicationError> {
             ];
             // Infallible by construction (all `MemoryBinding`s); a composition root with
             // fallible bindings would log here (shared-constraints' `ui.widget`, ... fields).
-            param_panel(cx, "Generated panel", panel_bindings, Rc::new(|_| {}));
+            param_panel(
+                cx,
+                "Generated panel",
+                panel_bindings,
+                Rc::new(|f| {
+                    eprintln!("{} {} {:?} {}", f.param_id, f.widget, f.phase, f.error);
+                }),
+            );
         })
         .class("ui-surface")
         .width(Percentage(100.0))
