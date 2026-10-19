@@ -15,7 +15,7 @@ mod toggle;
 
 pub use dial::{Dial, DialEvent, DialModifiers};
 pub use fonts::{REGULAR, SEMI_BOLD};
-pub use layout::{column, panel, row};
+pub use layout::{column, panel, row, spacer};
 pub use meter::Meter;
 pub use panel::{PanelIssue, param_panel};
 pub use selector::{Selector, SelectorEvent};
