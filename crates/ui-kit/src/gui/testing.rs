@@ -1,4 +1,25 @@
 //! A window-less harness: build views in a plain `Context` and feed them events.
+//!
+//! The harness is exported behind the `test-support` feature, so a downstream crate — the
+//! app shell, a plugin editor, the gallery — can test its own panels:
+//!
+//! ```
+//! use std::rc::Rc;
+//! use infamous_ui_kit::binding::{MemoryBinding, ParamMeta};
+//! use infamous_ui_kit::gui::prelude::BoundingBox;
+//! use infamous_ui_kit::gui::{Toggle, testing::Harness};
+//! use infamous_ui_kit::input::Controller;
+//!
+//! let mut harness = Harness::new();
+//! let binding = Rc::new(MemoryBinding::new(ParamMeta::toggle("bypass", "Bypass", false).unwrap()));
+//! let toggle = Toggle::bypass(harness.cx(), Controller::new(binding.clone())).entity();
+//! harness.set_bounds(toggle, BoundingBox { x: 0.0, y: 0.0, w: 80.0, h: 24.0 });
+//! harness.click_at(10.0, 10.0);
+//! assert!(!binding.calls().is_empty());
+//! ```
+//!
+//! The crate re-exports the Vizia prelude as [`super::prelude`], so a downstream test needs
+//! no `vizia_core` dependency of its own.
 
 use std::any::Any;
 
@@ -7,6 +28,21 @@ use vizia_core::events::EventManager;
 use vizia_core::prelude::*;
 
 /// Owns a context and an event manager; events are delivered with [`Harness::send`].
+///
+/// # Usage
+///
+/// 1. **Build** a view into [`Harness::cx`] and keep its [`Entity`].
+/// 2. **Place** it with [`Harness::set_bounds`]: the headless context runs no layout, so a
+///    view has no bounds until the test gives it some.
+/// 3. **Route** events into it with [`Harness::route`], or with the shortcuts
+///    [`Harness::press_at`], [`Harness::release`], [`Harness::move_to`] and
+///    [`Harness::click_at`]. [`Harness::send`] delivers a message to one target without the
+///    event manager's pre-processing.
+/// 4. **Sync** with [`Harness::sync`], which delivers the widget sync tick — the moment a
+///    widget re-reads its binding.
+///
+/// What the harness does **not** do: it runs no layout and no rendering. The bounds are
+/// whatever the test sets, nothing is drawn, and no window exists.
 pub struct Harness {
     /// The backend context wrapping the headless `Context`.
     pub backend: BackendContext,
@@ -62,16 +98,12 @@ impl Harness {
     }
 
     /// Delivers a [`SyncTick`](super::SyncTick) to every view.
-    // Used by the widget tests of Tasks 17-21; the dead-code lint would fire until they land.
-    #[allow(dead_code)]
     pub fn sync(&mut self) {
         self.backend.send_event(super::SyncTick::event());
         self.flush();
     }
 
     /// Holds or releases the Shift key for the following events.
-    // Used by the widget tests of Tasks 17-21; the dead-code lint would fire until they land.
-    #[allow(dead_code)]
     pub fn set_shift(&mut self, held: bool) {
         *self.backend.modifiers() = if held {
             Modifiers::SHIFT
