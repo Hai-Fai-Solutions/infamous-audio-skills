@@ -164,6 +164,27 @@ mod tests {
             "positive reduction is never a clip"
         );
     }
+
+    #[test]
+    fn a_disabled_meter_ignores_the_clip_clear_click() {
+        let mut harness = Harness::new();
+        let source = Rc::new(Fixed(Cell::new(0.0)));
+        // The Handle modifier consumes the handle, so disable in one expression; the
+        // enabled direction is already pinned by `a_sync_tick_pulls_a_reading_into_the_bar`.
+        let meter = Meter::new(harness.cx(), source.clone(), MeterKind::Level)
+            .disabled(true)
+            .entity();
+        harness.sync();
+        assert!(
+            drawn(&mut harness, meter).2,
+            "the tick still latches the clip while disabled — the display keeps working"
+        );
+        harness.send(meter, WindowEvent::MouseDown(MouseButton::Left));
+        assert!(
+            drawn(&mut harness, meter).2,
+            "a disabled meter ignores the clip-clear click"
+        );
+    }
 }
 ```
 
@@ -186,6 +207,11 @@ use vizia_core::prelude::*;
 
 use super::sync::SyncTick;
 use crate::model::{MeterBallistics, MeterKind, MeterSource};
+
+/// The level above which the `hot` class colours the bar (plan-specified; a gain-reduction
+/// meter's floor is 0 dB, so it always sits above this — the stylesheet's rule order keeps
+/// its bar on the gain-reduction colour).
+const HOT_DB: f32 = -6.0;
 
 /// A horizontal meter fed by a wait-free [`MeterSource`].
 pub struct Meter {
@@ -275,7 +301,7 @@ impl Meter {
             self.clipped_class = clipped;
             cx.toggle_class("clipped", clipped);
         }
-        let hot = self.ballistics.level_db() > -6.0;
+        let hot = self.ballistics.level_db() > HOT_DB;
         if self.hot_class != hot {
             self.hot_class = hot;
             cx.toggle_class("hot", hot);
@@ -298,10 +324,13 @@ impl View for Meter {
         });
         event.map(|window_event, _| {
             if let WindowEvent::MouseDown(MouseButton::Left) = window_event {
-                // A click on the meter clears the clip latch; the source re-latches it if it
-                // still reports a clipping reading on the next tick.
-                self.ballistics.reset_clip();
-                self.refresh_classes(cx);
+                // A disabled meter ignores the click, like the interactive views do.
+                if !cx.is_disabled() {
+                    // A click on the meter clears the clip latch; the source re-latches it if it
+                    // still reports a clipping reading on the next tick.
+                    self.ballistics.reset_clip();
+                    self.refresh_classes(cx);
+                }
             }
         });
     }
@@ -347,7 +376,7 @@ Append to `crates/ui-kit/assets/themes/widgets.css`:
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 110 unit tests (108 + 2 meter) and 5 `theme_contract` tests. The two meter tests
+Expected: PASS: 111 unit tests (108 + 3 meter) and 5 `theme_contract` tests. The two meter tests
 pull a reading into the fill/text state on a tick, pin the `hot`/`clipped`/`gain-reduction`
 classes (read back headlessly through `EventContext::get_entities_by_class`), and check that a
 click clears the clip latch; the ballistics numbers themselves are additionally covered by the

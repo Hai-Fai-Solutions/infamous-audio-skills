@@ -8,6 +8,11 @@ use vizia_core::prelude::*;
 use super::sync::SyncTick;
 use crate::model::{MeterBallistics, MeterKind, MeterSource};
 
+/// The level above which the `hot` class colours the bar (plan-specified; a gain-reduction
+/// meter's floor is 0 dB, so it always sits above this — the stylesheet's rule order keeps
+/// its bar on the gain-reduction colour).
+const HOT_DB: f32 = -6.0;
+
 /// A horizontal meter fed by a wait-free [`MeterSource`].
 pub struct Meter {
     source: Rc<dyn MeterSource>,
@@ -96,7 +101,7 @@ impl Meter {
             self.clipped_class = clipped;
             cx.toggle_class("clipped", clipped);
         }
-        let hot = self.ballistics.level_db() > -6.0;
+        let hot = self.ballistics.level_db() > HOT_DB;
         if self.hot_class != hot {
             self.hot_class = hot;
             cx.toggle_class("hot", hot);
@@ -119,10 +124,13 @@ impl View for Meter {
         });
         event.map(|window_event, _| {
             if let WindowEvent::MouseDown(MouseButton::Left) = window_event {
-                // A click on the meter clears the clip latch; the source re-latches it if it
-                // still reports a clipping reading on the next tick.
-                self.ballistics.reset_clip();
-                self.refresh_classes(cx);
+                // A disabled meter ignores the click, like the interactive views do.
+                if !cx.is_disabled() {
+                    // A click on the meter clears the clip latch; the source re-latches it if it
+                    // still reports a clipping reading on the next tick.
+                    self.ballistics.reset_clip();
+                    self.refresh_classes(cx);
+                }
             }
         });
     }
@@ -216,6 +224,27 @@ mod tests {
         assert!(
             !has_class(&mut harness, meter, "clipped"),
             "and takes the `clipped` class back off"
+        );
+    }
+
+    #[test]
+    fn a_disabled_meter_ignores_the_clip_clear_click() {
+        let mut harness = Harness::new();
+        let source = Rc::new(Fixed(Cell::new(0.0)));
+        // The Handle modifier consumes the handle, so disable in one expression; the
+        // enabled direction is already pinned by `a_sync_tick_pulls_a_reading_into_the_bar`.
+        let meter = Meter::new(harness.cx(), source.clone(), MeterKind::Level)
+            .disabled(true)
+            .entity();
+        harness.sync();
+        assert!(
+            drawn(&mut harness, meter).2,
+            "the tick still latches the clip while disabled — the display keeps working"
+        );
+        harness.send(meter, WindowEvent::MouseDown(MouseButton::Left));
+        assert!(
+            drawn(&mut harness, meter).2,
+            "a disabled meter ignores the clip-clear click"
         );
     }
 
