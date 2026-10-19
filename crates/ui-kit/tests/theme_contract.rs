@@ -317,8 +317,9 @@ fn each_token_file_declares_exactly_its_own_scope() {
 }
 
 /// Classes `widgets.css` styles although no view sets them: the root theme classes come from
-/// `ThemeId::class()` at the window root, and `ui-surface` is the composition root's class.
-const STYLED_ELSEWHERE: [&str; 3] = ["ui-surface", "ui-theme-dark", "ui-theme-light"];
+/// `ThemeId::class()` at the window root. `ui-surface` is not here — `gui::install` sets it on the
+/// window root itself, so the view scan finds it like any other class.
+const STYLED_ELSEWHERE: [&str; 2] = ["ui-theme-dark", "ui-theme-light"];
 
 /// View classes deliberately without a v1 rule; each is documented where the view sets it.
 const NO_V1_RULE: [&str; 1] = ["stepped"];
