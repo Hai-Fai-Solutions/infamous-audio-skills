@@ -11,6 +11,9 @@ publish.workspace = true
 # `gui` holds the Vizia views. Without it the crate is a headless core that builds in seconds.
 default = ["gui"]
 gui = ["dep:vizia_core", "dep:accesskit"]
+# `test-support` exports the window-less harness (`gui::testing::Harness`) so a downstream
+# crate can test its own panels. It implies `gui`: the harness builds Vizia views.
+test-support = ["gui"]
 
 [dependencies]
 thiserror.workspace = true
