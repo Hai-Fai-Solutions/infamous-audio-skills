@@ -225,16 +225,22 @@ const TICKS_PER_SECOND: u64 = 30;
 /// `Context::modify_timer` busy-loops when a second timer is started while another one is
 /// already running (its `while let` re-peeks a non-matching head without advancing), and
 /// `start_sync`'s timer is always running. Counting the 30 Hz `SyncTick` on a root-attached
-/// model closes the window on the same clock without a second timer.
+/// model closes the window on the same clock without a second timer; `WindowClose` is emitted
+/// once, on the tick that exhausts the count.
 struct CloseAfterTicks {
     ticks_left: u64,
 }
 
 impl Model for CloseAfterTicks {
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
-        event.map(|_: &SyncTick, _| match self.ticks_left {
-            0 => cx.emit(WindowEvent::WindowClose),
-            n => self.ticks_left = n - 1,
+        event.map(|_: &SyncTick, _| {
+            if self.ticks_left == 0 {
+                return;
+            }
+            self.ticks_left -= 1;
+            if self.ticks_left == 0 {
+                cx.emit(WindowEvent::WindowClose);
+            }
         });
     }
 }
@@ -248,8 +254,9 @@ fn main() -> Result<(), ApplicationError> {
         gui::install(cx, theme, None);
         gui::start_sync(cx);
         if let Some(seconds) = options.close_after_seconds {
+            // Saturating: a huge `--seconds` (u64::MAX) must not overflow-panic in debug.
             CloseAfterTicks {
-                ticks_left: seconds * TICKS_PER_SECOND,
+                ticks_left: seconds.saturating_mul(TICKS_PER_SECOND),
             }
             .build(cx);
         }
@@ -313,13 +320,18 @@ fn main() -> Result<(), ApplicationError> {
         .map(bind);
 
         gui::column(cx, move |cx| {
+            // The current theme lives in a `Signal`, not in the captured `theme` (a Copy of
+            // the INITIAL theme): a `next` recomputed from that capture would emit the same
+            // `Select` on every click. Toggle off the signal instead.
+            let theme = Signal::new(theme);
             Button::new(cx, |cx| Label::new(cx, "Toggle theme")).on_press(move |cx| {
-                let next = if theme == ThemeId::Dark {
+                let next = if theme.get() == ThemeId::Dark {
                     ThemeId::Light
                 } else {
                     ThemeId::Dark
                 };
-                cx.emit(ThemeEvent::Select(next));
+                theme.set(next);
+                cx.emit(ThemeEvent::Select(theme.get()));
             });
             gui::row(cx, move |cx| {
                 gui::panel(cx, "Dials", {
@@ -397,6 +409,8 @@ fn main() -> Result<(), ApplicationError> {
                 )),
                 bind(ParamMeta::toggle("auto", "Auto makeup", true)),
             ];
+            // Infallible by construction (all `MemoryBinding`s); a composition root with
+            // fallible bindings would log here (shared-constraints' `ui.widget`, ... fields).
             param_panel(cx, "Generated panel", panel_bindings, Rc::new(|_| {}));
         })
         .class("ui-surface")
@@ -431,6 +445,13 @@ real run; all are now reflected in the fence above):**
    fails `clippy -D warnings`.
 4. **The Step-6 vertical slider is in the snippet**: a bare `SliderTrack` with
    `Orientation::Vertical` on the threshold parameter, built after the two labelled sliders.
+5. **The theme button holds the current theme in a `Signal<ThemeId>`** (review fix, see below):
+   the original snippet's `on_press` closure captured the *initial* theme, so every click
+   recomputed the same `Select(Light)` from that Copy and the second click did nothing. The
+   signal is created next to the button (its column scope lives as long as the app),
+   `set` before `emit`. Also from that review: `CloseAfterTicks` emits `WindowClose` once (on
+   the tick that exhausts the count) and multiplies with `saturating_mul` so a huge
+   `--seconds` cannot overflow-panic in debug builds.
 
 - [ ] **Step 6: Build, lint, and look at it**
 
@@ -473,6 +494,22 @@ becomes a full-width 8 px bar. **Not checked here (needs a hand, not a head):** 
 a dial and clicking "Toggle theme"/the controls — the drag/key paths are pinned headlessly
 (Tasks 10/17) and the theme switch is pinned by Task 16's class test; the human or Task 24's
 Xvfb artifact should click them once.
+
+**Review-fix follow-up (2026-10-19):** the "Toggle theme" click above was found BROKEN on
+review — the `on_press` closure captured the *initial* `theme`, so every click recomputed the
+same `Select(Light)` from that Copy and the second click did nothing. Fixed by holding the
+current theme in a `Signal<ThemeId>` next to the button (`set` then emit). Verification on this
+machine: `wtype` exists but niri's virtual-keyboard path mangles special keys (Tab/Space arrive
+as `Escape`/`DigitN` with the intended keysym only as a modifier — logged from vizia's own
+window events), and no `ydotool`/`xdotool`/`dotool` is installed, so a *physical* click could
+not be injected. Instead the fix was exercised end-to-end through Vizia's real
+`Button` → `WindowEvent::Press` → `on_press` path (a root probe model emits the same
+`Press { mouse: false }` at the button entity that vizia's keyboard activation emits at the
+focused entity): press 1 → `Select(Light)` + `ui-theme-light` on the root, press 2 →
+`Select(Dark)` + class removed; red-checked against the old closure, which emitted `Light`
+twice with the class stuck. Also observed on this machine today: the window renders its first
+frame but never repaints afterwards (meters frozen across captures) — reproduced identically on
+the pre-fix HEAD build, so it is an environment condition, not a regression of these fixes.
 
 - [ ] **Step 7: Gate and commit**
 

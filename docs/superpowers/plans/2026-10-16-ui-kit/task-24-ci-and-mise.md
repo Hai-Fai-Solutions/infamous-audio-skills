@@ -75,8 +75,12 @@ In `.github/workflows/ci.yml`, job `rust`:
         continue-on-error: true
         run: |
           cargo build -p infamous-gallery
+          # `timeout 60` is the wall-clock guard: the gallery closes itself by counting
+          # SyncTicks (CloseAfterTicks), and a window may run at most ONE started timer
+          # (the modify_timer busy-loop hazard in shared-constraints' verified facts), so
+          # if the tick source ever stops there is no other clock to end the step with.
           xvfb-run -a -s "-screen 0 1280x800x24" sh -c '
-            LIBGL_ALWAYS_SOFTWARE=1 target/debug/infamous-gallery --seconds 6 &
+            LIBGL_ALWAYS_SOFTWARE=1 timeout 60 target/debug/infamous-gallery --seconds 6 &
             pid=$!
             sleep 4
             import -window root gallery.png
