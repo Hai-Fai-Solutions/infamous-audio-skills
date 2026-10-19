@@ -7,9 +7,11 @@ mod sync;
 #[cfg(test)]
 pub(crate) mod testing;
 mod theme;
+mod toggle;
 
 pub use dial::{Dial, DialEvent};
 pub use meter::Meter;
 pub use slider::{SliderEvent, SliderLabels, SliderSignals, SliderTrack, labeled_slider};
 pub use sync::{SCROLL_IDLE, SYNC_INTERVAL, SyncTick, start_sync};
 pub use theme::{ThemeEvent, ThemeManager, install};
+pub use toggle::Toggle;

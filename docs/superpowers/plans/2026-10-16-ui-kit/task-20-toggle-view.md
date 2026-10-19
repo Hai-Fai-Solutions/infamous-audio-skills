@@ -69,6 +69,16 @@ mod tests {
         )))
     }
 
+    /// The state a click, a key or a sync tick must have pushed into the built view.
+    fn drawn(harness: &mut Harness, entity: Entity) -> bool {
+        harness.cx().with_current(entity, |cx| {
+            cx.try_data::<Toggle>()
+                .expect("the toggle view is registered under its entity")
+                .on
+                .get()
+        })
+    }
+
     #[test]
     fn a_click_toggles_through_a_whole_gesture() {
         let mut harness = Harness::new();
@@ -83,6 +93,7 @@ mod tests {
                 BindingCall::End
             ]
         );
+        assert!(drawn(&mut harness, toggle), "the click turned the view on");
     }
 
     #[test]
@@ -93,8 +104,16 @@ mod tests {
         harness.send(toggle, WindowEvent::KeyDown(Code::Space, None));
         harness.send(toggle, WindowEvent::KeyDown(Code::Space, None));
         assert_eq!(binding.normalized(), Normalized::MIN);
+        assert!(
+            !drawn(&mut harness, toggle),
+            "the second Space turned it off"
+        );
         binding.set_from_host(Normalized::MAX);
         harness.sync();
+        assert!(
+            drawn(&mut harness, toggle),
+            "the sync tick pulled the host's on state into the view"
+        );
         assert_eq!(binding.calls().len(), 6, "the sync tick adds no calls");
     }
 }
@@ -165,7 +184,25 @@ impl Toggle {
     fn toggle(&mut self) {
         let effects = self.model.handle(ToggleInput::Toggle);
         self.controller.apply(&effects);
-        self.on.set(self.model.is_on());
+        self.refresh();
+    }
+
+    /// Pushes the model into the drawing/accessibility signal.
+    ///
+    /// Compare-then-set: `Signal::set` has no equality short-circuit, and the sync tick runs
+    /// 30 times a second, so an unconditional write would re-run the `checked` binding 30×/s
+    /// while the toggle sits idle.
+    fn refresh(&self) {
+        let on = self.model.is_on();
+        if self.on.get() != on {
+            self.on.set(on);
+        }
+    }
+
+    fn sync(&mut self) {
+        self.model
+            .set_host_value(self.controller.binding().normalized());
+        self.refresh();
     }
 }
 
@@ -175,11 +212,7 @@ impl View for Toggle {
     }
 
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
-        event.map(|_: &SyncTick, _| {
-            self.model
-                .set_host_value(self.controller.binding().normalized());
-            self.on.set(self.model.is_on());
-        });
+        event.map(|_: &SyncTick, _| self.sync());
         event.map(|window_event, _| {
             self.model.set_enabled(!cx.is_disabled());
             match window_event {
@@ -234,7 +267,13 @@ Append to `crates/ui-kit/assets/themes/widgets.css`:
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 113 unit tests (111 + 2 toggle) and 5 `theme_contract` tests.
+Expected: PASS: 113 unit tests (111 + 2 toggle) and 5 `theme_contract` tests. The two toggle
+tests read the view state back headlessly through `DataContext::try_data::<Toggle>` (as the
+meter tests do): the click test pins the whole `Begin Set(1) End` gesture and that the view
+turned on, and the Space test pins both halves of the sync tick — the host's on state is
+pulled into the view (`drawn` becomes true) while no call reaches the binding (no echo). The
+view's `set_enabled(!cx.is_disabled())` wiring is pinned one level down by Task 14's
+`a_disabled_toggle_ignores_clicks` (the same shape as the dial's view-level gap).
 
 - [ ] **Step 6: Gate and commit**
 
