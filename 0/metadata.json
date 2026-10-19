@@ -1,0 +1,92 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M59TMADQW48V8R3YQK7G74CX",
+  "session_id": "246a1bc7-4ae0-4ae3-a1ed-55cd7c83bd49",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-19T10:17:04.876032192Z",
+  "branch": "feat/ui-kit",
+  "checkpoints_count": 3,
+  "save_step_count": 1,
+  "files_touched": [],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "0abbf2431501",
+  "checkpoint_transcript_start": 1400,
+  "transcript_lines_at_start": 1400,
+  "compact_transcript_start": 236,
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_012Bn99ithVEefHxS39YXsF3",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:requesting-code-review"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "d72c92de8f55",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 30,
+        "end": 31,
+        "entry_ids": [
+          "89defe90-b300-44c4-ab45-46cea635e855"
+        ],
+        "tool_use_id": "toolu_012Bn99ithVEefHxS39YXsF3"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_012Bn99ithVEefHxS39YXsF3"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:requesting-code-review",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_017JrUL6HdEnvFauqtW811ZK",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:writing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "2560953d0e24",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 257,
+        "end": 258,
+        "entry_ids": [
+          "a5504dde-d37c-43be-8fd8-fda2b1bd0863"
+        ],
+        "tool_use_id": "toolu_017JrUL6HdEnvFauqtW811ZK"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_017JrUL6HdEnvFauqtW811ZK"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 51
+  }
+}
