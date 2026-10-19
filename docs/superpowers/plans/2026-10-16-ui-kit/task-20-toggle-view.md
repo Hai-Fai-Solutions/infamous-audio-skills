@@ -20,10 +20,14 @@ impl Toggle {
 }
 ```
 
-A left click, Space or Enter flips the state through a whole `Begin Set End` gesture (normalised 1
-for on, 0 for off); `SyncTick` follows the host value without writing back. The state drives the
-`:checked` pseudo-class (`.checked(on)`), which the CSS styles; the bypass variant styles
-`:checked` with the warning token. Role `Switch`; the parameter name is the label.
+A left click, or the **release** of Space, Enter or NumpadEnter (`WindowEvent::KeyUp`, never
+`KeyDown` — key-downs auto-repeat ~30×/s while a key is held and a switch must flip once per
+gesture), flips the state through a whole `Begin Set End` gesture (normalised 1 for on, 0 for off).
+There is deliberately no `MouseDoubleClick` arm: a double-click is two presses, so it nets to zero
+(the dial gives double-click meaning; a toggle must not). `SyncTick` follows the host value without
+writing back. The state drives the `:checked` pseudo-class (`.checked(on)`), which the CSS styles;
+the bypass variant styles `:checked` with the warning token. Role `Switch`; the parameter name is
+the label.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -79,11 +83,32 @@ mod tests {
         })
     }
 
+    /// What the stylesheet and the accessibility tree read back: the `:checked` pseudo-class.
+    fn is_checked(harness: &mut Harness, entity: Entity) -> bool {
+        EventContext::new_with_current(harness.cx(), entity).is_checked()
+    }
+
+    /// Whether `entity` currently carries `class` (what the stylesheet matches on).
+    fn has_class(harness: &mut Harness, entity: Entity, class: &str) -> bool {
+        EventContext::new_with_current(harness.cx(), entity)
+            .get_entities_by_class(class)
+            .contains(&entity)
+    }
+
+    /// Whether the view holds keyboard focus, which `focus_with_visibility` hands it.
+    fn is_focused(harness: &mut Harness, entity: Entity) -> bool {
+        EventContext::new_with_current(harness.cx(), entity).is_focused()
+    }
+
     #[test]
     fn a_click_toggles_through_a_whole_gesture() {
         let mut harness = Harness::new();
         let binding = bypass_binding();
         let toggle = Toggle::bypass(harness.cx(), Controller::new(binding.clone())).entity();
+        assert!(
+            has_class(&mut harness, toggle, "bypass"),
+            "the bypass build carries the class its warning-coloured `:checked` hangs on"
+        );
         harness.send(toggle, WindowEvent::MouseDown(MouseButton::Left));
         assert_eq!(
             binding.calls(),
@@ -94,6 +119,14 @@ mod tests {
             ]
         );
         assert!(drawn(&mut harness, toggle), "the click turned the view on");
+        assert!(
+            is_checked(&mut harness, toggle),
+            "the click also drove `:checked`, what the CSS and the a11y tree read"
+        );
+        assert!(
+            is_focused(&mut harness, toggle),
+            "the click took keyboard focus, without the focus-visible ring"
+        );
     }
 
     #[test]
@@ -101,12 +134,74 @@ mod tests {
         let mut harness = Harness::new();
         let binding = bypass_binding();
         let toggle = Toggle::new(harness.cx(), Controller::new(binding.clone())).entity();
-        harness.send(toggle, WindowEvent::KeyDown(Code::Space, None));
-        harness.send(toggle, WindowEvent::KeyDown(Code::Space, None));
-        assert_eq!(binding.normalized(), Normalized::MIN);
         assert!(
-            !drawn(&mut harness, toggle),
+            !has_class(&mut harness, toggle, "bypass"),
+            "the plain build has no `bypass` class"
+        );
+        assert!(
+            !is_checked(&mut harness, toggle),
+            "a toggle built from an off host value starts unchecked"
+        );
+        // A held key is one KeyDown plus auto-repeats (~30/s); a switch flips once per
+        // gesture, so only the release — which never repeats — may activate it.
+        harness.send(toggle, WindowEvent::KeyDown(Code::Space, None));
+        harness.send(toggle, WindowEvent::KeyDown(Code::Space, None));
+        assert_eq!(
+            binding.calls().len(),
+            0,
+            "auto-repeat key-downs never reach the toggle"
+        );
+        assert!(
+            !drawn(&mut harness, toggle) && !is_checked(&mut harness, toggle),
+            "so a held Space has toggled nothing yet"
+        );
+        harness.send(toggle, WindowEvent::KeyUp(Code::Space, None));
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::MAX),
+                BindingCall::End
+            ]
+        );
+        assert_eq!(
+            binding.normalized(),
+            Normalized::MAX,
+            "the Space release wrote 1 back"
+        );
+        assert!(
+            drawn(&mut harness, toggle),
+            "the Space release turned the view on"
+        );
+        assert!(
+            is_checked(&mut harness, toggle),
+            "`:checked` follows the signal on"
+        );
+        harness.send(toggle, WindowEvent::KeyUp(Code::Space, None));
+        assert_eq!(
+            binding.calls().len(),
+            6,
+            "the second Space release toggles back"
+        );
+        assert!(
+            !drawn(&mut harness, toggle) && !is_checked(&mut harness, toggle),
             "the second Space turned it off"
+        );
+        harness.send(toggle, WindowEvent::KeyUp(Code::Enter, None));
+        assert!(
+            drawn(&mut harness, toggle) && is_checked(&mut harness, toggle),
+            "an Enter release activates too"
+        );
+        harness.send(toggle, WindowEvent::KeyUp(Code::NumpadEnter, None));
+        assert_eq!(binding.calls().len(), 12, "NumpadEnter activates as well");
+        assert_eq!(
+            binding.normalized(),
+            Normalized::MIN,
+            "and wrote 0 back for off"
+        );
+        assert!(
+            !drawn(&mut harness, toggle) && !is_checked(&mut harness, toggle),
+            "the numpad's Enter closes the Focus-7 hole"
         );
         binding.set_from_host(Normalized::MAX);
         harness.sync();
@@ -114,7 +209,11 @@ mod tests {
             drawn(&mut harness, toggle),
             "the sync tick pulled the host's on state into the view"
         );
-        assert_eq!(binding.calls().len(), 6, "the sync tick adds no calls");
+        assert!(
+            is_checked(&mut harness, toggle),
+            "and `:checked` followed it back on"
+        );
+        assert_eq!(binding.calls().len(), 12, "the sync tick adds no calls");
     }
 }
 ```
@@ -216,11 +315,16 @@ impl View for Toggle {
         event.map(|window_event, _| {
             self.model.set_enabled(!cx.is_disabled());
             match window_event {
+                // No `MouseDoubleClick` arm: two presses net to zero (the dial gives it meaning).
                 WindowEvent::MouseDown(MouseButton::Left) => {
                     cx.focus_with_visibility(false);
                     self.toggle();
                 }
-                WindowEvent::KeyDown(Code::Space | Code::Enter, _) => self.toggle(),
+                // On release, never `KeyDown`: key-downs auto-repeat ~30×/s while held and a
+                // switch flips once per gesture; `NumpadEnter` is Vizia's activation key too.
+                WindowEvent::KeyUp(Code::Space | Code::Enter | Code::NumpadEnter, _) => {
+                    self.toggle()
+                }
                 _ => {}
             }
         });
@@ -269,10 +373,14 @@ Append to `crates/ui-kit/assets/themes/widgets.css`:
 Run: `cargo test -p infamous-ui-kit`
 Expected: PASS: 113 unit tests (111 + 2 toggle) and 5 `theme_contract` tests. The two toggle
 tests read the view state back headlessly through `DataContext::try_data::<Toggle>` (as the
-meter tests do): the click test pins the whole `Begin Set(1) End` gesture and that the view
-turned on, and the Space test pins both halves of the sync tick — the host's on state is
-pulled into the view (`drawn` becomes true) while no call reaches the binding (no echo). The
-view's `set_enabled(!cx.is_disabled())` wiring is pinned one level down by Task 14's
+meter tests do) and through `EventContext` queries (`is_checked`, `get_entities_by_class`,
+`is_focused`): the click test pins the whole `Begin Set(1) End` gesture, that the view turned on,
+that `:checked` and the focus (taken without the focus-visible ring) followed it, and that the
+`bypass` build carries its class; the key test pins that auto-repeat `KeyDown`s never toggle — the
+activation is release-only, so Space, Enter and NumpadEnter releases each flip the state — that
+the plain build has no `bypass` class, and both halves of the sync tick: the host's on state is
+pulled into the view (`drawn` and `:checked` become true) while no call reaches the binding (no
+echo). The view's `set_enabled(!cx.is_disabled())` wiring is pinned one level down by Task 14's
 `a_disabled_toggle_ignores_clicks` (the same shape as the dial's view-level gap).
 
 - [ ] **Step 6: Gate and commit**

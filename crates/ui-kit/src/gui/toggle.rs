@@ -85,11 +85,16 @@ impl View for Toggle {
         event.map(|window_event, _| {
             self.model.set_enabled(!cx.is_disabled());
             match window_event {
+                // No `MouseDoubleClick` arm: two presses net to zero (the dial gives it meaning).
                 WindowEvent::MouseDown(MouseButton::Left) => {
                     cx.focus_with_visibility(false);
                     self.toggle();
                 }
-                WindowEvent::KeyDown(Code::Space | Code::Enter, _) => self.toggle(),
+                // On release, never `KeyDown`: key-downs auto-repeat ~30×/s while held and a
+                // switch flips once per gesture; `NumpadEnter` is Vizia's activation key too.
+                WindowEvent::KeyUp(Code::Space | Code::Enter | Code::NumpadEnter, _) => {
+                    self.toggle()
+                }
                 _ => {}
             }
         });
@@ -121,11 +126,32 @@ mod tests {
         })
     }
 
+    /// What the stylesheet and the accessibility tree read back: the `:checked` pseudo-class.
+    fn is_checked(harness: &mut Harness, entity: Entity) -> bool {
+        EventContext::new_with_current(harness.cx(), entity).is_checked()
+    }
+
+    /// Whether `entity` currently carries `class` (what the stylesheet matches on).
+    fn has_class(harness: &mut Harness, entity: Entity, class: &str) -> bool {
+        EventContext::new_with_current(harness.cx(), entity)
+            .get_entities_by_class(class)
+            .contains(&entity)
+    }
+
+    /// Whether the view holds keyboard focus, which `focus_with_visibility` hands it.
+    fn is_focused(harness: &mut Harness, entity: Entity) -> bool {
+        EventContext::new_with_current(harness.cx(), entity).is_focused()
+    }
+
     #[test]
     fn a_click_toggles_through_a_whole_gesture() {
         let mut harness = Harness::new();
         let binding = bypass_binding();
         let toggle = Toggle::bypass(harness.cx(), Controller::new(binding.clone())).entity();
+        assert!(
+            has_class(&mut harness, toggle, "bypass"),
+            "the bypass build carries the class its warning-coloured `:checked` hangs on"
+        );
         harness.send(toggle, WindowEvent::MouseDown(MouseButton::Left));
         assert_eq!(
             binding.calls(),
@@ -136,6 +162,14 @@ mod tests {
             ]
         );
         assert!(drawn(&mut harness, toggle), "the click turned the view on");
+        assert!(
+            is_checked(&mut harness, toggle),
+            "the click also drove `:checked`, what the CSS and the a11y tree read"
+        );
+        assert!(
+            is_focused(&mut harness, toggle),
+            "the click took keyboard focus, without the focus-visible ring"
+        );
     }
 
     #[test]
@@ -143,12 +177,74 @@ mod tests {
         let mut harness = Harness::new();
         let binding = bypass_binding();
         let toggle = Toggle::new(harness.cx(), Controller::new(binding.clone())).entity();
-        harness.send(toggle, WindowEvent::KeyDown(Code::Space, None));
-        harness.send(toggle, WindowEvent::KeyDown(Code::Space, None));
-        assert_eq!(binding.normalized(), Normalized::MIN);
         assert!(
-            !drawn(&mut harness, toggle),
+            !has_class(&mut harness, toggle, "bypass"),
+            "the plain build has no `bypass` class"
+        );
+        assert!(
+            !is_checked(&mut harness, toggle),
+            "a toggle built from an off host value starts unchecked"
+        );
+        // A held key is one KeyDown plus auto-repeats (~30/s); a switch flips once per
+        // gesture, so only the release — which never repeats — may activate it.
+        harness.send(toggle, WindowEvent::KeyDown(Code::Space, None));
+        harness.send(toggle, WindowEvent::KeyDown(Code::Space, None));
+        assert_eq!(
+            binding.calls().len(),
+            0,
+            "auto-repeat key-downs never reach the toggle"
+        );
+        assert!(
+            !drawn(&mut harness, toggle) && !is_checked(&mut harness, toggle),
+            "so a held Space has toggled nothing yet"
+        );
+        harness.send(toggle, WindowEvent::KeyUp(Code::Space, None));
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::MAX),
+                BindingCall::End
+            ]
+        );
+        assert_eq!(
+            binding.normalized(),
+            Normalized::MAX,
+            "the Space release wrote 1 back"
+        );
+        assert!(
+            drawn(&mut harness, toggle),
+            "the Space release turned the view on"
+        );
+        assert!(
+            is_checked(&mut harness, toggle),
+            "`:checked` follows the signal on"
+        );
+        harness.send(toggle, WindowEvent::KeyUp(Code::Space, None));
+        assert_eq!(
+            binding.calls().len(),
+            6,
+            "the second Space release toggles back"
+        );
+        assert!(
+            !drawn(&mut harness, toggle) && !is_checked(&mut harness, toggle),
             "the second Space turned it off"
+        );
+        harness.send(toggle, WindowEvent::KeyUp(Code::Enter, None));
+        assert!(
+            drawn(&mut harness, toggle) && is_checked(&mut harness, toggle),
+            "an Enter release activates too"
+        );
+        harness.send(toggle, WindowEvent::KeyUp(Code::NumpadEnter, None));
+        assert_eq!(binding.calls().len(), 12, "NumpadEnter activates as well");
+        assert_eq!(
+            binding.normalized(),
+            Normalized::MIN,
+            "and wrote 0 back for off"
+        );
+        assert!(
+            !drawn(&mut harness, toggle) && !is_checked(&mut harness, toggle),
+            "the numpad's Enter closes the Focus-7 hole"
         );
         binding.set_from_host(Normalized::MAX);
         harness.sync();
@@ -156,6 +252,10 @@ mod tests {
             drawn(&mut harness, toggle),
             "the sync tick pulled the host's on state into the view"
         );
-        assert_eq!(binding.calls().len(), 6, "the sync tick adds no calls");
+        assert!(
+            is_checked(&mut harness, toggle),
+            "and `:checked` followed it back on"
+        );
+        assert_eq!(binding.calls().len(), 12, "the sync tick adds no calls");
     }
 }
