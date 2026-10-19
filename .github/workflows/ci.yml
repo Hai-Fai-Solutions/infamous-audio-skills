@@ -29,7 +29,6 @@ jobs:
         run: gitleaks git --redact --verbose --log-opts="${BASE_SHA}..${HEAD_SHA}"
 
   rust:
-    if: github.event_name == 'pull_request'
     strategy:
       fail-fast: false
       matrix:
@@ -58,6 +57,16 @@ jobs:
         with:
           install_args: rust
 
+      # Skia prebuilt download notes (M14):
+      # skia-bindings downloads the prebuilt tarball to
+      # $CARGO_TARGET_DIR/<triple>/release/build/skia-bindings-<hash>/out/.cache/skia-bindings/
+      # and extracts it into .../out/skia/. The URL template and key are controlled by
+      # SKIA_BINARIES_URL / SKIA_BINARIES_KEY in skia-bindings' build_support/binary_cache/env.rs
+      # (default: https://github.com/rust-skia/skia-binaries/releases/download/{tag}/...).
+      # Swatinem/rust-cache@v2 caches the whole target/ directory, so the downloaded archive
+      # and extracted build artifacts are already covered. A content hash for the upstream
+      # tarball is not verified here; hosting a mirror is an outward action that needs an
+      # owner decision.
       - uses: Swatinem/rust-cache@v2
 
       - name: Format
@@ -79,10 +88,9 @@ jobs:
 
       - name: ui-kit headless core (no Vizia, no Skia)
         if: runner.os == 'Linux'
-        run: |
-          cargo test -p infamous-ui-kit --no-default-features
-          ! cargo tree -p infamous-ui-kit --no-default-features -e normal,dev,build | grep -i -E "vizia|skia"
+        run: mise run ui-kit-headless
 
+      # REVIEW BY 2026-11-19: remove continue-on-error once this step has passed on a real runner
       - name: Gallery smoke test (Linux, Xvfb, software GL)
         if: runner.os == 'Linux'
         continue-on-error: true
@@ -107,8 +115,10 @@ jobs:
           path: gallery.png
           if-no-files-found: ignore
 
+      # REVIEW BY 2026-11-19: remove continue-on-error once this step has passed on a real runner
       - name: Gallery smoke test (macOS)
         if: runner.os == 'macOS'
+        timeout-minutes: 5
         continue-on-error: true
         run: cargo run -p infamous-gallery -- --smoke-test
 
@@ -152,6 +162,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: jdx/mise-action@v2
         with:
-          command: check
+          install_args: cargo:cargo-deny
+
+      - name: Check licences and advisories
+        run: mise exec cargo:cargo-deny -- cargo deny check
