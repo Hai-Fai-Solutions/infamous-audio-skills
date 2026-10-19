@@ -46,6 +46,26 @@ pub enum SliderInput {
     },
     /// Double click: reset to the default.
     DoubleClick,
+    /// An absolute position — assistive tech's `SetValue`, percent of range
+    /// converted by [`SliderInput::set_from_percent`]. One complete gesture:
+    /// `Begin`, `Set`, `End`, as for [`SliderInput::Key`].
+    Set(Normalized),
+}
+
+impl SliderInput {
+    /// The absolute set of an assistive-tech action carrying percent of range —
+    /// the same scale the slider's accessibility node reports (`numeric_value` is
+    /// position × 100).
+    ///
+    /// Out-of-range readings clamp into the range; a non-finite reading (NaN or
+    /// an infinity leaking through a platform action) is dropped, so a broken
+    /// action can never move the slider (M2).
+    pub fn set_from_percent(percent: f64) -> Option<Self> {
+        if !percent.is_finite() {
+            return None;
+        }
+        Some(Self::Set(Normalized::new((percent / 100.0) as f32)))
+    }
 }
 
 /// The pointer position along a track as a fraction in `0..=1`.
@@ -229,29 +249,31 @@ impl SliderModel {
             }
             SliderInput::Key { key, fine } => {
                 let target = key_target(self.value, key, fine);
-                if target != self.value {
-                    self.value = target;
-                    self.settle.wrote(target);
-                    self.gesture.complete(target, &mut out);
-                    if !self.gesture.is_open() {
-                        self.settle.ended();
-                    }
-                }
+                self.complete(target, &mut out);
             }
             SliderInput::DoubleClick => {
                 self.anchor = None;
                 let target = self.meta.default_normalized();
-                if target != self.value {
-                    self.value = target;
-                    self.settle.wrote(target);
-                    self.gesture.complete(target, &mut out);
-                    if !self.gesture.is_open() {
-                        self.settle.ended();
-                    }
-                }
+                self.complete(target, &mut out);
             }
+            // An absolute set is a one-shot change like a key press: normally its
+            // own `Begin, Set, End` (the gesture tracker folds it into an open
+            // gesture instead, so a drag the user still holds is not cut in half).
+            SliderInput::Set(target) => self.complete(target, &mut out),
         }
         out
+    }
+
+    /// A one-shot change: a whole gesture, or just a set inside an open one.
+    fn complete(&mut self, target: Normalized, out: &mut Vec<Effect>) {
+        if target != self.value {
+            self.value = target;
+            self.settle.wrote(target);
+            self.gesture.complete(target, out);
+            if !self.gesture.is_open() {
+                self.settle.ended();
+            }
+        }
     }
 
     fn move_to(&mut self, target: Normalized, out: &mut Vec<Effect>) {
@@ -680,6 +702,49 @@ mod tests {
             slider.handle(SliderInput::DoubleClick),
             vec![],
             "a double click that resets nothing emits no empty gesture"
+        );
+    }
+
+    #[test]
+    fn set_is_one_complete_gesture() {
+        let mut slider = threshold();
+        let effects = slider.handle(SliderInput::Set(n(0.7)));
+        assert_eq!(
+            effects,
+            vec![Effect::Begin, Effect::Set(n(0.7)), Effect::End],
+            "an absolute set from assistive tech is one whole gesture"
+        );
+        assert!((slider.value().get() - 0.7).abs() < 1e-6);
+    }
+
+    #[test]
+    fn set_ignores_nan() {
+        // The percent of range a `SetValue` action carries enters through
+        // `SliderInput::set_from_percent`: out-of-range readings clamp into the
+        // range …
+        assert_eq!(
+            SliderInput::set_from_percent(25.0),
+            Some(SliderInput::Set(n(0.25)))
+        );
+        assert_eq!(
+            SliderInput::set_from_percent(150.0),
+            Some(SliderInput::Set(n(1.0)))
+        );
+        assert_eq!(
+            SliderInput::set_from_percent(-20.0),
+            Some(SliderInput::Set(n(0.0)))
+        );
+        // … and a non-finite reading never becomes a value (M2: nothing moves).
+        assert_eq!(SliderInput::set_from_percent(f64::NAN), None);
+        assert_eq!(SliderInput::set_from_percent(f64::INFINITY), None);
+        assert_eq!(SliderInput::set_from_percent(f64::NEG_INFINITY), None);
+
+        let mut slider = threshold();
+        let clamped = SliderInput::set_from_percent(150.0).expect("finite");
+        assert_eq!(
+            slider.handle(clamped),
+            vec![Effect::Begin, Effect::Set(n(1.0)), Effect::End],
+            "the clamped value reaches the binding as a complete gesture"
         );
     }
 

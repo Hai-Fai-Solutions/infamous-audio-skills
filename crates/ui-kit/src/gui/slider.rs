@@ -2,11 +2,12 @@
 
 use std::time::Instant;
 
+use accesskit::ActionData;
 use vizia_core::prelude::*;
 
 use super::dial::control_key;
 use super::sync::{SCROLL_IDLE, SyncTick};
-use crate::input::{Controller, SliderInput, SliderModel, track_fraction};
+use crate::input::{ControlKey, Controller, KEY_STEP, SliderInput, SliderModel, track_fraction};
 
 /// Events a test or the application can send to a slider track directly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +91,9 @@ impl SliderTrack {
         })
         .class("ui-slider-track")
         .toggle_class("vertical", orientation == Orientation::Vertical)
+        // Accessibility only: tells assistive tech which way the track runs; it does
+        // not affect layout (the `.vertical` class above is the theming hook).
+        .orientation(orientation)
         .navigable(true)
         .role(Role::Slider)
         .name(name)
@@ -201,6 +205,26 @@ fn translate(event: &WindowEvent, pointer: &SliderPointer) -> Option<SliderInput
             key,
             fine: pointer.fine,
         }),
+        // Assistive tech drives the slider through action requests (I3): one step per
+        // increment/decrement — an AT action *is* one step, so it never carries the
+        // fine modifier — and `SetValue`'s payload is percent of range, the scale
+        // the accessibility node reports.
+        WindowEvent::ActionRequest(request) => match request.action {
+            Action::Increment => Some(SliderInput::Key {
+                key: ControlKey::Up,
+                fine: false,
+            }),
+            Action::Decrement => Some(SliderInput::Key {
+                key: ControlKey::Down,
+                fine: false,
+            }),
+            Action::SetValue => request.data.as_ref().and_then(|data| match data {
+                ActionData::NumericValue(percent) => SliderInput::set_from_percent(*percent),
+                // A `Value` payload (a string) holds no position to set.
+                _ => None,
+            }),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -208,6 +232,20 @@ fn translate(event: &WindowEvent, pointer: &SliderPointer) -> Option<SliderInput
 impl View for SliderTrack {
     fn element(&self) -> Option<&'static str> {
         Some("slider-track")
+    }
+
+    /// The range and step behind the value, so a screen reader says "slider 33 of
+    /// 100, step 1" instead of "slider 33.3" (I3). Percent of range, the scale
+    /// `numeric_value` travels in: min 0, max 100, and a step of `100 × KEY_STEP` —
+    /// one arrow-key press (an AT increment/decrement steps exactly like
+    /// ArrowUp/ArrowDown) as one point on that scale. The product is taken in `f32`
+    /// first so the percent step is exactly 1.0, not 0.99999998. The orientation is
+    /// set on the handle (`.orientation`): `AccessNode` exposes no orientation
+    /// setter, and the accessibility system maps the style property onto the node.
+    fn accessibility(&self, _cx: &mut AccessContext, node: &mut AccessNode) {
+        node.set_min_numeric_value(0.0);
+        node.set_max_numeric_value(100.0);
+        node.set_numeric_value_step(f64::from(KEY_STEP * 100.0));
     }
 
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
@@ -313,8 +351,8 @@ mod tests {
     use super::*;
     use crate::binding::{BindingCall, MemoryBinding, ParamBinding, ParamMeta};
     use crate::gui::testing::Harness;
-    use crate::input::ControlKey;
     use crate::value::{Normalized, ValueFormat, ValueRange};
+    use vizia_core::backend::IntoNode;
 
     fn threshold() -> Rc<MemoryBinding> {
         Rc::new(MemoryBinding::new(
@@ -825,6 +863,200 @@ mod tests {
                 fraction: 0.75,
                 fine: false
             }),
+        );
+    }
+
+    /// An accessibility `ActionRequest` for `kind`, aimed at `target`'s node — the
+    /// shape the platform bridge delivers one in (AccessKit's struct literal names
+    /// every field; there is no constructor).
+    fn action(kind: Action, target: Entity, data: Option<accesskit::ActionData>) -> WindowEvent {
+        WindowEvent::ActionRequest(accesskit::ActionRequest {
+            action: kind,
+            target_tree: accesskit::TreeId::ROOT,
+            target_node: target.accesskit_id(),
+            data,
+        })
+    }
+
+    /// The min, max, step and orientation the accessibility tree exposes for a
+    /// slider node.
+    ///
+    /// Matched by id *and* role: vizia generates child nodes as
+    /// `parent_id << 32 | index`, so a root child's id (`0 << 32 | n`) collides
+    /// with the id of entity `n` (`IntoNode for Entity` is just `index()`).
+    fn access_range(
+        harness: &mut Harness,
+        slider: Entity,
+    ) -> (
+        Option<f64>,
+        Option<f64>,
+        Option<f64>,
+        Option<accesskit::Orientation>,
+    ) {
+        harness.backend.process_tree_updates();
+        harness
+            .cx()
+            .tree_updates
+            .iter()
+            .flatten()
+            .flat_map(|update| update.nodes.iter())
+            .find(|(id, node)| *id == slider.accesskit_id() && node.role() == Role::Slider)
+            .map(|(_, node)| {
+                (
+                    node.min_numeric_value(),
+                    node.max_numeric_value(),
+                    node.numeric_value_step(),
+                    node.orientation(),
+                )
+            })
+            .expect("the slider's node reaches the accessibility tree")
+    }
+
+    /// A vertical track for `binding`, as `track` builds a horizontal one.
+    fn vertical_track(harness: &mut Harness, binding: &Rc<MemoryBinding>) -> Entity {
+        let model = SliderModel::new(binding.meta().clone());
+        let signals = SliderSignals::new(&model);
+        SliderTrack::new(
+            harness.cx(),
+            Controller::new(binding.clone()),
+            Orientation::Vertical,
+            signals,
+        )
+        .entity()
+    }
+
+    #[test]
+    fn the_slider_node_has_a_range_and_a_step() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        let (entity, _signals) = track(&mut harness, &binding);
+        assert_eq!(
+            access_range(&mut harness, entity),
+            (
+                Some(0.0),
+                Some(100.0),
+                // The step is `100 × KEY_STEP`: one arrow-key press on the
+                // percent-of-range scale the node reports (1.0).
+                Some(1.0),
+                Some(accesskit::Orientation::Horizontal),
+            ),
+            "min, max and step of the percent-of-range scale"
+        );
+    }
+
+    #[test]
+    fn a_vertical_slider_reports_vertical_orientation() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        let entity = vertical_track(&mut harness, &binding);
+        let (_, _, _, orientation) = access_range(&mut harness, entity);
+        assert_eq!(
+            orientation,
+            Some(accesskit::Orientation::Vertical),
+            "a screen reader must know the track runs bottom-up"
+        );
+    }
+
+    #[test]
+    fn a_horizontal_slider_reports_horizontal_orientation() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        let (entity, _signals) = track(&mut harness, &binding);
+        let (_, _, _, orientation) = access_range(&mut harness, entity);
+        assert_eq!(
+            orientation,
+            Some(accesskit::Orientation::Horizontal),
+            "the orientation is reported either way, not only for vertical tracks"
+        );
+    }
+
+    #[test]
+    fn increment_and_decrement_actions_step_the_value() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        let (entity, _signals) = track(&mut harness, &binding);
+
+        harness.send(entity, action(Action::Increment, entity, None));
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::new(0.51)),
+                BindingCall::End
+            ],
+            "Increment steps like ArrowUp: one complete gesture"
+        );
+
+        harness.send(entity, action(Action::Decrement, entity, None));
+        let calls = binding.calls();
+        assert_eq!(calls.len(), 6, "Decrement is its own gesture: {calls:?}");
+        assert_eq!(calls[3], BindingCall::Begin);
+        assert_eq!(calls[5], BindingCall::End);
+        assert!(
+            matches!(calls[4], BindingCall::Set(v) if (v.get() - 0.5).abs() < 1e-6),
+            "Decrement steps back to where the slider started: {calls:?}"
+        );
+    }
+
+    #[test]
+    fn set_value_action_sets_an_absolute_value() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        let (entity, _signals) = track(&mut harness, &binding);
+        harness.send(
+            entity,
+            action(
+                Action::SetValue,
+                entity,
+                Some(accesskit::ActionData::NumericValue(25.0)),
+            ),
+        );
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::new(0.25)),
+                BindingCall::End
+            ],
+            "SetValue carries percent of range — 25 → a quarter, one gesture"
+        );
+    }
+
+    #[test]
+    fn actions_on_a_disabled_slider_do_nothing() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        let disabled = Signal::new(false);
+        let model = SliderModel::new(binding.meta().clone());
+        let signals = SliderSignals::new(&model);
+        let entity = SliderTrack::new(
+            harness.cx(),
+            Controller::new(binding.clone()),
+            Orientation::Horizontal,
+            signals,
+        )
+        .disabled(disabled)
+        .entity();
+        disabled.set(true);
+        // The style binding applies in the binding system at the end of a flush, so
+        // the disable is visible to the view on the next tick (as in
+        // `disabling_mid_drag_ends_the_gesture_on_the_next_sync`).
+        harness.sync();
+        harness.sync();
+
+        harness.send(entity, action(Action::Increment, entity, None));
+        harness.send(
+            entity,
+            action(
+                Action::SetValue,
+                entity,
+                Some(accesskit::ActionData::NumericValue(75.0)),
+            ),
+        );
+        assert!(
+            binding.calls().is_empty(),
+            "a disabled slider answers no action: {:?}",
+            binding.calls()
         );
     }
 }
