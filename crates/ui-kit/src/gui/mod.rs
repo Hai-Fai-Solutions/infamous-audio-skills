@@ -1,6 +1,7 @@
 //! The Vizia views (feature `gui`).
 
 mod dial;
+mod fonts;
 mod layout;
 mod meter;
 mod panel;
@@ -13,6 +14,7 @@ mod theme;
 mod toggle;
 
 pub use dial::{Dial, DialEvent};
+pub use fonts::{REGULAR, SEMI_BOLD};
 pub use layout::{column, panel, row};
 pub use meter::Meter;
 pub use panel::param_panel;

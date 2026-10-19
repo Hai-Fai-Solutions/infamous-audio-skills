@@ -16,6 +16,7 @@ use crate::theme::{ThemeId, widgets_css};
 /// A `user_css` path that fails to load is ignored: nothing is logged (U14) and no error is
 /// returned — the composition root should pass a path it has verified.
 pub fn install(cx: &mut Context, theme: ThemeId, user_css: Option<PathBuf>) {
+    super::fonts::register(cx);
     for id in ThemeId::ALL {
         cx.add_stylesheet(id.tokens()).ok();
     }

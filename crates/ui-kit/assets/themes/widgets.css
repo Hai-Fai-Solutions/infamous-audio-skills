@@ -4,6 +4,7 @@
 .ui-surface {
     background-color: var(--ui-surface);
     color: var(--ui-text);
+    font-family: "Inter", -apple-system, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
 }
 
 /* Layout helpers */
