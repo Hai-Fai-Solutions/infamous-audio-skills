@@ -68,6 +68,7 @@ Task 0 re-checks each against the registry source. They were verified on 2026-10
 | `Context::toggle_class` does nothing on the root entity; `EventContext::toggle_class` works | `install` activates the theme via `EventContext` |
 | A headless `Context` + `BackendContext` + `events::EventManager::flush_events` delivers events and resolves styles without a window | `gui::testing::Harness` |
 | Properties used in `widgets.css` (`width`, `height`, `background-color`, `color`, `corner-radius`, `border-width`, `border-color`, `alignment`, `layout-type`, `gap`, `padding`, `font-size`, `text-align`, `opacity`, `outline-*`, pseudo-classes `:checked :disabled :hover :focus-visible`) appear in Vizia's own themes | Whether `var()` works for lengths is unverified: tokens are colours only |
+| `Context::start_timer` routes through `modify_timer`, whose `while let` re-peeks a non-matching head without ever advancing — starting a *second* timer while another one runs busy-loops one core at 100 % before the window is even created (found 2026-10-19 by core dump, registry source confirmed) | A window may run at most ONE started timer; compose other periodic work on the `SyncTick` timer (Task 23's `CloseAfterTicks` closes the smoke test on it) |
 
 ## Design decisions
 

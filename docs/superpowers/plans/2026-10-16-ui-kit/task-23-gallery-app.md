@@ -178,13 +178,14 @@ Replace `apps/gallery/src/main.rs` with:
 mod options;
 
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use infamous_ui_kit::binding::{MemoryBinding, ParamBinding, ParamMeta};
 use infamous_ui_kit::gui::{
-    self, Dial, Meter, Selector, SliderLabels, ThemeEvent, Toggle, labeled_slider, param_panel,
+    self, Dial, Meter, Selector, SliderLabels, SliderSignals, SliderTrack, SyncTick, ThemeEvent,
+    Toggle, labeled_slider, param_panel,
 };
-use infamous_ui_kit::input::Controller;
+use infamous_ui_kit::input::{Controller, SliderModel};
 use infamous_ui_kit::model::{MeterKind, MeterReading, MeterSource};
 use infamous_ui_kit::theme::ThemeId;
 
@@ -215,6 +216,29 @@ fn controller(binding: &Rc<MemoryBinding>) -> Controller {
     Controller::new(binding.clone())
 }
 
+/// How often [`infamous_ui_kit::gui::SyncTick`] fires (30 Hz; U10).
+const TICKS_PER_SECOND: u64 = 30;
+
+/// Closes the window after `seconds` × [`TICKS_PER_SECOND`] sync ticks.
+///
+/// The plan closed the window with a second Vizia timer, but `vizia_core 0.4.0`'s
+/// `Context::modify_timer` busy-loops when a second timer is started while another one is
+/// already running (its `while let` re-peeks a non-matching head without advancing), and
+/// `start_sync`'s timer is always running. Counting the 30 Hz `SyncTick` on a root-attached
+/// model closes the window on the same clock without a second timer.
+struct CloseAfterTicks {
+    ticks_left: u64,
+}
+
+impl Model for CloseAfterTicks {
+    fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        event.map(|_: &SyncTick, _| match self.ticks_left {
+            0 => cx.emit(WindowEvent::WindowClose),
+            n => self.ticks_left = n - 1,
+        });
+    }
+}
+
 fn main() -> Result<(), ApplicationError> {
     let args: Vec<String> = std::env::args().collect();
     let options = Options::parse(&args);
@@ -224,13 +248,10 @@ fn main() -> Result<(), ApplicationError> {
         gui::install(cx, theme, None);
         gui::start_sync(cx);
         if let Some(seconds) = options.close_after_seconds {
-            let after = Duration::from_secs(seconds);
-            let timer = cx.add_timer(after, Some(after), |cx, action| {
-                if let TimerAction::Stop = action {
-                    cx.emit(WindowEvent::WindowClose);
-                }
-            });
-            cx.start_timer(timer);
+            CloseAfterTicks {
+                ticks_left: seconds * TICKS_PER_SECOND,
+            }
+            .build(cx);
         }
 
         let wet = bind(ParamMeta::continuous(
@@ -325,26 +346,44 @@ fn main() -> Result<(), ApplicationError> {
                             },
                         );
                         labeled_slider(cx, controller(&threshold), SliderLabels::default());
+                        // The Step-6 vertical-track exercise: the same parameter on a bare
+                        // `SliderTrack` with `Orientation::Vertical`, so the review can decide
+                        // the fill direction (the input is bottom-is-minimum) and the
+                        // `.ui-slider-track.vertical` rule ships with evidence.
+                        let model = SliderModel::new(threshold.meta().clone());
+                        let signals = SliderSignals::new(&model);
+                        SliderTrack::new(
+                            cx,
+                            controller(&threshold),
+                            Orientation::Vertical,
+                            signals,
+                        );
                     }
                 });
             });
             gui::row(cx, move |cx| {
                 gui::panel(cx, "Meters", |cx| {
                     let start = Instant::now();
-                    Meter::new(cx, Rc::new(Swing { start, offset: 0.0 }), MeterKind::Level);
+                    Meter::new(
+                        cx,
+                        Rc::new(Swing { start, offset: 0.0 }),
+                        MeterKind::Level,
+                        "Level",
+                    );
                     Meter::new(
                         cx,
                         Rc::new(Swing { start, offset: 1.0 }),
                         MeterKind::GainReduction,
+                        "Gain reduction",
                     );
                 });
                 gui::panel(cx, "Switches", move |cx| {
                     Toggle::bypass(cx, controller(&bypass));
                     if let Some(presets) = &presets {
-                        Selector::new(cx, controller(presets));
+                        let _ = Selector::new(cx, controller(presets));
                     }
                     if let Some(modes) = &modes {
-                        Selector::new(cx, controller(modes));
+                        let _ = Selector::new(cx, controller(modes));
                     }
                 });
             });
@@ -370,6 +409,29 @@ fn main() -> Result<(), ApplicationError> {
 }
 ```
 
+**Deviations from the original snippet (verified 2026-10-19 against the registry source and a
+real run; all are now reflected in the fence above):**
+
+1. **The smoke-test close timer became a sync-tick counter.** The original snippet started a
+   second Vizia timer (`add_timer` + `start_timer`) to close the window. In `vizia_core 0.4.0`,
+   `Context::modify_timer` — which `start_timer` calls — busy-loops when the head of
+   `running_timers` is a different timer: its `while let` re-peeks the same element without ever
+   popping past it (registry source, `context/mod.rs`, the `modify_timer` body has no advance on
+   the miss branch). Since `start_sync`'s 33 ms timer is always running, starting *any* second
+   timer pegs a core at 100 % before the window is even created (confirmed by a core-dump
+   backtrace: `main.rs` → `start_timer` → `modify_timer`). The gallery therefore counts the
+   30 Hz `SyncTick` in a root-attached `Model` (`CloseAfterTicks`) and emits
+   `WindowEvent::WindowClose` when the count runs out — same clock, one timer, no upstream patch
+   (Vizia stays `=0.4.0` per U5). `--smoke-test` then exits 0 after ≈2 s (measured 3.4 s
+   wall-clock including startup).
+2. **`Meter::new` takes a fourth `name` argument** (Task 19's final interface; the original
+   snippet predates it): `"Level"` / `"Gain reduction"`.
+3. **`Selector::new` returns `Option`** (`#[must_use]`), so the two bare calls became
+   `let _ = Selector::new(...)` — same as `param_panel` (Task 22's precedent); a bare discard
+   fails `clippy -D warnings`.
+4. **The Step-6 vertical slider is in the snippet**: a bare `SliderTrack` with
+   `Orientation::Vertical` on the threshold parameter, built after the two labelled sliders.
+
 - [ ] **Step 6: Build, lint, and look at it**
 
 ```bash
@@ -393,11 +455,32 @@ wrong end, an arc drawn in the wrong direction, text overlapping) are fixed in `
 task. Without a display, say so in the commit message and leave the visual check to Task 24's
 screenshot artifact. Drag a dial with the mouse and confirm the value text follows.
 
+**Result (2026-10-19, this machine HAS a display):** `$DISPLAY=:1` (xwayland-satellite) and
+`$WAYLAND_DISPLAY=wayland-1` (niri) are both live, so the visual check ran for real: the window
+opens on Wayland, renders in both themes (`--light` verified by screenshot), and `--smoke-test`
+exits 0 by itself. Screenshots (grim) confirm: all three dials draw the arc with a turning head;
+the stepped dial rests on a step with **four tick marks** and reads `3 dB`; sliders show title,
+status, margin labels (`Soft`/`Hard` and the formatted defaults), a filled track and a thumb at
+the right end; both meters animate (the level meter's peak-hold marker moves between two
+captures); the bypass toggle, the arrow selector (`Off`) and the segment selector (`RMS`
+checked) render; the generated panel shows the ratio slider (`4.0:1`) and the checked
+`Auto makeup` toggle. **The vertical fill direction is decided and the rule ships here:**
+`.ui-slider-track.vertical` sets an 18×200 px track and `.ui-slider-track.vertical
+.ui-slider-fill` anchors with `bottom: 0px`, so the fill grows upward from the bottom
+(bottom-is-minimum matches the `track_fraction` input — verified in the screenshot: at
+-18 dB of -60..0 the fill covers the bottom 70 % with the thumb on top of it); the thumb
+becomes a full-width 8 px bar. **Not checked here (needs a hand, not a head):** mouse-dragging
+a dial and clicking "Toggle theme"/the controls — the drag/key paths are pinned headlessly
+(Tasks 10/17) and the theme switch is pinned by Task 16's class test; the human or Task 24's
+Xvfb artifact should click them once.
+
 - [ ] **Step 7: Gate and commit**
 
 ```bash
 mise run rs-check
-git add Cargo.toml apps/gallery
+git add Cargo.toml Cargo.lock apps/gallery crates/ui-kit/assets/themes/widgets.css \
+    docs/superpowers/plans/2026-10-16-ui-kit/task-23-gallery-app.md \
+    docs/superpowers/plans/2026-10-16-ui-kit/shared-constraints.md
 git commit -m "feat(gallery): add the widget gallery app for visual review in both themes"
 ```
 

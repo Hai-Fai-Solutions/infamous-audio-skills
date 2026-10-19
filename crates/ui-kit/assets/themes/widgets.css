@@ -142,6 +142,20 @@
     width: 8px;
     height: 100%;
 }
+/* A vertical track: the fill anchors at the bottom (`bottom: 0`), so the filled part grows
+   upward as the value rises — the track's input is bottom-is-minimum everywhere. */
+.ui-slider-track.vertical {
+    width: 18px;
+    height: 200px;
+}
+.ui-slider-track.vertical .ui-slider-fill {
+    width: 100%;
+    bottom: 0px;
+}
+.ui-slider-track.vertical .ui-slider-thumb {
+    width: 100%;
+    height: 8px;
+}
 
 /* Meter */
 .ui-meter {

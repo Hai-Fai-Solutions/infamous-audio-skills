@@ -1,0 +1,15 @@
+[package]
+name = "infamous-gallery"
+description = "Every ui-kit widget in one window, in either theme."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+infamous-ui-kit.workspace = true
+vizia.workspace = true
+
+[lints]
+workspace = true
