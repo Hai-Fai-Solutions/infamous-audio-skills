@@ -250,13 +250,16 @@ mod tests {
     use crate::value::{Normalized, ValueFormat, ValueRange};
 
     fn threshold() -> Rc<MemoryBinding> {
-        Rc::new(MemoryBinding::new(ParamMeta::continuous(
-            "threshold",
-            "Threshold",
-            ValueRange::linear(-60.0, 0.0).unwrap(),
-            -30.0,
-            ValueFormat::Db { precision: 1 },
-        )))
+        Rc::new(MemoryBinding::new(
+            ParamMeta::continuous(
+                "threshold",
+                "Threshold",
+                ValueRange::linear(-60.0, 0.0).unwrap(),
+                -30.0,
+                ValueFormat::Db { precision: 1 },
+            )
+            .unwrap(),
+        ))
     }
 
     fn track(harness: &mut Harness, binding: &Rc<MemoryBinding>) -> (Entity, SliderSignals) {

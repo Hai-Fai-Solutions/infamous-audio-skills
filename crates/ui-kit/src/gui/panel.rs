@@ -28,7 +28,7 @@ pub fn param_panel<'a>(
     panel(cx, title, move |cx| {
         for binding in bindings {
             let controller = Controller::new(binding.clone()).with_error_handler(on_error.clone());
-            match binding.meta().kind {
+            match binding.meta().kind().clone() {
                 ParamKind::Continuous => {
                     labeled_slider(cx, controller, SliderLabels::default());
                 }
@@ -61,13 +61,16 @@ mod tests {
     fn every_parameter_kind_gets_a_control() {
         let mut harness = Harness::new();
         let steps = Steps::new([1.0, 3.0, 7.0, 10.0]).unwrap();
-        let threshold = Rc::new(MemoryBinding::new(ParamMeta::continuous(
-            "threshold",
-            "Threshold",
-            ValueRange::linear(-60.0, 0.0).unwrap(),
-            -30.0,
-            ValueFormat::Db { precision: 1 },
-        )));
+        let threshold = Rc::new(MemoryBinding::new(
+            ParamMeta::continuous(
+                "threshold",
+                "Threshold",
+                ValueRange::linear(-60.0, 0.0).unwrap(),
+                -30.0,
+                ValueFormat::Db { precision: 1 },
+            )
+            .unwrap(),
+        ));
         let reduction = Rc::new(MemoryBinding::new(
             ParamMeta::stepped(
                 "gr",
@@ -81,9 +84,9 @@ mod tests {
         let bindings: Vec<Rc<dyn ParamBinding>> = vec![
             threshold.clone(),
             reduction.clone(),
-            Rc::new(MemoryBinding::new(ParamMeta::toggle(
-                "bypass", "Bypass", false,
-            ))),
+            Rc::new(MemoryBinding::new(
+                ParamMeta::toggle("bypass", "Bypass", false).unwrap(),
+            )),
             Rc::new(MemoryBinding::new(
                 ParamMeta::choice("mode", "Mode", vec!["A".to_owned(), "B".to_owned()], 0).unwrap(),
             )),

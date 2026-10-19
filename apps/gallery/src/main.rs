@@ -8,7 +8,7 @@ mod options;
 use std::rc::Rc;
 use std::time::Instant;
 
-use infamous_ui_kit::binding::{MemoryBinding, ParamBinding, ParamMeta};
+use infamous_ui_kit::binding::{MemoryBinding, MetaError, ParamBinding, ParamMeta};
 use infamous_ui_kit::gui::{
     self, Dial, Meter, Selector, SliderLabels, SliderSignals, SliderTrack, SyncTick, ThemeEvent,
     Toggle, labeled_slider, param_panel,
@@ -42,6 +42,19 @@ fn bind(meta: ParamMeta) -> Rc<MemoryBinding> {
 
 fn controller(binding: &Rc<MemoryBinding>) -> Controller {
     Controller::new(binding.clone())
+}
+
+/// Builds a parameter or prints the error and exits with code 2.
+///
+/// The gallery is a demo: malformed metadata is a programmer error, not a runtime fault.
+fn param(meta: Result<ParamMeta, MetaError>) -> ParamMeta {
+    match meta {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("invalid parameter: {e}");
+            std::process::exit(2);
+        }
+    }
 }
 
 /// How often [`infamous_ui_kit::gui::SyncTick`] fires (30 Hz; U10).
@@ -89,20 +102,20 @@ fn main() -> Result<(), ApplicationError> {
             .build(cx);
         }
 
-        let wet = bind(ParamMeta::continuous(
+        let wet = bind(param(ParamMeta::continuous(
             "wet",
             "Wet",
             ValueRange::linear(0.0, 100.0).unwrap_or(ValueRange::UNIT),
             100.0,
             ValueFormat::Percent { precision: 0 },
-        ));
-        let cutoff = bind(ParamMeta::continuous(
+        )));
+        let cutoff = bind(param(ParamMeta::continuous(
             "cutoff",
             "Cutoff",
             ValueRange::new(20.0, 20_000.0, Scale::Logarithmic).unwrap_or(ValueRange::UNIT),
             1000.0,
             ValueFormat::Hz,
-        ));
+        )));
         let reduction = Steps::new([1.0, 3.0, 7.0, 10.0])
             .ok()
             .and_then(|steps| {
@@ -116,14 +129,14 @@ fn main() -> Result<(), ApplicationError> {
                 .ok()
             })
             .map(bind);
-        let threshold = bind(ParamMeta::continuous(
+        let threshold = bind(param(ParamMeta::continuous(
             "threshold",
             "Threshold",
             ValueRange::linear(-60.0, 0.0).unwrap_or(ValueRange::UNIT),
             -18.0,
             ValueFormat::Db { precision: 1 },
-        ));
-        let bypass = bind(ParamMeta::toggle("bypass", "Bypass", false));
+        )));
+        let bypass = bind(param(ParamMeta::toggle("bypass", "Bypass", false)));
         let presets = ParamMeta::choice(
             "preset",
             "Preset",
@@ -228,14 +241,14 @@ fn main() -> Result<(), ApplicationError> {
                 });
             });
             let panel_bindings: Vec<Rc<dyn ParamBinding>> = vec![
-                bind(ParamMeta::continuous(
+                bind(param(ParamMeta::continuous(
                     "ratio",
                     "Ratio",
                     ValueRange::linear(1.0, 20.0).unwrap_or(ValueRange::UNIT),
                     4.0,
                     ValueFormat::Ratio { precision: 1 },
-                )),
-                bind(ParamMeta::toggle("auto", "Auto makeup", true)),
+                ))),
+                bind(param(ParamMeta::toggle("auto", "Auto makeup", true))),
             ];
             // Infallible by construction (all `MemoryBinding`s); a composition root with
             // fallible bindings would log here (shared-constraints' `ui.widget`, ... fields).

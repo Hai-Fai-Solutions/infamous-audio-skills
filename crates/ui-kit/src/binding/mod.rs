@@ -7,5 +7,5 @@ mod traits;
 
 pub use error::BindingError;
 pub use memory::{BindingCall, MemoryBinding};
-pub use meta::{ParamKind, ParamMeta};
+pub use meta::{MetaError, ParamKind, ParamMeta};
 pub use traits::ParamBinding;

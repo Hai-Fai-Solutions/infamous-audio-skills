@@ -108,21 +108,21 @@ impl SliderModel {
 
     /// The title above the track.
     pub fn title(&self) -> &str {
-        &self.meta.name
+        self.meta.name()
     }
 
     /// Left margin label: the override, or the formatted minimum.
     pub fn left_label(&self) -> String {
         self.left_label
             .clone()
-            .unwrap_or_else(|| self.meta.format.format(self.meta.range.min()))
+            .unwrap_or_else(|| self.meta.format().format(self.meta.range().min()))
     }
 
     /// Right margin label: the override, or the formatted maximum.
     pub fn right_label(&self) -> String {
         self.right_label
             .clone()
-            .unwrap_or_else(|| self.meta.format.format(self.meta.range.max()))
+            .unwrap_or_else(|| self.meta.format().format(self.meta.range().max()))
     }
 
     /// The live status value, also the accessibility text.
@@ -248,13 +248,16 @@ mod tests {
     }
 
     fn threshold() -> SliderModel {
-        SliderModel::new(ParamMeta::continuous(
-            "threshold",
-            "Threshold",
-            ValueRange::linear(-60.0, 0.0).unwrap(),
-            -30.0,
-            ValueFormat::Db { precision: 1 },
-        ))
+        SliderModel::new(
+            ParamMeta::continuous(
+                "threshold",
+                "Threshold",
+                ValueRange::linear(-60.0, 0.0).unwrap(),
+                -30.0,
+                ValueFormat::Db { precision: 1 },
+            )
+            .unwrap(),
+        )
     }
 
     #[test]
