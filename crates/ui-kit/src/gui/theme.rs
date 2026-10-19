@@ -6,7 +6,8 @@ use vizia_core::prelude::*;
 
 use crate::theme::{ThemeId, widgets_css};
 
-/// Adds the widget rules, both token sets and the optional user stylesheet, then activates `theme`.
+/// Adds the widget rules, both token sets and the optional user stylesheet, and registers the
+/// bundled Inter weights, then activates `theme`.
 ///
 /// Both token sets are always loaded; the active one is chosen by a class on the window root, so
 /// switching never has to remove a stylesheet. `user_css` is loaded last and can redefine tokens or

@@ -65,6 +65,7 @@ Add `mod fonts;` to `gui/mod.rs` (after `mod dial;`) and `pub use fonts::{REGULA
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vizia_core::vg;
 
     fn is_truetype(bytes: &[u8]) -> bool {
         bytes.starts_with(&[0x00, 0x01, 0x00, 0x00]) || bytes.starts_with(b"true")
@@ -75,6 +76,29 @@ mod tests {
         assert!(is_truetype(REGULAR));
         assert!(is_truetype(SEMI_BOLD));
         assert!(REGULAR.len() > 20_000 && SEMI_BOLD.len() > 20_000);
+
+        // `Context::add_font_mem` does `new_from_data(..).unwrap()`, so a body Skia cannot parse
+        // panics the app at startup: parse both bytes exactly the way `register` will, then pin
+        // the family the stylesheet asks for and each file's real weight, so a corrupted body or
+        // a copy-pasted const cannot silently reintroduce the platform fonts.
+        let mgr = vg::FontMgr::default();
+        let regular = mgr
+            .new_from_data(REGULAR, None)
+            .expect("Inter-Regular.ttf must parse as a font");
+        let semibold = mgr
+            .new_from_data(SEMI_BOLD, None)
+            .expect("Inter-SemiBold.ttf must parse as a font");
+
+        assert_eq!(regular.family_name(), "Inter");
+        assert_eq!(semibold.family_name(), "Inter");
+        assert_eq!(
+            regular.font_style().weight(),
+            vg::font_style::Weight::NORMAL
+        );
+        assert_eq!(
+            semibold.font_style().weight(),
+            vg::font_style::Weight::SEMI_BOLD
+        );
     }
 }
 ```
@@ -82,13 +106,21 @@ mod tests {
 Run: `cargo test -p infamous-ui-kit --lib gui::fonts`
 Expected: FAIL to compile: ``cannot find value `REGULAR` in this scope``.
 
+The magic/length assertions alone cannot see two consts pointing at the same file, a body
+corrupted beyond 20 kB, or a font that is not Inter — so the test also parses both buffers with
+`vizia_core::vg::FontMgr` (`vg` is `pub use skia_safe::*`, no new dependency) and pins
+`family_name() == "Inter"` plus each weight's `font_style().weight()`. Parsing here is what makes
+`add_font_mem`'s `.unwrap()` unreachable: vizia_core 0.4.0 panics at startup on an unparseable
+font (`context/mod.rs:592`), it does not fall back.
+
 - [ ] **Step 3: Implement**
 
 Replace everything above `#[cfg(test)]` in `fonts.rs` with:
 
 ```rust
 //! The bundled typeface: Inter (SIL Open Font License 1.1), embedded so every platform lays text
-//! out with the same widths.
+//! out with the same widths. The cost of that determinism is permanent: the two `include_bytes!`
+//! add 831 384 bytes (≈812 KiB) to every `gui` build of this crate.
 
 use vizia_core::prelude::*;
 
@@ -104,7 +136,10 @@ pub fn register(cx: &mut Context) {
 }
 ```
 
-In `gui/theme.rs`, at the top of `install`, add `super::fonts::register(cx);` as the first statement.
+In `gui/theme.rs`, at the top of `install`, add `super::fonts::register(cx);` as the first statement,
+and extend `install`'s rustdoc first sentence so it no longer enumerates only rules/tokens/stylesheet:
+`/// Adds the widget rules, both token sets and the optional user stylesheet, and registers the
+/// bundled Inter weights, then activates \`theme\`.`
 
 In `widgets.css`, replace the `/* Base */` rule with:
 
@@ -124,9 +159,10 @@ cargo test -p infamous-ui-kit
 cargo run -p infamous-gallery -- --seconds 3      # with a display: text is Inter, not the system font
 ```
 
-Expected: the test passes (the contract tests still pass: a font family is not a colour). A
-missing or corrupt font must never stop the UI from starting: `add_font_mem` is the only call and
-the font list falls back to system fonts.
+Expected: the test passes (the contract tests still pass: a font family is not a colour).
+A missing or corrupt font must never stop the UI from starting — and it can, because
+`add_font_mem` unwraps `new_from_data` instead of falling back to the system fonts; the test in
+Step 2 parses both files up front so a bad font can never reach that unwrap.
 
 - [ ] **Step 5: Record the licence and commit**
 
