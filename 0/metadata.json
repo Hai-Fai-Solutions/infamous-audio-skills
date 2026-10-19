@@ -1,0 +1,126 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5A5QKASRHMCMBDB44336WV7",
+  "session_id": "246a1bc7-4ae0-4ae3-a1ed-55cd7c83bd49",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-19T13:31:07.765137644Z",
+  "branch": "design/rust-rewrite",
+  "checkpoints_count": 4,
+  "save_step_count": 3,
+  "files_touched": [
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/LEDGER.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/README.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/shared-constraints.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-00-baseline-and-probes.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-01-harness-real-routing.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-02-param-meta-and-range-validation.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-03-ci-and-build-gates.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-04-arch-check-ui-boundary.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-05-binding-failure-and-controller.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-06-read-your-writes.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-07-sync-guard-and-scheduler.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-08-theme-contract-and-contrast.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-09-dial-input-path.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-10-slider-input-path.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-11-toggle-on-press.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-12-selector-input-path.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-13-meter.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-14-dial-a11y-and-arc.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-15-slider-a11y.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-16-toggle-and-selector-a11y.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-17-spacer.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-18-gallery-and-install.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-19-export-harness.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-20-pointer-core-and-api-surface.md",
+    "docs/superpowers/plans/2026-10-19-ui-kit-followups/task-21-docs-and-closure.md",
+    "docs/superpowers/reviews/2026-10-19-subproject-3-ui-kit-widget-code-review.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "a23610377f14",
+  "checkpoint_transcript_start": 1400,
+  "transcript_lines_at_start": 1400,
+  "compact_transcript_start": 236,
+  "token_usage": {
+    "input_tokens": 52,
+    "cache_creation_tokens": 218263,
+    "cache_read_tokens": 3323232,
+    "output_tokens": 93670,
+    "api_call_count": 25,
+    "subagent_tokens": {
+      "input_tokens": 176,
+      "cache_creation_tokens": 313342,
+      "cache_read_tokens": 17693875,
+      "output_tokens": 18238,
+      "api_call_count": 88
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_012Bn99ithVEefHxS39YXsF3",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:requesting-code-review"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "d72c92de8f55",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 30,
+        "end": 31,
+        "entry_ids": [
+          "89defe90-b300-44c4-ab45-46cea635e855"
+        ],
+        "tool_use_id": "toolu_012Bn99ithVEefHxS39YXsF3"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_012Bn99ithVEefHxS39YXsF3"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:requesting-code-review",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_017JrUL6HdEnvFauqtW811ZK",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:writing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "2560953d0e24",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 257,
+        "end": 258,
+        "entry_ids": [
+          "a5504dde-d37c-43be-8fd8-fda2b1bd0863"
+        ],
+        "tool_use_id": "toolu_017JrUL6HdEnvFauqtW811ZK"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_017JrUL6HdEnvFauqtW811ZK"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 55
+  }
+}
