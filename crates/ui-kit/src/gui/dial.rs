@@ -31,7 +31,7 @@ impl Dial {
         model.set_host_value(binding.normalized());
         let position = Signal::new(model.position().get());
         let text = Signal::new(model.text());
-        let caption = model.meta().name.clone();
+        let caption = model.meta().name().to_owned();
         let ticks = model.tick_positions().len();
         let name = caption.clone();
 
@@ -202,13 +202,16 @@ mod tests {
     use crate::value::{Normalized, ValueFormat, ValueRange};
 
     fn wet() -> Rc<MemoryBinding> {
-        Rc::new(MemoryBinding::new(ParamMeta::continuous(
-            "wet",
-            "Wet",
-            ValueRange::linear(0.0, 100.0).unwrap(),
-            50.0,
-            ValueFormat::Percent { precision: 0 },
-        )))
+        Rc::new(MemoryBinding::new(
+            ParamMeta::continuous(
+                "wet",
+                "Wet",
+                ValueRange::linear(0.0, 100.0).unwrap(),
+                50.0,
+                ValueFormat::Percent { precision: 0 },
+            )
+            .unwrap(),
+        ))
     }
 
     #[test]

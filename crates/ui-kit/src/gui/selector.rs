@@ -31,7 +31,7 @@ impl Selector {
     /// for a `Choice` with fewer than two options (the model refuses those).
     pub fn new(cx: &mut Context, controller: Controller) -> Option<Handle<'_, Self>> {
         let meta = controller.binding().meta().clone();
-        let ParamKind::Choice(options) = &meta.kind else {
+        let ParamKind::Choice(options) = meta.kind() else {
             return None;
         };
         let options = options.clone();
@@ -39,7 +39,7 @@ impl Selector {
         model.set_host_value(controller.binding().normalized());
         let index = Signal::new(model.index());
         let segmented = model.is_segmented();
-        let caption = meta.name.clone();
+        let caption = meta.name().to_owned();
         let name = caption.clone();
         // Percent-of-range denominator and the option labels for the text value; the
         // model refuses fewer than two options, so `steps` cannot be zero.

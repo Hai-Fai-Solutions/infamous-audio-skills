@@ -22,8 +22,11 @@ pub enum RangeError {
     /// A logarithmic range needs a positive minimum.
     #[error("a logarithmic range needs min > 0")]
     LogNeedsPositiveMin,
-    /// A power exponent must be finite and greater than zero.
-    #[error("a power exponent must be finite and > 0")]
+    /// The span (max - min) or the logarithmic ratio (max / min) is not finite.
+    #[error("range span is not finite")]
+    Span,
+    /// A power exponent must be finite and in the usable range.
+    #[error("a power exponent must be finite and between 1e-3 and 1e3")]
     Exponent,
 }
 
@@ -48,9 +51,21 @@ impl ValueRange {
         if !(min.is_finite() && max.is_finite() && min < max) {
             return Err(RangeError::Bounds);
         }
+        if !(max - min).is_finite() {
+            return Err(RangeError::Span);
+        }
         match scale {
-            Scale::Logarithmic if min <= 0.0 => return Err(RangeError::LogNeedsPositiveMin),
-            Scale::Power(p) if !(p.is_finite() && p > 0.0) => return Err(RangeError::Exponent),
+            Scale::Logarithmic => {
+                if min <= 0.0 {
+                    return Err(RangeError::LogNeedsPositiveMin);
+                }
+                if !(max / min).is_finite() {
+                    return Err(RangeError::Span);
+                }
+            }
+            Scale::Power(p) if !(p.is_finite() && (1e-3..=1e3).contains(&p)) => {
+                return Err(RangeError::Exponent);
+            }
             _ => {}
         }
         Ok(Self { min, max, scale })
@@ -184,5 +199,41 @@ mod tests {
     fn bipolar_ranges_are_detected() {
         assert!(ValueRange::linear(-12.0, 12.0).unwrap().is_bipolar());
         assert!(!ValueRange::linear(0.0, 12.0).unwrap().is_bipolar());
+    }
+
+    #[test]
+    fn a_span_that_overflows_is_rejected() {
+        assert_eq!(ValueRange::linear(-3e38, 3e38), Err(RangeError::Span));
+    }
+
+    #[test]
+    fn a_log_ratio_that_overflows_is_rejected() {
+        assert_eq!(
+            ValueRange::new(1e-38, 3e38, Scale::Logarithmic),
+            Err(RangeError::Span)
+        );
+    }
+
+    #[test]
+    fn an_extreme_power_exponent_is_rejected() {
+        for e in [1e-30, 1e30, f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                ValueRange::new(0.0, 1.0, Scale::Power(e)),
+                Err(RangeError::Exponent)
+            );
+        }
+    }
+
+    #[test]
+    fn a_sane_power_round_trips() {
+        for range in [
+            ValueRange::new(0.0, 1.0, Scale::Power(0.5)).unwrap(),
+            ValueRange::new(0.0, 1.0, Scale::Power(3.0)).unwrap(),
+        ] {
+            for i in 0..=10 {
+                let n = Normalized::new(i as f32 / 10.0);
+                close(range.to_normalized(range.to_plain(n)).get(), n.get(), 1e-4);
+            }
+        }
     }
 }

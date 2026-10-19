@@ -94,16 +94,19 @@ mod tests {
 
     fn binding() -> MemoryBinding {
         let range = ValueRange::linear(0.0, 10.0).unwrap();
-        MemoryBinding::new(ParamMeta::continuous(
-            "x",
-            "X",
-            range,
-            5.0,
-            ValueFormat::Number {
-                precision: 1,
-                suffix: String::new(),
-            },
-        ))
+        MemoryBinding::new(
+            ParamMeta::continuous(
+                "x",
+                "X",
+                range,
+                5.0,
+                ValueFormat::Number {
+                    precision: 1,
+                    suffix: String::new(),
+                },
+            )
+            .unwrap(),
+        )
     }
 
     #[test]

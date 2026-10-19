@@ -15,7 +15,7 @@ impl DialMode for ContinuousMode {
     }
 
     fn plain(&self, meta: &ParamMeta, value: Normalized) -> f32 {
-        meta.range.to_plain(value)
+        meta.range().to_plain(value)
     }
 
     fn ticks(&self) -> Vec<Normalized> {

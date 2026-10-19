@@ -23,11 +23,11 @@ impl SteppedMode {
     }
 
     fn index(&self, meta: &ParamMeta, value: Normalized) -> usize {
-        self.steps.nearest(meta.range.to_plain(value))
+        self.steps.nearest(meta.range().to_plain(value))
     }
 
     fn normalized_of(&self, meta: &ParamMeta, index: usize) -> Normalized {
-        meta.range.to_normalized(self.steps.value(index))
+        meta.range().to_normalized(self.steps.value(index))
     }
 
     fn moved_by(&self, meta: &ParamMeta, value: Normalized, delta: i32) -> Normalized {
@@ -59,7 +59,7 @@ impl DialMode for SteppedMode {
     }
 
     fn reset_target(&self, meta: &ParamMeta) -> Normalized {
-        self.normalized_of(meta, self.steps.nearest(meta.default_plain))
+        self.normalized_of(meta, self.steps.nearest(meta.default_plain()))
     }
 
     fn drag_started(&mut self) {

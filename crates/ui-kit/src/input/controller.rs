@@ -117,7 +117,8 @@ mod tests {
                 precision: 2,
                 suffix: String::new(),
             },
-        );
+        )
+        .unwrap();
         Rc::new(MemoryBinding::new(meta))
     }
 

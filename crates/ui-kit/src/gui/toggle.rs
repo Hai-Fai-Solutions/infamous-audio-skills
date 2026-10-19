@@ -29,7 +29,7 @@ impl Toggle {
         let mut model = ToggleModel::new(false);
         model.set_host_value(binding.normalized());
         let on = Signal::new(model.is_on());
-        let label = binding.meta().name.clone();
+        let label = binding.meta().name().to_owned();
         let name = label.clone();
 
         Self {
@@ -121,9 +121,9 @@ mod tests {
     use crate::value::Normalized;
 
     fn bypass_binding() -> Rc<MemoryBinding> {
-        Rc::new(MemoryBinding::new(ParamMeta::toggle(
-            "bypass", "Bypass", false,
-        )))
+        Rc::new(MemoryBinding::new(
+            ParamMeta::toggle("bypass", "Bypass", false).unwrap(),
+        ))
     }
 
     /// The state a click, a key or a sync tick must have pushed into the built view.

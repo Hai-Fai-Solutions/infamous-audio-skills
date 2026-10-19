@@ -67,7 +67,7 @@ pub struct DialModel {
 impl DialModel {
     /// A dial for `meta`; a `Stepped` parameter makes it a stepped dial.
     pub fn new(meta: ParamMeta) -> Self {
-        let mode: Box<dyn DialMode> = match &meta.kind {
+        let mode: Box<dyn DialMode> = match meta.kind() {
             ParamKind::Stepped(steps) => Box::new(SteppedMode::new(steps.clone())),
             _ => Box::new(ContinuousMode),
         };
@@ -143,7 +143,7 @@ impl DialModel {
 
     /// Formatted value for the caption and accessibility text.
     pub fn text(&self) -> String {
-        self.meta.format.format(self.plain())
+        self.meta.format().format(self.plain())
     }
 
     /// Handles one input and returns the effects for the binding.
@@ -222,13 +222,16 @@ mod tests {
     }
 
     fn continuous() -> DialModel {
-        DialModel::new(ParamMeta::continuous(
-            "wet",
-            "Wet",
-            ValueRange::linear(0.0, 100.0).unwrap(),
-            50.0,
-            ValueFormat::Percent { precision: 0 },
-        ))
+        DialModel::new(
+            ParamMeta::continuous(
+                "wet",
+                "Wet",
+                ValueRange::linear(0.0, 100.0).unwrap(),
+                50.0,
+                ValueFormat::Percent { precision: 0 },
+            )
+            .unwrap(),
+        )
     }
 
     #[test]
