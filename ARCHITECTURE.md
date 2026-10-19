@@ -34,6 +34,11 @@ third-party plugin indistinguishable to the engine.
 dropped on the process main thread; the app shell must not move it onto a worker. No test can catch a
 violation, so it is a hard rule.
 
+**The app's Vizia window runs on the process main thread too.** macOS requires it, and the app shell
+must not move the window to a worker thread (ui-kit spec, section 6). A *plugin editor* is different:
+its GUI thread is the host's thread, and it is not the process main thread — nothing in `ui-kit`
+assumes otherwise, because the kit depends on `vizia_core` only and never starts a backend.
+
 Every action is a `Command` executed by `Application::execute` through a middleware chain
 (`TracingMiddleware`, `MetricsMiddleware`). Logs are JSON Lines files with OpenTelemetry field
 names:
@@ -88,18 +93,38 @@ generated `param_panel`. Design: `docs/superpowers/specs/2026-10-16-ui-kit-desig
   Everything runs on
   the GUI thread; implementations must not block. Pass an error handler to the `Controller` and log
   with the fields `ui.widget`, `ui.param.id`, `ui.gesture`, `ui.value.normalized`, `ui.theme`,
-  `error.type`; `ui-kit` itself never logs.
+  `error.type`; `ui-kit` itself never logs. The handler receives a `BindingFailure { param_id,
+  widget, phase, error }`, so the parameter id, the widget name and the gesture phase travel with
+  the failure.
+- **The binding is read-your-writes.** `normalized()` must return the value last passed to
+  `set_normalized` (or the host's own value, if the host moved it since) without waiting for a
+  round trip; a binding backed by a command queue keeps an optimistic local copy. Hosts and
+  applications check this in their own tests with `ui_kit::binding::conformance::check`. The kit
+  defends against a lagging host as well: the widgets ignore host values for 250 ms after a
+  gesture ends, unless the host value equals the value the widget last wrote.
 - **Meters** read a wait-free `MeterSource` (atomics published by the engine or plugin).
 - **Window setup.** In the build closure of the window: `gui::install(cx, ThemeId::Dark, user_css)`
-  then `gui::start_sync(cx)`; give the root view the class `ui-surface`. Themes switch with
+  then `gui::start_sync(cx)`. `install` returns `Result<(), ThemeError>` — a user stylesheet that
+  cannot be read or parsed is reported, not swallowed — and it puts the `ui-surface` class on the
+  window root itself, so the composition root does not have to. Themes switch with
   `ThemeEvent::Select` (emit to the `ThemeManager` that `install` creates); a user CSS file
   overrides tokens (`.ui-theme-dark { --ui-accent: ... }`).
-- **One timer per window.** `start_sync` starts Vizia's 30 Hz timer, and **a window may run at
-  most one started timer**: a second `add_timer`+`start_timer` busy-loops one core at 100 %
-  *before the window is created* (verified defect in `vizia_core 0.4.0`'s `modify_timer`; see
-  `docs/superpowers/plans/2026-10-16-ui-kit/EDITOR-SPIKE.md` and the gallery's `CloseAfterTicks`
-  for the pattern). Compose any other periodic work on the `SyncTick` event instead.
+- **One timer per window.** `start_sync` installs the window's single Vizia timer; a second
+  `add_timer`+`start_timer` busy-loops one core at 100 % *before the window is created* (a verified
+  defect in `vizia_core 0.4.0`'s `modify_timer`, reproduced by a headless probe). So: **never start
+  a timer of your own — schedule periodic work through `gui::Ticker`** (`Ticker::every`,
+  `Ticker::after`, `Ticker::cancel`), which runs on the sync tick. `start_sync` is idempotent, so
+  calling it twice is harmless. The upstream defect is written up in
+  `docs/upstream/vizia-modify-timer.md` as a **draft that has not been filed** — no issue has been
+  opened upstream; until the user files it, the rule stands.
 - **Headless core.** `cargo test -p infamous-ui-kit --no-default-features` (`mise run ui-kit-headless`)
   builds and tests everything except the views, without Vizia or Skia. The `gui` feature is on by
   default; a consumer with `default-features = false` gets only the headless core.
 - **Editors in plugins.** See `docs/superpowers/plans/2026-10-16-ui-kit/EDITOR-SPIKE.md`.
+- **Plugin editors are floating windows in v1.** Decision U2 was taken on 2026-10-19 after the
+  editor spike: `vizia_baseview` is not on crates.io, and mixing the registry Vizia with a git
+  Vizia in one workspace is impossible (`skia-bindings` has `links = "skia"`), so plugins keep the
+  generic floating-window path in v1 — no editor backend, no git dependency, no `deny.toml`
+  exception. The committed route is a whole-workspace pin to one immutable Vizia git revision with
+  a single `[patch.crates-io] vizia_core` line plus one `allow-git` entry; it is left to the
+  "Plugin GUIs" follow-up and is gated on a real compile and a live-host test.
