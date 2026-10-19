@@ -75,6 +75,12 @@ to end the step with.
 
 ## First CI run — the three things to look at
 
+**Prerequisite — the run needs a pull request.** The workflow triggers on `pull_request: [main]`
+and `push: [main]`, and the `rust` job additionally carries the pre-existing gate
+`if: github.event_name == 'pull_request'`: pushing the branch alone runs only the secrets job,
+and even merging to `main` without a PR runs nothing. **Open a PR from `feat/ui-kit` into `main`**
+for the first real run to happen at all.
+
 1. **Job time** (45-min budget): the first run pays the Skia download and the cold cache; note
    the actual duration so the budget can be tightened later if it is comfortable.
 2. **The headless guard step** (gating): `cargo test -p infamous-ui-kit --no-default-features`
