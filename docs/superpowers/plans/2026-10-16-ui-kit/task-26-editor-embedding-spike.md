@@ -86,15 +86,25 @@ generated `param_panel`. Design: `docs/superpowers/specs/2026-10-16-ui-kit-desig
 
 - **Binding.** A widget drives a `ParamBinding` through a `Controller`. The host implements the
   trait: a plugin forwards to its framework's parameter setter (`begin_gesture`, `set_normalized`,
-  `end_gesture`), the app sends `BeginGesture`/`SetParam`/`EndGesture` commands. Everything runs on
+  `end_gesture`), the app sends `BeginGesture`/`SetParam`/`EndGesture` commands (spec section 10;
+  the app-side adapter is sub-project 4 — the commands are not in `crates/application` yet).
+  Everything runs on
   the GUI thread; implementations must not block. Pass an error handler to the `Controller` and log
-  with the fields `ui.widget`, `ui.param.id`, `ui.gesture`, `error.type`; `ui-kit` itself never logs.
+  with the fields `ui.widget`, `ui.param.id`, `ui.gesture`, `ui.value.normalized`, `ui.theme`,
+  `error.type`; `ui-kit` itself never logs.
 - **Meters** read a wait-free `MeterSource` (atomics published by the engine or plugin).
 - **Window setup.** In the build closure of the window: `gui::install(cx, ThemeId::Dark, user_css)`
   then `gui::start_sync(cx)`; give the root view the class `ui-surface`. Themes switch with
-  `ThemeEvent::Select`; a user CSS file overrides tokens (`.ui-theme-dark { --ui-accent: ... }`).
+  `ThemeEvent::Select` (emit to the `ThemeManager` that `install` creates); a user CSS file
+  overrides tokens (`.ui-theme-dark { --ui-accent: ... }`).
+- **One timer per window.** `start_sync` starts Vizia's 30 Hz timer, and **a window may run at
+  most one started timer**: a second `add_timer`+`start_timer` busy-loops one core at 100 %
+  *before the window is created* (verified defect in `vizia_core 0.4.0`'s `modify_timer`; see
+  `docs/superpowers/plans/2026-10-16-ui-kit/EDITOR-SPIKE.md` and the gallery's `CloseAfterTicks`
+  for the pattern). Compose any other periodic work on the `SyncTick` event instead.
 - **Headless core.** `cargo test -p infamous-ui-kit --no-default-features` (`mise run ui-kit-headless`)
-  builds and tests everything except the views, without Vizia or Skia.
+  builds and tests everything except the views, without Vizia or Skia. The `gui` feature is on by
+  default; a consumer with `default-features = false` gets only the headless core.
 - **Editors in plugins.** See `docs/superpowers/plans/2026-10-16-ui-kit/EDITOR-SPIKE.md`.
 ```
 

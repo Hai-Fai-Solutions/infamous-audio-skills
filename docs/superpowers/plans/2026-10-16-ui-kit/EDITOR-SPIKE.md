@@ -25,7 +25,7 @@ including the latest published `0.4.1`. Recommendation: **(c) now, (a) as the co
 | `github.com/vizia/vizia` default branch | `426d2e7b8533d485e78ab7f07f9f81d8324c256d` | 2026-08-21 | MIT | `crates/vizia_baseview` present; workspace version `0.4.0` |
 | Vizia tag `0.4.0` (= the crates.io release our workspace pins) | `bfa4078ef4e3a9411d7276810b42006b4eb5c1ae` | 2026-04-23 | MIT | still pins baseview to the **git fork** |
 | `baseview` on crates.io | `0.2.2` (2026-07-14); latest `0.4.1` (2026-10-09) | — | MIT OR Apache-2.0 | published from `github.com/RustAudio/baseview`; 18 versions, active |
-| `github.com/vizia/baseview` fork | `77fec022…` (2026-03-19, pinned by the 0.4.0 tag); `70e4e05b…` (2026-04-29, pinned by `bbf98e6`) | — | MIT OR Apache-2.0 | the fork the plan expected; no longer used by Vizia's default branch |
+| `github.com/vizia/baseview` fork | `77fec022db136fb771d5775ae13d088f4f166c04` (committer date 2026-03-19, pinned by the 0.4.0 tag); `70e4e05ba1de837970b5b5457a99893aae0b6cfa` (committer date 2026-04-29, pinned by `bbf98e6`) | — | MIT OR Apache-2.0 | the fork the plan expected; no longer used by Vizia's default branch; both are rebases of one author commit from 2025-02-03 ("Update keyboard-types") |
 | `codeberg.org/Sekwah/vizia-plug` (mirror of `github.com/sekwah41/vizia-plug`) | `main`, updated 2026-05-28 | — | MIT | "An adapter to use VIZIA GUIs with NIH-plug"; by the Vizia author (`geom3trik@vizia.dev`); pins `vizia` git rev `bbf98e6` (2026-05-19) + `nice-plug` git rev `a732adb` |
 | `codeberg.org/RustAudio/nice-plug` | pinned by vizia-plug at `a732adb543ba287aa14c6ab7e13562e87cdc8691` | — | ISC | our workspace already uses `nice-plug 0.4` **from crates.io** |
 
@@ -88,6 +88,34 @@ Evidence (out-of-tree probe, resolution only — `cargo tree`, nothing compiled)
 - Consequence: a plugin cannot mix the crates.io Vizia stack and a git Vizia stack **in one cargo
   workspace at all**. And since `[patch]` is workspace-global, applying it to the plugins moves
   `apps/*` (the app, the gallery) onto the same git revision — that is precisely alternative (a).
+
+### Re-running the check
+
+The probe was out-of-tree and never committed; it is reproducible in a few minutes (network
+needed for the git fetch — set `net.git-fetch-with-cli = true` in the probe's `.cargo/config.toml`
+if cargo's internal fetcher falls back to SSH for github.com):
+
+```bash
+mkdir -p /tmp/editor-probe && cd /tmp/editor-probe && cargo init --name probe --lib -q
+cat >> Cargo.toml <<'TOML'
+
+[dependencies]
+infamous-ui-kit = { path = "/home/chris/develop/hai-fa-solutions/infamous-audio-skills/crates/ui-kit" }
+vizia = { git = "https://github.com/vizia/vizia.git", rev = "426d2e7b8533d485e78ab7f07f9f81d8324c256d", default-features = false, features = ["baseview"] }
+vizia_baseview = { git = "https://github.com/vizia/vizia.git", rev = "426d2e7b8533d485e78ab7f07f9f81d8324c256d" }
+
+[patch.crates-io]
+vizia_core = { git = "https://github.com/vizia/vizia.git", rev = "426d2e7b8533d485e78ab7f07f9f81d8324c256d" }
+TOML
+cargo fetch
+cargo tree -i vizia_core        # expect exactly one git vizia_core
+cargo tree -d | grep -iE 'vizia|skia'   # expect no output
+# control: comment out the [patch.crates-io] block, `rm Cargo.lock`, then
+cargo metadata -q >/dev/null   # expect the hard links = "skia" resolution failure
+```
+
+When re-checking for a NEWER revision, swap the four `rev` values together (they must be one
+revision) and repeat; also re-read the baseview version that revision pins (crates.io vs git).
 
 ## Licences and `deny.toml`
 
