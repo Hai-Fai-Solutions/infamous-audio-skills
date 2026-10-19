@@ -86,6 +86,7 @@ fn stepped_drag_moves_one_step_per_24_pixels() {
         fine: false,
     });
     assert_eq!(sets(&back).len(), 1);
+    assert!((sets(&back)[0] - 2.0 / 9.0).abs() < 1e-6);
     assert_eq!(
         dial.plain(),
         3.0,
@@ -157,6 +158,18 @@ fn the_binding_receives_the_host_normalised_value_of_a_step() {
         fine: false,
     });
     assert!((sets(&effects)[0] - 6.0 / 9.0).abs() < 1e-6);
+    // Index 1 is the only discriminating step: the host value is 2/9, an index
+    // fraction would be 1/3 — they differ by 0.111, far outside the tolerance.
+    let mut dial = stepped();
+    dial.handle(DialInput::Key {
+        key: ControlKey::Home,
+        fine: false,
+    });
+    let effects = dial.handle(DialInput::Key {
+        key: ControlKey::Up,
+        fine: false,
+    });
+    assert!((sets(&effects)[0] - 2.0 / 9.0).abs() < 1e-6);
 }
 
 #[test]
@@ -167,6 +180,36 @@ fn stepped_double_click_goes_to_the_nearest_step_of_the_default() {
         fine: false,
     });
     dial.handle(DialInput::DoubleClick);
+    assert_eq!(dial.plain(), 3.0);
+    // The reset lands on index 1 and sends the host-normalised value of that step,
+    // not its dial position (2/9, not 1/3).
+    let mut dial = stepped();
+    dial.handle(DialInput::Key {
+        key: ControlKey::End,
+        fine: false,
+    });
+    let effects = dial.handle(DialInput::DoubleClick);
+    assert!((sets(&effects)[0] - 2.0 / 9.0).abs() < 1e-6);
+}
+
+#[test]
+fn disabling_clears_the_pending_scroll_residue() {
+    let mut dial = stepped();
+    let first = dial.handle(DialInput::Scroll {
+        notches: 0.75,
+        fine: false,
+    });
+    assert!(first.is_empty(), "0.75 notches is below one step");
+    assert_eq!(dial.set_enabled(false), vec![]);
+    dial.set_enabled(true);
+    let second = dial.handle(DialInput::Scroll {
+        notches: 0.75,
+        fine: false,
+    });
+    assert!(
+        second.is_empty(),
+        "the residue was cleared across the disable"
+    );
     assert_eq!(dial.plain(), 3.0);
 }
 ```
@@ -186,7 +229,10 @@ Run: `cargo test -p infamous-ui-kit --no-default-features input::dial::stepped_t
 Expected: FAIL (the code compiles, because Task 10 already builds a dial for stepped parameters):
 the assertions fail, for example `a_stepped_dial_snaps_to_the_default_step_and_sits_on_a_tick`
 with `left: 0.2222… right: 0.3333…`, and `plain()` returning a value that is not one of 1, 3, 7, 10.
-All six tests fail.
+Five of the six tests fail. `stepped_double_click_goes_to_the_nearest_step_of_the_default` passes
+against Task 10's continuous strategy already: its `plain()` assertion holds there because the
+continuous reset snaps to `default_plain` (3.0) too — the doubling payload assertion added later in
+this test is what pins the stepped behaviour.
 
 - [ ] **Step 3: Implement the stepped strategy**
 
@@ -327,7 +373,7 @@ In `input/dial/mod.rs` make these four edits.
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 53 tests (47 + 6 stepped).
+Expected: PASS, 59 tests (52 + 7 stepped).
 
 - [ ] **Step 6: Gate and commit**
 

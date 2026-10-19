@@ -1,0 +1,270 @@
+/* ui-kit widget rules. Colours come only from the ui tokens; sizes are plain lengths. */
+
+/* Base */
+.ui-surface {
+    background-color: var(--ui-surface);
+    color: var(--ui-text);
+    font-family: "Inter", -apple-system, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif;
+}
+
+/* Layout helpers */
+.ui-panel {
+    background-color: var(--ui-panel);
+    corner-radius: 8px;
+    padding: 12px;
+    gap: 8px;
+    layout-type: column;
+    height: auto;
+    width: auto;
+}
+.ui-panel-title {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+}
+.ui-row {
+    layout-type: row;
+    gap: 12px;
+    height: auto;
+    width: auto;
+}
+.ui-column {
+    layout-type: column;
+    gap: 8px;
+    height: auto;
+    width: auto;
+}
+
+/* Dial */
+.ui-dial {
+    layout-type: column;
+    alignment: center;
+    gap: 4px;
+    width: 72px;
+    height: auto;
+}
+.ui-dial:focus-visible {
+    outline-width: 2px;
+    outline-color: var(--ui-focus);
+}
+.ui-dial:disabled {
+    opacity: 0.4;
+}
+.ui-dial-caption {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+}
+.ui-dial-face {
+    width: 56px;
+    height: 56px;
+}
+.ui-dial-track {
+    color: var(--ui-accent);
+    background-color: var(--ui-track);
+}
+.ui-dial-ticks {
+    background-color: var(--ui-tick);
+}
+.ui-dial-head {
+    background-color: var(--ui-panel);
+    border-width: 2px;
+    border-color: var(--ui-tick);
+    corner-radius: 50%;
+    width: 60%;
+    height: 60%;
+    alignment: top-center;
+}
+.ui-dial-tick {
+    background-color: var(--ui-thumb);
+    corner-radius: 1px;
+    width: 3px;
+    height: 10px;
+}
+.ui-dial-value {
+    color: var(--ui-text);
+    font-size: 12px;
+}
+
+/* Labeled slider */
+.ui-labeled-slider {
+    layout-type: column;
+    gap: 4px;
+    width: 220px;
+    height: auto;
+}
+.ui-slider-head {
+    layout-type: row;
+    width: 100%;
+    height: auto;
+}
+.ui-slider-title {
+    color: var(--ui-text);
+    font-size: 13px;
+    width: 1s;
+}
+.ui-slider-status {
+    color: var(--ui-accent);
+    font-size: 13px;
+}
+.ui-slider-margins {
+    layout-type: row;
+    width: 100%;
+    height: auto;
+}
+.ui-slider-margin-left,
+.ui-slider-margin-right {
+    color: var(--ui-text-dim);
+    font-size: 11px;
+    width: 1s;
+}
+.ui-slider-margin-right {
+    text-align: right;
+}
+.ui-slider-track {
+    width: 100%;
+    height: 18px;
+    background-color: var(--ui-track);
+    corner-radius: 4px;
+}
+.ui-slider-track:focus-visible {
+    outline-width: 2px;
+    outline-color: var(--ui-focus);
+}
+.ui-slider-track:disabled {
+    opacity: 0.4;
+}
+.ui-slider-fill {
+    background-color: var(--ui-accent-dim);
+    corner-radius: 4px;
+    height: 100%;
+}
+.ui-slider-thumb {
+    background-color: var(--ui-thumb);
+    corner-radius: 4px;
+    width: 8px;
+    height: 100%;
+}
+/* A vertical track: the fill anchors at the bottom (`bottom: 0`), so the filled part grows
+   upward as the value rises — the track's input is bottom-is-minimum everywhere. */
+.ui-slider-track.vertical {
+    width: 18px;
+    height: 200px;
+}
+.ui-slider-track.vertical .ui-slider-fill {
+    width: 100%;
+    bottom: 0px;
+}
+.ui-slider-track.vertical .ui-slider-thumb {
+    width: 100%;
+    height: 8px;
+}
+
+/* Meter */
+.ui-meter {
+    width: 100%;
+    height: 10px;
+    background-color: var(--ui-track);
+    corner-radius: 3px;
+}
+.ui-meter-bar {
+    background-color: var(--ui-meter-low);
+    corner-radius: 3px;
+    height: 100%;
+}
+.ui-meter.hot .ui-meter-bar {
+    background-color: var(--ui-meter-mid);
+}
+.ui-meter.clipped .ui-meter-bar {
+    background-color: var(--ui-meter-high);
+}
+.ui-meter.gain-reduction .ui-meter-bar {
+    background-color: var(--ui-warn);
+}
+.ui-meter-hold {
+    background-color: var(--ui-thumb);
+    width: 2px;
+    height: 100%;
+}
+.ui-meter.clipped .ui-meter-hold {
+    background-color: var(--ui-danger);
+}
+
+/* Toggle and bypass */
+.ui-toggle {
+    layout-type: row;
+    alignment: center;
+    gap: 6px;
+    height: 26px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    corner-radius: 13px;
+}
+.ui-toggle:checked {
+    background-color: var(--ui-accent);
+}
+.ui-toggle.bypass:checked {
+    background-color: var(--ui-warn);
+}
+.ui-toggle:focus-visible {
+    outline-width: 2px;
+    outline-color: var(--ui-focus);
+}
+.ui-toggle:disabled {
+    opacity: 0.4;
+}
+.ui-toggle-label {
+    color: var(--ui-text);
+    font-size: 12px;
+}
+
+/* Selector */
+.ui-selector {
+    layout-type: column;
+    alignment: center;
+    gap: 4px;
+    width: auto;
+    height: auto;
+}
+.ui-selector:focus-visible {
+    outline-width: 2px;
+    outline-color: var(--ui-focus);
+}
+.ui-selector:disabled {
+    opacity: 0.4;
+}
+.ui-selector-caption {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+}
+.ui-selector-row {
+    layout-type: row;
+    alignment: center;
+    height: 26px;
+    width: auto;
+    background-color: var(--ui-track);
+    corner-radius: 6px;
+}
+.ui-selector-segment,
+.ui-selector-arrow {
+    color: var(--ui-text);
+    font-size: 12px;
+    padding-left: 10px;
+    padding-right: 10px;
+    height: 100%;
+    alignment: center;
+    corner-radius: 6px;
+}
+.ui-selector-segment:checked {
+    background-color: var(--ui-accent);
+}
+.ui-selector-segment:hover,
+.ui-selector-arrow:hover {
+    background-color: var(--ui-tick);
+}
+.ui-selector-label {
+    color: var(--ui-text);
+    font-size: 12px;
+    min-width: 72px;
+    text-align: center;
+}

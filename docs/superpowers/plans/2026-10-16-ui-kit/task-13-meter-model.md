@@ -118,6 +118,22 @@ mod tests {
         meter.advance(f32::NAN, 0.033);
         assert_eq!(meter.level_db(), -60.0);
     }
+
+    #[test]
+    fn a_non_positive_dt_advances_nothing() {
+        let mut meter = MeterBallistics::level();
+        meter.advance(-3.0, 0.0);
+        // A negative or NaN dt must neither fall the level nor extend the hold.
+        meter.advance(-40.0, -1.0);
+        assert_eq!(
+            meter.hold_db(),
+            -3.0,
+            "a negative dt does not extend the hold"
+        );
+        meter.advance(-40.0, f32::NAN);
+        assert_eq!(meter.hold_db(), -3.0, "a NaN dt does not freeze the hold");
+        assert_eq!(meter.level_db(), -3.0, "no release happened");
+    }
 }
 ```
 
@@ -196,14 +212,18 @@ impl MeterBallistics {
         Self::new(MeterKind::GainReduction, 0.0, 24.0)
     }
 
-    /// Feeds one reading taken `dt` seconds after the previous one.
+    /// Feeds one reading taken `dt` seconds after the previous one. A non-positive `dt`
+    /// (a paused or rewound clock) advances nothing rather than extending the peak hold.
     pub fn advance(&mut self, reading_db: f32, dt: f32) {
+        let dt = dt.max(0.0);
         let reading = if reading_db.is_nan() {
             self.floor_db
         } else {
+            // Headroom keeps extreme readings finite for later arithmetic while still letting an
+            // out-of-range peak drive the attack, the hold and the clip latch.
             reading_db.clamp(self.floor_db - 1.0e3, self.ceiling_db + 1.0e3)
         };
-        let fall = FALL_DB_PER_SECOND * dt.max(0.0);
+        let fall = FALL_DB_PER_SECOND * dt;
         self.level_db = reading.max(self.level_db - fall).max(self.floor_db);
         if reading >= self.hold_db {
             self.hold_db = reading;
@@ -268,7 +288,7 @@ impl MeterBallistics {
 - [ ] **Step 4: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 66 tests (60 + 6 meter).
+Expected: PASS, 80 tests (73 + 7 meter).
 
 - [ ] **Step 5: Gate and commit**
 

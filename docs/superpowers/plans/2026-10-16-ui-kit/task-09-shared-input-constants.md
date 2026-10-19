@@ -117,7 +117,8 @@ pub const KEY_STEP: f32 = 0.01;
 pub const KEY_PAGE: f32 = 0.1;
 /// Drag distance that moves a stepped dial by one step.
 pub const STEPPED_PIXELS_PER_STEP: f32 = 24.0;
-/// Drag distance per step while the fine-adjust modifier is held.
+/// Drag distance per step while the fine-adjust modifier is held: twice
+/// [`STEPPED_PIXELS_PER_STEP`](STEPPED_PIXELS_PER_STEP), i.e. fine halves the drag sensitivity.
 pub const STEPPED_FINE_PIXELS_PER_STEP: f32 = 48.0;
 
 /// Keys every control understands. The view maps Left/Right to Down/Up.
@@ -159,7 +160,7 @@ pub fn key_target(current: Normalized, key: ControlKey, fine: bool) -> Normalize
 - [ ] **Step 4: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 38 tests (35 + 3).
+Expected: PASS, 40 tests (37 + 3).
 
 - [ ] **Step 5: Gate and commit**
 

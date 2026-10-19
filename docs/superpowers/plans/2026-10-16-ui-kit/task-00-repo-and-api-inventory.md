@@ -82,7 +82,8 @@ Expected on 2026-10-16: exactly two `unmaintained` advisories and no vulnerabili
 `RUSTSEC-2026-0192` (`ttf-parser`, pulled in through `winit` -> `sctk-adwaita` -> `ab_glyph`: the
 window decorations of the Wayland backend, so only apps and the gallery, never the headless core).
 Any other advisory, and especially any vulnerability or `unsound` entry, is a stop-and-ask: decision
-U1 covers only these two.
+U1 covers only `BSL-1.0` and unmaintained-class advisories (at the time: these two; three more of
+the same class appeared on 2026-10-16/17 and were folded into U1 on 2026-10-18 — see API-NOTES.md).
 
 - [ ] **Step 5: Verify every Vizia API the plan uses**
 

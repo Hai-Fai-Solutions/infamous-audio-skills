@@ -9,9 +9,17 @@ implementation (hard rewrite; the last Python version is tag `v0.11.0`). Design:
 | `crates/dsp` | realtime DSP | nothing of ours |
 | `crates/mir` | analysis | `dsp` |
 | `crates/application` | use cases, commands, middleware, ports | `domain`, `dsp`, `mir` |
+| `crates/ui-kit` | reusable Vizia components, themes, parameter binding | nothing of ours |
+| `apps/gallery` | widget gallery (composition root) | like `apps/*`: everything (additionally exercises `ui-kit`) |
 | `crates/adapters/*` | port implementations | `application`, `domain`, `dsp`, `mir` |
 | `crates/plugin-sdk` | plugin SDK | `units`, `dsp` |
 | `apps/*` | composition roots | everything |
+| `plugins/*` | plugin | `units`, `dsp`, `ui-kit`, `plugin-sdk` |
+
+`ui-kit` has a headless core (value mapping, input state machines, binding trait, theme data) and,
+behind the default `gui` feature, the Vizia views. It never logs and never touches the audio
+thread; hosts and applications implement its `ParamBinding` trait. `plugins/*` and `apps/*` may
+depend on it; nothing else may.
 
 `cargo xtask arch-check` enforces the table in CI; `cargo deny check` enforces the licence
 policy (no GPL).
@@ -65,3 +73,33 @@ one static gain (`mix_render_mode`), as v0.11.0 did, and runs without the safety
 
 Checks: `mise run rs-check`; stress run: `mise run rs-bench`; real device:
 `cargo test -p infamous-adapter-engine --test device_smoke -- --ignored`.
+
+## UI kit
+
+`crates/ui-kit` provides the Vizia widgets for the app and the plugin editors: `Dial` (free-running
+or stepped), `labeled_slider`, `Meter`, `Toggle`/`Toggle::bypass`, `Selector`, layout helpers and a
+generated `param_panel`. Design: `docs/superpowers/specs/2026-10-16-ui-kit-design.md`.
+
+- **Binding.** A widget drives a `ParamBinding` through a `Controller`. The host implements the
+  trait: a plugin forwards to its framework's parameter setter (`begin_gesture`, `set_normalized`,
+  `end_gesture`), the app sends `BeginGesture`/`SetParam`/`EndGesture` commands (spec section 3,
+  parameter binding; the app-side adapter is sub-project 4 — the commands are not in
+  `crates/application` yet).
+  Everything runs on
+  the GUI thread; implementations must not block. Pass an error handler to the `Controller` and log
+  with the fields `ui.widget`, `ui.param.id`, `ui.gesture`, `ui.value.normalized`, `ui.theme`,
+  `error.type`; `ui-kit` itself never logs.
+- **Meters** read a wait-free `MeterSource` (atomics published by the engine or plugin).
+- **Window setup.** In the build closure of the window: `gui::install(cx, ThemeId::Dark, user_css)`
+  then `gui::start_sync(cx)`; give the root view the class `ui-surface`. Themes switch with
+  `ThemeEvent::Select` (emit to the `ThemeManager` that `install` creates); a user CSS file
+  overrides tokens (`.ui-theme-dark { --ui-accent: ... }`).
+- **One timer per window.** `start_sync` starts Vizia's 30 Hz timer, and **a window may run at
+  most one started timer**: a second `add_timer`+`start_timer` busy-loops one core at 100 %
+  *before the window is created* (verified defect in `vizia_core 0.4.0`'s `modify_timer`; see
+  `docs/superpowers/plans/2026-10-16-ui-kit/EDITOR-SPIKE.md` and the gallery's `CloseAfterTicks`
+  for the pattern). Compose any other periodic work on the `SyncTick` event instead.
+- **Headless core.** `cargo test -p infamous-ui-kit --no-default-features` (`mise run ui-kit-headless`)
+  builds and tests everything except the views, without Vizia or Skia. The `gui` feature is on by
+  default; a consumer with `default-features = false` gets only the headless core.
+- **Editors in plugins.** See `docs/superpowers/plans/2026-10-16-ui-kit/EDITOR-SPIKE.md`.

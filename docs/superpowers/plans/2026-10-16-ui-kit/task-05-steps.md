@@ -21,9 +21,9 @@ impl Steps {
     pub fn is_empty(&self) -> bool;           // always false (clippy len_without_is_empty)
     pub fn values(&self) -> &[f32];
     pub fn value(&self, index: usize) -> f32;             // index clamped to the last step
-    pub fn nearest(&self, plain: f32) -> usize;           // ties go to the lower step
-    pub fn position(&self, index: usize) -> Normalized;   // index / (len - 1): even on the dial (decision U12)
-    pub fn step_by(&self, index: usize, delta: i32) -> usize;   // clamped to 0..len
+    pub fn nearest(&self, plain: f32) -> usize;           // ties go to the lower step; plain clamps into [first, last] first
+    pub fn position(&self, index: usize) -> Normalized;   // index / (len - 1): even on the dial (decision U12), NOT range.to_normalized(value(index))
+    pub fn step_by(&self, index: usize, delta: i32) -> usize;   // add-then-clamp to 0..len
 }
 ```
 
@@ -58,6 +58,16 @@ mod tests {
         assert_eq!(steps.nearest(2.1), 1);
         assert_eq!(steps.nearest(8.4), 2);
         assert_eq!(steps.nearest(99.0), 3);
+    }
+
+    #[test]
+    fn nearest_clamps_plain_before_the_scan() {
+        let steps = gain_reduction();
+        assert_eq!(steps.nearest(1e10), 3);
+        assert_eq!(steps.nearest(-1e10), 0);
+        assert_eq!(steps.nearest(f32::INFINITY), 3);
+        assert_eq!(steps.nearest(f32::NEG_INFINITY), 0);
+        assert_eq!(steps.nearest(f32::NAN), 0);
     }
 
     #[test]
@@ -154,7 +164,16 @@ impl Steps {
     }
 
     /// The index of the step closest to `plain`; a tie goes to the lower step.
+    /// `plain` clamps into `[first, last]` before the scan, so non-finite and
+    /// out-of-range values snap to an end step (`NaN` behaves like the minimum).
     pub fn nearest(&self, plain: f32) -> usize {
+        let min = self.values[0];
+        let max = self.values[self.values.len() - 1];
+        let plain = if plain.is_nan() {
+            min
+        } else {
+            plain.clamp(min, max)
+        };
         let mut best = 0;
         let mut best_distance = f32::INFINITY;
         for (index, value) in self.values.iter().enumerate() {
@@ -167,12 +186,16 @@ impl Steps {
         best
     }
 
-    /// The even position of step `index` on the dial sweep.
+    /// The even position of step `index` on the dial sweep: the index-space
+    /// position of decision U12, NOT `range.to_normalized(value(index))` — for
+    /// the value-based position use [`super::ValueRange::to_normalized`].
     pub fn position(&self, index: usize) -> Normalized {
         Normalized::new(index.min(self.values.len() - 1) as f32 / (self.values.len() - 1) as f32)
     }
 
     /// Moves `delta` steps from `index`, staying inside the list.
+    /// Add-then-clamp: the delta is added to `index` first, and only the
+    /// result is clamped into `0..len`.
     pub fn step_by(&self, index: usize, delta: i32) -> usize {
         let last = self.values.len() as i64 - 1;
         (index as i64 + i64::from(delta)).clamp(0, last) as usize
@@ -183,7 +206,7 @@ impl Steps {
 - [ ] **Step 4: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features value::`
-Expected: PASS, 15 tests (the 10 from Task 4 and 5 new).
+Expected: PASS, 16 tests (the 10 from Task 4 and 6 new).
 
 - [ ] **Step 5: Gate and commit**
 

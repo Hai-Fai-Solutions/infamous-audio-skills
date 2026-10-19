@@ -96,7 +96,8 @@ use crate::value::Normalized;
 /// All methods are called on the GUI thread. Implementations use interior mutability so a binding can
 /// be shared as `Rc<dyn ParamBinding>`, and must not block: a plugin forwards to its host's
 /// thread-safe setter, the application sends a command. `Begin` and `End` always come in pairs
-/// around zero or more `set_normalized` calls.
+/// around zero or more `set_normalized` calls. A failed `begin_gesture` opens no gesture and is
+/// not paired with an `end_gesture`; a failed `set_normalized` does not end an open gesture.
 pub trait ParamBinding {
     /// Static description of the parameter.
     fn meta(&self) -> &ParamMeta;
@@ -468,7 +469,7 @@ impl ParamBinding for MemoryBinding {
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 27 tests (20 value + 4 meta + 3 memory).
+Expected: PASS, 28 tests (21 value + 4 meta + 3 memory).
 
 - [ ] **Step 6: Gate and commit**
 

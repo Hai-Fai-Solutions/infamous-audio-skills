@@ -1,0 +1,18 @@
+/* ui-kit colour tokens: light theme. Active while the window root has the class ui-theme-light. */
+.ui-theme-light {
+    --ui-surface: #f4f5f7;
+    --ui-panel: #ffffff;
+    --ui-text: #1b1d21;
+    --ui-text-dim: #5f6670;
+    --ui-accent: #0b78d0;
+    --ui-accent-dim: #7fb5e6;
+    --ui-warn: #b86e00;
+    --ui-danger: #c62d33;
+    --ui-track: #d5d8de;
+    --ui-tick: #9aa1ab;
+    --ui-thumb: #1b1d21;
+    --ui-focus: #0b78d0;
+    --ui-meter-low: #1a9d62;
+    --ui-meter-mid: #b8a000;
+    --ui-meter-high: #c62d33;
+}

@@ -86,15 +86,26 @@ generated `param_panel`. Design: `docs/superpowers/specs/2026-10-16-ui-kit-desig
 
 - **Binding.** A widget drives a `ParamBinding` through a `Controller`. The host implements the
   trait: a plugin forwards to its framework's parameter setter (`begin_gesture`, `set_normalized`,
-  `end_gesture`), the app sends `BeginGesture`/`SetParam`/`EndGesture` commands. Everything runs on
+  `end_gesture`), the app sends `BeginGesture`/`SetParam`/`EndGesture` commands (spec section 3,
+  parameter binding; the app-side adapter is sub-project 4 — the commands are not in
+  `crates/application` yet).
+  Everything runs on
   the GUI thread; implementations must not block. Pass an error handler to the `Controller` and log
-  with the fields `ui.widget`, `ui.param.id`, `ui.gesture`, `error.type`; `ui-kit` itself never logs.
+  with the fields `ui.widget`, `ui.param.id`, `ui.gesture`, `ui.value.normalized`, `ui.theme`,
+  `error.type`; `ui-kit` itself never logs.
 - **Meters** read a wait-free `MeterSource` (atomics published by the engine or plugin).
 - **Window setup.** In the build closure of the window: `gui::install(cx, ThemeId::Dark, user_css)`
   then `gui::start_sync(cx)`; give the root view the class `ui-surface`. Themes switch with
-  `ThemeEvent::Select`; a user CSS file overrides tokens (`.ui-theme-dark { --ui-accent: ... }`).
+  `ThemeEvent::Select` (emit to the `ThemeManager` that `install` creates); a user CSS file
+  overrides tokens (`.ui-theme-dark { --ui-accent: ... }`).
+- **One timer per window.** `start_sync` starts Vizia's 30 Hz timer, and **a window may run at
+  most one started timer**: a second `add_timer`+`start_timer` busy-loops one core at 100 %
+  *before the window is created* (verified defect in `vizia_core 0.4.0`'s `modify_timer`; see
+  `docs/superpowers/plans/2026-10-16-ui-kit/EDITOR-SPIKE.md` and the gallery's `CloseAfterTicks`
+  for the pattern). Compose any other periodic work on the `SyncTick` event instead.
 - **Headless core.** `cargo test -p infamous-ui-kit --no-default-features` (`mise run ui-kit-headless`)
-  builds and tests everything except the views, without Vizia or Skia.
+  builds and tests everything except the views, without Vizia or Skia. The `gui` feature is on by
+  default; a consumer with `default-features = false` gets only the headless core.
 - **Editors in plugins.** See `docs/superpowers/plans/2026-10-16-ui-kit/EDITOR-SPIKE.md`.
 ```
 
@@ -109,5 +120,13 @@ git commit -m "docs(ui-kit): record the plugin-editor embedding spike and add th
 
 **Stop and ask the human** with the recommendation for U2. Whatever the answer, sub-project 3 is
 complete here: the widgets, the binding, the themes and the gallery do not depend on it.
+
+**Correction applied 2026-10-19 (Task 26 execution):** Step 1 assumed Vizia's workspace pins
+`baseview` to a git fork — true for the `0.4.0` release tag (`vizia/baseview` rev `77fec022`), but
+on the default branch (`426d2e7`, 2026-08-21) the pin is the **crates.io package**
+`baseview = "0.2.2"`: baseview was published from `github.com/RustAudio/baseview` in May 2026 and
+the fork is no longer used. Step 3's inspection therefore ran against the crates.io `0.2.2`
+source plus both git-fork revisions (all X11-only on Linux). Step 4's alternatives are unchanged;
+the recommendation is (c) now with (a) as the committed route — see EDITOR-SPIKE.md.
 
 **Expected output:** `rs-check` green; one commit; the human has the U2 recommendation.

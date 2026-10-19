@@ -1,0 +1,18 @@
+/* ui-kit colour tokens: dark theme. Active while the window root has the class ui-theme-dark. */
+.ui-theme-dark {
+    --ui-surface: #1b1d21;
+    --ui-panel: #25282e;
+    --ui-text: #e6e8eb;
+    --ui-text-dim: #8b919a;
+    --ui-accent: #3ea6ff;
+    --ui-accent-dim: #2a6fa8;
+    --ui-warn: #f5a623;
+    --ui-danger: #e5484d;
+    --ui-track: #343841;
+    --ui-tick: #5b616c;
+    --ui-thumb: #e6e8eb;
+    --ui-focus: #7cc4ff;
+    --ui-meter-low: #3ecf8e;
+    --ui-meter-mid: #f5d90a;
+    --ui-meter-high: #e5484d;
+}

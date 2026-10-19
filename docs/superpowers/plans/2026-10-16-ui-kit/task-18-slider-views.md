@@ -126,6 +126,29 @@ mod tests {
     }
 
     #[test]
+    fn the_wheel_gesture_ends_when_the_sync_tick_outlives_the_idle_window() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        let (entity, _signals) = track(&mut harness, &binding);
+        harness.send(entity, WindowEvent::MouseScroll(0.0, 1.0));
+        assert_eq!(
+            binding.calls().last(),
+            Some(&BindingCall::Set(Normalized::new(0.51))),
+            "the wheel opened a scroll gesture"
+        );
+        // Production ends a wheel gesture from `sync()` once `last_scroll` has outlived
+        // `SCROLL_IDLE` (the `SliderEvent` shortcut has no production sender); the harness
+        // has no clock, so sleep past the window for real.
+        std::thread::sleep(SCROLL_IDLE + std::time::Duration::from_millis(100));
+        harness.sync();
+        assert_eq!(
+            binding.calls().last(),
+            Some(&BindingCall::End),
+            "a tick after the idle window ends the wheel gesture"
+        );
+    }
+
+    #[test]
     fn the_labelled_composite_builds_with_default_and_custom_margin_labels() {
         let mut harness = Harness::new();
         let binding = threshold();
@@ -196,6 +219,9 @@ pub struct SliderTrack {
 
 impl SliderTrack {
     /// Builds a track for `controller`'s parameter.
+    ///
+    /// Initialises the caller's `signals` from the host value before first paint, so a
+    /// composite (`labeled_slider`, `param_panel`) may construct them with defaults.
     pub fn new(
         cx: &mut Context,
         controller: Controller,
@@ -227,6 +253,9 @@ impl SliderTrack {
                 Orientation::Horizontal => {
                     fill.width(position.map(|p| Percentage(*p * 100.0)));
                 }
+                // Decided in Task 23 (screenshot-verified): the fill grows UPWARD from the
+                // track's bottom — `.ui-slider-track.vertical .ui-slider-fill` anchors with
+                // `bottom: 0px` — matching the bottom-is-minimum vertical input.
                 Orientation::Vertical => {
                     fill.height(position.map(|p| Percentage(*p * 100.0)));
                 }
@@ -237,6 +266,8 @@ impl SliderTrack {
         .navigable(true)
         .role(Role::Slider)
         .name(name)
+        // Percent of range (position × 100), not the plain value; the real unit travels in
+        // `text_value`.
         .numeric_value(position.map(|p| f64::from(*p) * 100.0))
         .text_value(status)
     }
@@ -247,9 +278,20 @@ impl SliderTrack {
         self.refresh();
     }
 
+    /// Pushes the model into the drawing/accessibility signals.
+    ///
+    /// Compare-then-set: `Signal::set` has no equality short-circuit, and the sync tick runs
+    /// 30 times a second, so an unconditional write would re-run every binding 30×/s while
+    /// the slider sits idle.
     fn refresh(&self) {
-        self.signals.position.set(self.model.value().get());
-        self.signals.status.set(self.model.status());
+        let p = self.model.value().get();
+        if self.signals.position.get() != p {
+            self.signals.position.set(p);
+        }
+        let t = self.model.status();
+        if self.signals.status.get() != t {
+            self.signals.status.set(t);
+        }
     }
 
     fn fraction(&self, cx: &EventContext, x: f32, y: f32) -> f32 {
@@ -292,6 +334,9 @@ impl View for SliderTrack {
             self.controller.apply(&effects);
             match window_event {
                 WindowEvent::MouseDown(MouseButton::Left) => {
+                    // A press starts a fresh gesture; drop any wheel residue so the next
+                    // sync tick cannot inject a zombie ScrollIdle into it.
+                    self.last_scroll = None;
                     cx.capture();
                     cx.focus_with_visibility(false);
                     let (x, y) = (cx.mouse().cursor_x, cx.mouse().cursor_y);
@@ -439,7 +484,10 @@ Append to `crates/ui-kit/assets/themes/widgets.css`:
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 87 unit tests (84 + 3 slider) and 3 `theme_contract` tests.
+Expected: PASS: 109 unit tests (105 + 4 slider) and 5 `theme_contract` tests. The fourth slider
+test `the_wheel_gesture_ends_when_the_sync_tick_outlives_the_idle_window` (phase E review
+addition) sleeps past `SCROLL_IDLE` on the real clock and pins the `sync()` elapsed branch —
+the slider's twin of the dial's production wheel-idle path — for about half a second.
 
 - [ ] **Step 6: Gate and commit**
 

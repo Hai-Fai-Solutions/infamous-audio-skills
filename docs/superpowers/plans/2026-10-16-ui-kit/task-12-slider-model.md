@@ -195,6 +195,190 @@ mod tests {
                 .is_empty()
         );
     }
+
+    #[test]
+    fn host_values_are_ignored_while_the_user_holds_the_slider() {
+        let mut slider = threshold();
+        slider.handle(SliderInput::PointerDown {
+            fraction: 0.8,
+            fine: false,
+        });
+        slider.set_host_value(n(0.9));
+        assert!(
+            (slider.value().get() - 0.8).abs() < 1e-6,
+            "held means ignored"
+        );
+        slider.handle(SliderInput::PointerUp);
+        slider.set_host_value(n(0.9));
+        assert!(
+            (slider.value().get() - 0.9).abs() < 1e-6,
+            "released means applied"
+        );
+    }
+
+    #[test]
+    fn keys_that_change_nothing_are_empty_gestures() {
+        let mut slider = threshold();
+        slider.handle(SliderInput::Key {
+            key: ControlKey::Home,
+            fine: false,
+        });
+        assert_eq!(
+            slider.handle(SliderInput::Key {
+                key: ControlKey::Home,
+                fine: false
+            }),
+            vec![],
+            "Home at the bottom is an empty gesture"
+        );
+        slider.handle(SliderInput::Key {
+            key: ControlKey::End,
+            fine: false,
+        });
+        assert_eq!(
+            slider.handle(SliderInput::Key {
+                key: ControlKey::End,
+                fine: false
+            }),
+            vec![],
+            "End at the top is an empty gesture"
+        );
+        assert_eq!(
+            slider.handle(SliderInput::Key {
+                key: ControlKey::Up,
+                fine: false
+            }),
+            vec![],
+            "an Up clamped at the top is an empty gesture"
+        );
+    }
+
+    #[test]
+    fn moving_to_the_current_fraction_emits_no_set() {
+        let mut slider = threshold();
+        slider.handle(SliderInput::PointerDown {
+            fraction: 0.7,
+            fine: false,
+        });
+        assert_eq!(
+            slider.handle(SliderInput::PointerMove {
+                fraction: 0.7,
+                fine: false
+            }),
+            vec![],
+            "a zero-delta move emits no Set"
+        );
+        slider.handle(SliderInput::PointerMove {
+            fraction: 1.0,
+            fine: false,
+        });
+        assert_eq!(
+            slider.handle(SliderInput::PointerMove {
+                fraction: 1.0,
+                fine: false
+            }),
+            vec![],
+            "a move pinned at the clamp emits no Set"
+        );
+        slider.handle(SliderInput::PointerUp);
+    }
+
+    #[test]
+    fn pointer_move_without_a_press_is_inert() {
+        let mut slider = threshold();
+        assert!(
+            slider
+                .handle(SliderInput::PointerMove {
+                    fraction: 0.2,
+                    fine: false
+                })
+                .is_empty()
+        );
+        assert!(
+            slider
+                .handle(SliderInput::PointerMove {
+                    fraction: 0.3,
+                    fine: false
+                })
+                .is_empty()
+        );
+        assert!((slider.value().get() - 0.5).abs() < 1e-6);
+        // No phantom gesture was opened, so the host still reaches the slider.
+        slider.set_host_value(n(0.9));
+        assert!((slider.value().get() - 0.9).abs() < 1e-6);
+        // A move after the release is inert too: `PointerUp` disarms the drag.
+        slider.handle(SliderInput::PointerDown {
+            fraction: 0.9,
+            fine: false,
+        });
+        slider.handle(SliderInput::PointerUp);
+        assert!(
+            slider
+                .handle(SliderInput::PointerMove {
+                    fraction: 0.4,
+                    fine: false
+                })
+                .is_empty()
+        );
+        assert!((slider.value().get() - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_press_without_movement_is_an_empty_gesture() {
+        let mut slider = threshold();
+        let mut all = slider.handle(SliderInput::PointerDown {
+            fraction: 0.5,
+            fine: false,
+        });
+        all.extend(slider.handle(SliderInput::PointerUp));
+        assert_eq!(all, vec![Effect::Begin, Effect::End]);
+    }
+
+    #[test]
+    fn a_double_click_at_the_default_is_an_empty_gesture() {
+        let mut slider = threshold();
+        slider.handle(SliderInput::PointerDown {
+            fraction: 0.8,
+            fine: false,
+        });
+        slider.handle(SliderInput::PointerUp);
+        slider.set_host_value(n(0.5));
+        assert_eq!(
+            slider.handle(SliderInput::DoubleClick),
+            vec![],
+            "a double click that resets nothing emits no empty gesture"
+        );
+    }
+
+    #[test]
+    fn scroll_idle_does_not_end_a_gesture_a_press_has_opened() {
+        let mut slider = threshold();
+        let mut all = slider.handle(SliderInput::Scroll {
+            notches: 1.0,
+            fine: false,
+        });
+        assert_eq!(all, vec![Effect::Begin, Effect::Set(n(0.51))]);
+        all.extend(slider.handle(SliderInput::PointerDown {
+            fraction: 0.6,
+            fine: false,
+        }));
+        assert_eq!(
+            slider.handle(SliderInput::ScrollIdle),
+            vec![],
+            "the wheel idle must not end the press's drag"
+        );
+        all.extend(slider.handle(SliderInput::PointerUp));
+        assert_eq!(
+            all,
+            vec![
+                Effect::Begin,
+                Effect::Set(n(0.51)),
+                Effect::Set(n(0.6)),
+                Effect::End
+            ],
+            "one physical drag is one Begin..End pair"
+        );
+    }
 }
 ```
 
@@ -453,7 +637,9 @@ impl SliderModel {
 - [ ] **Step 4: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 60 tests (53 + 7 slider).
+Expected: PASS, 73 tests (59 + 14 slider — the last 7 pin the host-value,
+empty-key, no-`Set`, inertness, empty-double-click and scroll-idle pairing contracts; review
+hardening).
 
 - [ ] **Step 5: Gate and commit**
 

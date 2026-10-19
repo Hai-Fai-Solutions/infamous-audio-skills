@@ -147,6 +147,28 @@ mod tests {
     }
 
     #[test]
+    fn scroll_idle_does_not_end_a_gesture_a_press_has_opened() {
+        let mut dial = continuous();
+        let mut all = dial.handle(DialInput::Scroll {
+            notches: 1.0,
+            fine: false,
+        });
+        assert_eq!(all, vec![Effect::Begin, Effect::Set(n(0.51))]);
+        all.extend(dial.handle(DialInput::PointerDown { y: 100.0 }));
+        assert_eq!(
+            dial.handle(DialInput::ScrollIdle),
+            vec![],
+            "the wheel idle must not end the press's drag"
+        );
+        all.extend(dial.handle(DialInput::PointerUp));
+        assert_eq!(
+            all,
+            vec![Effect::Begin, Effect::Set(n(0.51)), Effect::End],
+            "one physical drag is one Begin..End pair"
+        );
+    }
+
+    #[test]
     fn keys_are_complete_gestures_and_clamp_silently() {
         let mut dial = continuous();
         let up = dial.handle(DialInput::Key {
@@ -216,6 +238,69 @@ mod tests {
         dial.handle(DialInput::PointerUp);
         dial.set_host_value(n(0.9));
         assert!((dial.value().get() - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pointer_move_without_a_press_is_inert() {
+        let mut dial = continuous();
+        assert!(
+            dial.handle(DialInput::PointerMove {
+                y: 200.0,
+                fine: false
+            })
+            .is_empty()
+        );
+        assert!(
+            dial.handle(DialInput::PointerMove {
+                y: 150.0,
+                fine: false
+            })
+            .is_empty()
+        );
+        assert!((dial.value().get() - 0.5).abs() < 1e-6);
+        // No phantom gesture was opened, so the host still reaches the dial.
+        dial.set_host_value(n(0.9));
+        assert!((dial.value().get() - 0.9).abs() < 1e-6);
+        // A move after the release is inert too: `PointerUp` disarms the drag.
+        dial.handle(DialInput::PointerDown { y: 100.0 });
+        dial.handle(DialInput::PointerUp);
+        assert!(
+            dial.handle(DialInput::PointerMove {
+                y: 60.0,
+                fine: false
+            })
+            .is_empty()
+        );
+        assert!((dial.value().get() - 0.9).abs() < 1e-6);
+    }
+
+    #[test]
+    fn zero_delta_and_clamped_moves_emit_no_set() {
+        let mut dial = continuous();
+        dial.handle(DialInput::PointerDown { y: 100.0 });
+        assert!(
+            dial.handle(DialInput::PointerMove {
+                y: 100.0,
+                fine: false
+            })
+            .is_empty(),
+            "a zero-delta move emits no Set"
+        );
+        dial.handle(DialInput::PointerUp);
+        dial.handle(DialInput::Key {
+            key: ControlKey::End,
+            fine: false,
+        });
+        dial.handle(DialInput::PointerDown { y: 300.0 });
+        assert!(
+            dial.handle(DialInput::PointerMove {
+                y: 50.0,
+                fine: false
+            })
+            .is_empty(),
+            "a move pinned at the clamp emits no Set"
+        );
+        dial.handle(DialInput::PointerUp);
     }
 }
 ```
@@ -449,6 +534,7 @@ impl DialModel {
         let mut out = Vec::new();
         if !enabled {
             self.drag_last_y = None;
+            self.mode.scroll_ended();
             self.gesture.end(&mut out);
         }
         self.enabled = enabled;
@@ -499,7 +585,8 @@ impl DialModel {
                 self.gesture.begin(&mut out);
             }
             DialInput::PointerMove { y, fine } => {
-                if let Some(last) = self.drag_last_y.replace(y) {
+                if let Some(last) = self.drag_last_y {
+                    self.drag_last_y = Some(y);
                     let target = self.mode.drag(&self.meta, self.value, last - y, fine);
                     self.move_to(target, &mut out);
                 }
@@ -554,7 +641,7 @@ impl DialModel {
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 47 tests (38 + 9 dial).
+Expected: PASS, 52 tests (40 + 12 dial).
 
 - [ ] **Step 6: Gate and commit**
 

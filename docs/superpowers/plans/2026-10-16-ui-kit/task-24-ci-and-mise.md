@@ -75,8 +75,12 @@ In `.github/workflows/ci.yml`, job `rust`:
         continue-on-error: true
         run: |
           cargo build -p infamous-gallery
+          # `timeout 60` is the wall-clock guard: the gallery closes itself by counting
+          # SyncTicks (CloseAfterTicks), and a window may run at most ONE started timer
+          # (the modify_timer busy-loop hazard in shared-constraints' verified facts), so
+          # if the tick source ever stops there is no other clock to end the step with.
           xvfb-run -a -s "-screen 0 1280x800x24" sh -c '
-            LIBGL_ALWAYS_SOFTWARE=1 target/debug/infamous-gallery --seconds 6 &
+            LIBGL_ALWAYS_SOFTWARE=1 timeout 60 target/debug/infamous-gallery --seconds 6 &
             pid=$!
             sleep 4
             import -window root gallery.png
@@ -107,8 +111,15 @@ Add to `mise.toml` after `ui-kit-headless`:
 ```toml
 [tasks.gallery]
 description = "Run the ui-kit widget gallery"
-run = "cargo run -p infamous-gallery"
+run = "cargo run -p infamous-gallery --"
 ```
+
+**Deviation (mirrored 2026-10-19, Step 3 executed):** the snippet above was corrected to
+`run = "cargo run -p infamous-gallery --"` — mise appends user arguments raw to an inline
+command (its documented behaviour), so without the separator `mise run gallery -- --smoke-test`
+reaches cargo as `cargo run -p infamous-gallery --smoke-test` and cargo rejects it; with the
+separator the gallery's own flags (`--light`, `--smoke-test`, `--seconds N`) pass through, and
+a bare `mise run gallery` is unchanged. Verified locally both ways.
 
 - [ ] **Step 4: Validate the YAML and the commands**
 

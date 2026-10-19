@@ -34,7 +34,10 @@ impl Harness {
 
 `install` adds both token sheets, `widgets.css`, then the optional user stylesheet, activates the
 theme class on the window root, and builds the `ThemeManager`. The user file is read from disk, so
-`ThemeEvent::Reload` (and F5 in a debug build) picks up edits; it is loaded last, so it wins.
+the composition root can bind any key (say F5 in a debug build) to `ThemeEvent::Reload` to pick up
+edits — the kit binds no keys itself; the user stylesheet is loaded last, so it wins. A `user_css`
+path that fails to load is ignored: nothing is logged (U14) and no error is returned, so the
+composition root should pass a path it has verified.
 
 Two Vizia facts this task depends on (both found by experiment on 2026-10-16):
 
@@ -87,15 +90,21 @@ pub const SCROLL_IDLE: Duration = Duration::from_millis(400);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SyncTick;
 
+impl SyncTick {
+    /// The event every sync tick delivers: root-targeted, propagated to the whole subtree.
+    /// The timer and the test harness both build their tick through this, so they cannot diverge.
+    pub(crate) fn event() -> Event {
+        Event::new(Self)
+            .target(Entity::root())
+            .propagate(Propagation::Subtree)
+    }
+}
+
 /// Starts the sync timer for the window being built. Call once, from the build closure.
 pub fn start_sync(cx: &mut Context) {
     let timer = cx.add_timer(SYNC_INTERVAL, None, |cx, action| {
         if let TimerAction::Tick(_) = action {
-            cx.emit_custom(
-                Event::new(SyncTick)
-                    .target(Entity::root())
-                    .propagate(Propagation::Subtree),
-            );
+            cx.emit_custom(SyncTick::event());
         }
     });
     cx.start_timer(timer);
@@ -141,16 +150,16 @@ impl Harness {
     }
 
     /// Delivers a [`SyncTick`](super::SyncTick) to every view.
+    // Used by the widget tests of Tasks 17-21; the dead-code lint would fire until they land.
+    #[allow(dead_code)]
     pub fn sync(&mut self) {
-        self.backend.send_event(
-            Event::new(super::SyncTick)
-                .target(Entity::root())
-                .propagate(Propagation::Subtree),
-        );
+        self.backend.send_event(super::SyncTick::event());
         self.flush();
     }
 
     /// Holds or releases the Shift key for the following events.
+    // Used by the widget tests of Tasks 17-21; the dead-code lint would fire until they land.
+    #[allow(dead_code)]
     pub fn set_shift(&mut self, held: bool) {
         *self.backend.modifiers() = if held {
             Modifiers::SHIFT
@@ -170,6 +179,12 @@ impl Default for Harness {
     }
 }
 ```
+
+> **Deviation (Task 16, 2026-10-18):** `sync` and `set_shift` carry `#[allow(dead_code)]` in the
+> snippet above and in the committed code. The plan's scratch verification had the full crate
+> (Tasks 17-21's widget tests use both methods), but the incremental build reaches Task 16 alone,
+> so the workspace's `-D warnings` clippy gate flags them as never used. The allow is harmless
+> once the later tasks land (unlike `#[expect]`, a satisfied `#[allow]` never warns).
 
 `crates/ui-kit/src/gui/theme.rs` (tests only for now):
 
@@ -215,6 +230,30 @@ mod tests {
         assert_eq!(colour, Color::rgb(0x12, 0x34, 0x56));
         std::fs::remove_dir_all(dir).ok();
     }
+
+    #[test]
+    fn reload_picks_up_edits_to_the_user_stylesheet() {
+        let dir = std::env::temp_dir().join(format!("ui-kit-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("user.css");
+        std::fs::write(&path, ".ui-theme-dark { --ui-surface: #123456; }").unwrap();
+        let mut harness = Harness::new();
+        install(harness.cx(), ThemeId::Dark, Some(path.clone()));
+        harness.cx().add_stylesheet(PROBE).unwrap();
+        let probe = Element::new(harness.cx()).class("probe").entity();
+        assert_eq!(
+            probe_colour(&mut harness, probe),
+            Color::rgb(0x12, 0x34, 0x56)
+        );
+        // Edit the file on disk; nothing changes until the theme is reloaded.
+        std::fs::write(&path, ".ui-theme-dark { --ui-surface: #654321; }").unwrap();
+        harness.send(Entity::root(), ThemeEvent::Reload);
+        assert_eq!(
+            probe_colour(&mut harness, probe),
+            Color::rgb(0x65, 0x43, 0x21)
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
 }
 ```
 
@@ -241,8 +280,11 @@ use crate::theme::{ThemeId, widgets_css};
 ///
 /// Both token sets are always loaded; the active one is chosen by a class on the window root, so
 /// switching never has to remove a stylesheet. `user_css` is loaded last and can redefine tokens or
-/// restyle any `ui-` class; it is read from disk, so [`ThemeEvent::Reload`] (or F5 in a debug build)
-/// picks up edits.
+/// restyle any `ui-` class; it is read from disk, so the composition root can bind any key (say F5
+/// in a debug build) to [`ThemeEvent::Reload`] to pick up edits — the kit itself binds no keys.
+///
+/// A `user_css` path that fails to load is ignored: nothing is logged (U14) and no error is
+/// returned — the composition root should pass a path it has verified.
 pub fn install(cx: &mut Context, theme: ThemeId, user_css: Option<PathBuf>) {
     for id in ThemeId::ALL {
         cx.add_stylesheet(id.tokens()).ok();
@@ -311,7 +353,7 @@ impl Model for ThemeManager {
 - [ ] **Step 4: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 79 unit tests (77 + 2 gui theme) and 3 `theme_contract` tests.
+Expected: PASS: 99 unit tests (96 + 3 gui theme) and 5 `theme_contract` tests.
 `the_root_class_selects_which_token_set_a_widget_sees` is the proof for decision U13: a probe
 element styled `background-color: var(--ui-surface)` resolves to `#1b1d21` under the dark class and
 to `#f4f5f7` after `ThemeEvent::Select(ThemeId::Light)`.

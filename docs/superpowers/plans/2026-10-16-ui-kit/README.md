@@ -48,7 +48,7 @@ the code.
 
 | Phase | Tasks | What it delivers |
 |---|---|---|
-| A — Skeleton | 0-3 | Verified Vizia API and repo state, pinned layer rules, the dependency-policy decision (`BSL-1.0`, two unmaintained crates), the crate with its headless guard |
+| A — Skeleton | 0-3 | Verified Vizia API and repo state, pinned layer rules, the dependency-policy decision (`BSL-1.0`, five unmaintained crates), the crate with its headless guard |
 | B — Value core | 4-6 | `Normalized`, `ValueRange` (linear, log, power), `Steps`, `ValueFormat` |
 | C — Binding and input logic | 7-14 | `ParamBinding`/`ParamMeta`/`MemoryBinding`, effects, gesture tracker, controller, the dial model (free and stepped), the slider model, meter ballistics, toggle and selector models |
 | D — Theme | 15-16 | Tokens, `ThemeId`, CSS contract tests; sync timer, test harness, `install` and `ThemeManager` |
@@ -61,7 +61,7 @@ the code.
 |---|---|---|
 | 0 | Verify the repo; pin and check the Vizia API; licence probe | [task-00-repo-and-api-inventory.md](task-00-repo-and-api-inventory.md) |
 | 1 | Pin the `ui-kit` layer rules in `xtask arch-check` | [task-01-arch-check-rules.md](task-01-arch-check-rules.md) |
-| 2 | Dependency policy: allow `BSL-1.0`, acknowledge two unmaintained crates; pin `vizia_core` | [task-02-licence-policy.md](task-02-licence-policy.md) |
+| 2 | Dependency policy: allow `BSL-1.0`, acknowledge five unmaintained crates; pin `vizia_core` | [task-02-licence-policy.md](task-02-licence-policy.md) |
 | 3 | The `ui-kit` crate skeleton and the headless guard | [task-03-crate-skeleton.md](task-03-crate-skeleton.md) |
 | 4 | `Normalized` and `ValueRange` | [task-04-normalized-and-range.md](task-04-normalized-and-range.md) |
 | 5 | `Steps` | [task-05-steps.md](task-05-steps.md) |
@@ -158,7 +158,7 @@ Rules:
   security-sensitive (for example a RustSec advisory on a Vizia dependency); you would have to push,
   merge or rebase; a task file is contradicted by the real code or by Vizia and the fix is not
   obvious; the same task has failed twice; or a task says so. The planned human decisions are:
-  U1 before Task 2 (allow BSL-1.0 and acknowledge two unmaintained-crate advisories), U3 before Task 25 (bundle Inter), the first CI run after Task
+  U1 before Task 2 (allow BSL-1.0 and acknowledge five unmaintained-crate advisories — the original two plus the three Task 0 found, human-approved 2026-10-18), U3 before Task 25 (bundle Inter), the first CI run after Task
   24, and U2 at the end of Task 26 (how plugin editors embed). Report state from the ledger when you
   stop.
 

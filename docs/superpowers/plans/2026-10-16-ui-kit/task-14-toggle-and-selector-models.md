@@ -153,6 +153,61 @@ mod tests {
         assert!(five.is_segmented());
         assert!(!presets().is_segmented());
     }
+
+    #[test]
+    fn a_disabled_selector_ignores_input() {
+        let mut selector = presets();
+        selector.set_enabled(false);
+        assert!(selector.handle(SelectorInput::Next).is_empty());
+        assert_eq!(selector.index(), 0);
+        // A scroll while disabled leaves no residue in the accumulator: once
+        // re-enabled, half a notch is still just half a notch.
+        assert!(selector.handle(SelectorInput::Scroll(0.5)).is_empty());
+        selector.set_enabled(true);
+        assert!(selector.handle(SelectorInput::Scroll(0.5)).is_empty());
+        assert_eq!(selector.index(), 0);
+        assert_eq!(selector.handle(SelectorInput::Next).len(), 3);
+        assert_eq!(selector.index(), 1);
+    }
+
+    #[test]
+    fn non_finite_scrolls_are_ignored() {
+        let mut selector = presets();
+        assert!(selector.handle(SelectorInput::Scroll(f32::NAN)).is_empty());
+        assert!(
+            selector
+                .handle(SelectorInput::Scroll(f32::INFINITY))
+                .is_empty()
+        );
+        assert_eq!(selector.index(), 0);
+        // The accumulator survives: a real notch still does nothing on its own…
+        assert!(selector.handle(SelectorInput::Scroll(0.5)).is_empty());
+        // …and a second one steps exactly once, so NaN never poisoned the residue.
+        assert_eq!(selector.handle(SelectorInput::Scroll(0.5)).len(), 3);
+        assert_eq!(selector.index(), 1);
+    }
+
+    #[test]
+    fn huge_scrolls_clamp_to_the_ends_without_overflowing() {
+        let mut selector = presets();
+        selector.handle(SelectorInput::Pick(3));
+        assert_eq!(selector.handle(SelectorInput::Scroll(1e30)).len(), 3);
+        assert_eq!(
+            selector.index(),
+            6,
+            "a huge scroll clamps to the last option"
+        );
+        assert_eq!(selector.handle(SelectorInput::Scroll(-1e30)).len(), 3);
+        assert_eq!(
+            selector.index(),
+            0,
+            "a huge negative scroll clamps to the first"
+        );
+        // The accumulator drained: a fresh half notch is just half a notch.
+        assert!(selector.handle(SelectorInput::Scroll(0.5)).is_empty());
+        assert_eq!(selector.handle(SelectorInput::Scroll(0.5)).len(), 3);
+        assert_eq!(selector.index(), 1);
+    }
 }
 ```
 
@@ -344,10 +399,18 @@ impl SelectorModel {
             SelectorInput::Previous => self.index.saturating_sub(1),
             SelectorInput::Pick(index) => index.min(last),
             SelectorInput::Scroll(notches) => {
+                // A non-finite notch count would poison the accumulator (NaN makes every
+                // later scroll truncate to zero), and a huge finite one saturates the i64
+                // cast, so the index add must saturate rather than overflow.
+                if !notches.is_finite() {
+                    return out;
+                }
                 self.scroll_accumulated += notches;
                 let whole = self.scroll_accumulated.trunc();
                 self.scroll_accumulated -= whole;
-                (self.index as i64 + whole as i64).clamp(0, last as i64) as usize
+                (self.index as i64)
+                    .saturating_add(whole as i64)
+                    .clamp(0, last as i64) as usize
             }
         };
         if target != self.index {
@@ -362,7 +425,7 @@ impl SelectorModel {
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features`
-Expected: PASS, 75 tests (66 + 3 toggle + 6 selector). The headless core is complete.
+Expected: PASS, 92 tests (80 + 3 toggle + 9 selector). The headless core is complete.
 
 - [ ] **Step 6: Gate and commit**
 

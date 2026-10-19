@@ -40,7 +40,7 @@ the umbrella is
   functions of integration tests (`tests/*.rs`): such files start with an inner `#![allow(...)]` for
   exactly the lints they need.
 - Licences: only MIT/Apache/BSD/ISC/Zlib/CC0/Unicode/BSL-1.0 and MPL-2.0 (unmodified);
-  `cargo deny check` must pass after every dependency change (licences, bans, sources and advisories; Task 2 records the two accepted `unmaintained` advisories `RUSTSEC-2025-0057` and `RUSTSEC-2026-0192`, nothing else may be ignored without the human). New dependencies and their pins:
+  `cargo deny check` must pass after every dependency change (licences, bans, sources and advisories; Task 2 records the five accepted `unmaintained` advisories `RUSTSEC-2025-0057`, `RUSTSEC-2026-0192`, `RUSTSEC-2026-0370`, `RUSTSEC-2026-0371` and `RUSTSEC-2026-0372` — the last three added 2026-10-18 after Task 0's probe, all via accesskit's Linux accessibility (AT-SPI) chain in apps and the gallery, human-approved as part of U1 — nothing else may be ignored without the human). New dependencies and their pins:
   `vizia_core =0.4.0` (no default features), `vizia =0.4.0` (only in `apps/gallery`, features
   `winit x11 wayland accesskit`), `thiserror` (already in the workspace). Never enable the
   `clipboard` or `markdown` features of Vizia (they bring `BSL-1.0` crates beyond the allowed one and
@@ -59,7 +59,7 @@ Task 0 re-checks each against the registry source. They were verified on 2026-10
 |---|---|
 | `vizia 0.4.0` (crates.io, MIT) is signal-based (`Signal`, `Memo`, `Res`), not lens-based | Widget state is `Signal<T>`; `Signal::set`/`get` need no context |
 | `vizia_core 0.4.0` has no default features; `vizia` adds the winit backend | `ui-kit` uses `vizia_core`; `apps/gallery` uses `vizia` |
-| `vizia_baseview` and `vizia-plug` are not on crates.io; Vizia's workspace pins a git baseview fork | Plugin editors are decision U2 / Task 26 |
+| `vizia_baseview` and `vizia-plug` are not on crates.io; Vizia's workspace pins a git baseview fork (true for the 0.4.0 tag) — **2026-10-19, Task 26:** `baseview` itself is on crates.io since 2026-05 (MIT OR Apache-2.0, RustAudio) and Vizia's default branch pins `baseview =0.2.2` from the registry | Plugin editors are decision U2 / Task 26; see EDITOR-SPIKE.md |
 | `View::event(&mut self, &mut EventContext, &mut Event)`, `View::element()` names the CSS element | Views are thin shells over the models |
 | `EventContext::{modifiers(), mouse(), bounds(), capture(), release(), is_disabled()}` are public; `cx.mouse.cursor_y` is read through `mouse()` | Fine modifier is `cx.modifiers().shift()` |
 | `WindowEvent::MouseScroll(x, y)`: lines for a wheel; pixel deltas are divided by 20 by the winit backend | `y` is used as notches unchanged |
@@ -68,6 +68,7 @@ Task 0 re-checks each against the registry source. They were verified on 2026-10
 | `Context::toggle_class` does nothing on the root entity; `EventContext::toggle_class` works | `install` activates the theme via `EventContext` |
 | A headless `Context` + `BackendContext` + `events::EventManager::flush_events` delivers events and resolves styles without a window | `gui::testing::Harness` |
 | Properties used in `widgets.css` (`width`, `height`, `background-color`, `color`, `corner-radius`, `border-width`, `border-color`, `alignment`, `layout-type`, `gap`, `padding`, `font-size`, `text-align`, `opacity`, `outline-*`, pseudo-classes `:checked :disabled :hover :focus-visible`) appear in Vizia's own themes | Whether `var()` works for lengths is unverified: tokens are colours only |
+| `Context::start_timer` routes through `modify_timer`, whose `while let` re-peeks a non-matching head without ever advancing — starting a *second* timer while another one runs busy-loops one core at 100 % before the window is even created (found 2026-10-19 by core dump, registry source confirmed) | A window may run at most ONE started timer; compose other periodic work on the `SyncTick` timer (Task 23's `CloseAfterTicks` closes the smoke test on it) |
 
 ## Design decisions
 
@@ -103,7 +104,7 @@ The decisions U1-U17 live in the spec. The ones a worker meets most:
 6. **The CSS contract** and that no widget needs a colour that is not a token.
 7. **Accessibility.** Each widget sets role, name, numeric/text value; keyboard reaches every action
    a mouse can.
-8. **Licences and pins.** `deny.toml` changes are only `BSL-1.0` and the two documented advisory ignores; Vizia stays `=0.4.0`; no new
+8. **Licences and pins.** `deny.toml` changes are only `BSL-1.0` and the five documented advisory ignores (U1 as extended 2026-10-18); Vizia stays `=0.4.0`; no new
    dependency beyond the three named above.
 
 ## File Structure
@@ -131,6 +132,7 @@ crates/ui-kit/
 apps/gallery/{Cargo.toml,src/{main,options}.rs}   the widget gallery                            (Task 23)
 .github/workflows/ci.yml                          UI build, headless guard, smoke tests         (Task 24)
 docs/superpowers/plans/2026-10-16-ui-kit/{API-NOTES,CI-NOTES,EDITOR-SPIKE,LEDGER}.md          (Tasks 0, 24, 26)
+THIRD_PARTY.md                                                    font provenance + OFL    (Task 25)
 ```
 
 ## How this plan was verified (and what that does not prove)
