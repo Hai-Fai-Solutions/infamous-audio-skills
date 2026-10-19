@@ -67,3 +67,22 @@ one static gain (`mix_render_mode`), as v0.11.0 did, and runs without the safety
 
 Checks: `mise run rs-check`; stress run: `mise run rs-bench`; real device:
 `cargo test -p infamous-adapter-engine --test device_smoke -- --ignored`.
+
+## UI kit
+
+`crates/ui-kit` provides the Vizia widgets for the app and the plugin editors: `Dial` (free-running
+or stepped), `labeled_slider`, `Meter`, `Toggle`/`Toggle::bypass`, `Selector`, layout helpers and a
+generated `param_panel`. Design: `docs/superpowers/specs/2026-10-16-ui-kit-design.md`.
+
+- **Binding.** A widget drives a `ParamBinding` through a `Controller`. The host implements the
+  trait: a plugin forwards to its framework's parameter setter (`begin_gesture`, `set_normalized`,
+  `end_gesture`), the app sends `BeginGesture`/`SetParam`/`EndGesture` commands. Everything runs on
+  the GUI thread; implementations must not block. Pass an error handler to the `Controller` and log
+  with the fields `ui.widget`, `ui.param.id`, `ui.gesture`, `error.type`; `ui-kit` itself never logs.
+- **Meters** read a wait-free `MeterSource` (atomics published by the engine or plugin).
+- **Window setup.** In the build closure of the window: `gui::install(cx, ThemeId::Dark, user_css)`
+  then `gui::start_sync(cx)`; give the root view the class `ui-surface`. Themes switch with
+  `ThemeEvent::Select`; a user CSS file overrides tokens (`.ui-theme-dark { --ui-accent: ... }`).
+- **Headless core.** `cargo test -p infamous-ui-kit --no-default-features` (`mise run ui-kit-headless`)
+  builds and tests everything except the views, without Vizia or Skia.
+- **Editors in plugins.** See `docs/superpowers/plans/2026-10-16-ui-kit/EDITOR-SPIKE.md`.

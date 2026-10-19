@@ -59,7 +59,7 @@ Task 0 re-checks each against the registry source. They were verified on 2026-10
 |---|---|
 | `vizia 0.4.0` (crates.io, MIT) is signal-based (`Signal`, `Memo`, `Res`), not lens-based | Widget state is `Signal<T>`; `Signal::set`/`get` need no context |
 | `vizia_core 0.4.0` has no default features; `vizia` adds the winit backend | `ui-kit` uses `vizia_core`; `apps/gallery` uses `vizia` |
-| `vizia_baseview` and `vizia-plug` are not on crates.io; Vizia's workspace pins a git baseview fork | Plugin editors are decision U2 / Task 26 |
+| `vizia_baseview` and `vizia-plug` are not on crates.io; Vizia's workspace pins a git baseview fork (true for the 0.4.0 tag) — **2026-10-19, Task 26:** `baseview` itself is on crates.io since 2026-05 (MIT OR Apache-2.0, RustAudio) and Vizia's default branch pins `baseview =0.2.2` from the registry | Plugin editors are decision U2 / Task 26; see EDITOR-SPIKE.md |
 | `View::event(&mut self, &mut EventContext, &mut Event)`, `View::element()` names the CSS element | Views are thin shells over the models |
 | `EventContext::{modifiers(), mouse(), bounds(), capture(), release(), is_disabled()}` are public; `cx.mouse.cursor_y` is read through `mouse()` | Fine modifier is `cx.modifiers().shift()` |
 | `WindowEvent::MouseScroll(x, y)`: lines for a wheel; pixel deltas are divided by 20 by the winit backend | `y` is used as notches unchanged |

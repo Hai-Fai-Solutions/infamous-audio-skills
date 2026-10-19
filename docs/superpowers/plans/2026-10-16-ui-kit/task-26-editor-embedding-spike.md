@@ -110,4 +110,12 @@ git commit -m "docs(ui-kit): record the plugin-editor embedding spike and add th
 **Stop and ask the human** with the recommendation for U2. Whatever the answer, sub-project 3 is
 complete here: the widgets, the binding, the themes and the gallery do not depend on it.
 
+**Correction applied 2026-10-19 (Task 26 execution):** Step 1 assumed Vizia's workspace pins
+`baseview` to a git fork — true for the `0.4.0` release tag (`vizia/baseview` rev `77fec022`), but
+on the default branch (`426d2e7`, 2026-08-21) the pin is the **crates.io package**
+`baseview = "0.2.2"`: baseview was published from `github.com/RustAudio/baseview` in May 2026 and
+the fork is no longer used. Step 3's inspection therefore ran against the crates.io `0.2.2`
+source plus both git-fork revisions (all X11-only on Linux). Step 4's alternatives are unchanged;
+the recommendation is (c) now with (a) as the committed route — see EDITOR-SPIKE.md.
+
 **Expected output:** `rs-check` green; one commit; the human has the U2 recommendation.
