@@ -15,7 +15,8 @@
 ```rust
 pub struct Meter { /* source, ballistics, fill/hold/text signals, class state, last_tick */ }  // impl View
 impl Meter {
-    pub fn new(cx: &mut Context, source: Rc<dyn MeterSource>, kind: MeterKind) -> Handle<'_, Self>;
+    pub fn new(cx: &mut Context, source: Rc<dyn MeterSource>, kind: MeterKind,
+               name: impl Into<String>) -> Handle<'_, Self>;
 }
 ```
 
@@ -24,7 +25,9 @@ plugin; the audio thread is never touched), advances the ballistics by the real 
 the `fill`, `hold` and `text` signals, and toggles the classes `clipped` (a `Level` meter reached
 0 dBFS; cleared by a click on the meter) and `hot` (level above -6 dB). A `GainReduction` meter has the
 class `gain-reduction`. Structure: a bar element whose width follows `fill`, an absolutely
-positioned hold marker at `hold`. Role `Meter`; the text value is the held peak.
+positioned hold marker at `hold`. Role `Meter` under a `name` the caller passes in (a meter has
+no parameter meta to take it from — phase E review addition, mirroring how the other views get
+their name); the text value is the held peak.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -95,12 +98,26 @@ mod tests {
     fn a_sync_tick_pulls_a_reading_into_the_bar() {
         let mut harness = Harness::new();
         let source = Rc::new(Fixed(Cell::new(-30.0)));
-        let meter = Meter::new(harness.cx(), source.clone(), MeterKind::Level).entity();
+        let meter = Meter::new(harness.cx(), source.clone(), MeterKind::Level, "Output").entity();
         harness.sync();
         // The tick read the source: -30 dBFS fills half of the -60..0 range.
         assert_eq!(
             drawn(&mut harness, meter),
             (0.5, "-30.0 dB".to_owned(), false)
+        );
+        // Focus 7: the meter reaches assistive tech as a Meter under the caller's name,
+        // carrying the reading as text value and percent-of-range as numeric value.
+        harness.backend.process_tree_updates();
+        assert!(
+            harness.cx().tree_updates.iter().flatten().any(|update| {
+                update.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Meter
+                        && node.label() == Some("Output")
+                        && node.value() == Some("-30.0 dB")
+                        && node.numeric_value() == Some(50.0)
+                })
+            }),
+            "the meter is exposed with its caller-supplied name and the current reading"
         );
         assert!(
             !has_class(&mut harness, meter, "hot"),
@@ -145,10 +162,37 @@ mod tests {
     }
 
     #[test]
+    fn a_disabled_meter_ignores_the_clip_clear_click() {
+        let mut harness = Harness::new();
+        let source = Rc::new(Fixed(Cell::new(0.0)));
+        // The Handle modifier consumes the handle, so disable in one expression; the
+        // enabled direction is already pinned by `a_sync_tick_pulls_a_reading_into_the_bar`.
+        let meter = Meter::new(harness.cx(), source.clone(), MeterKind::Level, "Output")
+            .disabled(true)
+            .entity();
+        harness.sync();
+        assert!(
+            drawn(&mut harness, meter).2,
+            "the tick still latches the clip while disabled — the display keeps working"
+        );
+        harness.send(meter, WindowEvent::MouseDown(MouseButton::Left));
+        assert!(
+            drawn(&mut harness, meter).2,
+            "a disabled meter ignores the clip-clear click"
+        );
+    }
+
+    #[test]
     fn a_gain_reduction_meter_builds() {
         let mut harness = Harness::new();
         let source = Rc::new(Fixed(Cell::new(6.0)));
-        let meter = Meter::new(harness.cx(), source.clone(), MeterKind::GainReduction).entity();
+        let meter = Meter::new(
+            harness.cx(),
+            source.clone(),
+            MeterKind::GainReduction,
+            "Gain Reduction",
+        )
+        .entity();
         harness.sync();
         // 6 dB of a 0..24 range is a quarter bar, and a gain-reduction meter never clips.
         assert_eq!(
@@ -162,27 +206,6 @@ mod tests {
         assert!(
             !has_class(&mut harness, meter, "clipped"),
             "positive reduction is never a clip"
-        );
-    }
-
-    #[test]
-    fn a_disabled_meter_ignores_the_clip_clear_click() {
-        let mut harness = Harness::new();
-        let source = Rc::new(Fixed(Cell::new(0.0)));
-        // The Handle modifier consumes the handle, so disable in one expression; the
-        // enabled direction is already pinned by `a_sync_tick_pulls_a_reading_into_the_bar`.
-        let meter = Meter::new(harness.cx(), source.clone(), MeterKind::Level)
-            .disabled(true)
-            .entity();
-        harness.sync();
-        assert!(
-            drawn(&mut harness, meter).2,
-            "the tick still latches the clip while disabled — the display keeps working"
-        );
-        harness.send(meter, WindowEvent::MouseDown(MouseButton::Left));
-        assert!(
-            drawn(&mut harness, meter).2,
-            "a disabled meter ignores the clip-clear click"
         );
     }
 }
@@ -228,12 +251,19 @@ pub struct Meter {
 }
 
 impl Meter {
-    /// Builds a meter of the given kind reading `source`.
-    pub fn new(cx: &mut Context, source: Rc<dyn MeterSource>, kind: MeterKind) -> Handle<'_, Self> {
+    /// Builds a meter of the given kind reading `source`, labelled `name` for assistive
+    /// tech (a meter has no [`ParamMeta`](crate::binding::ParamMeta) to take it from).
+    pub fn new(
+        cx: &mut Context,
+        source: Rc<dyn MeterSource>,
+        kind: MeterKind,
+        name: impl Into<String>,
+    ) -> Handle<'_, Self> {
         let ballistics = match kind {
             MeterKind::Level => MeterBallistics::level(),
             MeterKind::GainReduction => MeterBallistics::gain_reduction(),
         };
+        let name = name.into();
         let fill = Signal::new(ballistics.fill());
         let hold = Signal::new(ballistics.hold_fill());
         let text = Signal::new(ballistics.text());
@@ -262,6 +292,7 @@ impl Meter {
         .class("ui-meter")
         .toggle_class("gain-reduction", kind == MeterKind::GainReduction)
         .role(Role::Meter)
+        .name(name)
         // Percent of range (fill × 100), not the plain value; the real unit travels in
         // `text_value`.
         .numeric_value(fill.map(|f| f64::from(*f) * 100.0))
@@ -376,11 +407,14 @@ Append to `crates/ui-kit/assets/themes/widgets.css`:
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 111 unit tests (108 + 3 meter) and 5 `theme_contract` tests. The two meter tests
+Expected: PASS: 112 unit tests (109 + 3 meter) and 5 `theme_contract` tests. The two meter tests
 pull a reading into the fill/text state on a tick, pin the `hot`/`clipped`/`gain-reduction`
 classes (read back headlessly through `EventContext::get_entities_by_class`), and check that a
 click clears the clip latch; the ballistics numbers themselves are additionally covered by the
-`MeterBallistics` tests (Task 13).
+`MeterBallistics` tests (Task 13). The sync-tick test also probes the accesskit node
+(`BackendContext::process_tree_updates()` → `Context::tree_updates`, the selector's proven
+Focus-7 pattern): role `Meter`, the caller-supplied name as label, the reading as text value
+and percent-of-range as numeric value — mutation-killed by dropping `.name(name)`.
 
 - [ ] **Step 6: Gate and commit**
 

@@ -205,12 +205,11 @@
 
 /* Selector */
 .ui-selector {
-    layout-type: row;
+    layout-type: column;
     alignment: center;
-    height: 26px;
+    gap: 4px;
     width: auto;
-    background-color: var(--ui-track);
-    corner-radius: 6px;
+    height: auto;
 }
 .ui-selector:focus-visible {
     outline-width: 2px;
@@ -218,6 +217,18 @@
 }
 .ui-selector:disabled {
     opacity: 0.4;
+}
+.ui-selector-caption {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+}
+.ui-selector-row {
+    layout-type: row;
+    alignment: center;
+    height: 26px;
+    width: auto;
+    background-color: var(--ui-track);
+    corner-radius: 6px;
 }
 .ui-selector-segment,
 .ui-selector-arrow {

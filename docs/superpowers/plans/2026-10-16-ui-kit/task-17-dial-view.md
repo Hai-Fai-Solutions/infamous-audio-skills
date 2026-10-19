@@ -130,13 +130,35 @@ mod tests {
         harness.send(dial, WindowEvent::MouseScroll(0.0, 1.0));
         // The wheel was just used, so `last_scroll` is fresh: a tick arriving before
         // `SCROLL_IDLE` has elapsed must leave the gesture open (the positive half — a tick
-        // *after* the idle window — is covered by `scrolling_opens_a_gesture_that_the_idle_event_closes`
-        // through `DialEvent::ScrollIdle`, since the harness has no clock).
+        // *after* the idle window — is `the_wheel_gesture_ends_when_the_sync_tick_outlives_the_idle_window`).
         harness.sync();
         assert_eq!(
             binding.calls().last(),
             Some(&BindingCall::Set(Normalized::new(0.51))),
             "a tick must not end a scroll gesture that is still open"
+        );
+    }
+
+    #[test]
+    fn the_wheel_gesture_ends_when_the_sync_tick_outlives_the_idle_window() {
+        let mut harness = Harness::new();
+        let binding = wet();
+        let dial = Dial::new(harness.cx(), Controller::new(binding.clone())).entity();
+        harness.send(dial, WindowEvent::MouseScroll(0.0, 1.0));
+        assert_eq!(
+            binding.calls().last(),
+            Some(&BindingCall::Set(Normalized::new(0.51))),
+            "the wheel opened a scroll gesture"
+        );
+        // Production ends a wheel gesture from `sync()` once `last_scroll` has outlived
+        // `SCROLL_IDLE` (the `DialEvent` above is only the test/application shortcut); the
+        // harness has no clock, so sleep past the window for real.
+        std::thread::sleep(SCROLL_IDLE + std::time::Duration::from_millis(100));
+        harness.sync();
+        assert_eq!(
+            binding.calls().last(),
+            Some(&BindingCall::End),
+            "a tick after the idle window ends the wheel gesture"
         );
     }
 
@@ -419,8 +441,11 @@ Append this section to `crates/ui-kit/assets/themes/widgets.css`:
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 105 unit tests (99 + 6 dial) and 5 `theme_contract` tests (the new rules use only
-defined tokens and no literal colour).
+Expected: PASS: 106 unit tests (99 + 7 dial) and 5 `theme_contract` tests (the new rules use only
+defined tokens and no literal colour). The seventh dial test
+`the_wheel_gesture_ends_when_the_sync_tick_outlives_the_idle_window` (phase E review addition)
+sleeps past `SCROLL_IDLE` on the real clock and pins the `sync()` elapsed branch — the only
+production path that ends a wheel gesture by timeout — for about half a second.
 
 Pointer positions need layout, which the harness does not run, so drag-by-pixel behaviour is covered
 by the `DialModel` tests (Tasks 10-11), and the geometry is checked visually in the gallery (Task 23).

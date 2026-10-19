@@ -27,7 +27,9 @@ There is deliberately no `MouseDoubleClick` arm: a double-click is two presses, 
 (the dial gives double-click meaning; a toggle must not). `SyncTick` follows the host value without
 writing back. The state drives the `:checked` pseudo-class (`.checked(on)`), which the CSS styles;
 the bypass variant styles `:checked` with the warning token. Role `Switch`; the parameter name is
-the label.
+the label, and — phase E review addition — the two spec-5 value shapes are set from the same
+`on` signal: `numeric_value` 100/0 (percent of range, like the dial/slider) and `text_value`
+"on"/"off".
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -109,6 +111,20 @@ mod tests {
             has_class(&mut harness, toggle, "bypass"),
             "the bypass build carries the class its warning-coloured `:checked` hangs on"
         );
+        // Focus 7: the switch reaches assistive tech as a Switch named for the parameter,
+        // carrying both value shapes — percent-of-range and human text — off first.
+        harness.backend.process_tree_updates();
+        assert!(
+            harness.cx().tree_updates.iter().flatten().any(|update| {
+                update.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Switch
+                        && node.label() == Some("Bypass")
+                        && node.value() == Some("off")
+                        && node.numeric_value() == Some(0.0)
+                })
+            }),
+            "the toggle is exposed as a Switch named after the parameter, off"
+        );
         harness.send(toggle, WindowEvent::MouseDown(MouseButton::Left));
         assert_eq!(
             binding.calls(),
@@ -126,6 +142,18 @@ mod tests {
         assert!(
             is_focused(&mut harness, toggle),
             "the click took keyboard focus, without the focus-visible ring"
+        );
+        // The click also pushed the new value shapes to assistive tech.
+        harness.backend.process_tree_updates();
+        assert!(
+            harness.cx().tree_updates.iter().flatten().any(|update| {
+                update.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Switch
+                        && node.value() == Some("on")
+                        && node.numeric_value() == Some(100.0)
+                })
+            }),
+            "the click pushed the on text and numeric values to assistive tech"
         );
     }
 
@@ -278,6 +306,16 @@ impl Toggle {
         .navigable(true)
         .role(Role::Switch)
         .name(name)
+        // Percent of range like the siblings (a switch's range is off..on) and the
+        // human-readable state, both from the one `on` signal.
+        .numeric_value(on.map(|on| if *on { 100.0 } else { 0.0 }))
+        .text_value(on.map(|on| {
+            if *on {
+                "on".to_owned()
+            } else {
+                "off".to_owned()
+            }
+        }))
     }
 
     fn toggle(&mut self) {
@@ -371,7 +409,7 @@ Append to `crates/ui-kit/assets/themes/widgets.css`:
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 113 unit tests (111 + 2 toggle) and 5 `theme_contract` tests. The two toggle
+Expected: PASS: 114 unit tests (112 + 2 toggle) and 5 `theme_contract` tests. The two toggle
 tests read the view state back headlessly through `DataContext::try_data::<Toggle>` (as the
 meter tests do) and through `EventContext` queries (`is_checked`, `get_entities_by_class`,
 `is_focused`): the click test pins the whole `Begin Set(1) End` gesture, that the view turned on,
@@ -381,7 +419,11 @@ activation is release-only, so Space, Enter and NumpadEnter releases each flip t
 the plain build has no `bypass` class, and both halves of the sync tick: the host's on state is
 pulled into the view (`drawn` and `:checked` become true) while no call reaches the binding (no
 echo). The view's `set_enabled(!cx.is_disabled())` wiring is pinned one level down by Task 14's
-`a_disabled_toggle_ignores_clicks` (the same shape as the dial's view-level gap).
+`a_disabled_toggle_ignores_clicks` (the same shape as the dial's view-level gap). The click test
+additionally probes the accesskit node (the selector's proven `process_tree_updates` pattern):
+role `Switch`, the parameter's name as label, and `value`/`numeric_value` before the click
+("off"/0) and after it ("on"/100) — phase E review addition, mutation-killed by dropping either
+new attribute.
 
 - [ ] **Step 6: Gate and commit**
 

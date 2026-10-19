@@ -48,6 +48,16 @@ impl Toggle {
         .navigable(true)
         .role(Role::Switch)
         .name(name)
+        // Percent of range like the siblings (a switch's range is off..on) and the
+        // human-readable state, both from the one `on` signal.
+        .numeric_value(on.map(|on| if *on { 100.0 } else { 0.0 }))
+        .text_value(on.map(|on| {
+            if *on {
+                "on".to_owned()
+            } else {
+                "off".to_owned()
+            }
+        }))
     }
 
     fn toggle(&mut self) {
@@ -152,6 +162,20 @@ mod tests {
             has_class(&mut harness, toggle, "bypass"),
             "the bypass build carries the class its warning-coloured `:checked` hangs on"
         );
+        // Focus 7: the switch reaches assistive tech as a Switch named for the parameter,
+        // carrying both value shapes — percent-of-range and human text — off first.
+        harness.backend.process_tree_updates();
+        assert!(
+            harness.cx().tree_updates.iter().flatten().any(|update| {
+                update.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Switch
+                        && node.label() == Some("Bypass")
+                        && node.value() == Some("off")
+                        && node.numeric_value() == Some(0.0)
+                })
+            }),
+            "the toggle is exposed as a Switch named after the parameter, off"
+        );
         harness.send(toggle, WindowEvent::MouseDown(MouseButton::Left));
         assert_eq!(
             binding.calls(),
@@ -169,6 +193,18 @@ mod tests {
         assert!(
             is_focused(&mut harness, toggle),
             "the click took keyboard focus, without the focus-visible ring"
+        );
+        // The click also pushed the new value shapes to assistive tech.
+        harness.backend.process_tree_updates();
+        assert!(
+            harness.cx().tree_updates.iter().flatten().any(|update| {
+                update.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Switch
+                        && node.value() == Some("on")
+                        && node.numeric_value() == Some(100.0)
+                })
+            }),
+            "the click pushed the on text and numeric values to assistive tech"
         );
     }
 

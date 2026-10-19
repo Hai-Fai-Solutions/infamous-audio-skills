@@ -39,7 +39,12 @@ impl Selector {
         model.set_host_value(controller.binding().normalized());
         let index = Signal::new(model.index());
         let segmented = model.is_segmented();
-        let name = meta.name.clone();
+        let caption = meta.name.clone();
+        let name = caption.clone();
+        // Percent-of-range denominator and the option labels for the text value; the
+        // model refuses fewer than two options, so `steps` cannot be zero.
+        let steps = (options.len() - 1) as f64;
+        let text_labels = options.clone();
 
         Some(
             Self {
@@ -48,30 +53,40 @@ impl Selector {
                 index,
             }
             .build(cx, move |cx| {
-                if segmented {
-                    for (position, option) in options.iter().enumerate() {
-                        Label::new(cx, option.clone())
-                            .class("ui-selector-segment")
-                            .checked(index.map(move |i| *i == position))
-                            .on_press(move |cx| cx.emit(SelectorEvent::Pick(position)));
+                Label::new(cx, caption)
+                    .class("ui-selector-caption")
+                    .hoverable(false);
+                HStack::new(cx, move |cx| {
+                    if segmented {
+                        for (position, option) in options.iter().enumerate() {
+                            Label::new(cx, option.clone())
+                                .class("ui-selector-segment")
+                                .checked(index.map(move |i| *i == position))
+                                .on_press(move |cx| cx.emit(SelectorEvent::Pick(position)));
+                        }
+                    } else {
+                        let labels = options.clone();
+                        Label::new(cx, "<")
+                            .class("ui-selector-arrow")
+                            .on_press(|cx| cx.emit(SelectorEvent::Previous));
+                        Label::new(cx, index.map(move |i| labels[*i].clone()))
+                            .class("ui-selector-label")
+                            .hoverable(false);
+                        Label::new(cx, ">")
+                            .class("ui-selector-arrow")
+                            .on_press(|cx| cx.emit(SelectorEvent::Next));
                     }
-                } else {
-                    let labels = options.clone();
-                    Label::new(cx, "<")
-                        .class("ui-selector-arrow")
-                        .on_press(|cx| cx.emit(SelectorEvent::Previous));
-                    Label::new(cx, index.map(move |i| labels[*i].clone()))
-                        .class("ui-selector-label")
-                        .hoverable(false);
-                    Label::new(cx, ">")
-                        .class("ui-selector-arrow")
-                        .on_press(|cx| cx.emit(SelectorEvent::Next));
-                }
+                })
+                .class("ui-selector-row");
             })
             .class("ui-selector")
             .navigable(true)
             .role(Role::RadioGroup)
-            .name(name),
+            .name(name)
+            // Percent of range (option index / last index × 100) like the dial, and the
+            // current option's label as the human-readable text value.
+            .numeric_value(index.map(move |i| *i as f64 * 100.0 / steps))
+            .text_value(index.map(move |i| text_labels[*i].clone())),
         )
     }
 
@@ -222,12 +237,18 @@ mod tests {
             "and one label showing the selected option"
         );
         assert_eq!(
+            with_class(&mut harness, selector, "ui-selector-caption").len(),
+            1,
+            "and a caption naming the parameter above the control"
+        );
+        assert_eq!(
             drawn(&mut harness, selector),
             0,
             "the view starts on the first option"
         );
         // Focus 7: the group reaches assistive tech as a RadioGroup named for the
-        // parameter, focusable like everything a mouse can reach.
+        // parameter, focusable like everything a mouse can reach, carrying the current
+        // option as text value and its position as percent-of-range numeric value.
         harness.backend.process_tree_updates();
         assert!(
             harness.cx().tree_updates.iter().flatten().any(|update| {
@@ -235,6 +256,8 @@ mod tests {
                     node.role() == Role::RadioGroup
                         && node.label() == Some("Preset")
                         && node.supports_action(Action::Focus)
+                        && node.value() == Some("Off")
+                        && node.numeric_value() == Some(0.0)
                 })
             }),
             "the selector is exposed as a focusable RadioGroup named after the parameter"
@@ -252,6 +275,21 @@ mod tests {
             drawn(&mut harness, selector),
             1,
             "the arrow pushed the view on one option"
+        );
+        // The step reached assistive tech too: text value = the option's label, numeric
+        // value = its position in the range.
+        harness.backend.process_tree_updates();
+        assert!(
+            harness.cx().tree_updates.iter().flatten().any(|update| {
+                update.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::RadioGroup
+                        && node.value() == Some("Drums")
+                        && node
+                            .numeric_value()
+                            .is_some_and(|v| (v - 100.0 / 6.0).abs() < 1e-6)
+                })
+            }),
+            "stepping updates the selector's text and numeric values"
         );
         // Arrow keys step and auto-repeat on purpose (unlike a toggle's activation
         // keys, which must fire on release): a second key-down steps again…
@@ -360,6 +398,11 @@ mod tests {
         assert!(
             with_class(&mut harness, selector, "ui-selector-arrow").is_empty(),
             "the segmented layout builds no arrows"
+        );
+        assert_eq!(
+            with_class(&mut harness, selector, "ui-selector-caption").len(),
+            1,
+            "the segmented layout captions the parameter name above the control too"
         );
         let checked: Vec<bool> = segments
             .iter()

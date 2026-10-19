@@ -23,12 +23,17 @@ impl Selector {
 ```
 
 Up to five options render as segmented buttons (`.ui-selector-segment`, the selected one
-`:checked`); more render as `<` label `>` (decision U15, no popup). Clicking a segment or an arrow
+`:checked`); more render as `<` label `>` (decision U15, no popup). The parameter name renders
+as a caption above the control (`.ui-selector-caption`, the dial's caption pattern; the pill
+moved to an inner `.ui-selector-row` so the caption sits above it — phase E review addition),
+so two selectors side by side are never unlabelled. Clicking a segment or an arrow
 emits a `SelectorEvent` to the selector (via `on_press`, which propagates upward); arrow keys
 (Up/Right next, Down/Left previous) and the scroll wheel (one option per notch, fractions
 accumulate) work too. Every change is a whole gesture. Role `RadioGroup` with `.navigable(true)`;
 the accesskit node (read back through `BackendContext::process_tree_updates()`) carries that role,
-the parameter's name and `Action::Focus`.
+the parameter's name and `Action::Focus`, plus — phase E review addition — the current option's
+label as `value` and the index as percent-of-range `numeric_value` (index / last index × 100,
+the dial's convention).
 
 The shapes below were fixed in the Task 17-20 reviews after this plan text was written; the code
 follows the fixed pattern:
@@ -166,12 +171,18 @@ mod tests {
             "and one label showing the selected option"
         );
         assert_eq!(
+            with_class(&mut harness, selector, "ui-selector-caption").len(),
+            1,
+            "and a caption naming the parameter above the control"
+        );
+        assert_eq!(
             drawn(&mut harness, selector),
             0,
             "the view starts on the first option"
         );
         // Focus 7: the group reaches assistive tech as a RadioGroup named for the
-        // parameter, focusable like everything a mouse can reach.
+        // parameter, focusable like everything a mouse can reach, carrying the current
+        // option as text value and its position as percent-of-range numeric value.
         harness.backend.process_tree_updates();
         assert!(
             harness.cx().tree_updates.iter().flatten().any(|update| {
@@ -179,6 +190,8 @@ mod tests {
                     node.role() == Role::RadioGroup
                         && node.label() == Some("Preset")
                         && node.supports_action(Action::Focus)
+                        && node.value() == Some("Off")
+                        && node.numeric_value() == Some(0.0)
                 })
             }),
             "the selector is exposed as a focusable RadioGroup named after the parameter"
@@ -196,6 +209,21 @@ mod tests {
             drawn(&mut harness, selector),
             1,
             "the arrow pushed the view on one option"
+        );
+        // The step reached assistive tech too: text value = the option's label, numeric
+        // value = its position in the range.
+        harness.backend.process_tree_updates();
+        assert!(
+            harness.cx().tree_updates.iter().flatten().any(|update| {
+                update.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::RadioGroup
+                        && node.value() == Some("Drums")
+                        && node
+                            .numeric_value()
+                            .is_some_and(|v| (v - 100.0 / 6.0).abs() < 1e-6)
+                })
+            }),
+            "stepping updates the selector's text and numeric values"
         );
         // Arrow keys step and auto-repeat on purpose (unlike a toggle's activation
         // keys, which must fire on release): a second key-down steps again…
@@ -304,6 +332,11 @@ mod tests {
         assert!(
             with_class(&mut harness, selector, "ui-selector-arrow").is_empty(),
             "the segmented layout builds no arrows"
+        );
+        assert_eq!(
+            with_class(&mut harness, selector, "ui-selector-caption").len(),
+            1,
+            "the segmented layout captions the parameter name above the control too"
         );
         let checked: Vec<bool> = segments
             .iter()
@@ -453,7 +486,12 @@ impl Selector {
         model.set_host_value(controller.binding().normalized());
         let index = Signal::new(model.index());
         let segmented = model.is_segmented();
-        let name = meta.name.clone();
+        let caption = meta.name.clone();
+        let name = caption.clone();
+        // Percent-of-range denominator and the option labels for the text value; the
+        // model refuses fewer than two options, so `steps` cannot be zero.
+        let steps = (options.len() - 1) as f64;
+        let text_labels = options.clone();
 
         Some(
             Self {
@@ -462,30 +500,40 @@ impl Selector {
                 index,
             }
             .build(cx, move |cx| {
-                if segmented {
-                    for (position, option) in options.iter().enumerate() {
-                        Label::new(cx, option.clone())
-                            .class("ui-selector-segment")
-                            .checked(index.map(move |i| *i == position))
-                            .on_press(move |cx| cx.emit(SelectorEvent::Pick(position)));
+                Label::new(cx, caption)
+                    .class("ui-selector-caption")
+                    .hoverable(false);
+                HStack::new(cx, move |cx| {
+                    if segmented {
+                        for (position, option) in options.iter().enumerate() {
+                            Label::new(cx, option.clone())
+                                .class("ui-selector-segment")
+                                .checked(index.map(move |i| *i == position))
+                                .on_press(move |cx| cx.emit(SelectorEvent::Pick(position)));
+                        }
+                    } else {
+                        let labels = options.clone();
+                        Label::new(cx, "<")
+                            .class("ui-selector-arrow")
+                            .on_press(|cx| cx.emit(SelectorEvent::Previous));
+                        Label::new(cx, index.map(move |i| labels[*i].clone()))
+                            .class("ui-selector-label")
+                            .hoverable(false);
+                        Label::new(cx, ">")
+                            .class("ui-selector-arrow")
+                            .on_press(|cx| cx.emit(SelectorEvent::Next));
                     }
-                } else {
-                    let labels = options.clone();
-                    Label::new(cx, "<")
-                        .class("ui-selector-arrow")
-                        .on_press(|cx| cx.emit(SelectorEvent::Previous));
-                    Label::new(cx, index.map(move |i| labels[*i].clone()))
-                        .class("ui-selector-label")
-                        .hoverable(false);
-                    Label::new(cx, ">")
-                        .class("ui-selector-arrow")
-                        .on_press(|cx| cx.emit(SelectorEvent::Next));
-                }
+                })
+                .class("ui-selector-row");
             })
             .class("ui-selector")
             .navigable(true)
             .role(Role::RadioGroup)
-            .name(name),
+            .name(name)
+            // Percent of range (option index / last index × 100) like the dial, and the
+            // current option's label as the human-readable text value.
+            .numeric_value(index.map(move |i| *i as f64 * 100.0 / steps))
+            .text_value(index.map(move |i| text_labels[*i].clone())),
         )
     }
 
@@ -561,12 +609,11 @@ Append to `crates/ui-kit/assets/themes/widgets.css`:
 ```css
 /* Selector */
 .ui-selector {
-    layout-type: row;
+    layout-type: column;
     alignment: center;
-    height: 26px;
+    gap: 4px;
     width: auto;
-    background-color: var(--ui-track);
-    corner-radius: 6px;
+    height: auto;
 }
 .ui-selector:focus-visible {
     outline-width: 2px;
@@ -574,6 +621,18 @@ Append to `crates/ui-kit/assets/themes/widgets.css`:
 }
 .ui-selector:disabled {
     opacity: 0.4;
+}
+.ui-selector-caption {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+}
+.ui-selector-row {
+    layout-type: row;
+    alignment: center;
+    height: 26px;
+    width: auto;
+    background-color: var(--ui-track);
+    corner-radius: 6px;
 }
 .ui-selector-segment,
 .ui-selector-arrow {
@@ -603,15 +662,19 @@ Append to `crates/ui-kit/assets/themes/widgets.css`:
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 118 unit tests (113 + 5 selector) and 5 `theme_contract` tests.
+Expected: PASS: 119 unit tests (114 + 5 selector) and 5 `theme_contract` tests.
 
 > Count note: this task originally expected 115 (113 + 2). The two planned tests were
 > strengthened (state + a11y assertions, both sync-tick halves, key auto-repeat) and three were
 > added — `the_wheel_steps_one_option_per_notch` (the plan's tests never exercised the
 > `MouseScroll` arm positively), `five_options_render_as_checked_segments` (the segmented layout
 > and its `:checked` pattern) and `a_disabled_selector_ignores_clicks_at_the_view` (Task 20's
-> recorded `set_enabled` debt, closed here per arm) — so the count is 118 and task-22's
-> expectation cascades from 117 to 120.
+> recorded `set_enabled` debt, closed here per arm) — so the count became 118 and task-22's
+> expectation cascaded from 117 to 120. The phase E review then raised the base to 114
+> (tasks 17-20 each grew by one or were already fixed), so this task's count is now 119 and
+> task-22's cascades to 122. The phase E additions asserted here: the caption entity in both
+> layouts, and the accesskit `value`/`numeric_value` pair at index 0 and after a step
+> (mutation-killed by dropping either attribute or the caption label).
 
 - [ ] **Step 6: Gate and commit**
 

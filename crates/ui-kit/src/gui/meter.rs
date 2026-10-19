@@ -28,12 +28,19 @@ pub struct Meter {
 }
 
 impl Meter {
-    /// Builds a meter of the given kind reading `source`.
-    pub fn new(cx: &mut Context, source: Rc<dyn MeterSource>, kind: MeterKind) -> Handle<'_, Self> {
+    /// Builds a meter of the given kind reading `source`, labelled `name` for assistive
+    /// tech (a meter has no [`ParamMeta`](crate::binding::ParamMeta) to take it from).
+    pub fn new(
+        cx: &mut Context,
+        source: Rc<dyn MeterSource>,
+        kind: MeterKind,
+        name: impl Into<String>,
+    ) -> Handle<'_, Self> {
         let ballistics = match kind {
             MeterKind::Level => MeterBallistics::level(),
             MeterKind::GainReduction => MeterBallistics::gain_reduction(),
         };
+        let name = name.into();
         let fill = Signal::new(ballistics.fill());
         let hold = Signal::new(ballistics.hold_fill());
         let text = Signal::new(ballistics.text());
@@ -62,6 +69,7 @@ impl Meter {
         .class("ui-meter")
         .toggle_class("gain-reduction", kind == MeterKind::GainReduction)
         .role(Role::Meter)
+        .name(name)
         // Percent of range (fill × 100), not the plain value; the real unit travels in
         // `text_value`.
         .numeric_value(fill.map(|f| f64::from(*f) * 100.0))
@@ -178,12 +186,26 @@ mod tests {
     fn a_sync_tick_pulls_a_reading_into_the_bar() {
         let mut harness = Harness::new();
         let source = Rc::new(Fixed(Cell::new(-30.0)));
-        let meter = Meter::new(harness.cx(), source.clone(), MeterKind::Level).entity();
+        let meter = Meter::new(harness.cx(), source.clone(), MeterKind::Level, "Output").entity();
         harness.sync();
         // The tick read the source: -30 dBFS fills half of the -60..0 range.
         assert_eq!(
             drawn(&mut harness, meter),
             (0.5, "-30.0 dB".to_owned(), false)
+        );
+        // Focus 7: the meter reaches assistive tech as a Meter under the caller's name,
+        // carrying the reading as text value and percent-of-range as numeric value.
+        harness.backend.process_tree_updates();
+        assert!(
+            harness.cx().tree_updates.iter().flatten().any(|update| {
+                update.nodes.iter().any(|(_, node)| {
+                    node.role() == Role::Meter
+                        && node.label() == Some("Output")
+                        && node.value() == Some("-30.0 dB")
+                        && node.numeric_value() == Some(50.0)
+                })
+            }),
+            "the meter is exposed with its caller-supplied name and the current reading"
         );
         assert!(
             !has_class(&mut harness, meter, "hot"),
@@ -233,7 +255,7 @@ mod tests {
         let source = Rc::new(Fixed(Cell::new(0.0)));
         // The Handle modifier consumes the handle, so disable in one expression; the
         // enabled direction is already pinned by `a_sync_tick_pulls_a_reading_into_the_bar`.
-        let meter = Meter::new(harness.cx(), source.clone(), MeterKind::Level)
+        let meter = Meter::new(harness.cx(), source.clone(), MeterKind::Level, "Output")
             .disabled(true)
             .entity();
         harness.sync();
@@ -252,7 +274,13 @@ mod tests {
     fn a_gain_reduction_meter_builds() {
         let mut harness = Harness::new();
         let source = Rc::new(Fixed(Cell::new(6.0)));
-        let meter = Meter::new(harness.cx(), source.clone(), MeterKind::GainReduction).entity();
+        let meter = Meter::new(
+            harness.cx(),
+            source.clone(),
+            MeterKind::GainReduction,
+            "Gain Reduction",
+        )
+        .entity();
         harness.sync();
         // 6 dB of a 0..24 range is a quarter bar, and a gain-reduction meter never clips.
         assert_eq!(

@@ -269,13 +269,35 @@ mod tests {
         harness.send(dial, WindowEvent::MouseScroll(0.0, 1.0));
         // The wheel was just used, so `last_scroll` is fresh: a tick arriving before
         // `SCROLL_IDLE` has elapsed must leave the gesture open (the positive half — a tick
-        // *after* the idle window — is covered by `scrolling_opens_a_gesture_that_the_idle_event_closes`
-        // through `DialEvent::ScrollIdle`, since the harness has no clock).
+        // *after* the idle window — is `the_wheel_gesture_ends_when_the_sync_tick_outlives_the_idle_window`).
         harness.sync();
         assert_eq!(
             binding.calls().last(),
             Some(&BindingCall::Set(Normalized::new(0.51))),
             "a tick must not end a scroll gesture that is still open"
+        );
+    }
+
+    #[test]
+    fn the_wheel_gesture_ends_when_the_sync_tick_outlives_the_idle_window() {
+        let mut harness = Harness::new();
+        let binding = wet();
+        let dial = Dial::new(harness.cx(), Controller::new(binding.clone())).entity();
+        harness.send(dial, WindowEvent::MouseScroll(0.0, 1.0));
+        assert_eq!(
+            binding.calls().last(),
+            Some(&BindingCall::Set(Normalized::new(0.51))),
+            "the wheel opened a scroll gesture"
+        );
+        // Production ends a wheel gesture from `sync()` once `last_scroll` has outlived
+        // `SCROLL_IDLE` (the `DialEvent` above is only the test/application shortcut); the
+        // harness has no clock, so sleep past the window for real.
+        std::thread::sleep(SCROLL_IDLE + std::time::Duration::from_millis(100));
+        harness.sync();
+        assert_eq!(
+            binding.calls().last(),
+            Some(&BindingCall::End),
+            "a tick after the idle window ends the wheel gesture"
         );
     }
 

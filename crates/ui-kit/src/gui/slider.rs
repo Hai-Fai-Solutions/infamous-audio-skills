@@ -308,6 +308,29 @@ mod tests {
     }
 
     #[test]
+    fn the_wheel_gesture_ends_when_the_sync_tick_outlives_the_idle_window() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        let (entity, _signals) = track(&mut harness, &binding);
+        harness.send(entity, WindowEvent::MouseScroll(0.0, 1.0));
+        assert_eq!(
+            binding.calls().last(),
+            Some(&BindingCall::Set(Normalized::new(0.51))),
+            "the wheel opened a scroll gesture"
+        );
+        // Production ends a wheel gesture from `sync()` once `last_scroll` has outlived
+        // `SCROLL_IDLE` (the `SliderEvent` shortcut has no production sender); the harness
+        // has no clock, so sleep past the window for real.
+        std::thread::sleep(SCROLL_IDLE + std::time::Duration::from_millis(100));
+        harness.sync();
+        assert_eq!(
+            binding.calls().last(),
+            Some(&BindingCall::End),
+            "a tick after the idle window ends the wheel gesture"
+        );
+    }
+
+    #[test]
     fn the_labelled_composite_builds_with_default_and_custom_margin_labels() {
         let mut harness = Harness::new();
         let binding = threshold();

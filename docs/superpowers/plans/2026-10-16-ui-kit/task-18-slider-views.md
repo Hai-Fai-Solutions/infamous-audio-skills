@@ -126,6 +126,29 @@ mod tests {
     }
 
     #[test]
+    fn the_wheel_gesture_ends_when_the_sync_tick_outlives_the_idle_window() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        let (entity, _signals) = track(&mut harness, &binding);
+        harness.send(entity, WindowEvent::MouseScroll(0.0, 1.0));
+        assert_eq!(
+            binding.calls().last(),
+            Some(&BindingCall::Set(Normalized::new(0.51))),
+            "the wheel opened a scroll gesture"
+        );
+        // Production ends a wheel gesture from `sync()` once `last_scroll` has outlived
+        // `SCROLL_IDLE` (the `SliderEvent` shortcut has no production sender); the harness
+        // has no clock, so sleep past the window for real.
+        std::thread::sleep(SCROLL_IDLE + std::time::Duration::from_millis(100));
+        harness.sync();
+        assert_eq!(
+            binding.calls().last(),
+            Some(&BindingCall::End),
+            "a tick after the idle window ends the wheel gesture"
+        );
+    }
+
+    #[test]
     fn the_labelled_composite_builds_with_default_and_custom_margin_labels() {
         let mut harness = Harness::new();
         let binding = threshold();
@@ -464,7 +487,10 @@ Append to `crates/ui-kit/assets/themes/widgets.css`:
 - [ ] **Step 5: Run to verify success**
 
 Run: `cargo test -p infamous-ui-kit`
-Expected: PASS: 108 unit tests (105 + 3 slider) and 5 `theme_contract` tests.
+Expected: PASS: 109 unit tests (105 + 4 slider) and 5 `theme_contract` tests. The fourth slider
+test `the_wheel_gesture_ends_when_the_sync_tick_outlives_the_idle_window` (phase E review
+addition) sleeps past `SCROLL_IDLE` on the real clock and pins the `sync()` elapsed branch —
+the slider's twin of the dial's production wheel-idle path — for about half a second.
 
 - [ ] **Step 6: Gate and commit**
 
