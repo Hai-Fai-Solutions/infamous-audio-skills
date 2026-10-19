@@ -1,0 +1,44 @@
+# ui-kit follow-ups — progress ledger
+
+One row per task. **Append only** — never rewrite or delete a row; this file is what survives a crash, an
+interruption or a context loss. Read it first to find where to resume. **Only the orchestrator writes
+here**, after merging a task into `feat/ui-kit-followups` (workers report a one-line note instead), so
+parallel workers never conflict on this file.
+
+**Plan:** `docs/superpowers/plans/2026-10-19-ui-kit-followups/`
+**Integration branch:** `feat/ui-kit-followups`
+**Worktrees:** `../infamous-audio-skills-wt/task-NN` on `feat/ui-kit-followups-task-NN` (shared directory: touch only your own `task-NN` and `target/`)
+**Start point:** `design/rust-rewrite` at `2aaba24` or later; never `main`
+**Started:** –
+
+Statuses: `pending` · `in-progress` · `done` · `blocked`. To record progress append a line to the **Log**
+(task, status, commit, note) — the table is the initial state only.
+
+| Task | Findings | Round | Status | Commit | Note |
+|---|---|---|---|---|---|
+| 0 | baseline, probes V1–V5 | 1 | pending | | |
+| 1 | I4 (harness) | 2 | pending | | |
+| 2 | M4, M1 (range) | 2 | pending | | |
+| 3 | M11, M14 | 2 | pending | | |
+| 4 | M13 | 2 | pending | | |
+| 5 | M3, M5, I5b | 3 | pending | | |
+| 6 | I5a/c/d | 3 | pending | | |
+| 7 | I7 | 3 | pending | | |
+| 8 | M6, M7 | 3 | pending | | |
+| 9 | I2, I6, M2, M8, I4 (dial) | 4 | pending | | |
+| 10 | I6, M2, M8, I4 (slider) | 4 | pending | | |
+| 11 | I1, M8, P7 | 4 | pending | | |
+| 12 | M8, M9 | 4 | pending | | |
+| 13 | M1 (meter), M10, I8 (range) | 5 | pending | | |
+| 14 | I3 (dial), I8 (arc, show_value) | 5 | pending | | |
+| 15 | I3 (slider) | 5 | pending | | |
+| 16 | I3 (toggle, selector) | 5 | pending | | |
+| 17 | I8 (spacer) | 6 | pending | | |
+| 18 | M12, M6 (install), P2, P3, P6 | 7 | pending | | |
+| 19 | D8, M15 (dead_code) | 6 | pending | | |
+| 20 | P1, P8 | 6 | pending | | |
+| 21 | M15, closure | 8 | pending | | |
+
+## Log
+
+(append below: `- <date> — Task N <status> at <commit>: <note>`)
