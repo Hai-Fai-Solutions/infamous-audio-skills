@@ -41,4 +41,4 @@ Statuses: `pending` · `in-progress` · `done` · `blocked`. To record progress 
 
 ## Log
 
-(append below: `- <date> — Task N <status> at <commit>: <note>`)
+- 2026-10-19 — Task 0 done at 90334b2: integration branch created from design/rust-rewrite@c52a36d; V1/V2/V4/V5 confirmed in registry source, V3 confirmed by running headless probe (exit 124 on timeout), baseline 123+6 / 96+6 tests passing, clippy and arch-check clean.
