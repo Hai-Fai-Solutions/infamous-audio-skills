@@ -22,12 +22,12 @@ pub use vizia_core::backend;
 pub use vizia_core::prelude;
 
 pub use dial::{Dial, DialEvent, DialModifiers};
-pub use fonts::{REGULAR, SEMI_BOLD};
+pub use fonts::REGULAR;
 pub use layout::{column, panel, row, spacer};
 pub use meter::Meter;
 pub use panel::{PanelIssue, param_panel};
 pub use selector::{Selector, SelectorEvent};
 pub use slider::{SliderEvent, SliderLabels, SliderSignals, SliderTrack, labeled_slider};
 pub use sync::{SCROLL_IDLE, SYNC_INTERVAL, SyncTick, TaskId, Ticker, start_sync};
-pub use theme::{ThemeEvent, ThemeManager, install};
+pub use theme::{ThemeError, ThemeEvent, ThemeManager, install};
 pub use toggle::Toggle;
