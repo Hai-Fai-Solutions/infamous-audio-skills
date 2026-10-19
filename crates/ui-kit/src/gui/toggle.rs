@@ -282,6 +282,10 @@ mod tests {
             !drawn(&mut harness, toggle) && !is_checked(&mut harness, toggle),
             "the numpad's Enter closes the Focus-7 hole"
         );
+        // The first tick after the gesture must match the written value to close the
+        // settle window; a later host change then reaches the view.
+        binding.set_from_host(Normalized::MIN);
+        harness.sync();
         binding.set_from_host(Normalized::MAX);
         harness.sync();
         assert!(

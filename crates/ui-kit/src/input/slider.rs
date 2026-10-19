@@ -4,6 +4,7 @@ use super::{
     ControlKey, Effect, FINE_FACTOR, GestureTracker, SCROLL_PER_NOTCH, fine_factor, key_target,
 };
 use crate::binding::ParamMeta;
+use crate::input::settle::Settle;
 use crate::value::Normalized;
 
 /// A window event, translated into the slider's terms. `fraction` is the pointer position along the
@@ -77,6 +78,7 @@ pub struct SliderModel {
     gesture: GestureTracker,
     anchor: Option<Anchor>,
     enabled: bool,
+    settle: Settle,
 }
 
 impl SliderModel {
@@ -91,6 +93,7 @@ impl SliderModel {
             gesture: GestureTracker::default(),
             anchor: None,
             enabled: true,
+            settle: Settle::default(),
         }
     }
 
@@ -137,9 +140,13 @@ impl SliderModel {
 
     /// Takes a value from the host. Ignored while the user holds the control.
     pub fn set_host_value(&mut self, value: Normalized) {
-        if !self.gesture.is_open() {
-            self.value = value;
+        if self.gesture.is_open() {
+            return;
         }
+        if !self.settle.accept(value) {
+            return;
+        }
+        self.value = value;
     }
 
     /// Enables or disables input; disabling mid-gesture ends it.
@@ -148,6 +155,7 @@ impl SliderModel {
         if !enabled {
             self.anchor = None;
             self.gesture.end(&mut out);
+            self.settle.ended();
         }
         self.enabled = enabled;
         out
@@ -199,6 +207,7 @@ impl SliderModel {
             SliderInput::PointerUp => {
                 self.anchor = None;
                 self.gesture.end(&mut out);
+                self.settle.ended();
             }
             SliderInput::Scroll { notches, fine } => {
                 if self.anchor.is_none() {
@@ -209,13 +218,18 @@ impl SliderModel {
             SliderInput::ScrollIdle => {
                 if self.anchor.is_none() {
                     self.gesture.end(&mut out);
+                    self.settle.ended();
                 }
             }
             SliderInput::Key { key, fine } => {
                 let target = key_target(self.value, key, fine);
                 if target != self.value {
                     self.value = target;
+                    self.settle.wrote(target);
                     self.gesture.complete(target, &mut out);
+                    if !self.gesture.is_open() {
+                        self.settle.ended();
+                    }
                 }
             }
             SliderInput::DoubleClick => {
@@ -223,7 +237,11 @@ impl SliderModel {
                 let target = self.meta.default_normalized();
                 if target != self.value {
                     self.value = target;
+                    self.settle.wrote(target);
                     self.gesture.complete(target, &mut out);
+                    if !self.gesture.is_open() {
+                        self.settle.ended();
+                    }
                 }
             }
         }
@@ -233,6 +251,7 @@ impl SliderModel {
     fn move_to(&mut self, target: Normalized, out: &mut Vec<Effect>) {
         if target != self.value {
             self.value = target;
+            self.settle.wrote(target);
             self.gesture.set(target, out);
         }
     }
@@ -241,6 +260,7 @@ impl SliderModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::settle::SETTLE_TICKS;
     use crate::value::{ValueFormat, ValueRange};
 
     fn n(v: f32) -> Normalized {
@@ -258,6 +278,34 @@ mod tests {
             )
             .unwrap(),
         )
+    }
+
+    #[test]
+    fn after_release_a_stale_host_value_does_not_snap_the_control_back() {
+        use crate::input::settle::SETTLE_TICKS;
+
+        let mut slider = threshold();
+        let old = slider.value();
+        slider.handle(SliderInput::PointerDown {
+            fraction: 0.8,
+            fine: false,
+        });
+        slider.handle(SliderInput::PointerUp);
+        assert!((slider.value().get() - 0.8).abs() < 1e-6);
+
+        slider.set_host_value(old);
+        assert!(
+            (slider.value().get() - 0.8).abs() < 1e-6,
+            "the first stale host value must be ignored"
+        );
+
+        for _ in 0..SETTLE_TICKS {
+            slider.set_host_value(old);
+        }
+        assert!(
+            (slider.value().get() - old.get()).abs() < 1e-6,
+            "the host value wins once the settle window closes"
+        );
     }
 
     #[test]
@@ -384,10 +432,13 @@ mod tests {
             "held means ignored"
         );
         slider.handle(SliderInput::PointerUp);
-        slider.set_host_value(n(0.9));
+        // The first host values after release are absorbed by the settle window.
+        for _ in 0..=SETTLE_TICKS {
+            slider.set_host_value(n(0.9));
+        }
         assert!(
             (slider.value().get() - 0.9).abs() < 1e-6,
-            "released means applied"
+            "released means applied once the settle window closes"
         );
     }
 
@@ -517,7 +568,10 @@ mod tests {
             fine: false,
         });
         slider.handle(SliderInput::PointerUp);
-        slider.set_host_value(n(0.5));
+        // Adopt the host default after the settle window.
+        for _ in 0..=SETTLE_TICKS {
+            slider.set_host_value(n(0.5));
+        }
         assert_eq!(
             slider.handle(SliderInput::DoubleClick),
             vec![],
