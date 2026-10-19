@@ -173,6 +173,12 @@ impl SliderModel {
             return out;
         }
         match input {
+            // A non-finite pointer or wheel reading moves nothing: dropped here (M2),
+            // because `Normalized::new(NaN)` reads as the minimum and would snap the
+            // slider to the bottom of its range.
+            SliderInput::PointerDown { fraction, fine: _ } if !fraction.is_finite() => {}
+            SliderInput::PointerMove { fraction, fine: _ } if !fraction.is_finite() => {}
+            SliderInput::Scroll { notches, fine: _ } if !notches.is_finite() => {}
             SliderInput::PointerDown { fraction, fine } => {
                 self.anchor = Some(Anchor {
                     fraction,
@@ -315,6 +321,104 @@ mod tests {
         assert_eq!(track_fraction(100.0, 200.0, 400.0, false), 1.0);
         assert_eq!(track_fraction(100.0, 200.0, 125.0, true), 0.875);
         assert_eq!(track_fraction(0.0, 0.0, 5.0, false), 0.0);
+    }
+
+    #[test]
+    fn track_fraction_of_a_nan_pointer_is_ignored() {
+        // `track_fraction` keeps its `f32` signature (it is re-exported from
+        // `input/mod.rs`): a NaN pointer propagates through it, and the model drops
+        // the non-finite fraction instead of snapping to the minimum (M2).
+        assert!(track_fraction(100.0, 200.0, f32::NAN, false).is_nan());
+        assert!(track_fraction(100.0, 200.0, f32::NAN, true).is_nan());
+        let mut slider = threshold();
+        for fraction in [
+            track_fraction(100.0, 200.0, f32::NAN, false),
+            track_fraction(100.0, 200.0, f32::NAN, true),
+            f32::NAN,
+        ] {
+            assert!(
+                slider
+                    .handle(SliderInput::PointerDown {
+                        fraction,
+                        fine: false,
+                    })
+                    .is_empty(),
+                "a NaN fraction opens no gesture and sets nothing"
+            );
+            assert!((slider.value().get() - 0.5).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_nan_pointer_changes_nothing() {
+        let mut slider = threshold();
+        assert!(
+            slider
+                .handle(SliderInput::PointerDown {
+                    fraction: f32::NAN,
+                    fine: false,
+                })
+                .is_empty(),
+            "a NaN press is dropped: no gesture, no effects"
+        );
+        assert!((slider.value().get() - 0.5).abs() < 1e-6);
+        assert!(
+            slider
+                .handle(SliderInput::PointerMove {
+                    fraction: f32::NAN,
+                    fine: false,
+                })
+                .is_empty(),
+            "a NaN move is dropped"
+        );
+        assert!((slider.value().get() - 0.5).abs() < 1e-6);
+        // A NaN move inside a real drag must not move the value either, and the drag
+        // stays usable afterwards.
+        let down = slider.handle(SliderInput::PointerDown {
+            fraction: 0.8,
+            fine: false,
+        });
+        assert_eq!(down, vec![Effect::Begin, Effect::Set(n(0.8))]);
+        assert!(
+            slider
+                .handle(SliderInput::PointerMove {
+                    fraction: f32::NAN,
+                    fine: false,
+                })
+                .is_empty(),
+            "the NaN move inside a drag is dropped too"
+        );
+        assert!((slider.value().get() - 0.8).abs() < 1e-6);
+        let moved = slider.handle(SliderInput::PointerMove {
+            fraction: 0.9,
+            fine: false,
+        });
+        assert_eq!(moved, vec![Effect::Set(n(0.9))]);
+    }
+
+    #[test]
+    fn a_nan_scroll_is_ignored() {
+        let mut slider = threshold();
+        assert!(
+            slider
+                .handle(SliderInput::Scroll {
+                    notches: f32::NAN,
+                    fine: false,
+                })
+                .is_empty(),
+            "a NaN scroll opens no gesture and moves nothing"
+        );
+        assert!((slider.value().get() - 0.5).abs() < 1e-6);
+        assert!(
+            slider
+                .handle(SliderInput::Scroll {
+                    notches: f32::INFINITY,
+                    fine: false,
+                })
+                .is_empty(),
+            "an infinite scroll moves nothing"
+        );
+        assert!((slider.value().get() - 0.5).abs() < 1e-6);
     }
 
     #[test]

@@ -54,6 +54,7 @@ impl SliderTrack {
         orientation: Orientation,
         signals: SliderSignals,
     ) -> Handle<'_, Self> {
+        let controller = controller.widget("slider");
         let mut model = SliderModel::new(controller.binding().meta().clone());
         model.set_host_value(controller.binding().normalized());
         signals.position.set(model.value().get());
@@ -120,14 +121,6 @@ impl SliderTrack {
         }
     }
 
-    fn fraction(&self, cx: &EventContext, x: f32, y: f32) -> f32 {
-        let bounds = cx.bounds();
-        match self.orientation {
-            Orientation::Horizontal => track_fraction(bounds.x, bounds.w, x, false),
-            Orientation::Vertical => track_fraction(bounds.y, bounds.h, y, true),
-        }
-    }
-
     fn sync(&mut self) {
         self.model
             .set_host_value(self.controller.binding().normalized());
@@ -139,6 +132,77 @@ impl SliderTrack {
         }
         self.refresh();
     }
+
+    /// Re-reads the view's and the binding's availability and enables the model to
+    /// match, so a control disabled mid-gesture closes it on the next event or tick
+    /// (I6) instead of leaving `Begin` open until some later event reaches it.
+    fn reconcile(&mut self, cx: &mut EventContext) {
+        let effects = self
+            .model
+            .set_enabled(!cx.is_disabled() && !self.controller.is_unavailable());
+        self.controller.apply(&effects);
+    }
+
+    /// A wheel gesture that has outlived [`SCROLL_IDLE`](super::sync::SCROLL_IDLE)
+    /// ends on the next event the slider sees, whatever it is — not only on a sync
+    /// tick (I6).
+    fn end_idle_scroll(&mut self) {
+        if let Some(at) = self.last_scroll
+            && at.elapsed() >= SCROLL_IDLE
+        {
+            self.last_scroll = None;
+            self.input(SliderInput::ScrollIdle);
+        }
+    }
+}
+
+/// The pointer state the slider needs from the window: its track bounds in pixels, the
+/// orientation, the cursor position for the press, the fine-adjust modifier, and whether
+/// the left button is held. Bounds and pointer share one unit (V2), so no scale factor
+/// enters the fraction (I2 does not apply to the slider).
+struct SliderPointer {
+    bounds: BoundingBox,
+    vertical: bool,
+    cursor: (f32, f32),
+    fine: bool,
+    left_down: bool,
+}
+
+/// Translates a window event into the slider's terms. Pure — table-tested.
+fn translate(event: &WindowEvent, pointer: &SliderPointer) -> Option<SliderInput> {
+    let fraction = |x: f32, y: f32| {
+        if pointer.vertical {
+            track_fraction(pointer.bounds.y, pointer.bounds.h, y, true)
+        } else {
+            track_fraction(pointer.bounds.x, pointer.bounds.w, x, false)
+        }
+    };
+    match event {
+        WindowEvent::MouseDown(MouseButton::Left) => Some(SliderInput::PointerDown {
+            fraction: fraction(pointer.cursor.0, pointer.cursor.1),
+            fine: pointer.fine,
+        }),
+        // A move with the button up is a release the slider never got (I6): end the
+        // gesture instead of dragging.
+        WindowEvent::MouseMove(_, _) if !pointer.left_down => Some(SliderInput::PointerUp),
+        WindowEvent::MouseMove(x, y) => Some(SliderInput::PointerMove {
+            fraction: fraction(*x, *y),
+            fine: pointer.fine,
+        }),
+        WindowEvent::MouseUp(MouseButton::Left) => Some(SliderInput::PointerUp),
+        WindowEvent::MouseDoubleClick(MouseButton::Left) => Some(SliderInput::DoubleClick),
+        WindowEvent::MouseScroll(_, y) if *y != 0.0 => Some(SliderInput::Scroll {
+            notches: *y,
+            fine: pointer.fine,
+        }),
+        // Losing focus ends the gesture too (I6): the user is elsewhere now.
+        WindowEvent::FocusOut => Some(SliderInput::PointerUp),
+        WindowEvent::KeyDown(code, _) => control_key(*code).map(|key| SliderInput::Key {
+            key,
+            fine: pointer.fine,
+        }),
+        _ => None,
+    }
 }
 
 impl View for SliderTrack {
@@ -147,17 +211,28 @@ impl View for SliderTrack {
     }
 
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
-        event.map(|_: &SyncTick, _| self.sync());
+        event.map(|_: &SyncTick, _| {
+            self.reconcile(cx);
+            self.sync();
+        });
         event.map(|e: &SliderEvent, _| match e {
             SliderEvent::ScrollIdle => {
                 self.last_scroll = None;
                 self.input(SliderInput::ScrollIdle);
             }
         });
-        event.map(|window_event, _| {
-            let fine = cx.modifiers().shift();
-            let effects = self.model.set_enabled(!cx.is_disabled());
-            self.controller.apply(&effects);
+        event.map(|window_event, meta| {
+            self.reconcile(cx);
+            self.end_idle_scroll();
+            // Bounds and pointer share one unit (V2), so the scale factor never
+            // enters the fraction (I2 does not apply to the slider).
+            let pointer = SliderPointer {
+                bounds: cx.bounds(),
+                vertical: self.orientation == Orientation::Vertical,
+                cursor: (cx.mouse().cursor_x, cx.mouse().cursor_y),
+                fine: cx.modifiers().shift(),
+                left_down: cx.mouse().left.state == MouseButtonState::Pressed,
+            };
             match window_event {
                 WindowEvent::MouseDown(MouseButton::Left) => {
                     // A press starts a fresh gesture; drop any wheel residue so the next
@@ -165,31 +240,21 @@ impl View for SliderTrack {
                     self.last_scroll = None;
                     cx.capture();
                     cx.focus_with_visibility(false);
-                    let (x, y) = (cx.mouse().cursor_x, cx.mouse().cursor_y);
-                    let fraction = self.fraction(cx, x, y);
-                    self.input(SliderInput::PointerDown { fraction, fine });
                 }
-                WindowEvent::MouseMove(x, y) => {
-                    let fraction = self.fraction(cx, *x, *y);
-                    self.input(SliderInput::PointerMove { fraction, fine });
-                }
-                WindowEvent::MouseUp(MouseButton::Left) => {
-                    cx.release();
-                    self.input(SliderInput::PointerUp);
-                }
-                WindowEvent::MouseDoubleClick(MouseButton::Left) => {
-                    self.input(SliderInput::DoubleClick);
-                }
+                WindowEvent::MouseUp(MouseButton::Left) => cx.release(),
+                // The recovery path for a lost release: the window saw it, the slider
+                // did not; drop the capture so later events route normally.
+                WindowEvent::MouseMove(_, _) if !pointer.left_down => cx.release(),
                 WindowEvent::MouseScroll(_, y) if *y != 0.0 => {
-                    self.last_scroll = Some(Instant::now());
-                    self.input(SliderInput::Scroll { notches: *y, fine });
-                }
-                WindowEvent::KeyDown(code, _) => {
-                    if let Some(key) = control_key(*code) {
-                        self.input(SliderInput::Key { key, fine });
-                    }
+                    self.last_scroll = Some(Instant::now())
                 }
                 _ => {}
+            }
+            if let Some(input) = translate(window_event, &pointer) {
+                self.input(input);
+                // The slider owns these events now (M8): they must not bubble to a
+                // parent that would act on them too.
+                meta.consume();
             }
         });
     }
@@ -242,11 +307,13 @@ pub fn labeled_slider(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::rc::Rc;
 
     use super::*;
     use crate::binding::{BindingCall, MemoryBinding, ParamBinding, ParamMeta};
     use crate::gui::testing::Harness;
+    use crate::input::ControlKey;
     use crate::value::{Normalized, ValueFormat, ValueRange};
 
     fn threshold() -> Rc<MemoryBinding> {
@@ -335,13 +402,429 @@ mod tests {
     }
 
     #[test]
-    fn the_labelled_composite_builds_with_default_and_custom_margin_labels() {
+    fn the_labelled_composite_shows_default_and_custom_margin_labels() {
+        // What assistive tech reads back from the accessibility tree: the default
+        // margin labels are the formatted range ends (P6: the old test asserted
+        // nothing).
         let mut harness = Harness::new();
         let binding = threshold();
-        let labels = SliderLabels {
-            left: Some("Soft".to_owned()),
-            right: None,
+        labeled_slider(
+            harness.cx(),
+            Controller::new(binding),
+            SliderLabels::default(),
+        );
+        let defaults = exposed_labels(&mut harness);
+        assert!(
+            defaults.iter().any(|label| label == "Threshold"),
+            "the title is exposed; labels: {defaults:?}"
+        );
+        assert!(
+            defaults.iter().any(|label| label == "-30.0 dB"),
+            "the live status is exposed; labels: {defaults:?}"
+        );
+        assert!(
+            defaults.iter().any(|label| label == "-60.0 dB"),
+            "the default left margin label is the formatted minimum; labels: {defaults:?}"
+        );
+        assert!(
+            defaults.iter().any(|label| label == "0.0 dB"),
+            "the default right margin label is the formatted maximum; labels: {defaults:?}"
+        );
+
+        let mut other = Harness::new();
+        let binding = threshold();
+        labeled_slider(
+            other.cx(),
+            Controller::new(binding),
+            SliderLabels {
+                left: Some("Soft".to_owned()),
+                right: Some("Hard".to_owned()),
+            },
+        );
+        let custom = exposed_labels(&mut other);
+        assert!(
+            custom.iter().any(|label| label == "Soft"),
+            "the custom left margin label replaces the minimum; labels: {custom:?}"
+        );
+        assert!(
+            custom.iter().any(|label| label == "Hard"),
+            "the custom right margin label replaces the maximum; labels: {custom:?}"
+        );
+        assert!(
+            !custom.iter().any(|label| label == "-60.0 dB"),
+            "the replaced default is gone; labels: {custom:?}"
+        );
+        assert!(
+            !custom.iter().any(|label| label == "0.0 dB"),
+            "the replaced default is gone; labels: {custom:?}"
+        );
+    }
+
+    /// The texts the accessibility tree exposes for `harness`'s current view tree.
+    ///
+    /// Vizia stores a `Role::Label` node's name in the node's *value*, other roles'
+    /// names in the node's label — collect both so every label reads back.
+    fn exposed_labels(harness: &mut Harness) -> Vec<String> {
+        harness.backend.process_tree_updates();
+        harness
+            .cx()
+            .tree_updates
+            .iter()
+            .flatten()
+            .flat_map(|update| update.nodes.iter())
+            .filter_map(|(_, node)| node.label().or_else(|| node.value()).map(str::to_owned))
+            .collect()
+    }
+
+    /// A view that logs the window events it sees, to watch what bubbles past it.
+    struct Listener {
+        log: Rc<RefCell<Vec<String>>>,
+    }
+
+    impl Listener {
+        fn new(log: Rc<RefCell<Vec<String>>>) -> Self {
+            Self { log }
+        }
+    }
+
+    impl View for Listener {
+        fn element(&self) -> Option<&'static str> {
+            Some("listener")
+        }
+
+        fn event(&mut self, _: &mut EventContext, event: &mut Event) {
+            event.map(|window_event: &WindowEvent, _| match window_event {
+                WindowEvent::MouseDown(MouseButton::Left)
+                | WindowEvent::MouseScroll(_, _)
+                | WindowEvent::KeyDown(_, _) => {
+                    self.log.borrow_mut().push(format!("{:?}", window_event))
+                }
+                _ => {}
+            });
+        }
+    }
+
+    /// Builds a track under `parent`, for the consumption test.
+    fn track_under(harness: &mut Harness, parent: Entity, binding: &Rc<MemoryBinding>) -> Entity {
+        harness.cx().with_current(parent, |cx| {
+            let model = SliderModel::new(binding.meta().clone());
+            let signals = SliderSignals::new(&model);
+            SliderTrack::new(
+                cx,
+                Controller::new(binding.clone()),
+                Orientation::Horizontal,
+                signals,
+            )
+            .entity()
+        })
+    }
+
+    #[test]
+    fn pressing_the_track_jumps_there_and_a_drag_follows() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        // Start away from the default 0.5 so the jump to the press is a visible Set.
+        binding.set_from_host(Normalized::new(0.25));
+        let (entity, _signals) = track(&mut harness, &binding);
+        harness.set_bounds(entity, BoundingBox::from_min_max(0.0, 0.0, 200.0, 20.0));
+        harness.press_at(100.0, 10.0);
+        harness.move_to(150.0, 10.0);
+        harness.release();
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::new(0.5)),
+                BindingCall::Set(Normalized::new(0.75)),
+                BindingCall::End
+            ],
+            "the press jumps to the click, the drag follows the pointer, one Begin..End pair"
+        );
+    }
+
+    #[test]
+    fn a_vertical_slider_fills_from_the_bottom() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        let model = SliderModel::new(binding.meta().clone());
+        let signals = SliderSignals::new(&model);
+        let entity = SliderTrack::new(
+            harness.cx(),
+            Controller::new(binding.clone()),
+            Orientation::Vertical,
+            signals,
+        )
+        .entity();
+        harness.set_bounds(entity, BoundingBox::from_min_max(0.0, 0.0, 20.0, 200.0));
+        harness.press_at(10.0, 150.0);
+        assert_eq!(
+            binding.calls(),
+            vec![BindingCall::Begin, BindingCall::Set(Normalized::new(0.25))],
+            "the bottom is the minimum: 150 of 200 down is a quarter up (kills X2)"
+        );
+    }
+
+    #[test]
+    fn a_2x_scale_changes_nothing_for_the_slider() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        binding.set_from_host(Normalized::new(0.25));
+        let (entity, _signals) = track(&mut harness, &binding);
+        // On a 2x display the physical bounds double with the physical pointer, so
+        // the fraction — and therefore the behaviour — is identical (I2 does not
+        // apply: bounds and pointer share one unit and no scale enters the sum).
+        harness.set_bounds(entity, BoundingBox::from_min_max(0.0, 0.0, 400.0, 40.0));
+        harness.set_scale_factor(2.0);
+        harness.press_at(200.0, 20.0);
+        harness.move_to(300.0, 20.0);
+        harness.release();
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::new(0.5)),
+                BindingCall::Set(Normalized::new(0.75)),
+                BindingCall::End
+            ],
+            "bounds and pointer share one unit: the scale factor never enters the fraction"
+        );
+    }
+
+    #[test]
+    fn disabling_mid_drag_ends_the_gesture_on_the_next_sync() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        binding.set_from_host(Normalized::new(0.25));
+        let disabled = Signal::new(false);
+        let model = SliderModel::new(binding.meta().clone());
+        let signals = SliderSignals::new(&model);
+        let entity = SliderTrack::new(
+            harness.cx(),
+            Controller::new(binding.clone()),
+            Orientation::Horizontal,
+            signals,
+        )
+        .disabled(disabled)
+        .entity();
+        harness.set_bounds(entity, BoundingBox::from_min_max(0.0, 0.0, 200.0, 20.0));
+        harness.press_at(100.0, 10.0);
+        harness.move_to(150.0, 10.0);
+        disabled.set(true);
+        // A style binding re-runs in the binding system at the end of a flush, so the
+        // disable becomes visible to the view on the next tick.
+        harness.sync();
+        harness.sync();
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::new(0.5)),
+                BindingCall::Set(Normalized::new(0.75)),
+                BindingCall::End
+            ],
+            "the open drag is closed by the tick that sees the disable"
+        );
+    }
+
+    #[test]
+    fn moving_without_the_button_down_is_a_release() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        binding.set_from_host(Normalized::new(0.25));
+        let (entity, _signals) = track(&mut harness, &binding);
+        harness.set_bounds(entity, BoundingBox::from_min_max(0.0, 0.0, 200.0, 20.0));
+        harness.press_at(100.0, 10.0);
+        // The window saw the release but its event never reached the slider (consumed
+        // by an intermediate view): the button state is up while the drag is open.
+        harness.cx().mouse.left.state = MouseButtonState::Released;
+        harness.move_to(150.0, 10.0);
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::new(0.5)),
+                BindingCall::End
+            ],
+            "the first move after a lost release ends the gesture without dragging"
+        );
+        harness.move_to(180.0, 10.0);
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::new(0.5)),
+                BindingCall::End
+            ],
+            "further moves are inert"
+        );
+    }
+
+    #[test]
+    fn losing_focus_ends_the_gesture() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        binding.set_from_host(Normalized::new(0.25));
+        let (entity, _signals) = track(&mut harness, &binding);
+        harness.set_bounds(entity, BoundingBox::from_min_max(0.0, 0.0, 200.0, 20.0));
+        harness.press_at(100.0, 10.0);
+        // Focus moves away (Tab to the next control): the slider gets `FocusOut`.
+        harness.cx().with_current(Entity::root(), |cx| cx.focus());
+        harness.sync();
+        assert_eq!(
+            binding.calls(),
+            vec![
+                BindingCall::Begin,
+                BindingCall::Set(Normalized::new(0.5)),
+                BindingCall::End
+            ],
+            "losing focus closes the open gesture"
+        );
+    }
+
+    #[test]
+    fn an_idle_wheel_gesture_ends_without_a_sync_tick() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        let (entity, _signals) = track(&mut harness, &binding);
+        harness.send(entity, WindowEvent::MouseScroll(0.0, 1.0));
+        assert_eq!(
+            binding.calls().last(),
+            Some(&BindingCall::Set(Normalized::new(0.51))),
+            "the wheel opened a gesture"
+        );
+        std::thread::sleep(SCROLL_IDLE + std::time::Duration::from_millis(100));
+        // Any event the slider sees — even one it ignores — closes the idle wheel
+        // gesture, without waiting for a sync tick.
+        harness.send(entity, WindowEvent::KeyDown(Code::KeyA, None));
+        assert_eq!(
+            binding.calls().last(),
+            Some(&BindingCall::End),
+            "the next event ended the wheel gesture without a sync tick"
+        );
+    }
+
+    #[test]
+    fn handled_events_are_consumed() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let parent = Listener::new(log.clone())
+            .build(harness.cx(), |_| {})
+            .entity();
+        let entity = track_under(&mut harness, parent, &binding);
+        harness.set_bounds(entity, BoundingBox::from_min_max(0.0, 0.0, 200.0, 20.0));
+        harness.set_cursor(100.0, 10.0);
+        harness.route(WindowEvent::MouseScroll(0.0, 1.0));
+        harness.press_at(100.0, 10.0);
+        harness.route(WindowEvent::KeyDown(Code::PageUp, None));
+        let seen = log
+            .borrow()
+            .iter()
+            .filter(|entry| {
+                entry.starts_with("MouseScroll")
+                    || entry.starts_with("MouseDown")
+                    || entry.starts_with("KeyDown")
+            })
+            .count();
+        assert_eq!(
+            seen,
+            0,
+            "the parent view saw none of the events the slider handled; log: {:?}",
+            *log.borrow()
+        );
+    }
+
+    #[test]
+    fn the_translation_table_maps_events_to_inputs() {
+        let pointer = SliderPointer {
+            bounds: BoundingBox::from_min_max(100.0, 0.0, 300.0, 20.0),
+            vertical: false,
+            cursor: (200.0, 10.0),
+            fine: true,
+            left_down: true,
         };
-        labeled_slider(harness.cx(), Controller::new(binding), labels);
+        assert_eq!(
+            translate(&WindowEvent::MouseDown(MouseButton::Left), &pointer),
+            Some(SliderInput::PointerDown {
+                fraction: 0.5,
+                fine: true
+            }),
+        );
+        assert_eq!(
+            translate(&WindowEvent::MouseMove(250.0, 10.0), &pointer),
+            Some(SliderInput::PointerMove {
+                fraction: 0.75,
+                fine: true
+            }),
+        );
+        assert_eq!(
+            translate(&WindowEvent::MouseUp(MouseButton::Left), &pointer),
+            Some(SliderInput::PointerUp),
+        );
+        assert_eq!(
+            translate(&WindowEvent::MouseDoubleClick(MouseButton::Left), &pointer),
+            Some(SliderInput::DoubleClick),
+        );
+        assert_eq!(
+            translate(&WindowEvent::MouseScroll(0.0, -1.0), &pointer),
+            Some(SliderInput::Scroll {
+                notches: -1.0,
+                fine: true
+            }),
+        );
+        assert_eq!(
+            translate(&WindowEvent::KeyDown(Code::PageUp, None), &pointer),
+            Some(SliderInput::Key {
+                key: ControlKey::PageUp,
+                fine: true
+            }),
+        );
+        assert_eq!(
+            translate(&WindowEvent::KeyDown(Code::KeyA, None), &pointer),
+            None
+        );
+        assert_eq!(
+            translate(&WindowEvent::MouseScroll(0.0, 0.0), &pointer),
+            None
+        );
+        assert_eq!(translate(&WindowEvent::MouseEnter, &pointer), None);
+
+        let lost = SliderPointer {
+            left_down: false,
+            fine: false,
+            ..pointer
+        };
+        assert_eq!(
+            translate(&WindowEvent::MouseMove(250.0, 10.0), &lost),
+            Some(SliderInput::PointerUp),
+            "a move with the button up is a lost release"
+        );
+        assert_eq!(
+            translate(&WindowEvent::FocusOut, &lost),
+            Some(SliderInput::PointerUp)
+        );
+
+        // A vertical track measures y, bottom-up.
+        let vertical = SliderPointer {
+            bounds: BoundingBox::from_min_max(0.0, 0.0, 20.0, 200.0),
+            vertical: true,
+            cursor: (10.0, 150.0),
+            fine: false,
+            left_down: true,
+        };
+        assert_eq!(
+            translate(&WindowEvent::MouseDown(MouseButton::Left), &vertical),
+            Some(SliderInput::PointerDown {
+                fraction: 0.25,
+                fine: false
+            }),
+        );
+        assert_eq!(
+            translate(&WindowEvent::MouseMove(10.0, 50.0), &vertical),
+            Some(SliderInput::PointerMove {
+                fraction: 0.75,
+                fine: false
+            }),
+        );
     }
 }
