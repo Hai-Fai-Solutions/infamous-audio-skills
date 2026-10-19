@@ -20,6 +20,6 @@ pub use meter::Meter;
 pub use panel::param_panel;
 pub use selector::{Selector, SelectorEvent};
 pub use slider::{SliderEvent, SliderLabels, SliderSignals, SliderTrack, labeled_slider};
-pub use sync::{SCROLL_IDLE, SYNC_INTERVAL, SyncTick, start_sync};
+pub use sync::{SCROLL_IDLE, SYNC_INTERVAL, SyncTick, TaskId, Ticker, start_sync};
 pub use theme::{ThemeEvent, ThemeManager, install};
 pub use toggle::Toggle;
