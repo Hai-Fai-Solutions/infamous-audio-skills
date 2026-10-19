@@ -28,6 +28,9 @@ fn every_token_the_widgets_use_is_defined_by_every_theme() {
 
 #[test]
 fn every_defined_token_is_used_by_the_widgets() {
+    // "Used" means used by `widgets.css` — a composition root's own `user_css` does not count;
+    // `both_themes_define_the_same_tokens` guarantees both themes define the same set, so the
+    // Dark pass below covers every theme's definitions.
     let used = used_tokens(widgets_css());
     for token in defined_tokens(ThemeId::Dark.tokens()) {
         assert!(used.contains(&token), "{token} is defined but never used");
