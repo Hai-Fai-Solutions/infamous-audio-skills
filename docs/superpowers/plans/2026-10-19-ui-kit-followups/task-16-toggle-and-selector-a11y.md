@@ -15,6 +15,8 @@ handling (click on a segment, increment/decrement on the group). (Toggle and sel
 - Modify: `crates/ui-kit/src/gui/toggle.rs`, `crates/ui-kit/src/gui/selector.rs`
 - Modify: `crates/ui-kit/src/model/selector.rs` **only if** `SelectorInput` has no "select index" input
   (`Select(usize)` as one complete gesture); otherwise leave it
+- Dependency: none to add — the `gui`-gated `accesskit` landed with Task 14's amendment (see its
+  note); name `accesskit::{ActionRequest, ActionData}` directly.
 
 **Interfaces:** none new beyond the optional `SelectorInput::Select(usize)`.
 

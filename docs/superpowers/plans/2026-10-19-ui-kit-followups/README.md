@@ -34,6 +34,7 @@ ownership and verified facts: [`shared-constraints.md`](shared-constraints.md).
 | D7 | M4 | `ParamMeta` fields private, validated constructors, `MetaError` — breaking, now (Task 2). |
 | D8 | I4 | Export the harness behind a `test-support` feature once it is extended (Tasks 1, 19). |
 | D9 | I1 | The toggle activates on Vizia's `Press` event, like the selector (Task 11). |
+| D10 | I3 vs M13 | `ui-kit` may depend on `accesskit` (gui-gated, same version `vizia_core` pins). Task 4's rule had grouped `accesskit*` with the rendering toolkits and forbidden it in `Layer::UiKit`, which made Task 14–16's `ActionRequest` handling unnameable and untestable: `vizia_core` re-exports only `Action`/`Live`/`Role`. AccessKit is the accessibility data model `vizia_core` itself depends on, not a rendering toolkit. `xtask` allows it for `Layer::UiKit` only, and the `ui-kit-headless` guard rejects it alongside Vizia/Skia. |
 | – | scope | All important and minor findings; polish P1, P2, P3, P6, P7, P8 where the touched code is already open. P4, P5, P9, P10 are accepted and recorded (Task 21). |
 | – | branch | Integration branch `feat/ui-kit-followups` from `design/rust-rewrite`; merged back at the end. CI `continue-on-error` on the gallery smoke steps **stays** until a real runner has passed once (recorded as a dated item, Task 3). |
 

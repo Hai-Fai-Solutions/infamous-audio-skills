@@ -12,6 +12,8 @@ asserted in a test.
 
 **Files:**
 - Modify: `crates/ui-kit/src/gui/slider.rs`, `crates/ui-kit/src/input/slider.rs`
+- Dependency: none to add — the `gui`-gated `accesskit` landed with Task 14's amendment (see its
+  note); name `accesskit::{ActionRequest, ActionData}` directly.
 
 **Interfaces (Produces):**
 
