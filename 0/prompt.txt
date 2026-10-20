@@ -1,0 +1,81 @@
+what is subproject 7?
+
+---
+
+what is subproject 6
+
+---
+
+Sub-project 6: Tempo and live warp - lets plan it . is subproject 5 pülanned out?
+
+---
+
+as
+
+---
+
+A
+
+---
+
+when subrpect5 plan is done, please commit to main branch and push
+
+---
+
+we merge out work on the specs/plan please to  design/rust-rewrite - the part that is only planned
+
+---
+
+yes
+
+---
+
+in a worktree please - merge it back to our  design/rust-rewrite when done
+
+---
+
+a, b and c
+
+---
+
+a
+
+---
+
+a
+
+---
+
+a
+
+---
+
+a
+
+---
+
+b
+
+---
+
+is 1 even useful?
+
+---
+
+yes do that.
+
+---
+
+yes
+
+---
+
+for now m, one meter per song is fine. yes keep the beat list. but why in the project json? can we not have an extra file for it inside a project?
+
+---
+
+yes
+
+---
+
+yes
