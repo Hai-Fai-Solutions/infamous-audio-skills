@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::bridge::ToolBridge;
 use crate::tools::{ToolError, ToolInfo};
+use crate::transport::{LineTransport, write_lines};
 
 /// The result of a tool call, in the shape the SDK expects.
 ///
@@ -132,15 +133,28 @@ pub fn run_stdio(
         .enable_all()
         .build()?;
     runtime.block_on(async move {
+        // The replies go through one queue that one task empties: they can never
+        // interleave, and a queued line is written even when the SDK drops the
+        // transport's read future.
+        let (lines, queue) = tokio::sync::mpsc::unbounded_channel();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let writer = tokio::spawn(write_lines(tokio::io::stdout(), queue, stopped));
+        // The transport is ours, not the SDK's: it answers an oversized line with a
+        // parse error instead of dropping it in silence.
+        let transport = LineTransport::new(tokio::io::stdin(), lines);
         let running = server
-            .serve(rmcp::transport::stdio())
+            .serve(transport)
             .await
             .map_err(std::io::Error::other)?;
         running
             .waiting()
             .await
             .map(|_| ())
-            .map_err(std::io::Error::other)
+            .map_err(std::io::Error::other)?;
+        // Everything that is queued is written before the process leaves.
+        let _ = stop.send(());
+        let _ = writer.await;
+        Ok(())
     })
 }
 

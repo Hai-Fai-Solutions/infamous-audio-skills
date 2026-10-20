@@ -130,17 +130,95 @@ fn unknown_methods_garbage_and_non_requests_get_the_standard_errors() {
     );
 }
 
+/// The server may be given its status file, so a missing home directory (a service, a
+/// container) must not stop it: the plugin catalogue is then empty, the other tools work.
+#[test]
+fn the_server_does_not_need_a_home_directory_when_the_status_file_is_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
+        .arg("--log-dir")
+        .arg(dir.path().join("logs"))
+        .arg("mcp")
+        .arg("--status-file")
+        .arg(dir.path().join("status.json"))
+        .env_remove("HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lines = handshake();
+    lines.push(call(2, "app_status", json!({})));
+    lines.push(call(3, "plugins_list", json!({})));
+    let replies = exchange(&mut child, &lines);
+    assert_eq!(by_id(&replies, 2)["result"]["isError"], false);
+    assert_eq!(
+        by_id(&replies, 3)["result"]["isError"],
+        false,
+        "the empty catalogue lists nothing, but it does not fail"
+    );
+}
+
+/// The server opens the plugin catalogue read-only, like `plugin list`: it must never
+/// touch the crash ledger of a running application, and it must not need a writable
+/// home directory.
+#[test]
+fn the_server_leaves_the_plugin_crash_ledger_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    // The app is running: a third-party plugin is active right now, recorded in the ledger.
+    let state_file = config.join("infamous-audio/plugins-state.json");
+    std::fs::create_dir_all(state_file.parent().unwrap()).unwrap();
+    let ledger = br#"{"active": ["com.example.running"], "enabled": ["com.example.running"]}"#;
+    std::fs::write(&state_file, ledger).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
+        .arg("--log-dir")
+        .arg(dir.path().join("logs"))
+        .arg("mcp")
+        .arg("--status-file")
+        .arg(dir.path().join("status.json"))
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &config)
+        .env("XDG_DATA_HOME", dir.path().join("data"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lines = handshake();
+    lines.push(call(2, "plugins_list", json!({})));
+    let replies = exchange(&mut child, &lines);
+    assert_eq!(by_id(&replies, 2)["result"]["isError"], false);
+    assert_eq!(
+        std::fs::read(&state_file).unwrap(),
+        ledger,
+        "the plugin crash ledger was rewritten by the MCP server"
+    );
+    assert!(
+        std::fs::read_dir(&home).unwrap().next().is_none(),
+        "the server wrote to the home directory"
+    );
+}
+
 #[test]
 fn an_oversized_line_is_refused_and_the_next_line_still_works() {
     let dir = tempfile::tempdir().unwrap();
     let mut child = start(dir.path());
     let mut lines = handshake();
-    // A line under the SDK's 16 MiB cap is held and answered.
+    // A line under the server's 16 MiB cap is held and answered.
     lines.push(format!(
         "{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"{}\"}}",
         "x".repeat(2 * 1024 * 1024)
     ));
-    // A line over the cap is refused: the SDK drops it and keeps the connection.
+    // A line over the cap is refused: the server answers with a parse error and
+    // keeps the connection.
     lines.push(format!(
         "{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"{}\"}}",
         "x".repeat(17 * 1024 * 1024)
@@ -153,8 +231,8 @@ fn an_oversized_line_is_refused_and_the_next_line_still_works() {
         "the long line under the cap was answered"
     );
     assert!(
-        !replies.iter().any(|reply| reply["id"] == 9),
-        "the oversized line was refused, not answered"
+        replies.iter().any(|reply| reply["error"]["code"] == -32700),
+        "the oversized line is answered with a parse error: {replies:?}"
     );
     assert_eq!(
         by_id(&replies, 10)["result"]["isError"],
