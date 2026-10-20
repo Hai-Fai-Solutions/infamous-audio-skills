@@ -9,9 +9,13 @@ publish.workspace = true
 
 [dependencies]
 infamous-application.workspace = true
+# The MCP SDK and the async runtime belong to the server layer only: the tool layer
+# (`tools.rs`) stays SDK-free and knows nothing about `rmcp` or `tokio`.
+rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]
 # Only the tests need the domain: the production code never names a domain type.
