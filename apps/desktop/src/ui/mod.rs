@@ -10,6 +10,7 @@
 //! the 30 Hz heartbeat is scheduled on the ui-kit's [`gui::Ticker`] and never on
 //! `cx.add_timer`.
 
+pub mod mixer;
 pub mod state;
 pub mod statusbar;
 pub mod toolbar;
@@ -21,7 +22,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use infamous_application::{Command, ExportRequest};
-use infamous_domain::{ExportFormat, ExportMode};
+use infamous_domain::{ExportFormat, ExportMode, StemId};
 use infamous_ui_kit::gui;
 use infamous_ui_kit::theme::ThemeId;
 use vizia::prelude::*;
@@ -50,6 +51,8 @@ pub enum ShellEvent {
     Action(UiAction),
     /// Clear the status line.
     DismissStatus,
+    /// Pick the stem the user clicked.
+    SelectStem(StemId),
 }
 
 /// Opens the window and runs the app until the window is closed.
@@ -152,10 +155,7 @@ fn build_tree(cx: &mut Context, signals: &Signals, ui: &Ui) -> (Entity, Entity) 
         toolbar::build(cx, signals);
         gui::row(cx, move |cx| {
             capture_transport.set(transport::build(cx, signals, ui.clone()).entity());
-            gui::panel(cx, "Mixer", |cx| {
-                Label::new(cx, "The mixer comes here.").class("shell-region-placeholder");
-            })
-            .class("shell-region");
+            mixer::build(cx, signals, ui.clone()).class("shell-region");
             gui::panel(cx, "Rack", |cx| {
                 Label::new(cx, "The rack comes here.").class("shell-region-placeholder");
             })
@@ -215,6 +215,8 @@ impl Shell {
             title,
             transport_time,
             transport_playing,
+            strips,
+            selected_stem,
         ) = self.ui.with_model(|model| {
             let status = model.status.clone();
             let severity = match status.as_ref().map(|line| line.severity) {
@@ -263,6 +265,8 @@ impl Shell {
                 title,
                 crate::transport::transport_label(model),
                 model.transport.playing,
+                crate::bindings::strip_keys(model),
+                model.selected_stem,
             )
         });
 
@@ -279,6 +283,15 @@ impl Shell {
         }
         self.signals.transport_time.set(transport_time);
         self.signals.transport_playing.set(transport_playing);
+        // The strips of the mixer are written only when the structure of the project
+        // really changed: the mixer rebuilds its strips when the list changes, and the
+        // heartbeat runs 30 times a second.
+        if self.signals.strips.get() != strips {
+            self.signals.strips.set(strips);
+        }
+        if self.signals.selected_stem.get() != selected_stem {
+            self.signals.selected_stem.set(selected_stem);
+        }
 
         // The colour of the status line follows the severity.
         cx.with_current(self.status_entity, |cx| {
@@ -327,6 +340,7 @@ impl Model for Root {
         event.map(|shell_event: &ShellEvent, _| match shell_event {
             ShellEvent::Action(action) => run_action(&self.ui, action.clone()),
             ShellEvent::DismissStatus => self.ui.dismiss_status(),
+            ShellEvent::SelectStem(stem) => self.ui.select_stem(*stem),
         });
 
         event.map(|window_event: &WindowEvent, _| {
