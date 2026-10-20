@@ -13,7 +13,9 @@
 //! **Nothing in a tick waits.** The pump never blocks on a job, on a channel, on a file or
 //! on the engine: the jobs run on worker threads and the pump only takes what has already
 //! arrived. The meters and the playhead keep moving while a job runs (spec S12, review
-//! focus 9).
+//! focus 9). The engine is asked what happened, but it is not asked to *do* anything that
+//! takes time: the recovery of a lost device belongs to [`Pump::maintenance`], which the
+//! window calls at a lower rate.
 //!
 //! The pump also owns the *user command path*: [`Pump::run`] executes a command, applies
 //! the events to the model and turns an error into a status line. It is the single place
@@ -108,6 +110,8 @@ impl Pump {
         events.extend(self.runtime.drain_jobs());
 
         // 2. what happened inside the engine since the last tick.
+        //    A device that was lost is only reported here: the recovery of the device
+        //    belongs to `maintenance`, which runs at a lower rate.
         match self.runtime.execute(Command::PollEngine) {
             Ok(produced) => events.extend(produced),
             Err(error) => tracing::warn!(%error, "the engine could not be polled"),
@@ -135,6 +139,22 @@ impl Pump {
     /// is `true` when the command succeeded.
     pub fn run(&mut self, command: Command) -> bool {
         self.run_with_events(command).is_some()
+    }
+
+    /// The slow half of the heartbeat.
+    ///
+    /// Everything here may take as long as it needs, which is why it is **not** part of
+    /// the 30 Hz tick: the recovery of a lost device opens the device again and builds
+    /// the plugin instances again, and a device can take seconds to open. The window
+    /// calls this at a lower rate than it ticks.
+    ///
+    /// The recovery is built on the thread that owns the engine — the main thread — so
+    /// that the plugin instances belong to it for their whole life (spec S5).
+    pub fn maintenance(&mut self) {
+        match self.runtime.execute(Command::RecoverDevice) {
+            Ok(produced) => self.apply_all(&produced),
+            Err(error) => tracing::warn!(%error, "the device could not be recovered"),
+        }
     }
 
     /// Runs a command, applies what it produced to the model and hands the events back.
@@ -567,6 +587,51 @@ mod tests {
         assert_eq!(
             p.model().status.as_ref().unwrap().severity,
             crate::model::Severity::Error
+        );
+    }
+
+    /// The heartbeat must not wait for the engine.
+    ///
+    /// A device that was lost is opened again by the recovery, and opening a device
+    /// takes as long as the device needs. The recovery belongs to the slow half of the
+    /// heartbeat, not to the tick: the tick keeps the meters and the playhead moving.
+    #[test]
+    fn a_lost_device_does_not_stall_the_tick() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = pump(root.path());
+        new_project(&mut p, root.path());
+        let backend = p
+            .runtime()
+            .fake_backend
+            .clone()
+            .expect("the app runs on a fake device");
+        // The device disappears, and opening it again takes two seconds.
+        backend.lose_device();
+        backend.slow_next_open(Duration::from_secs(2));
+
+        let start = Instant::now();
+        p.tick();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "the tick waited for the device: {elapsed:?}"
+        );
+
+        // The recovery still happens — in the slow half of the heartbeat.
+        let opened = backend.opened_requests().len();
+        p.maintenance();
+        assert_eq!(
+            backend.opened_requests().len(),
+            opened + 1,
+            "the device was not opened again"
+        );
+        assert!(
+            p.model()
+                .status
+                .as_ref()
+                .is_some_and(|status| status.text.contains("Audio is back")),
+            "the recovery did not reach the model: {:?}",
+            p.model().status
         );
     }
 }

@@ -295,8 +295,10 @@ fn a_change_while_the_device_is_lost_is_rejected_instead_of_queued() {
     backend.lose_device();
     let error = e.set_effect_param(SlotId(1), wet.id, 0.0).unwrap_err();
     assert!(error.0.contains("device"), "{error}");
-    // The engine recovers on the next poll and the same change is accepted again.
+    // The engine recovers when the app asks for it, and the same change is accepted
+    // again.
     e.poll();
+    e.recover_device();
     assert!(e.set_effect_param(SlotId(1), wet.id, 0.0).is_ok());
 }
 
@@ -312,6 +314,9 @@ fn device_recovery_keeps_the_edited_plugin_values() {
     backend.drive(512);
     backend.lose_device();
     let events = e.poll();
+    assert!(events.contains(&EngineEvent::DeviceLost), "{events:?}");
+    // The recovery is not part of the poll: the app asks for it separately.
+    let events = e.recover_device();
     assert!(
         events
             .iter()
