@@ -1,6 +1,9 @@
 //! Events: what happened as a result of a command. The UI updates only from events.
 
-use infamous_domain::{ChainTarget, LoopRegion, PluginId, Project, SlotId, StemId, StemMix};
+use infamous_domain::{
+    AppSettings, ChainTarget, LoopRegion, PluginId, Project, SettingsWarning, SlotId, StemId,
+    StemMix,
+};
 use infamous_units::FrameCount;
 
 use crate::diagnostics::{LogQueryResult, LogSettings};
@@ -102,5 +105,14 @@ pub enum Event {
         slot: SlotId,
         /// Its parameters, with their current values.
         params: Vec<EffectParam>,
+    },
+    /// Answer to `GetSettings`.
+    SettingsReported(Box<AppSettings>),
+    /// The settings were changed; the warnings name the values that were replaced.
+    SettingsChanged {
+        /// The settings as they are now.
+        settings: Box<AppSettings>,
+        /// The values that were replaced by their default.
+        warnings: Vec<SettingsWarning>,
     },
 }

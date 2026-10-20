@@ -19,12 +19,14 @@ use crate::plugin_ports::{
 };
 use crate::ports::{Clock, LogControl, LogStore, Metrics, Outcome, PortError};
 use crate::render_mix::{OutputFile, OutputFileFactory, OutputFormat};
+use crate::settings_ports::SettingsRepository;
 use crate::source_ports::{
     AudioDecoder, CacheWriter, CancelToken, ContentHash, DecodeStream, DecodedInfo, Resampler,
     ResamplerFactory, SourceCache, SourceInfo,
 };
 use infamous_domain::{
-    CacheKey, Channels, EffectState, GraphSpec, LoopRegion, PluginId, SlotId, StemId, StemMix,
+    AppSettings, CacheKey, Channels, EffectState, GraphSpec, LoopRegion, PluginId, SlotId, StemId,
+    StemMix,
 };
 use infamous_units::{FrameCount, SampleRate};
 
@@ -907,5 +909,44 @@ mod plugin_catalog_tests {
             PortError("disk full".to_owned())
         );
         assert!(catalog.calls().is_empty());
+    }
+}
+
+/// `SettingsRepository` that keeps every saved value; clones share state.
+#[derive(Debug, Clone, Default)]
+pub struct FakeSettingsRepository {
+    saved: Rc<RefCell<Vec<AppSettings>>>,
+    failure: Rc<RefCell<Option<String>>>,
+}
+
+impl FakeSettingsRepository {
+    /// A repository that accepts everything.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Every value saved so far, oldest first.
+    pub fn saved(&self) -> Vec<AppSettings> {
+        self.saved.borrow().clone()
+    }
+
+    /// Later saves fail with `message`.
+    pub fn fail_with(&self, message: &str) {
+        *self.failure.borrow_mut() = Some(message.to_owned());
+    }
+
+    /// Stops failing.
+    pub fn clear_failure(&self) {
+        *self.failure.borrow_mut() = None;
+    }
+}
+
+impl SettingsRepository for FakeSettingsRepository {
+    fn save(&self, settings: &AppSettings) -> Result<(), PortError> {
+        if let Some(message) = self.failure.borrow().clone() {
+            return Err(PortError(message));
+        }
+        self.saved.borrow_mut().push(settings.clone());
+        Ok(())
     }
 }

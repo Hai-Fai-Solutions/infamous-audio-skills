@@ -1,6 +1,10 @@
 //! Commands: the single way to ask the application to do something (spec section 2).
 
-use infamous_domain::{ChainTarget, EffectKind, GraphSpec, LoopRegion, PluginId, SlotId, StemId};
+use std::path::PathBuf;
+
+use infamous_domain::{
+    AppSettings, ChainTarget, EffectKind, GraphSpec, LoopRegion, PluginId, SlotId, StemId,
+};
 use infamous_units::{Db, FrameCount};
 
 use crate::diagnostics::{LogQuery, LogSettings};
@@ -18,6 +22,8 @@ pub enum CommandTarget {
     Session,
     /// The plugin catalog.
     Plugins,
+    /// The user settings.
+    Settings,
 }
 
 /// Every action the application accepts. Later sub-projects add variants.
@@ -137,6 +143,12 @@ pub enum Command {
     },
     /// Report the parameters of a plugin effect.
     GetEffectParams(SlotId),
+    /// Report the current user settings.
+    GetSettings,
+    /// Replace the user settings; invalid values are replaced and reported.
+    SetSettings(Box<AppSettings>),
+    /// Remember a project folder in the recent list.
+    NoteRecentProject(PathBuf),
 }
 
 impl Command {
@@ -173,6 +185,9 @@ impl Command {
             Self::SetEffectBypass { .. } => "SetEffectBypass",
             Self::SetEffectParam { .. } => "SetEffectParam",
             Self::GetEffectParams(_) => "GetEffectParams",
+            Self::GetSettings => "GetSettings",
+            Self::SetSettings(_) => "SetSettings",
+            Self::NoteRecentProject(_) => "NoteRecentProject",
         }
     }
 
@@ -187,6 +202,9 @@ impl Command {
             | Self::InstallPlugin(_)
             | Self::UninstallPlugin(_)
             | Self::SetPluginEnabled { .. } => CommandTarget::Plugins,
+            Self::GetSettings | Self::SetSettings(_) | Self::NoteRecentProject(_) => {
+                CommandTarget::Settings
+            }
             _ => CommandTarget::Session,
         }
     }
