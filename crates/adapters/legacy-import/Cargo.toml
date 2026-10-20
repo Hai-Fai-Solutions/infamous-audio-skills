@@ -1,0 +1,20 @@
+[package]
+name = "infamous-adapter-legacy-import"
+description = "Reads projects made by the Python version of infamous-audio."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+infamous-application.workspace = true
+infamous-domain.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+blake3.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

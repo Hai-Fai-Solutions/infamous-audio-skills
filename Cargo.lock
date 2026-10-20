@@ -2031,6 +2031,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "infamous-adapter-legacy-import"
+version = "0.11.0"
+dependencies = [
+ "blake3",
+ "infamous-application",
+ "infamous-domain",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "infamous-adapter-logging"
 version = "0.11.0"
 dependencies = [
