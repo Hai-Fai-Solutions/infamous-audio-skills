@@ -12,6 +12,7 @@
 
 use clap::Parser;
 
+pub mod bindings;
 pub mod bootstrap;
 pub mod catalog;
 pub mod close_policy;

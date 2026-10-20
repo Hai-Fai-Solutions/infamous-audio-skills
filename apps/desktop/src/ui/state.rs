@@ -7,9 +7,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use infamous_application::Command;
+use infamous_application::{Command, Peak};
+use infamous_domain::{StemId, StemMix};
 use vizia::prelude::Signal;
 
+use crate::bindings::{SessionIo, StripKey};
 use crate::controls::Controls;
 use crate::dialogs::Dialogs;
 use crate::model::{AppModel, Severity};
@@ -66,6 +68,50 @@ impl Ui {
     pub fn dismiss_status(&self) {
         self.pump.borrow_mut().model_mut().dismiss_status();
     }
+
+    /// Picks the stem the user selected.
+    pub fn select_stem(&self, stem: StemId) {
+        self.pump.borrow_mut().model_mut().select_stem(Some(stem));
+    }
+}
+
+/// The mixer's bindings talk to the running app through this handle.
+///
+/// The window's [`Ui`] is the one implementation: it reads the model and sends the
+/// commands, so a binding never touches a port.
+impl SessionIo for Ui {
+    fn send(&self, command: Command) -> bool {
+        Ui::send(self, command)
+    }
+
+    fn mix_of(&self, stem: StemId) -> Option<StemMix> {
+        self.with_model(|model| {
+            model
+                .stems
+                .iter()
+                .find(|view| view.id == stem)
+                .map(|view| view.mix)
+        })
+    }
+
+    fn peak_of(&self, stem: StemId) -> Peak {
+        self.with_model(|model| {
+            model
+                .stems
+                .iter()
+                .find(|view| view.id == stem)
+                .map(|view| view.peak)
+                .unwrap_or_default()
+        })
+    }
+
+    fn master_peak(&self) -> Peak {
+        self.with_model(|model| model.master.peak)
+    }
+
+    fn limiter_on(&self) -> bool {
+        self.with_model(|model| model.master.safety_limiter)
+    }
 }
 
 /// The parts of the model the views read through signals.
@@ -95,6 +141,13 @@ pub struct Signals {
     pub transport_time: Signal<String>,
     /// Whether the transport is playing.
     pub transport_playing: Signal<bool>,
+    /// The strips of the mixer: one per stem.
+    ///
+    /// The list changes only when the structure of the project changes, so the mixer
+    /// rebuilds its strips when the list really changed and not on every tick.
+    pub strips: Signal<Vec<StripKey>>,
+    /// The stem the user picked; the mixer marks that strip as selected.
+    pub selected_stem: Signal<Option<StemId>>,
 }
 
 impl Signals {
@@ -110,6 +163,8 @@ impl Signals {
             controls: Signal::new(Controls::default()),
             transport_time: Signal::new("0:00.000 / 0:00.000".to_owned()),
             transport_playing: Signal::new(false),
+            strips: Signal::new(Vec::new()),
+            selected_stem: Signal::new(None),
         }
     }
 }

@@ -91,8 +91,7 @@
     width: 160px;
 }
 
-/* The status bar */
-.shell-status {
+/* The status bar */.shell-status {
     layout-type: row;
     gap: 8px;
     alignment: center;
@@ -138,3 +137,116 @@
     color: var(--ui-text);
     font-size: 12px;
 }
+
+/* The mixer: the strips of the stems and the master strip. */
+.mixer {
+    layout-type: column;
+    gap: 8px;
+    width: 1s;
+    height: 1s;
+}
+/* The row of the strips and the master strip. It fills the panel, so that the strips
+   have a height of their own to fill. */
+.mixer-row {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: 1s;
+}
+.mixer-strips {
+    layout-type: row;
+    gap: 8px;
+    width: auto;
+    height: 1s;
+}
+.strip {
+    layout-type: column;
+    gap: 4px;
+    padding: 6px;
+    width: 96px;
+    height: 1s;
+    background-color: var(--ui-panel);
+    corner-radius: 6px;
+}
+/* The strip the user picked. */
+.strip.selected {
+    background-color: var(--ui-track);
+}
+.strip-name {
+    color: var(--ui-text);
+    font-size: 12px;
+    width: 1s;
+    text-align: center;
+}
+/* A stem that is still being prepared has no controls yet. */
+.dim {
+    color: var(--ui-text-dim);
+    font-size: 11px;
+}
+.strip-meter {
+    width: 1s;
+    height: 8px;
+}
+/* The fader is a vertical track; the wrapper gives it its place in the strip. */
+.strip-fader {
+    layout-type: column;
+    alignment: center;
+    gap: 2px;
+    width: 44px;
+    height: 210px;
+}
+.strip-value {
+    color: var(--ui-text-dim);
+    font-size: 11px;
+    width: 1s;
+    text-align: center;
+}
+.strip-pan {
+    width: 72px;
+}
+.strip-trim {
+    width: 48px;
+}
+/* The mute and the solo stand side by side under the dials. */
+.mute {
+    width: 72px;
+    height: 24px;
+}
+.solo {
+    width: 72px;
+    height: 24px;
+}
+.strip-remove {
+    layout-type: row;
+    alignment: center;
+    height: 20px;
+    width: 20px;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 10px;
+    font-size: 11px;
+}
+.strip-effects {
+    layout-type: column;
+    gap: 2px;
+    width: 1s;
+    height: auto;
+}
+.strip-effect {
+    color: var(--ui-text-dim);
+    font-size: 10px;
+    width: 1s;
+    text-align: center;
+}
+/* An effect whose plugin is missing is marked as such. */
+.missing {
+    color: var(--ui-warn);
+}
+/* The master strip is a little wider than the stems. */
+.strip-master {
+    width: 110px;
+}
+.limiter {
+    width: 90px;
+}
+
