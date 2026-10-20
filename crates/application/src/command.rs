@@ -101,6 +101,8 @@ pub enum Command {
     SetSafetyLimiter(bool),
     /// Report the engine health.
     GetEngineHealth,
+    /// Ask the engine what happened since the last poll (device events, counters).
+    PollEngine,
     /// List the known plugins with their status.
     ListPlugins,
     /// Look at the plugin folders again and report what they hold.
@@ -243,6 +245,7 @@ impl Command {
             Self::Solo { .. } => "Solo",
             Self::SetSafetyLimiter(_) => "SetSafetyLimiter",
             Self::GetEngineHealth => "GetEngineHealth",
+            Self::PollEngine => "PollEngine",
             Self::ListPlugins => "ListPlugins",
             Self::RescanPlugins => "RescanPlugins",
             Self::InstallPlugin(_) => "InstallPlugin",

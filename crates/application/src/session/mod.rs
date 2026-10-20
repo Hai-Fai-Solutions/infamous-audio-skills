@@ -304,6 +304,14 @@ impl<E: AudioEngine> SessionHandler<E> {
             Command::Undo => self.undo(),
             Command::Redo => self.redo(),
             Command::GetEngineHealth => Ok(vec![Event::EngineHealthReported(self.engine.health())]),
+            Command::PollEngine => {
+                let notices = self.engine.poll_notices();
+                Ok(if notices.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Event::EngineNotices(notices)]
+                })
+            }
             Command::AddEffect { .. }
             | Command::RemoveEffect(_)
             | Command::MoveEffect { .. }
@@ -342,6 +350,7 @@ mod tests {
     use crate::job_ports::{JobEvent, JobId, JobKind};
     use crate::legacy_ports::{ImportReport, LegacyPlan, SkippedItem};
     use crate::storage_ports::{OpenMode, OpenedProject, StorageError};
+    use crate::telemetry_ports::EngineNotice;
     use infamous_domain::{
         BusId, CacheKey, ChainSection, ChainTarget, Channels, EffectKind, EffectSlot, EffectState,
         GraphError, GraphSpec, Project, ProjectError, ProjectName, SlotId, StemId, StemMix,
@@ -2400,5 +2409,22 @@ mod tests {
             Err(AppError::Storage(StorageError::Exists { .. }))
         ));
         assert!(h.project().is_none());
+    }
+
+    #[test]
+    fn polling_the_engine_reports_its_notices_once() {
+        let (mut h, engine) = handler();
+        assert_eq!(run(&mut h, Command::PollEngine).unwrap(), vec![]);
+        engine.push_notice(EngineNotice::XrunsIncreased(3));
+        engine.push_notice(EngineNotice::DeviceLost);
+        let events = run(&mut h, Command::PollEngine).unwrap();
+        assert_eq!(
+            events,
+            vec![Event::EngineNotices(vec![
+                EngineNotice::XrunsIncreased(3),
+                EngineNotice::DeviceLost,
+            ])]
+        );
+        assert_eq!(run(&mut h, Command::PollEngine).unwrap(), vec![]);
     }
 }
