@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use infamous_adapter_plugins::PluginDirs;
 use infamous_application::{Command, EngineTelemetry, Event, ExportRequest};
 use infamous_desktop::bootstrap::{Options, Runtime, build};
 use infamous_desktop::paths::Paths;
@@ -153,6 +154,67 @@ fn build_with_a_corrupt_settings_file_starts_with_defaults_and_a_notice() {
             .any(|n| n.contains("settings.toml")),
         "{:?}",
         rt.startup_notices
+    );
+    rt.shutdown();
+}
+
+/// The plugin catalogue's crash ledger is a shared, leased file: the app keeps it in its
+/// own data directory, so a test that builds a runtime never writes into the user's home.
+#[test]
+fn the_plugin_ledger_lives_in_the_app_data_directory_and_not_in_the_user_s_home() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = Paths::under(root.path());
+
+    // Where the platform would put the ledger, and whether that folder is there already.
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .expect("HOME is set");
+    let platform = PluginDirs::for_os(
+        std::env::consts::OS,
+        &home,
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .as_deref(),
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .as_deref(),
+    )
+    .expect("the platform has plugin folders");
+    let user_dir = platform
+        .state_file
+        .parent()
+        .expect("the ledger lives in a folder")
+        .to_path_buf();
+    let user_dir_existed = user_dir.exists();
+
+    let rt = build(Options {
+        paths,
+        fake_audio: true,
+        allow_third_party_override: None,
+    })
+    .unwrap();
+
+    // The catalogue writes its ledger under the app's own data directory ...
+    assert_eq!(rt.plugin_state_file, rt.paths.plugin_state_file);
+    assert!(
+        rt.plugin_state_file.starts_with(root.path()),
+        "{:?}",
+        rt.plugin_state_file
+    );
+    // ... and not at the platform's place in the user's home.
+    assert_ne!(rt.plugin_state_file, platform.state_file);
+    // The ledger really was written there.
+    assert!(
+        rt.plugin_state_file.is_file(),
+        "the catalogue wrote its ledger to {:?}",
+        rt.plugin_state_file
+    );
+    // The user's own folder was not created by this build.
+    assert_eq!(
+        user_dir.exists(),
+        user_dir_existed,
+        "the build wrote into {}",
+        user_dir.display()
     );
     rt.shutdown();
 }

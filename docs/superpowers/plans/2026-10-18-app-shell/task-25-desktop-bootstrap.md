@@ -28,12 +28,12 @@ without the Skia download.
   `FileSettings`, `ThreadJobRunner`, `FileStemImporter`, `FolderLegacyScanner`, `EngineTelemetryHandle`,
   `NativeEngine`, `ClapEffectResolver`, `FolderCatalog`, `ProcessScanner`, logging adapter).
 - Produces (`infamous_desktop`):
-  - `Paths { pub settings_file, pub log_dir, pub status_file, pub bundled_plugins: PathBuf }`;
+  - `Paths { pub settings_file, pub log_dir, pub status_file, pub plugin_state_file, pub bundled_plugins: PathBuf }`;
     `Paths::for_os(os: &str, home: &Path, xdg: &XdgDirs, exe_dir: &Path) -> Paths`;
     `Paths::under(root: &Path) -> Paths` (everything below `root`, for tests and `--data-dir`);
     `XdgDirs { pub config: Option<PathBuf>, pub state: Option<PathBuf> }` (the decoded audio lives in each project's `cache/`, so there is no user cache folder).
   - `Options { pub paths: Paths, pub fake_audio: bool, pub allow_third_party_override: Option<bool> }`.
-  - `Runtime { pub app: Application, pub telemetry: EngineTelemetryHandle, pub settings: AppSettings, pub startup_notices: Vec<String>, pub paths: Paths, pub fake_backend: Option<FakeBackend>, .. }`
+  - `Runtime { pub app: Application, pub telemetry: EngineTelemetryHandle, pub settings: AppSettings, pub startup_notices: Vec<String>, pub paths: Paths, pub plugin_state_file: PathBuf, pub fake_backend: Option<FakeBackend>, .. }`
     with `Runtime::execute(&mut self, Command) -> Result<Vec<Event>, AppError>` (= `app.execute`),
     `Runtime::drain_jobs(&mut self) -> Vec<Event>` (polls the job runner and feeds each `JobEvent` back as
     `Command::JobUpdate`, collecting the events) and `Runtime::shutdown(self)`.
@@ -207,6 +207,39 @@ mod tests {
             assert!(path.starts_with("/tmp/t"), "{path:?}");
         }
     }
+
+    /// The plugin catalogue's crash ledger is the app's own state: it belongs with the
+    /// status file, not in the user's config folder and never in a place the app does not
+    /// control (a test must not write into the user's home).
+    #[test]
+    fn the_plugin_ledger_lives_with_the_app_s_own_state() {
+        let p = Paths::for_os(
+            "linux",
+            Path::new("/home/me"),
+            &none(),
+            Path::new("/opt/ia"),
+        );
+        assert_eq!(
+            p.plugin_state_file,
+            Path::new("/home/me/.local/state/infamous-audio/plugins-state.json")
+        );
+        let p = Paths::for_os(
+            "macos",
+            Path::new("/Users/me"),
+            &none(),
+            Path::new("/Applications/ia.app/Contents/MacOS"),
+        );
+        assert_eq!(
+            p.plugin_state_file,
+            Path::new("/Users/me/Library/Application Support/infamous-audio/plugins-state.json")
+        );
+        let p = Paths::under(Path::new("/tmp/t"));
+        assert!(
+            p.plugin_state_file.starts_with("/tmp/t"),
+            "{:?}",
+            p.plugin_state_file
+        );
+    }
 }
 ```
 
@@ -238,6 +271,12 @@ pub struct Paths {
     pub log_dir: PathBuf,
     /// The status snapshot for the diagnostics MCP server.
     pub status_file: PathBuf,
+    /// The plugin catalogue's crash ledger (the enabled plugins and the crash list).
+    ///
+    /// It is the app's own state, so it lives with the status file and never in a place the
+    /// app does not control: a test that builds a runtime must not write into the user's
+    /// home, and the ledger is a leased file that a running app would refuse.
+    pub plugin_state_file: PathBuf,
     /// The first-party `.clap` bundles and their manifest.
     pub bundled_plugins: PathBuf,
 }
@@ -260,6 +299,7 @@ impl Paths {
                 settings_file: support.join("settings.toml"),
                 log_dir: home.join("Library/Logs/infamous-audio"),
                 status_file: support.join("status.json"),
+                plugin_state_file: support.join("plugins-state.json"),
                 bundled_plugins,
             };
         }
@@ -270,6 +310,7 @@ impl Paths {
             settings_file: config.join("infamous-audio/settings.toml"),
             log_dir: state.join("infamous-audio/logs"),
             status_file: state.join("infamous-audio/status.json"),
+            plugin_state_file: state.join("infamous-audio/plugins-state.json"),
             bundled_plugins,
         }
     }
@@ -280,6 +321,7 @@ impl Paths {
             settings_file: root.join("config/settings.toml"),
             log_dir: root.join("logs"),
             status_file: root.join("state/status.json"),
+            plugin_state_file: root.join("state/plugins-state.json"),
             bundled_plugins: root.join("plugins"),
         }
     }
@@ -426,6 +468,7 @@ it derives `Copy, PartialEq, Eq` today.)
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use infamous_adapter_plugins::PluginDirs;
 use infamous_application::{Command, EngineTelemetry, Event, ExportRequest};
 use infamous_desktop::bootstrap::{Options, Runtime, build};
 use infamous_desktop::paths::Paths;
@@ -577,6 +620,63 @@ fn build_with_a_corrupt_settings_file_starts_with_defaults_and_a_notice() {
     );
     rt.shutdown();
 }
+
+/// The plugin catalogue's crash ledger is a shared, leased file: the app keeps it in its
+/// own data directory, so a test that builds a runtime never writes into the user's home.
+#[test]
+fn the_plugin_ledger_lives_in_the_app_data_directory_and_not_in_the_user_s_home() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = Paths::under(root.path());
+
+    // Where the platform would put the ledger, and whether that folder is there already.
+    let home = std::env::var_os("HOME").map(PathBuf::from).expect("HOME is set");
+    let platform = PluginDirs::for_os(
+        std::env::consts::OS,
+        &home,
+        std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).as_deref(),
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .as_deref(),
+    )
+    .expect("the platform has plugin folders");
+    let user_dir = platform
+        .state_file
+        .parent()
+        .expect("the ledger lives in a folder")
+        .to_path_buf();
+    let user_dir_existed = user_dir.exists();
+
+    let rt = build(Options {
+        paths,
+        fake_audio: true,
+        allow_third_party_override: None,
+    })
+    .unwrap();
+
+    // The catalogue writes its ledger under the app's own data directory ...
+    assert_eq!(rt.plugin_state_file, rt.paths.plugin_state_file);
+    assert!(
+        rt.plugin_state_file.starts_with(root.path()),
+        "{:?}",
+        rt.plugin_state_file
+    );
+    // ... and not at the platform's place in the user's home.
+    assert_ne!(rt.plugin_state_file, platform.state_file);
+    // The ledger really was written there.
+    assert!(
+        rt.plugin_state_file.is_file(),
+        "the catalogue wrote its ledger to {:?}",
+        rt.plugin_state_file
+    );
+    // The user's own folder was not created by this build.
+    assert_eq!(
+        user_dir.exists(),
+        user_dir_existed,
+        "the build wrote into {}",
+        user_dir.display()
+    );
+    rt.shutdown();
+}
 ```
 
 - [x] **Step 7: Run to verify it fails** — `cargo test -p infamous-desktop --no-default-features --test headless`
@@ -601,10 +701,12 @@ pub struct Runtime {
     pub settings: AppSettings,
     pub startup_notices: Vec<String>,
     pub paths: Paths,
+    pub plugin_state_file: PathBuf,
     pub fake_backend: Option<FakeBackend>,
     jobs: Rc<dyn JobRunner>,
     catalog: SharedCatalog,
     logging: LoggingRuntime,
+    _subscriber: Option<tracing::dispatcher::DefaultGuard>,
 }
 ```
 
@@ -637,6 +739,50 @@ pub fn build(options: Options) -> anyhow::Result<Runtime> {
         settings.plugins.allow_third_party = flag;
     }
     // ... logging, catalog, engine (see the full source below)
+}
+```
+
+**The plugin catalogue's crash ledger.** `PluginDirs::for_os` puts the ledger in the user's config
+folder (`~/.config/infamous-audio/plugins-state.json` on Linux). That file is shared and leased: it
+records which plugins crashed, and a running app refuses to work beside another lease. It is the
+app's own state, so the composition root overrides it with the app's own data directory, and the
+managed and third-party folders (which hold code, not state) stay where the platform says:
+
+```rust
+    let mut dirs = PluginDirs::for_os(
+        std::env::consts::OS,
+        &home,
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .as_deref(),
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .as_deref(),
+    )?;
+    // The crash ledger is the app's own state: it belongs in the app's data directory, not
+    // in the user's config folder. The managed and the third-party folders stay where the
+    // platform says: they hold code, not state.
+    dirs.state_file = paths.plugin_state_file.clone();
+```
+
+**The process-wide logging.** The first runtime of the process installs its subscriber
+process-wide, so the engine, the jobs and the adapters log into the same files. A runtime that
+finds the global subscriber already taken keeps its own subscriber for its own thread, and the
+log files are closed when the last runtime of the process goes away — the logging adapter's
+`close` sends the output to stderr afterwards, so a runtime that closed the files while another
+one was still running would send that one's log lines to stderr.
+
+```rust
+fn install(dispatch: tracing::Dispatch) -> Option<tracing::dispatcher::DefaultGuard> {
+    // The decision and the installation are one step, so two runtimes that start at the
+    // same time cannot both believe they own the process-wide subscriber.
+    let _guard = SUBSCRIBER.lock().unwrap_or_else(PoisonError::into_inner);
+    if tracing::dispatcher::has_been_set() {
+        Some(tracing::dispatcher::set_default(&dispatch))
+    } else {
+        let _ = tracing::dispatcher::set_global_default(dispatch);
+        None
+    }
 }
 ```
 
@@ -703,7 +849,7 @@ doc test on `Runtime`:
 
 - [x] **Step 9: Run to verify it passes**
 
-Run: `cargo test -p infamous-desktop --no-default-features` — Expected: all pass (paths 4, headless 2,
+Run: `cargo test -p infamous-desktop --no-default-features` — Expected: all pass (paths 5, headless 3,
 doc test 1). The headless test was run three times to catch timing flakiness: green every time.
 
 - [x] **Step 10: Gate and commit**
@@ -713,6 +859,32 @@ mise run rs-check
 git add -A Cargo.toml Cargo.lock apps/desktop
 git commit -m "feat(desktop): composition root and a headless walking skeleton"
 ```
+
+## Follow-up — the plugin catalogue must not write into the user's home
+
+Two defects the first implementation of this task left behind were fixed in
+`fix/app-shell-task-25-home`:
+
+1. **The plugin catalogue's crash ledger was written into the user's own
+   `~/.config/infamous-audio/`.** `PluginDirs::for_os` decides where the ledger lives, and the
+   composition root took that path as it was. The ledger is shared and leased (it records which
+   plugins crashed), so a test that wrote it could corrupt the user's ledger, take a lease that a
+   running app would refuse, and make the test depend on the user's home directory. `Paths` now has
+   a `plugin_state_file` field and `build` overrides `PluginDirs::state_file` with it, so the ledger
+   lives in the app's own data directory (the state directory, next to the status file). The managed
+   and the third-party plugin folders stay where the platform says: they hold code, not state. The
+   headless test
+   (`the_plugin_ledger_lives_in_the_app_data_directory_and_not_in_the_user_s_home`) proves it: the
+   resolved ledger path lies under the app's data directory, it is not the platform's path in the
+   user's home, the ledger really was written there, and the user's own folder was neither created
+   nor written.
+2. **The headless test's output was full of log lines.** `Runtime::shutdown` closed the log files,
+   which switches the log writer to stderr (the logging adapter's `close` has no other mode), so
+   with several runtimes in one process the later ones logged to stderr — about 110 JSON lines per
+   run. The logging adapter was not changed. The composition root now owns the logging properly:
+   the first runtime of the process installs its subscriber process-wide, a runtime that finds the
+   global subscriber already taken keeps its own subscriber for its own thread, and the files are
+   closed when the last runtime goes away. The headless test's stderr is now empty.
 
 ## Deviations from the plan (found while implementing)
 
@@ -738,30 +910,50 @@ snippets above are the code that was committed.
    "an unknown platform is refused, never guessed" is kept — but it is `PluginDirs::for_os` that
    enforces it in `build` (the app refuses to start), exactly as the CLI does. `Paths::for_os` stays
    a pure function (no file system access), so it does not refuse an unknown platform by itself.
-4. **`Paths` and `Options` keep the plan's shape exactly** (4 and 3 fields), because Tasks 27 and 28
-   build `Options { paths: Paths::under(root), .. }` and `Paths::for_os(..)`. The plugin folders are
-   therefore *not* part of `Paths`: they come from `PluginDirs::for_os`, so the headless test writes
-   the catalog's state file into the user's own `~/.config/infamous-audio/` — the same place the CLI
-   writes it. The test does not depend on it.
-5. **The CLI's "the executable's own folder holds the manifest" rule lives in `bootstrap.rs`.**
+4. **`Paths` keeps the plan's four fields and gains a fifth, `plugin_state_file`.** Tasks 27 and 28
+   build `Options { paths: Paths::under(root), .. }` and `Paths::for_os(..)`, so the four fields stay
+   where they are; the new one is where the plugin catalogue's crash ledger lives (see below).
+   `Options` keeps its three fields.
+5. **The plugin catalogue's crash ledger is the app's own state, not the platform's.** The plan had
+   `PluginDirs::for_os` decide it, which put it in the user's config folder
+   (`~/.config/infamous-audio/plugins-state.json` on Linux). That file is shared and leased: it
+   records which plugins crashed, and a second process refuses to work beside a live lease — so a
+   test that wrote it corrupted the user's ledger, took a lease a running app would refuse, and
+   made the test depend on the user's home directory. `build` now overrides `PluginDirs::state_file`
+   with `Paths::plugin_state_file` (the app's state directory: `~/.local/state/infamous-audio/` on
+   Linux, `~/Library/Application Support/infamous-audio/` on macOS, `root/state/` under
+   `Paths::under`). The managed and the third-party folders stay where the platform says: they hold
+   code, not state. The headless test proves it
+   (`the_plugin_ledger_lives_in_the_app_data_directory_and_not_in_the_user_s_home`).
+   *Consequence:* the CLI still reads and writes the ledger in the user's config folder, so the two
+   tools no longer share one crash ledger. The CLI is a separate composition root and was not
+   touched here; whoever owns the CLI decides whether it follows the desktop app.
+6. **The CLI's "the executable's own folder holds the manifest" rule lives in `bootstrap.rs`.**
    `Paths::for_os` computes `exe_dir/plugins` without touching the file system, so the fallback
    `cargo xtask dist` needs (the bundles and `manifest.json` next to the binaries) is applied by the
    private `bootstrap::bundled_dir(&paths)`.
-6. **`tests/headless.rs` needs the repo's inner `#![allow(...)]`.** `clippy.toml` exempts `#[test]`
+7. **`tests/headless.rs` needs the repo's inner `#![allow(...)]`.** `clippy.toml` exempts `#[test]`
    functions, not the helpers of a `tests/*.rs` file, so the file starts with
    `#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]` — the idiom of
    `apps/cli/tests/mcp.rs`.
-7. **The stray `Peak` import of the plan's test is gone** (it was never used), and
+8. **The stray `Peak` import of the plan's test is gone** (it was never used), and
    `EngineTelemetry` is imported instead: `rt.telemetry.snapshot()` is a trait method.
-8. **The headless test drives 16 more blocks before it reads the telemetry.** The first audible block
+9. **The headless test drives 16 more blocks before it reads the telemetry.** The first audible block
    is still in the voice's fade-in ramp, so the peak of that block alone is far below the steady
    level; the meters report the maximum since the last read, and the extra blocks make the
    assertion (`master.left > 0.1`) read the steady level (measured: > 0.45 for a 0.5-amplitude tone).
-9. **The compile-fail test is a doc test.** The workspace has no `trybuild`; the repo's idiom for a
-   compile-fail check is a `compile_fail` doc test, and the plan's snippet is used as it is. The
-   `Runtime` is `!Send` because it holds an `Rc<dyn JobRunner>` (and the `Application`, whose
-   pipeline is not `Send` either).
-10. **`Runtime::shutdown` closes the log files, which switches the log writer to stderr.** With more
-    than one runtime in one process (the two headless tests) the later one logs to stderr, because
-    the global subscriber belongs to the first runtime. This is the logging adapter's behaviour (the
-    CLI has the same one at exit) and it does not affect the test's result.
+10. **The compile-fail test is a doc test.** The workspace has no `trybuild`; the repo's idiom for a
+    compile-fail check is a `compile_fail` doc test, and the plan's snippet is used as it is. The
+    `Runtime` is `!Send` because it holds an `Rc<dyn JobRunner>` (and the `Application`, whose
+    pipeline is not `Send` either).
+11. **The process-wide logging is no longer torn down by a single runtime.** The plan had
+    `Runtime::shutdown` call `logging.shutdown()`, which closes the log files and sends every later
+    log line to stderr (that is what the logging adapter's `close` does, and it offers no other way
+    to close a file). With more than one runtime in one process — the headless test builds three —
+    the first runtime that shut down sent the other two's log lines to stderr: about 110 JSON lines
+    of noise per test run. The logging adapter was **not** changed. Instead the composition root
+    keeps the ownership straight: the first runtime of the process installs its subscriber
+    process-wide, a runtime that finds the global subscriber already taken keeps its own subscriber
+    for its own thread (`tracing::dispatcher::set_default`), and the log files are closed when the
+    last runtime of the process goes away (`Drop for Runtime`). The app itself (one runtime) behaves
+    exactly as before: its subscriber is the process-wide one and its files are closed at exit.
