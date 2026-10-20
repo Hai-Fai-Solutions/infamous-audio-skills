@@ -1,0 +1,213 @@
+//! Keyboard shortcuts as pure data: which chord means which action.
+//!
+//! The table is plain data and the decision is a pure function of the chord and the
+//! model, so the shortcuts are tested headless: no window, no Vizia, no event loop.
+
+use infamous_application::Command;
+
+use crate::model::AppModel;
+
+/// The keys the app binds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyName {
+    /// The space bar.
+    Space,
+    /// Z.
+    Z,
+    /// Y.
+    Y,
+    /// S.
+    S,
+    /// O.
+    O,
+    /// I.
+    I,
+    /// N.
+    N,
+    /// E.
+    E,
+}
+
+/// A key with its modifiers. `ctrl_or_cmd` is Ctrl on Linux and Cmd on macOS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chord {
+    /// The key.
+    pub code: KeyName,
+    /// Whether the platform's "command" modifier is held.
+    pub ctrl_or_cmd: bool,
+    /// Whether shift is held.
+    pub shift: bool,
+}
+
+/// What the UI should do. Commands go to the pump; the rest open dialogs or screens.
+#[derive(Debug, Clone, PartialEq)]
+pub enum UiAction {
+    /// Send the command to the application.
+    Run(Command),
+    /// Create a project.
+    NewProject,
+    /// Open a project folder.
+    OpenProject,
+    /// Import audio files into the open project.
+    ImportStems,
+    /// Render the mix to a file.
+    ExportMix,
+    /// Show the plugin list.
+    OpenPlugins,
+    /// Show the settings.
+    OpenSettings,
+    /// Import an old project.
+    OpenLegacyImport,
+}
+
+/// The action for `chord`, if any.
+///
+/// The space bar is the only chord that depends on the model: it plays what is stopped
+/// and pauses what is playing. Everything else is a fixed table.
+pub fn action_for(chord: Chord, model: &AppModel) -> Option<UiAction> {
+    match (chord.code, chord.ctrl_or_cmd, chord.shift) {
+        (KeyName::Space, false, false) => Some(UiAction::Run(if model.transport.playing {
+            Command::Pause
+        } else {
+            Command::Play
+        })),
+        (KeyName::Z, true, false) => Some(UiAction::Run(Command::Undo)),
+        (KeyName::Z, true, true) | (KeyName::Y, true, false) => Some(UiAction::Run(Command::Redo)),
+        (KeyName::S, true, false) => Some(UiAction::Run(Command::SaveProject)),
+        (KeyName::O, true, false) => Some(UiAction::OpenProject),
+        (KeyName::I, true, false) => Some(UiAction::ImportStems),
+        (KeyName::N, true, false) => Some(UiAction::NewProject),
+        (KeyName::E, true, false) => Some(UiAction::ExportMix),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use infamous_application::Event;
+
+    fn ctrl(code: KeyName) -> Chord {
+        Chord {
+            code,
+            ctrl_or_cmd: true,
+            shift: false,
+        }
+    }
+    fn plain(code: KeyName) -> Chord {
+        Chord {
+            code,
+            ctrl_or_cmd: false,
+            shift: false,
+        }
+    }
+
+    #[test]
+    fn space_toggles_play_and_pause_from_the_transport_state() {
+        let mut m = AppModel::new(Default::default());
+        assert_eq!(
+            action_for(plain(KeyName::Space), &m),
+            Some(UiAction::Run(Command::Play))
+        );
+        m.apply(&Event::Played);
+        assert_eq!(
+            action_for(plain(KeyName::Space), &m),
+            Some(UiAction::Run(Command::Pause))
+        );
+    }
+
+    #[test]
+    fn undo_redo_and_save_use_the_platform_modifier() {
+        let m = AppModel::new(Default::default());
+        assert_eq!(
+            action_for(ctrl(KeyName::Z), &m),
+            Some(UiAction::Run(Command::Undo))
+        );
+        assert_eq!(
+            action_for(
+                Chord {
+                    shift: true,
+                    ..ctrl(KeyName::Z)
+                },
+                &m
+            ),
+            Some(UiAction::Run(Command::Redo))
+        );
+        assert_eq!(
+            action_for(ctrl(KeyName::Y), &m),
+            Some(UiAction::Run(Command::Redo))
+        );
+        assert_eq!(
+            action_for(ctrl(KeyName::S), &m),
+            Some(UiAction::Run(Command::SaveProject))
+        );
+        assert_eq!(
+            action_for(ctrl(KeyName::O), &m),
+            Some(UiAction::OpenProject)
+        );
+        assert_eq!(
+            action_for(ctrl(KeyName::I), &m),
+            Some(UiAction::ImportStems)
+        );
+        assert_eq!(action_for(ctrl(KeyName::N), &m), Some(UiAction::NewProject));
+    }
+
+    #[test]
+    fn letters_without_the_modifier_and_unknown_chords_do_nothing() {
+        let m = AppModel::new(Default::default());
+        assert_eq!(action_for(plain(KeyName::Z), &m), None);
+        assert_eq!(
+            action_for(
+                Chord {
+                    shift: true,
+                    ..plain(KeyName::Space)
+                },
+                &m
+            ),
+            None
+        );
+        assert_eq!(action_for(ctrl(KeyName::Space), &m), None);
+    }
+
+    /// The chords the window binds and nothing else.
+    #[test]
+    fn the_table_binds_exactly_the_documented_chords() {
+        let m = AppModel::new(Default::default());
+        let bound = [
+            (KeyName::Space, false, false),
+            (KeyName::Z, true, false),
+            (KeyName::Z, true, true),
+            (KeyName::Y, true, false),
+            (KeyName::S, true, false),
+            (KeyName::O, true, false),
+            (KeyName::I, true, false),
+            (KeyName::N, true, false),
+            (KeyName::E, true, false),
+        ];
+        for code in [
+            KeyName::Space,
+            KeyName::Z,
+            KeyName::Y,
+            KeyName::S,
+            KeyName::O,
+            KeyName::I,
+            KeyName::N,
+            KeyName::E,
+        ] {
+            for ctrl_or_cmd in [false, true] {
+                for shift in [false, true] {
+                    let chord = Chord {
+                        code,
+                        ctrl_or_cmd,
+                        shift,
+                    };
+                    assert_eq!(
+                        action_for(chord, &m).is_some(),
+                        bound.contains(&(code, ctrl_or_cmd, shift)),
+                        "{code:?} ctrl={ctrl_or_cmd} shift={shift}"
+                    );
+                }
+            }
+        }
+    }
+}

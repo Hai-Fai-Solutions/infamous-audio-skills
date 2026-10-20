@@ -18,7 +18,7 @@ path = "src/main.rs"
 [features]
 default = ["gui"]
 # The window, widgets and file dialogs. Off for headless tests and quick builds.
-gui = []
+gui = ["dep:vizia", "dep:rfd", "infamous-ui-kit/gui"]
 
 [dependencies]
 anyhow.workspace = true
@@ -34,9 +34,14 @@ infamous-adapter-settings.workspace = true
 infamous-adapter-storage.workspace = true
 infamous-application.workspace = true
 infamous-domain.workspace = true
+infamous-ui-kit = { workspace = true, default-features = false }
 infamous-units.workspace = true
 tracing.workspace = true
 uuid.workspace = true
+# The window itself and the platform's file chooser. Both are behind the `gui` feature,
+# so the headless build never links Vizia (or Skia) and stays fast.
+rfd = { workspace = true, optional = true }
+vizia = { workspace = true, optional = true }
 
 [dev-dependencies]
 hound.workspace = true
