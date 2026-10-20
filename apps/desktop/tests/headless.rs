@@ -1,0 +1,158 @@
+//! The whole stack, headless: fake audio device, real files, real jobs.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use infamous_application::{Command, EngineTelemetry, Event, ExportRequest};
+use infamous_desktop::bootstrap::{Options, Runtime, build};
+use infamous_desktop::paths::Paths;
+use infamous_domain::{ExportFormat, ExportMode, ProjectName};
+use infamous_units::SampleRate;
+
+fn tone(path: &Path, rate: u32, frames: u32) {
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(path, spec).unwrap();
+    for n in 0..frames {
+        let v = ((2.0 * std::f32::consts::PI * 440.0 * n as f32 / rate as f32).sin()
+            * 0.5
+            * 32_767.0) as i16;
+        w.write_sample(v).unwrap();
+        w.write_sample(v).unwrap();
+    }
+    w.finalize().unwrap();
+}
+
+fn runtime(root: &Path) -> Runtime {
+    build(Options {
+        paths: Paths::under(root),
+        fake_audio: true,
+        allow_third_party_override: None,
+    })
+    .unwrap()
+}
+
+/// Drains job results until `done` accepts the events seen so far (ten seconds at most).
+fn until(rt: &mut Runtime, done: impl Fn(&[Event]) -> bool) -> Vec<Event> {
+    let mut all = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        all.extend(rt.drain_jobs());
+        if done(&all) {
+            return all;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("timed out; saw {all:?}");
+}
+
+#[test]
+fn a_project_is_created_imported_played_saved_exported_and_reopened() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("in")).unwrap();
+    let wav = root.path().join("in/kick.wav");
+    tone(&wav, 44_100, 44_100);
+    let mut rt = runtime(root.path());
+    let parent = root.path().join("projects");
+    std::fs::create_dir_all(&parent).unwrap();
+
+    // create and import
+    let events = rt
+        .execute(Command::NewProject {
+            name: ProjectName::new("Song").unwrap(),
+            parent: parent.clone(),
+            sample_rate: SampleRate(48_000),
+        })
+        .unwrap();
+    assert!(matches!(events[0], Event::ProjectOpened { .. }));
+    rt.execute(Command::ImportStems(vec![wav])).unwrap();
+    let events = until(&mut rt, |e| {
+        e.iter().any(|x| matches!(x, Event::StemAdded { .. }))
+    });
+    assert!(events.iter().any(|e| matches!(e, Event::JobFinished(_))));
+
+    // play: the fake device is driven by hand
+    rt.execute(Command::Play).unwrap();
+    let backend = rt.fake_backend.clone().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut heard = false;
+    while Instant::now() < deadline && !heard {
+        heard = backend.drive(256).iter().any(|v| *v != 0.0);
+    }
+    assert!(heard, "the imported stem is audible");
+    // a few more blocks, so the fade-in has finished and the meters show the steady level
+    for _ in 0..16 {
+        backend.drive(256);
+    }
+    let snapshot = rt.telemetry.snapshot();
+    assert!(snapshot.master.left > 0.1, "{:?}", snapshot.master);
+    assert_eq!(snapshot.stems.len(), 1);
+    rt.execute(Command::Pause).unwrap();
+
+    // save, export
+    rt.execute(Command::SaveProject).unwrap();
+    let mix = root.path().join("mix.wav");
+    rt.execute(Command::ExportMix(Box::new(ExportRequest {
+        path: mix.clone(),
+        format: ExportFormat::Float32,
+        mode: ExportMode::Peak,
+        target_lufs: -23.0,
+        ceiling_db: -1.0,
+    })))
+    .unwrap();
+    until(&mut rt, |e| {
+        e.iter().any(|x| matches!(x, Event::ExportFinished { .. }))
+    });
+    let reader = hound::WavReader::open(&mix).unwrap();
+    assert_eq!(reader.spec().channels, 2);
+    assert!(
+        (i64::from(reader.duration()) - 48_000).abs() < 100,
+        "{} frames",
+        reader.duration()
+    );
+
+    // close and reopen: the stem comes back through a prepare job
+    rt.execute(Command::CloseProject {
+        discard_changes: false,
+    })
+    .unwrap();
+    let project_dir: PathBuf = parent.join("Song.infamous");
+    rt.execute(Command::OpenProject {
+        path: project_dir,
+        read_only: false,
+    })
+    .unwrap();
+    until(&mut rt, |e| {
+        e.iter().any(|x| matches!(x, Event::StemReady { .. }))
+    });
+    rt.shutdown();
+}
+
+#[test]
+fn build_with_a_corrupt_settings_file_starts_with_defaults_and_a_notice() {
+    let root = tempfile::tempdir().unwrap();
+    let paths = Paths::under(root.path());
+    std::fs::create_dir_all(paths.settings_file.parent().unwrap()).unwrap();
+    std::fs::write(&paths.settings_file, "this is [not toml").unwrap();
+    let rt = build(Options {
+        paths,
+        fake_audio: true,
+        allow_third_party_override: None,
+    })
+    .unwrap();
+    assert_eq!(rt.settings, infamous_domain::AppSettings::default());
+    assert!(
+        rt.startup_notices
+            .iter()
+            .any(|n| n.contains("settings.toml")),
+        "{:?}",
+        rt.startup_notices
+    );
+    rt.shutdown();
+}

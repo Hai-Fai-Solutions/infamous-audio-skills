@@ -1,0 +1,46 @@
+[package]
+name = "infamous-desktop"
+description = "The infamous-audio desktop app (composition root)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "infamous_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "infamous-audio-desktop"
+path = "src/main.rs"
+
+[features]
+default = ["gui"]
+# The window, widgets and file dialogs. Off for headless tests and quick builds.
+gui = []
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+infamous-adapter-audio-files.workspace = true
+infamous-adapter-engine.workspace = true
+infamous-adapter-jobs.workspace = true
+infamous-adapter-legacy-import.workspace = true
+infamous-adapter-logging.workspace = true
+infamous-adapter-plugins.workspace = true
+infamous-adapter-settings.workspace = true
+infamous-adapter-storage.workspace = true
+infamous-application.workspace = true
+infamous-domain.workspace = true
+infamous-units.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+hound.workspace = true
+tempfile.workspace = true
+infamous-application = { workspace = true, features = ["fakes"] }
+
+[lints]
+workspace = true

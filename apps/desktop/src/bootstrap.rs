@@ -1,0 +1,316 @@
+//! The composition root: the application, the engine, the catalog and the jobs, wired together.
+//!
+//! [`build`] runs on the process **main thread** and the [`Runtime`] it returns stays there:
+//! it owns the [`NativeEngine`], and a CLAP plugin instance must be created, used and
+//! destroyed on one thread. The runtime is therefore deliberately `!Send` (it holds an `Rc`),
+//! and the compile-fail doc test on [`Runtime`] pins that.
+//!
+//! The jobs run on worker threads (the jobs adapter owns them); the session stays on the main
+//! thread and is fed the results by [`Runtime::drain_jobs`].
+
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::Context as _;
+use infamous_adapter_audio_files::{FileStemImporter, SwitchableSourceStore};
+use infamous_adapter_engine::{
+    AudioBackend, ClapEffectResolver, CpalBackend, EffectRegistry, EngineConfig,
+    EngineTelemetryHandle, FakeBackend, NativeEngine,
+};
+use infamous_adapter_jobs::ThreadJobRunner;
+use infamous_adapter_legacy_import::FolderLegacyScanner;
+use infamous_adapter_logging::{
+    FileLogStore, LoggingConfig, LoggingRuntime, OtelMetrics, StaticFields,
+};
+use infamous_adapter_plugins::{
+    CatalogConfig, FolderCatalog, MANIFEST_FILE, PluginDirs, ProcessScanner,
+};
+use infamous_adapter_settings::FileSettings;
+use infamous_adapter_storage::FolderRepository;
+use infamous_application::{
+    AppError, Application, Clock, Command, DiagnosticsHandler, Event, JobRunner, LogSettings,
+    MetricsMiddleware, MixExporter, Pipeline, PluginHandler, PluginLocator, RouterHandler,
+    SessionHandler, SettingsHandler, SourceOpener, StemImporter, TracingMiddleware,
+};
+use infamous_domain::AppSettings;
+
+use crate::catalog::SharedCatalog;
+use crate::export::OfflineMixExporter;
+use crate::paths::Paths;
+
+/// How the composition root is built.
+pub struct Options {
+    /// Where the app keeps its files.
+    pub paths: Paths,
+    /// Whether to drive the fake audio device instead of a real one.
+    pub fake_audio: bool,
+    /// Overrides the "load third-party plugins" setting; `None` keeps the stored one.
+    pub allow_third_party_override: Option<bool>,
+}
+
+/// The running application and everything the window needs.
+///
+/// The runtime is `!Send` on purpose: it owns the engine, whose CLAP plugin instances live
+/// and die on the thread that created them (spec S5). It must therefore stay on the process
+/// main thread.
+///
+/// ```compile_fail
+/// fn needs_send<T: Send>() {}
+/// needs_send::<infamous_desktop::bootstrap::Runtime>();
+/// ```
+pub struct Runtime {
+    /// The application every command goes to.
+    pub app: Application,
+    /// The engine's read-only telemetry.
+    pub telemetry: EngineTelemetryHandle,
+    /// The settings the app started with.
+    pub settings: AppSettings,
+    /// What the user must know about the start-up (a damaged settings file, a replaced value).
+    pub startup_notices: Vec<String>,
+    /// Where the app keeps its files.
+    pub paths: Paths,
+    /// The fake audio device, when the app was built with one.
+    pub fake_backend: Option<FakeBackend>,
+    /// The pool the session's jobs run in.
+    jobs: Rc<dyn JobRunner>,
+    /// The plugin catalog.
+    catalog: SharedCatalog,
+    /// The logging system.
+    logging: LoggingRuntime,
+}
+
+/// The handles the engine and the session share.
+struct Parts {
+    /// The pool the jobs run in.
+    jobs: Rc<dyn JobRunner>,
+    /// The importer that copies files into the project folder.
+    importer: Arc<dyn StemImporter>,
+    /// The exporter that renders the mix.
+    exporter: Arc<dyn MixExporter>,
+    /// The source store the session points at the open project's `cache/` folder.
+    store: SwitchableSourceStore,
+    /// The plugin catalog.
+    catalog: SharedCatalog,
+    /// The settings file.
+    file: FileSettings,
+    /// The logging system.
+    logging: LoggingRuntime,
+    /// The settings the app starts with.
+    settings: AppSettings,
+}
+
+/// Monotonic clock for durations.
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+/// The file name of the scan helper on this platform.
+fn helper_file_name() -> String {
+    format!("infamous-plugin-scan{}", std::env::consts::EXE_SUFFIX)
+}
+
+/// Where the first-party bundles are.
+///
+/// The rule is the CLI's: the bundles live in `<exe_dir>/plugins/`, but the layout
+/// `cargo xtask dist` leaves in `target/<profile>/` puts them and their `manifest.json` next
+/// to the binaries, so the executable's own folder wins when it holds the manifest.
+fn bundled_dir(paths: &Paths) -> PathBuf {
+    let shipped = &paths.bundled_plugins;
+    if shipped.is_dir() {
+        return shipped.clone();
+    }
+    if let Some(parent) = shipped.parent()
+        && parent.join(MANIFEST_FILE).is_file()
+    {
+        return parent.to_path_buf();
+    }
+    shipped.clone()
+}
+
+/// Builds the whole application.
+///
+/// This must run on the process main thread, and the returned [`Runtime`] must stay there.
+pub fn build(options: Options) -> anyhow::Result<Runtime> {
+    let Options {
+        paths,
+        fake_audio,
+        allow_third_party_override,
+    } = options;
+    let mut notices = Vec::new();
+
+    // The settings come first: they decide the engine's buffer and the third-party switch.
+    let file = FileSettings::new(paths.settings_file.clone());
+    let loaded = file.load();
+    if let Some(notice) = loaded.notice {
+        notices.push(notice);
+    }
+    notices.extend(
+        loaded
+            .warnings
+            .iter()
+            .map(|warning| format!("{}: {}", warning.field, warning.message)),
+    );
+    let mut settings = loaded.settings;
+    if let Some(flag) = allow_third_party_override {
+        settings.plugins.allow_third_party = flag;
+    }
+
+    // Logging, exactly as the CLI wires it.
+    let (dispatch, logging) = infamous_adapter_logging::build(&LoggingConfig::new(
+        LogSettings::with_directory(paths.log_dir.clone()),
+        StaticFields::new(uuid::Uuid::new_v4().to_string(), env!("CARGO_PKG_VERSION")),
+    ))?;
+    // The first runtime of the process owns the global subscriber; the others (the tests
+    // build several) only keep their handle, so their "already set" is not an error.
+    let _ = tracing::dispatcher::set_global_default(dispatch);
+
+    // One catalog for the plugin handler and for the engine's plugin resolver.
+    let exe_dir = std::env::current_exe()
+        .context("cannot determine where this executable lives")?
+        .parent()
+        .map(Path::to_path_buf)
+        .context("the executable path has no parent directory")?;
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+        .context("cannot determine the home directory (HOME is not set)")?;
+    // `PluginDirs::for_os` refuses an operating system it has no folders for: the app does
+    // not start there, the way the CLI does.
+    let dirs = PluginDirs::for_os(
+        std::env::consts::OS,
+        &home,
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .as_deref(),
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .as_deref(),
+    )?;
+    let catalog = SharedCatalog(Arc::new(FolderCatalog::open(
+        CatalogConfig {
+            bundled_dir: bundled_dir(&paths),
+            dirs,
+            allow_third_party: settings.plugins.allow_third_party,
+        },
+        Box::new(ProcessScanner::new(exe_dir.join(helper_file_name()))),
+    )?));
+    let locator: Arc<dyn PluginLocator> = Arc::new(catalog.clone());
+
+    // The engine's effects: the built-in ones and the CLAP ones.
+    let mut registry = EffectRegistry::with_builtin();
+    registry.register_resolver(
+        "clap:",
+        Arc::new(ClapEffectResolver::new(Arc::clone(&locator))),
+    );
+    // One opener for the engine's lifetime; the session points it at the open project's
+    // `cache/` folder (spec S20).
+    let store = SwitchableSourceStore::new();
+    let opener: Arc<dyn SourceOpener> = Arc::new(store.clone());
+    let config = EngineConfig {
+        buffer_frames: settings.audio.buffer_frames,
+        device: settings.audio.device.clone(),
+        ..EngineConfig::default()
+    };
+
+    let jobs: Rc<dyn JobRunner> = Rc::new(ThreadJobRunner::new(ThreadJobRunner::default_workers()));
+    let importer: Arc<dyn StemImporter> = Arc::new(FileStemImporter::new());
+    let exporter: Arc<dyn MixExporter> = Arc::new(OfflineMixExporter::new(locator));
+
+    let parts = Parts {
+        jobs: Rc::clone(&jobs),
+        importer,
+        exporter,
+        store,
+        catalog: catalog.clone(),
+        file,
+        logging: logging.clone(),
+        settings: settings.clone(),
+    };
+
+    let (app, telemetry, fake_backend) = if fake_audio {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let (app, telemetry) = assemble(backend.clone(), config, registry, opener, &parts);
+        (app, telemetry, Some(backend))
+    } else {
+        let (app, telemetry) = assemble(CpalBackend::default(), config, registry, opener, &parts);
+        (app, telemetry, None)
+    };
+
+    Ok(Runtime {
+        app,
+        telemetry,
+        settings,
+        startup_notices: notices,
+        paths,
+        fake_backend,
+        jobs,
+        catalog,
+        logging,
+    })
+}
+
+/// Builds the application around an engine with the given backend.
+fn assemble<B: AudioBackend + 'static>(
+    backend: B,
+    config: EngineConfig,
+    registry: EffectRegistry,
+    opener: Arc<dyn SourceOpener>,
+    parts: &Parts,
+) -> (Application, EngineTelemetryHandle) {
+    // The engine is created here, on the main thread: its CLAP plugin instances belong to
+    // this thread for their whole life.
+    let engine = NativeEngine::new(config, Arc::new(registry), opener, backend);
+    let telemetry = engine.telemetry();
+    let session = SessionHandler::new(engine)
+        .with_repository(Box::new(FolderRepository::new(env!("CARGO_PKG_VERSION"))))
+        .with_cache_location(Arc::new(parts.store.clone()))
+        .with_jobs(Rc::clone(&parts.jobs), Arc::clone(&parts.importer))
+        .with_exporter(Arc::clone(&parts.exporter))
+        .with_legacy(Box::new(FolderLegacyScanner::new()));
+    let pipeline = Pipeline::new(RouterHandler::new(
+        DiagnosticsHandler::new(parts.logging.clone(), FileLogStore),
+        session,
+        PluginHandler::new(parts.catalog.clone()),
+        SettingsHandler::new(parts.file.clone(), parts.settings.clone()),
+    ))
+    .with(TracingMiddleware::new(SystemClock))
+    .with(MetricsMiddleware::new(
+        OtelMetrics::new(parts.logging.meter()),
+        SystemClock,
+    ));
+    (Application::new(pipeline), telemetry)
+}
+
+impl Runtime {
+    /// Runs one command; on error nothing changed.
+    pub fn execute(&mut self, command: Command) -> Result<Vec<Event>, AppError> {
+        self.app.execute(command)
+    }
+
+    /// Takes the results of the finished jobs and hands them to the session.
+    ///
+    /// The pump calls this on the main thread: it never blocks, because the runner's `poll`
+    /// only takes what has already arrived.
+    pub fn drain_jobs(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        for job in self.jobs.poll() {
+            match self.app.execute(Command::JobUpdate(job)) {
+                Ok(mut produced) => events.append(&mut produced),
+                Err(error) => tracing::warn!(%error, "a job result could not be applied"),
+            }
+        }
+        events
+    }
+
+    /// Releases the catalog's claim on the plugin state and closes the log files.
+    pub fn shutdown(self) {
+        self.catalog.0.shutdown();
+        self.logging.shutdown();
+    }
+}
