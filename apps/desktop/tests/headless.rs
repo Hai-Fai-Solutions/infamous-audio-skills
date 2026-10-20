@@ -12,6 +12,18 @@ use infamous_desktop::paths::Paths;
 use infamous_domain::{ExportFormat, ExportMode, ProjectName, StemId};
 use infamous_units::SampleRate;
 
+/// Waits until the file is there.
+///
+/// The autosave is carried out by the writer thread, so the file is a moment behind the
+/// command that armed the write.
+fn wait_for_file(path: &Path) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !path.exists() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(path.exists(), "{} was not written", path.display());
+}
+
 fn tone(path: &Path, rate: u32, frames: u32) {
     let spec = hound::WavSpec {
         channels: 2,
@@ -393,7 +405,7 @@ fn a_discard_throws_the_autosave_away_and_the_recovery_is_not_offered_again() {
     // An edit, and the autosave that holds it.
     rt.execute(Command::SetSafetyLimiter(false)).unwrap();
     rt.execute(Command::Autosave).unwrap();
-    assert!(project_dir.join("autosave/project.json").is_file());
+    wait_for_file(&project_dir.join("autosave/project.json"));
 
     // The user throws the work away.
     rt.execute(Command::CloseProject {
