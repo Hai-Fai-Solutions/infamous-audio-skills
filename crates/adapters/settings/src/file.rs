@@ -32,19 +32,34 @@ pub struct FileSettings {
     path: PathBuf,
 }
 
+/// The operating system has no defined settings folder yet.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the settings folder is not defined for the operating system {0:?} (supported: linux, macos)"
+)]
+pub struct UnsupportedPlatform(pub String);
+
 /// `<config dir>/infamous-audio/settings.toml` for the platform.
 ///
 /// `os` is the value of [`std::env::consts::OS`]; `xdg_config_home` is `$XDG_CONFIG_HOME` on
-/// Linux and is ignored when it is not an absolute path.
-pub fn default_settings_path(os: &str, home: &Path, xdg_config_home: Option<&Path>) -> PathBuf {
-    if os == "macos" {
-        return home.join("Library/Application Support/infamous-audio/settings.toml");
+/// Linux and is ignored when it is not an absolute path. An operating system that has no
+/// settings folder yet is an error, never a guess (the same rule the plugin folders follow).
+pub fn default_settings_path(
+    os: &str,
+    home: &Path,
+    xdg_config_home: Option<&Path>,
+) -> Result<PathBuf, UnsupportedPlatform> {
+    match os {
+        "macos" => Ok(home.join("Library/Application Support/infamous-audio/settings.toml")),
+        "linux" => {
+            let base = match xdg_config_home {
+                Some(dir) if dir.is_absolute() => dir.to_path_buf(),
+                _ => home.join(".config"),
+            };
+            Ok(base.join("infamous-audio/settings.toml"))
+        }
+        other => Err(UnsupportedPlatform(other.to_owned())),
     }
-    let base = match xdg_config_home {
-        Some(dir) if dir.is_absolute() => dir.to_path_buf(),
-        _ => home.join(".config"),
-    };
-    base.join("infamous-audio/settings.toml")
 }
 
 /// Writes `bytes` to `path` through a temporary file in the same directory.
@@ -92,7 +107,13 @@ impl FileSettings {
     }
 
     /// Moves the file aside so that it is never lost, and says where it went.
+    ///
+    /// Only a regular file is moved: a directory (or anything else) is left exactly as it is.
     fn move_aside(&self) -> Result<PathBuf, String> {
+        let metadata = fs::metadata(&self.path).map_err(|e| e.to_string())?;
+        if !metadata.is_file() {
+            return Err(format!("{} is not a regular file", self.path.display()));
+        }
         let stamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
@@ -165,18 +186,18 @@ impl SettingsRepository for FileSettings {
             Ok(None) => Table::new(),
             Err(reason) => {
                 // A file that cannot be read is never overwritten: it is moved aside first.
-                match self.move_aside() {
-                    Ok(aside) => tracing::warn!(
-                        reason = %reason,
-                        aside = %aside.display(),
-                        "the settings file could not be read and was moved aside"
-                    ),
-                    Err(e) => tracing::warn!(
-                        reason = %reason,
-                        error = %e,
-                        "the settings file could not be read and could not be moved aside"
-                    ),
-                }
+                // When even that fails, the save fails and the file stays as it is.
+                let aside = self.move_aside().map_err(|e| {
+                    PortError(format!(
+                        "{}: could not be read ({reason}) and could not be moved aside ({e}); the file was left untouched",
+                        self.path.display()
+                    ))
+                })?;
+                tracing::warn!(
+                    reason = %reason,
+                    aside = %aside.display(),
+                    "the settings file could not be read and was moved aside"
+                );
                 Table::new()
             }
         };
@@ -299,15 +320,15 @@ mod tests {
     fn the_default_path_follows_the_platform_conventions() {
         let home = Path::new("/home/me");
         assert_eq!(
-            default_settings_path("linux", home, None),
+            default_settings_path("linux", home, None).unwrap(),
             Path::new("/home/me/.config/infamous-audio/settings.toml")
         );
         assert_eq!(
-            default_settings_path("linux", home, Some(Path::new("/cfg"))),
+            default_settings_path("linux", home, Some(Path::new("/cfg"))).unwrap(),
             Path::new("/cfg/infamous-audio/settings.toml")
         );
         assert_eq!(
-            default_settings_path("macos", home, Some(Path::new("/cfg"))),
+            default_settings_path("macos", home, Some(Path::new("/cfg"))).unwrap(),
             Path::new("/home/me/Library/Application Support/infamous-audio/settings.toml")
         );
     }
@@ -316,8 +337,58 @@ mod tests {
     fn a_relative_xdg_config_home_is_ignored() {
         let home = Path::new("/home/me");
         assert_eq!(
-            default_settings_path("linux", home, Some(Path::new("relative"))),
+            default_settings_path("linux", home, Some(Path::new("relative"))).unwrap(),
             Path::new("/home/me/.config/infamous-audio/settings.toml")
         );
+    }
+
+    /// An operating system without a settings folder is an error, never Linux by default.
+    #[test]
+    fn an_unsupported_operating_system_is_an_error() {
+        let error = default_settings_path("windows", Path::new("C:/Users/u"), None).unwrap_err();
+        assert_eq!(error, UnsupportedPlatform("windows".to_owned()));
+        assert!(error.to_string().contains("windows"), "{error}");
+        assert!(
+            error.to_string().contains("linux"),
+            "the message lists what is supported"
+        );
+    }
+
+    /// A directory is the user's own; it is never renamed away.
+    #[test]
+    fn a_directory_is_not_moved_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        std::fs::create_dir_all(&path).unwrap();
+        let f = FileSettings::new(path.clone());
+        let loaded = f.load();
+        assert_eq!(loaded.settings, AppSettings::default());
+        let notice = loaded.notice.expect("the directory is reported");
+        assert!(notice.contains("not a regular file"), "{notice}");
+        // The directory is untouched.
+        assert!(path.is_dir());
+        // And a save refuses instead of writing over it.
+        assert!(f.save(&AppSettings::default()).is_err());
+        assert!(path.is_dir());
+    }
+
+    /// A file name so long that the name a damaged file is moved to (`<name>.corrupt-<seconds>`)
+    /// is longer than the file system allows, while the name a save writes through
+    /// (`<name>.tmp-<pid>`) still fits: every candidate name of the move is refused, so the move
+    /// cannot succeed — whatever the permissions of the directory are.
+    fn a_name_the_move_cannot_use() -> String {
+        format!("{}.toml", "x".repeat(235))
+    }
+
+    #[test]
+    fn a_save_that_cannot_move_a_damaged_file_aside_fails_and_leaves_the_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = FileSettings::new(dir.path().join(a_name_the_move_cannot_use()));
+        let damaged = "this is [not toml";
+        std::fs::write(f.path(), damaged).unwrap();
+        let error = f.save(&AppSettings::default()).unwrap_err();
+        assert!(error.0.contains("could not be moved aside"), "{error}");
+        // The damaged file is exactly as it was.
+        assert_eq!(std::fs::read_to_string(f.path()).unwrap(), damaged);
     }
 }
