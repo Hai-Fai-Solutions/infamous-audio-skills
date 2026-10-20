@@ -69,13 +69,10 @@ fn number(args: &serde_json::Map<String, Value>, key: &str) -> Result<Option<u64
     }
 }
 
-fn query_from(args: &Value, now_unix_ms: i64) -> Result<LogQuery, ToolError> {
-    let empty = serde_json::Map::new();
-    let args = match args {
-        Value::Null => &empty,
-        Value::Object(map) => map,
-        _ => return Err(invalid("arguments must be an object")),
-    };
+fn query_from(
+    args: &serde_json::Map<String, Value>,
+    now_unix_ms: i64,
+) -> Result<LogQuery, ToolError> {
     let mut query = LogQuery::recent();
     if let Some(minutes) = number(args, "since_minutes")? {
         let minutes = i64::try_from(minutes).map_err(|_| invalid("since_minutes is too large"))?;
@@ -171,6 +168,45 @@ impl ToolSet {
         ]
     }
 
+    /// The argument keys the tool's schema allows.
+    ///
+    /// The schema is the single source of truth: a key outside it is refused, so the code and
+    /// the advertised `additionalProperties: false` cannot drift apart. `None` means that no
+    /// tool has this name; a tool whose schema lists no property takes no argument at all.
+    fn allowed_arguments(&self, name: &str) -> Option<Vec<String>> {
+        let tool = self.list().into_iter().find(|tool| tool.name == name)?;
+        Some(
+            tool.input_schema["properties"]
+                .as_object()
+                .map(|properties| properties.keys().cloned().collect())
+                .unwrap_or_default(),
+        )
+    }
+
+    /// The arguments of a call, after refusing the ones the tool does not know.
+    fn arguments_of(
+        &self,
+        name: &str,
+        arguments: &Value,
+    ) -> Result<serde_json::Map<String, Value>, ToolError> {
+        let empty = serde_json::Map::new();
+        let map = match arguments {
+            Value::Null => &empty,
+            Value::Object(map) => map,
+            _ => return Err(invalid("arguments must be an object")),
+        };
+        let allowed = self
+            .allowed_arguments(name)
+            .ok_or_else(|| ToolError::UnknownTool(name.to_owned()))?;
+        if let Some(unknown) = map
+            .keys()
+            .find(|key| !allowed.iter().any(|known| known == *key))
+        {
+            return Err(invalid(format!("unknown argument {unknown:?}")));
+        }
+        Ok(map.clone())
+    }
+
     /// Runs one tool.
     pub fn call(
         &self,
@@ -179,9 +215,13 @@ impl ToolSet {
         now_unix_ms: i64,
         execute: &mut Executor<'_>,
     ) -> Result<Value, ToolError> {
+        if self.allowed_arguments(name).is_none() {
+            return Err(ToolError::UnknownTool(name.to_owned()));
+        }
+        let args = self.arguments_of(name, arguments)?;
         match name {
             "logs_query" => {
-                let query = query_from(arguments, now_unix_ms)?;
+                let query = query_from(&args, now_unix_ms)?;
                 for event in run(execute, Command::QueryLogs(query))? {
                     if let Event::LogsQueried(result) = event {
                         let records: Vec<Value> = result
@@ -240,32 +280,44 @@ impl ToolSet {
         }
     }
 
+    /// The status of the app, with the same keys whether it is running or not.
     fn snapshot(&self, tool: &str, now_unix_ms: i64) -> Value {
-        match read_status(&self.status_path, now_unix_ms) {
-            StatusReading::Missing => {
-                json!({"running": false, "reason": "the app has never written a status file here"})
-            }
-            StatusReading::Unreadable(why) => {
-                json!({"running": false, "reason": format!("the status file is unreadable: {why}")})
-            }
+        let (running, reason, age_ms, status) = match read_status(&self.status_path, now_unix_ms) {
+            StatusReading::Missing => (
+                false,
+                Some("the app has never written a status file here".to_owned()),
+                None,
+                None,
+            ),
+            StatusReading::Unreadable(why) => (
+                false,
+                Some(format!("the status file is unreadable: {why}")),
+                None,
+                None,
+            ),
             StatusReading::Seen {
                 status,
                 age_ms,
                 running,
-            } => {
-                if tool == "engine_health" {
-                    json!({"running": running, "age_ms": age_ms, "engine": status.engine})
-                } else {
-                    json!({
-                        "running": running,
-                        "age_ms": age_ms,
-                        "app_version": status.app_version,
-                        "pid": status.pid,
-                        "project": status.project,
-                        "jobs": status.jobs,
-                    })
-                }
-            }
+            } => (running, None, Some(age_ms), Some(status)),
+        };
+        if tool == "engine_health" {
+            json!({
+                "running": running,
+                "reason": reason,
+                "age_ms": age_ms,
+                "engine": status.as_ref().and_then(|s| s.engine.clone()),
+            })
+        } else {
+            json!({
+                "running": running,
+                "reason": reason,
+                "age_ms": age_ms,
+                "app_version": status.as_ref().map(|s| s.app_version.clone()),
+                "pid": status.as_ref().map(|s| s.pid),
+                "project": status.as_ref().and_then(|s| s.project.clone()),
+                "jobs": status.as_ref().map(|s| s.jobs.clone()).unwrap_or_default(),
+            })
         }
     }
 }
@@ -436,15 +488,45 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_argument_is_rejected() {
+        let (set, _d) = tools();
+        for bad in [
+            json!({"sinece_minutes": 10}),
+            json!({"max": 3}),
+            json!({"limit": 3, "x": 1}),
+        ] {
+            let (result, seen) = call(&set, "logs_query", bad.clone());
+            assert!(
+                matches!(result, Err(ToolError::InvalidArguments(_))),
+                "{bad}: {result:?}"
+            );
+            assert!(seen.is_empty(), "{bad}");
+        }
+        // The tools without arguments refuse every key and every non-object.
+        for tool in ["logs_info", "plugins_list", "engine_health", "app_status"] {
+            for bad in [
+                json!({"x": "y"}),
+                json!({"limit": 3}),
+                json!([1, 2]),
+                json!("str"),
+            ] {
+                let (result, seen) = call(&set, tool, bad.clone());
+                assert!(
+                    matches!(result, Err(ToolError::InvalidArguments(_))),
+                    "{tool}: {bad}: {result:?}"
+                );
+                assert!(seen.is_empty(), "{tool}: {bad}");
+            }
+        }
+    }
+
+    #[test]
     fn only_read_only_commands_can_ever_be_executed() {
         let (set, _d) = tools();
         for tool in set.list() {
-            for args in [
-                json!({}),
-                json!({"limit": 3}),
-                json!({"x": "y"}),
-                serde_json::Value::Null,
-            ] {
+            // Only argument sets the tool accepts are used here: an unknown argument is
+            // refused before any command runs, which `an_unknown_argument_is_rejected` pins.
+            for args in [json!({}), json!({"limit": 3}), serde_json::Value::Null] {
                 let (_, seen) = call(&set, tool.name, args);
                 for command in seen {
                     assert!(
@@ -523,6 +605,43 @@ mod tests {
         let status = call(&set, "app_status", json!({})).0.unwrap();
         assert_eq!(status["project"]["name"], "Song");
         assert_eq!(status["pid"], 7);
+    }
+
+    #[test]
+    fn the_result_has_the_same_keys_whether_the_app_is_running_or_not() {
+        let (set, dir) = tools();
+        let path = dir.path().join("status.json");
+        let keys = |value: &serde_json::Value| {
+            let mut keys: Vec<String> = value
+                .as_object()
+                .expect("an object")
+                .keys()
+                .cloned()
+                .collect();
+            keys.sort();
+            keys
+        };
+        for tool in ["engine_health", "app_status"] {
+            let missing = call(&set, tool, json!({})).0.unwrap();
+            write_status(&path, &running_status(NOW - 500)).unwrap();
+            let seen = call(&set, tool, json!({})).0.unwrap();
+            std::fs::write(&path, b"garbage").unwrap();
+            let broken = call(&set, tool, json!({})).0.unwrap();
+            assert_eq!(keys(&missing), keys(&seen), "{tool}");
+            assert_eq!(keys(&missing), keys(&broken), "{tool}");
+            // The parts that are absent are null or empty, never missing.
+            assert!(missing["age_ms"].is_null(), "{tool}");
+            assert!(broken["age_ms"].is_null(), "{tool}");
+            assert_eq!(seen["age_ms"], 500, "{tool}");
+            assert!(missing["reason"].is_string(), "{tool}");
+            assert!(broken["reason"].is_string(), "{tool}");
+            assert!(seen["reason"].is_null(), "{tool}");
+        }
+        let missing = call(&set, "app_status", json!({})).0.unwrap();
+        assert!(missing["app_version"].is_null());
+        assert!(missing["pid"].is_null());
+        assert!(missing["project"].is_null());
+        assert_eq!(missing["jobs"], json!([]));
     }
 
     #[test]

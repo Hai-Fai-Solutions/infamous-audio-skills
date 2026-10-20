@@ -9,12 +9,13 @@ publish.workspace = true
 
 [dependencies]
 infamous-application.workspace = true
-infamous-domain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# Only the tests need the domain: the production code never names a domain type.
+infamous-domain.workspace = true
 tempfile.workspace = true
 
 [lints]

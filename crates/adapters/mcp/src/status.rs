@@ -92,11 +92,14 @@ pub enum StatusReading {
 }
 
 /// Writes the snapshot atomically (temporary file, then rename).
+///
+/// The floats are made readable first: `serde_json` writes a non-finite float as `null`,
+/// which the reader would reject, and a progress value outside 0…1 is clamped.
 pub fn write_status(path: &Path, status: &AppStatus) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let bytes = serde_json::to_vec_pretty(status).map_err(std::io::Error::other)?;
+    let bytes = serde_json::to_vec_pretty(&readable(status)).map_err(std::io::Error::other)?;
     let mut name = path
         .file_name()
         .map(std::ffi::OsString::from)
@@ -115,6 +118,24 @@ pub fn write_status(path: &Path, status: &AppStatus) -> std::io::Result<()> {
     result
 }
 
+/// A copy of the status whose floats the reader can always read back.
+fn readable(status: &AppStatus) -> AppStatus {
+    let mut out = status.clone();
+    if let Some(engine) = out.engine.as_mut()
+        && !engine.dsp_load.is_finite()
+    {
+        engine.dsp_load = 0.0;
+    }
+    for job in &mut out.jobs {
+        job.fraction = if job.fraction.is_finite() {
+            job.fraction.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+    }
+    out
+}
+
 /// Reads the snapshot and classifies its age.
 pub fn read_status(path: &Path, now_unix_ms: i64) -> StatusReading {
     let bytes = match std::fs::File::open(path) {
@@ -131,7 +152,8 @@ pub fn read_status(path: &Path, now_unix_ms: i64) -> StatusReading {
     };
     match serde_json::from_slice::<AppStatus>(&bytes) {
         Ok(status) => {
-            let age_ms = (now_unix_ms - status.written_at_unix_ms).max(0);
+            // The subtraction saturates: a hostile timestamp must not overflow.
+            let age_ms = now_unix_ms.saturating_sub(status.written_at_unix_ms).max(0);
             StatusReading::Seen {
                 running: age_ms <= STALE_AFTER_MS,
                 age_ms,
@@ -224,6 +246,42 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_hostile_timestamp_does_not_overflow_the_age() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status.json");
+        for hostile in [i64::MIN, i64::MAX] {
+            write_status(&path, &status(hostile)).unwrap();
+            match read_status(&path, 10_000) {
+                StatusReading::Seen { age_ms, .. } => assert!(age_ms >= 0, "{hostile}: {age_ms}"),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_status_with_numbers_the_reader_cannot_parse_is_written_so_that_it_can_be_read_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status.json");
+        let mut written = status(10_000);
+        written.engine.as_mut().unwrap().dsp_load = f32::NAN;
+        written.jobs[0].fraction = 2.5;
+        written.jobs.push(JobStatus {
+            id: 8,
+            label: "Export".into(),
+            fraction: f32::INFINITY,
+        });
+        write_status(&path, &written).unwrap();
+        match read_status(&path, 11_000) {
+            StatusReading::Seen { status: read, .. } => {
+                assert_eq!(read.engine.unwrap().dsp_load, 0.0);
+                assert_eq!(read.jobs[0].fraction, 1.0);
+                assert_eq!(read.jobs[1].fraction, 0.0);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]
