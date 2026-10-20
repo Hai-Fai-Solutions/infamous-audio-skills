@@ -26,6 +26,7 @@ impl<E: AudioEngine> SessionHandler<E> {
             Command::SaveProject => self.save_project(),
             Command::CloseProject { discard_changes } => self.close_project(*discard_changes),
             Command::Autosave => self.autosave(),
+            Command::DiscardAutosave => self.discard_autosave(),
             other => Err(AppError::Port {
                 port: "SessionHandler",
                 message: format!("not a lifecycle command: {}", other.kind()),
@@ -240,6 +241,15 @@ impl<E: AudioEngine> SessionHandler<E> {
         Ok(vec![Event::Autosaved])
     }
 
+    /// Throws the autosave copy of the open project away.
+    ///
+    /// The autosave holds the work that was not saved. When the user throws that work
+    /// away, the autosave must not be offered for recovery again.
+    fn discard_autosave(&mut self) -> Result<Vec<Event>, AppError> {
+        self.repository.discard_autosave()?;
+        Ok(Vec::new())
+    }
+
     /// Closes the open project; unsaved changes are only thrown away when asked for.
     fn close_project(&mut self, discard_changes: bool) -> Result<Vec<Event>, AppError> {
         if !discard_changes {
@@ -250,6 +260,15 @@ impl<E: AudioEngine> SessionHandler<E> {
         }
         if let Err(error) = self.engine.pause() {
             tracing::warn!(%error, "could not pause the engine while closing the project");
+        }
+        if discard_changes && !self.read_only {
+            // The work the user threw away must not be offered for recovery again: the
+            // autosave that holds it goes with it. When the autosave cannot be removed,
+            // the project stays open: the work is not thrown away after all.
+            //
+            // A reader writes nothing: the autosave of a project that is open read-only
+            // stays where it is.
+            self.repository.discard_autosave()?;
         }
         // The history that could undo a removal of a stem is gone now, so the audio of the
         // stems that were taken out is removed from the project folder. The storage still

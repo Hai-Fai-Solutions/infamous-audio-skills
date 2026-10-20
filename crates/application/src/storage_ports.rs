@@ -110,6 +110,12 @@ pub trait ProjectRepository {
     /// Writes the autosave copy of `project` to the open folder.
     fn autosave(&self, project: &Project) -> Result<(), StorageError>;
 
+    /// Removes the autosave copy of the open project.
+    ///
+    /// The autosave holds the work that was not saved. When that work is thrown away, the
+    /// autosave must not be offered for recovery again.
+    fn discard_autosave(&self) -> Result<(), StorageError>;
+
     /// Releases the open project and its lock.
     fn close(&self);
 

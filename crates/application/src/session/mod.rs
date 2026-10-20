@@ -116,6 +116,10 @@ impl ProjectRepository for NoRepository {
         Err(Self::error())
     }
 
+    fn discard_autosave(&self) -> Result<(), StorageError> {
+        Err(Self::error())
+    }
+
     fn close(&self) {}
 
     fn audio_dir(&self) -> Result<PathBuf, StorageError> {
@@ -323,7 +327,8 @@ impl<E: AudioEngine> SessionHandler<E> {
             | Command::OpenRecovered { .. }
             | Command::SaveProject
             | Command::CloseProject { .. }
-            | Command::Autosave => self.handle_lifecycle(command),
+            | Command::Autosave
+            | Command::DiscardAutosave => self.handle_lifecycle(command),
             Command::ImportStems(_)
             | Command::RemoveStem(_)
             | Command::RenameStem { .. }
@@ -2467,6 +2472,88 @@ mod tests {
         );
         run(&mut h, Command::Undo).unwrap();
         assert!(h.project().unwrap().stem(StemId(1)).is_some());
+    }
+
+    /// The work the user threw away must not be offered for recovery again: the autosave
+    /// of the discarded work is removed with it.
+    #[test]
+    fn a_discard_removes_the_autosave_of_the_discarded_work() {
+        let (mut h, _, repo) = session();
+        new_project(&mut h);
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        run(&mut h, Command::Autosave).unwrap();
+        assert!(repo.calls().contains(&RepositoryCall::Autosave));
+        run(
+            &mut h,
+            Command::CloseProject {
+                discard_changes: true,
+            },
+        )
+        .unwrap();
+        assert!(
+            repo.calls().contains(&RepositoryCall::DiscardAutosave),
+            "the discarded work must not be offered for recovery again"
+        );
+    }
+
+    /// A project that is closed without throwing anything away keeps its autosave: the
+    /// work in it is still work.
+    #[test]
+    fn closing_a_project_without_a_discard_does_not_throw_the_autosave_away() {
+        let (mut h, _, repo) = session();
+        new_project(&mut h);
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        run(&mut h, Command::Autosave).unwrap();
+        run(&mut h, Command::SaveProject).unwrap();
+        run(
+            &mut h,
+            Command::CloseProject {
+                discard_changes: false,
+            },
+        )
+        .unwrap();
+        assert!(!repo.calls().contains(&RepositoryCall::DiscardAutosave));
+    }
+
+    /// The user keeps the saved version: the autosave of the unsaved work is removed, so
+    /// it is not offered again on the next open.
+    #[test]
+    fn keeping_the_saved_version_removes_the_autosave() {
+        let (mut h, _, repo) = session();
+        new_project(&mut h);
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        run(&mut h, Command::Autosave).unwrap();
+        run(&mut h, Command::DiscardAutosave).unwrap();
+        assert!(
+            repo.calls().contains(&RepositoryCall::DiscardAutosave),
+            "the work the user threw away must not be offered again"
+        );
+    }
+
+    /// A reader writes nothing: a project that is open read-only can still be closed with
+    /// a discard, and the autosave of an earlier session is left alone.
+    #[test]
+    fn a_read_only_project_can_be_closed_with_a_discard() {
+        let engine = FakeEngine::new();
+        let repo = FakeProjectRepository::new();
+        let mut h = SessionHandler::new(engine).with_repository(Box::new(repo.clone()));
+        repo.will_open(opened(false, true));
+        run(
+            &mut h,
+            Command::OpenProject {
+                path: PathBuf::from("/music/Old.infamous"),
+                read_only: true,
+            },
+        )
+        .unwrap();
+        run(
+            &mut h,
+            Command::CloseProject {
+                discard_changes: true,
+            },
+        )
+        .expect("a reader may close its project");
+        assert!(h.project().is_none());
     }
 
     /// The audio files the repository was asked to remove.

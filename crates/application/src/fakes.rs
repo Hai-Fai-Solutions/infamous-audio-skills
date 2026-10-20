@@ -807,6 +807,8 @@ pub enum RepositoryCall {
     Save,
     /// `autosave`.
     Autosave,
+    /// `discard_autosave`.
+    DiscardAutosave,
     /// `close`.
     Close,
     /// `remove_audio`.
@@ -826,6 +828,8 @@ pub struct FakeProjectRepository {
     autosaved: Rc<RefCell<Option<Project>>>,
     to_open: Rc<RefCell<Option<OpenedProject>>>,
     failure: Rc<RefCell<Option<StorageError>>>,
+    /// Whether the open project may be written.
+    read_only: Rc<Cell<bool>>,
 }
 
 impl FakeProjectRepository {
@@ -890,6 +894,7 @@ impl ProjectRepository for FakeProjectRepository {
             mode,
             recover,
         })?;
+        self.read_only.set(matches!(mode, OpenMode::ReadOnly));
         self.to_open
             .borrow()
             .clone()
@@ -908,6 +913,17 @@ impl ProjectRepository for FakeProjectRepository {
         self.record(RepositoryCall::Autosave)?;
         *self.autosaved.borrow_mut() = Some(project.clone());
         Ok(())
+    }
+
+    fn discard_autosave(&self) -> Result<(), StorageError> {
+        if self.read_only.get() {
+            // A reader writes nothing: it may not remove the autosave of the project.
+            return Err(StorageError::Io {
+                path: PathBuf::new(),
+                reason: "the project is open read-only".into(),
+            });
+        }
+        self.record(RepositoryCall::DiscardAutosave)
     }
 
     fn close(&self) {

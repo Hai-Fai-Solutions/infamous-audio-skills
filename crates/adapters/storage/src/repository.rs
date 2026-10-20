@@ -439,6 +439,13 @@ impl ProjectRepository for FolderRepository {
         self.write_project(&root, &dir, project)
     }
 
+    fn discard_autosave(&self) -> Result<(), StorageError> {
+        // The autosave holds work that was not saved. When that work is thrown away, the
+        // autosave must not be offered for recovery again.
+        let root = self.writable_root()?;
+        remove_autosave(&root)
+    }
+
     fn close(&self) {
         // Dropping the lock file releases the lock.
         self.open.borrow_mut().take();
@@ -1050,6 +1057,47 @@ mod tests {
                 .unwrap()
                 .autosave_newer
         );
+    }
+
+    /// The work the user threw away must not be offered for recovery again: the autosave
+    /// is gone after a discard.
+    #[test]
+    fn a_discard_removes_the_autosave_and_the_recovery_is_not_offered_again() {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        r.autosave(&with_stem_and_state()).unwrap();
+        assert!(path.join("autosave/project.json").is_file());
+        r.discard_autosave().unwrap();
+        assert!(
+            !path.join("autosave").exists(),
+            "the autosave of the discarded work must be gone"
+        );
+        r.close();
+        assert!(
+            !repo()
+                .open(&path, OpenMode::ReadWrite, false)
+                .unwrap()
+                .autosave_newer,
+            "the discarded work must not be offered again"
+        );
+    }
+
+    /// A reader throws nothing away: it may not remove the autosave of the project.
+    #[test]
+    fn a_read_only_project_keeps_its_autosave() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = {
+            let r = repo();
+            let p = r.create(parent.path(), &project("Song")).unwrap();
+            r.autosave(&with_stem_and_state()).unwrap();
+            r.close();
+            p
+        };
+        let r = repo();
+        r.open(&path, OpenMode::ReadOnly, false).unwrap();
+        assert!(matches!(r.discard_autosave(), Err(StorageError::Io { .. })));
+        assert!(path.join("autosave/project.json").is_file());
     }
 
     #[test]

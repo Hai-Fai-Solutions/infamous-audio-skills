@@ -373,6 +373,53 @@ fn a_failed_open_keeps_the_audio_of_a_removed_stem() {
     rt.shutdown();
 }
 
+/// The work the user throws away must not be offered for recovery again: the autosave
+/// that holds it goes with it, so the next open offers no recovery.
+#[test]
+fn a_discard_throws_the_autosave_away_and_the_recovery_is_not_offered_again() {
+    let root = tempfile::tempdir().unwrap();
+    let mut rt = runtime(root.path());
+    let parent = root.path().join("projects");
+    std::fs::create_dir_all(&parent).unwrap();
+    rt.execute(Command::NewProject {
+        name: ProjectName::new("Song").unwrap(),
+        parent: parent.clone(),
+        sample_rate: SampleRate(48_000),
+    })
+    .unwrap();
+    let project_dir = parent.join("Song.infamous");
+
+    // An edit, and the autosave that holds it.
+    rt.execute(Command::SetSafetyLimiter(false)).unwrap();
+    rt.execute(Command::Autosave).unwrap();
+    assert!(project_dir.join("autosave/project.json").is_file());
+
+    // The user throws the work away.
+    rt.execute(Command::CloseProject {
+        discard_changes: true,
+    })
+    .unwrap();
+    assert!(
+        !project_dir.join("autosave").exists(),
+        "the discarded work must not be offered again"
+    );
+
+    // The next open offers no recovery.
+    let events = rt
+        .execute(Command::OpenProject {
+            path: project_dir,
+            read_only: false,
+        })
+        .unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, Event::RecoveryAvailable { .. })),
+        "the discarded work must not be offered again: {events:?}"
+    );
+    rt.shutdown();
+}
+
 #[test]
 fn build_with_a_corrupt_settings_file_starts_with_defaults_and_a_notice() {
     let root = tempfile::tempdir().unwrap();
