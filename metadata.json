@@ -1,0 +1,27 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5DQAM2D9MCA89SDQ066GH9Q",
+  "strategy": "manual-commit",
+  "branch": "feat/app-shell-fixA1",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "crates/adapters/audio-files/src/importer.rs",
+    "crates/adapters/audio-files/tests/importer.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 34,
+    "cache_creation_tokens": 70669,
+    "cache_read_tokens": 9276513,
+    "output_tokens": 59318,
+    "api_call_count": 17
+  }
+}
