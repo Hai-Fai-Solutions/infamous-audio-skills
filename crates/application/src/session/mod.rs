@@ -4,6 +4,7 @@
 //! with it. Later tasks add the undo history, effects, the project lifecycle, jobs and export as
 //! sibling modules.
 
+mod history;
 mod mix;
 
 use infamous_domain::Project;
@@ -12,6 +13,7 @@ use crate::command::{Command, CommandId};
 use crate::engine_ports::AudioEngine;
 use crate::error::AppError;
 use crate::event::Event;
+use crate::history::History;
 use crate::pipeline::CommandHandler;
 use crate::ports::PortError;
 
@@ -19,6 +21,7 @@ use crate::ports::PortError;
 pub struct SessionHandler<E> {
     engine: E,
     project: Option<Project>,
+    history: History,
 }
 
 /// Maps an engine failure to the error a command returns.
@@ -35,12 +38,43 @@ impl<E: AudioEngine> SessionHandler<E> {
         Self {
             engine,
             project: None,
+            history: History::new(),
         }
     }
 
     /// The open project, if any.
     pub fn project(&self) -> Option<&Project> {
         self.project.as_ref()
+    }
+
+    /// The state to record if the coming edit succeeds; none while a gesture records for us.
+    pub(super) fn snapshot(&self) -> Option<Project> {
+        if self.history.in_gesture() {
+            None
+        } else {
+            self.project.clone()
+        }
+    }
+
+    /// Records `before` (when there is one) and appends the history state to `events`.
+    pub(super) fn commit_edit(
+        &mut self,
+        before: Option<Project>,
+        mut events: Vec<Event>,
+    ) -> Vec<Event> {
+        if let Some(before) = before {
+            self.history.record(before);
+        }
+        events.push(self.history_event());
+        events
+    }
+
+    /// The undo and redo availability, as the events report it.
+    pub(super) fn history_event(&self) -> Event {
+        Event::HistoryChanged {
+            can_undo: self.history.can_undo(),
+            can_redo: self.history.can_redo(),
+        }
     }
 }
 
@@ -66,16 +100,25 @@ impl<E: AudioEngine> CommandHandler for SessionHandler<E> {
                 Ok(vec![Event::Sought(*position)])
             }
             Command::SetLoop(region) => {
+                let before = self.snapshot();
                 self.engine.set_loop(*region).map_err(port)?;
-                Ok(vec![Event::LoopChanged(*region)])
+                if let Some(project) = self.project.as_mut() {
+                    project.set_loop(*region);
+                }
+                Ok(self.commit_edit(before, vec![Event::LoopChanged(*region)]))
             }
             Command::SetSafetyLimiter(enabled) => {
+                let before = self.snapshot();
                 self.engine.set_safety_limiter(*enabled).map_err(port)?;
                 if let Some(project) = self.project.as_mut() {
                     project.set_safety_limiter(*enabled);
                 }
-                Ok(vec![Event::SafetyLimiterChanged(*enabled)])
+                Ok(self.commit_edit(before, vec![Event::SafetyLimiterChanged(*enabled)]))
             }
+            Command::BeginGesture => self.begin_gesture(),
+            Command::EndGesture => self.end_gesture(),
+            Command::Undo => self.undo(),
+            Command::Redo => self.redo(),
             Command::GetEngineHealth => Ok(vec![Event::EngineHealthReported(self.engine.health())]),
             other => Err(AppError::Port {
                 port: "SessionHandler",
@@ -294,7 +337,13 @@ mod tests {
         );
         assert_eq!(
             run(&mut h, Command::SetSafetyLimiter(false)).unwrap(),
-            vec![Event::SafetyLimiterChanged(false)]
+            vec![
+                Event::SafetyLimiterChanged(false),
+                Event::HistoryChanged {
+                    can_undo: false,
+                    can_redo: false
+                }
+            ]
         );
         assert_eq!(engine.calls().len(), 4);
     }
@@ -343,5 +392,194 @@ mod tests {
             events.as_slice(),
             [Event::EngineHealthReported(_)]
         ));
+    }
+
+    fn fader(h: &SessionHandler<FakeEngine>, stem: u32) -> Db {
+        h.project().unwrap().stem(StemId(stem)).unwrap().mix.fader
+    }
+
+    fn set_gain(h: &mut SessionHandler<FakeEngine>, db: f32) {
+        run(
+            h,
+            Command::SetGain {
+                stem: StemId(1),
+                fader: Db(db),
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_mix_change_can_be_undone_and_redone() {
+        let (mut h, _) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        set_gain(&mut h, -6.0);
+        let events = run(&mut h, Command::Undo).unwrap();
+        assert!(events.contains(&Event::HistoryChanged {
+            can_undo: false,
+            can_redo: true
+        }));
+        assert_eq!(fader(&h, 1), Db(0.0));
+        run(&mut h, Command::Redo).unwrap();
+        assert_eq!(fader(&h, 1), Db(-6.0));
+    }
+
+    #[test]
+    fn every_recording_command_reports_the_history_state() {
+        let (mut h, _) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        let events = run(
+            &mut h,
+            Command::Mute {
+                stem: StemId(1),
+                muted: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            events.last(),
+            Some(&Event::HistoryChanged {
+                can_undo: true,
+                can_redo: false
+            })
+        );
+    }
+
+    #[test]
+    fn a_gesture_is_one_undo_step() {
+        let (mut h, _) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        run(&mut h, Command::BeginGesture).unwrap();
+        for db in [-1.0, -2.0, -3.0, -4.0, -5.0] {
+            set_gain(&mut h, db);
+        }
+        let ended = run(&mut h, Command::EndGesture).unwrap();
+        assert!(ended.contains(&Event::HistoryChanged {
+            can_undo: true,
+            can_redo: false
+        }));
+        assert_eq!(fader(&h, 1), Db(-5.0));
+        run(&mut h, Command::Undo).unwrap();
+        assert_eq!(fader(&h, 1), Db(0.0));
+        let again = run(&mut h, Command::Undo).unwrap();
+        assert_eq!(
+            again,
+            vec![Event::HistoryChanged {
+                can_undo: false,
+                can_redo: true
+            }]
+        );
+    }
+
+    #[test]
+    fn a_gesture_that_changed_nothing_records_nothing() {
+        let (mut h, _) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        run(&mut h, Command::BeginGesture).unwrap();
+        let events = run(&mut h, Command::EndGesture).unwrap();
+        assert_eq!(
+            events,
+            vec![Event::HistoryChanged {
+                can_undo: false,
+                can_redo: false
+            }]
+        );
+    }
+
+    #[test]
+    fn a_new_edit_after_an_undo_clears_redo() {
+        let (mut h, _) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        set_gain(&mut h, -6.0);
+        run(&mut h, Command::Undo).unwrap();
+        set_gain(&mut h, -2.0);
+        let events = run(&mut h, Command::Redo).unwrap();
+        assert_eq!(
+            events,
+            vec![Event::HistoryChanged {
+                can_undo: true,
+                can_redo: false
+            }]
+        );
+        assert_eq!(fader(&h, 1), Db(-2.0));
+    }
+
+    #[test]
+    fn undo_resyncs_the_engine_with_the_project() {
+        let (mut h, engine) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        let original = h.project().unwrap().graph();
+        set_gain(&mut h, -6.0);
+        run(&mut h, Command::Undo).unwrap();
+        match engine.calls().into_iter().last().unwrap() {
+            EngineCall::Load(graph) => {
+                assert_eq!(graph, original);
+                assert_eq!(graph, h.project().unwrap().graph());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn undo_reports_the_whole_project() {
+        let (mut h, _) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        set_gain(&mut h, -6.0);
+        let events = run(&mut h, Command::Undo).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::ProjectChanged(p) if **p == *h.project().unwrap()))
+        );
+    }
+
+    #[test]
+    fn a_failed_engine_load_keeps_the_history() {
+        let (mut h, engine) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        set_gain(&mut h, -6.0);
+        engine.fail_with("device lost");
+        assert!(matches!(
+            run(&mut h, Command::Undo),
+            Err(AppError::Port { .. })
+        ));
+        assert_eq!(fader(&h, 1), Db(-6.0));
+        engine.clear_failure();
+        run(&mut h, Command::Undo).unwrap();
+        assert_eq!(fader(&h, 1), Db(0.0));
+    }
+
+    #[test]
+    fn loading_a_graph_resets_history_and_gesture() {
+        let (mut h, _) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        run(&mut h, Command::BeginGesture).unwrap();
+        set_gain(&mut h, -6.0);
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        let events = run(&mut h, Command::Undo).unwrap();
+        assert_eq!(
+            events,
+            vec![Event::HistoryChanged {
+                can_undo: false,
+                can_redo: false
+            }]
+        );
+        // and a new edit is a normal one-step edit, not swallowed by the dead gesture
+        set_gain(&mut h, -1.0);
+        run(&mut h, Command::Undo).unwrap();
+        assert_eq!(fader(&h, 1), Db(0.0));
+    }
+
+    #[test]
+    fn the_safety_limiter_and_the_loop_are_undoable() {
+        let (mut h, _) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        let region = infamous_domain::LoopRegion::new(FrameCount(0), FrameCount(100)).unwrap();
+        run(&mut h, Command::SetLoop(Some(region))).unwrap();
+        run(&mut h, Command::Undo).unwrap();
+        assert_eq!(h.project().unwrap().loop_region(), None);
+        run(&mut h, Command::Undo).unwrap();
+        assert!(h.project().unwrap().master().safety_limiter);
     }
 }

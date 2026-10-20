@@ -1,6 +1,6 @@
 //! Events: what happened as a result of a command. The UI updates only from events.
 
-use infamous_domain::{LoopRegion, PluginId, StemId, StemMix};
+use infamous_domain::{LoopRegion, PluginId, Project, StemId, StemMix};
 use infamous_units::FrameCount;
 
 use crate::diagnostics::{LogQueryResult, LogSettings};
@@ -55,4 +55,13 @@ pub enum Event {
         /// New state.
         enabled: bool,
     },
+    /// The undo and redo availability changed (or was queried).
+    HistoryChanged {
+        /// Whether `Undo` would do something.
+        can_undo: bool,
+        /// Whether `Redo` would do something.
+        can_redo: bool,
+    },
+    /// The whole project was replaced (undo, redo); rebuild everything shown from it.
+    ProjectChanged(Box<Project>),
 }

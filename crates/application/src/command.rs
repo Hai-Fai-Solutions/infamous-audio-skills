@@ -93,6 +93,14 @@ pub enum Command {
         /// New state.
         enabled: bool,
     },
+    /// Start coalescing the edits that follow into one undo step.
+    BeginGesture,
+    /// Finish the open gesture.
+    EndGesture,
+    /// Undo the last step.
+    Undo,
+    /// Redo the last undone step.
+    Redo,
 }
 
 impl Command {
@@ -119,6 +127,10 @@ impl Command {
             Self::InstallPlugin(_) => "InstallPlugin",
             Self::UninstallPlugin(_) => "UninstallPlugin",
             Self::SetPluginEnabled { .. } => "SetPluginEnabled",
+            Self::BeginGesture => "BeginGesture",
+            Self::EndGesture => "EndGesture",
+            Self::Undo => "Undo",
+            Self::Redo => "Redo",
         }
     }
 
