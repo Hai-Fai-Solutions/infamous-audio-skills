@@ -4,9 +4,15 @@ use infamous_domain::{Project, ProjectError, SlotId};
 
 use super::{SessionHandler, port};
 use crate::command::Command;
-use crate::engine_ports::AudioEngine;
+use crate::engine_ports::{AudioEngine, EffectParam};
 use crate::error::AppError;
 use crate::event::Event;
+
+/// Whether a value can live in the project: the project holds `f32` values, and a value
+/// that is not a finite number (or that overflows an `f32`) would be refused.
+fn storable(value: f64) -> bool {
+    value.is_finite() && (value as f32).is_finite()
+}
 
 impl<E: AudioEngine> SessionHandler<E> {
     /// Edits the chains on a copy, brings the engine along with `load`, then commits and records.
@@ -53,6 +59,11 @@ impl<E: AudioEngine> SessionHandler<E> {
             }
             Command::RemoveEffect(slot) => {
                 let slot = *slot;
+                // The state the plugin wrote last must survive the removal: an undo of the
+                // removal brings the effect back, and it comes back with that state. The
+                // engine is asked before the project is copied, so the snapshot the undo
+                // restores holds it.
+                self.capture_slot_state(slot);
                 self.edit_chains(|p| {
                     p.remove_slot(slot)?;
                     Ok(vec![Event::EffectRemoved(slot)])
@@ -76,6 +87,9 @@ impl<E: AudioEngine> SessionHandler<E> {
                 self.set_effect_param(*slot, *param, *value)
             }
             Command::GetEffectParams(slot) => {
+                if self.project.is_none() {
+                    return Err(AppError::NoProject);
+                }
                 let params = self.engine.effect_params(*slot).map_err(port)?;
                 Ok(vec![Event::EffectParamsReported {
                     slot: *slot,
@@ -90,6 +104,10 @@ impl<E: AudioEngine> SessionHandler<E> {
     }
 
     /// Changes one parameter of a plugin effect: the live plugin first, then the project.
+    ///
+    /// The value is checked before the plugin is told about it, and the project is edited on
+    /// a copy: a command that fails leaves the plugin, the project and the history as they
+    /// were.
     fn set_effect_param(
         &mut self,
         slot: SlotId,
@@ -97,17 +115,28 @@ impl<E: AudioEngine> SessionHandler<E> {
         value: f64,
     ) -> Result<Vec<Event>, AppError> {
         let before = self.snapshot();
-        let project = self.project.as_ref().ok_or(AppError::NoProject)?;
+        let project = self.project.clone().ok_or(AppError::NoProject)?;
         if project.slot(slot).is_none() {
             return Err(ProjectError::UnknownSlot(slot).into());
+        }
+        if !storable(value) {
+            // The project could not hold the value, so the plugin is not told about it.
+            return Err(ProjectError::NonFiniteValue.into());
         }
         let changed = self
             .engine
             .set_effect_param(slot, param, value)
             .map_err(port)?;
-        if let Some(project) = self.project.as_mut() {
-            project.set_slot_param(slot, changed.slot_key(), changed.value as f32)?;
+        if !storable(changed.value) {
+            // The plugin reported a value the project cannot hold (a plugin that reports
+            // something else): the plugin is put back where it was, and the project keeps
+            // the value it had.
+            self.restore_effect_param(slot, &changed, &project);
+            return Err(ProjectError::NonFiniteValue.into());
         }
+        let mut next = project;
+        next.set_slot_param(slot, changed.slot_key(), changed.value as f32)?;
+        self.project = Some(next);
         Ok(self.commit_edit(
             before,
             vec![Event::EffectParamChanged {
@@ -117,8 +146,24 @@ impl<E: AudioEngine> SessionHandler<E> {
         ))
     }
 
+    /// Puts a plugin's parameter back to the value the project holds, after the plugin
+    /// reported a value the project cannot hold.
+    fn restore_effect_param(&mut self, slot: SlotId, changed: &EffectParam, project: &Project) {
+        let key = changed.slot_key();
+        let value = project
+            .slot(slot)
+            .and_then(|s| s.params.get(&key))
+            .map_or(changed.default, |v| f64::from(*v));
+        if let Err(error) = self.engine.set_effect_param(slot, changed.id, value) {
+            tracing::warn!(slot = slot.0, param = changed.id, %error, "could not restore a parameter");
+        }
+    }
+
     /// Copies the live state of every plugin effect into `project`; a slot the engine cannot
     /// answer for keeps the state it has (a missing plugin's state must survive).
+    ///
+    /// The state is the live one, so it is taken before the load: a chain that is rebuilt
+    /// starts from the state the plugin really has.
     pub(super) fn capture_states(&mut self, project: &mut Project) {
         let plugin_slots: Vec<SlotId> = project
             .graph()
@@ -131,6 +176,22 @@ impl<E: AudioEngine> SessionHandler<E> {
                 // the slot exists: it came from this very project
                 let _ = project.set_slot_state(slot, Some(state));
             }
+        }
+    }
+
+    /// Copies the live state of one plugin effect into the open project.
+    ///
+    /// A plugin that is about to be removed must not lose the state it wrote last: an undo
+    /// of the removal brings it back, and it comes back with that state.
+    fn capture_slot_state(&mut self, slot: SlotId) {
+        let Some(project) = self.project.as_mut() else {
+            return;
+        };
+        if project.slot(slot).is_none() {
+            return;
+        }
+        if let Ok(state) = self.engine.effect_state(slot) {
+            let _ = project.set_slot_state(slot, Some(state));
         }
     }
 
@@ -149,8 +210,12 @@ impl<E: AudioEngine> SessionHandler<E> {
             if before.params == slot.params {
                 continue;
             }
-            let Ok(params) = self.engine.effect_params(slot.id) else {
-                continue;
+            let params = match self.engine.effect_params(slot.id) {
+                Ok(params) => params,
+                Err(error) => {
+                    tracing::warn!(slot = slot.id.0, %error, "could not read the parameters of an effect");
+                    continue;
+                }
             };
             for param in params {
                 let key = param.slot_key();

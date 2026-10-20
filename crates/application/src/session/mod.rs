@@ -349,7 +349,7 @@ mod tests {
                     muted: true
                 }
             ),
-            Err(AppError::UnknownStem(StemId(1)))
+            Err(AppError::NoProject)
         );
         run(&mut h, Command::LoadGraph(spec())).unwrap();
         assert_eq!(
@@ -690,6 +690,34 @@ mod tests {
     }
 
     #[test]
+    fn an_undo_does_not_hand_out_an_id_that_was_used_before() {
+        let (mut h, _) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        let first = add(&mut h, "gain");
+        assert_eq!(
+            first[0],
+            Event::EffectAdded {
+                slot: SlotId(1),
+                target: insert(),
+                index: 0
+            }
+        );
+        run(&mut h, Command::Undo).unwrap();
+        // The id of the effect that was undone is not handed out again: a new effect would
+        // inherit the state file of the old one (`plugin-state/<slot-id>.bin`).
+        let second = add(&mut h, "gain");
+        assert_eq!(
+            second[0],
+            Event::EffectAdded {
+                slot: SlotId(2),
+                target: insert(),
+                index: 0
+            }
+        );
+        assert!(h.project().unwrap().slot(SlotId(1)).is_none());
+    }
+
+    #[test]
     fn structural_edits_report_the_whole_project_but_parameter_changes_do_not() {
         let (mut h, _) = with_compressor();
         let events = add(&mut h, "gain");
@@ -833,6 +861,65 @@ mod tests {
     }
 
     #[test]
+    fn reading_the_parameters_of_an_effect_needs_a_project() {
+        let (mut h, _) = handler();
+        assert_eq!(
+            run(&mut h, Command::GetEffectParams(SlotId(1))).unwrap_err(),
+            AppError::NoProject
+        );
+    }
+
+    #[test]
+    fn an_engine_that_refuses_the_load_changes_nothing() {
+        let (mut h, engine) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        add(&mut h, "gain");
+        let calls = engine.calls().len();
+        engine.fail_with("device lost");
+        let err = run(
+            &mut h,
+            Command::AddEffect {
+                target: insert(),
+                kind: EffectKind("gain".into()),
+                index: None,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::Port {
+                port: "AudioEngine",
+                ..
+            }
+        ));
+        // The project is unchanged: the refused effect is not in it.
+        assert_eq!(
+            h.project()
+                .unwrap()
+                .stem(StemId(1))
+                .unwrap()
+                .insert_slots
+                .len(),
+            1
+        );
+        // The engine was not asked again.
+        assert_eq!(engine.calls().len(), calls);
+        // And the refused effect is not in the history: the undo removes the effect that
+        // was added before it.
+        engine.clear_failure();
+        run(&mut h, Command::Undo).unwrap();
+        assert_eq!(
+            h.project()
+                .unwrap()
+                .stem(StemId(1))
+                .unwrap()
+                .insert_slots
+                .len(),
+            0
+        );
+    }
+
+    #[test]
     fn undo_of_an_added_effect_removes_it_from_the_engine() {
         let (mut h, engine) = handler();
         run(&mut h, Command::LoadGraph(spec())).unwrap();
@@ -842,6 +929,28 @@ mod tests {
             EngineCall::Load(graph) => assert!(graph.stems[0].insert_slots.is_empty()),
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_undo_reports_the_project_as_it_stands() {
+        let (mut h, engine) = with_compressor();
+        engine.set_effect_state(SlotId(1), b"newer".to_vec());
+        add(&mut h, "gain");
+        let events = run(&mut h, Command::Undo).unwrap();
+        let reported = events
+            .iter()
+            .find_map(|e| match e {
+                Event::ProjectChanged(p) => Some((**p).clone()),
+                _ => None,
+            })
+            .unwrap();
+        // The event carries the project as it stands, not the snapshot the undo took: the
+        // state of the plugin is the live one.
+        assert_eq!(reported, *h.project().unwrap());
+        assert_eq!(
+            reported.slot(SlotId(1)).unwrap().state,
+            Some(EffectState::new(b"newer".to_vec()))
+        );
     }
 
     #[test]
@@ -869,7 +978,7 @@ mod tests {
 
     #[test]
     fn a_parameter_drag_is_one_undo_step_and_undo_restores_the_plugin() {
-        let (mut h, engine) = with_compressor();
+        let (mut h, mut engine) = with_compressor();
         run(&mut h, Command::BeginGesture).unwrap();
         for v in [-20.0, -30.0, -40.0] {
             run(
@@ -894,11 +1003,109 @@ mod tests {
                 value: -18.0
             } // the plugin's default
         );
+        // The plugin really holds the default again, not just the call that asked for it.
+        assert_eq!(engine.effect_params(SlotId(1)).unwrap()[0].value, -18.0);
+    }
+
+    #[test]
+    fn a_non_finite_parameter_is_refused_before_the_engine_is_told() {
+        let (mut h, engine) = with_compressor();
+        let calls = engine.calls().len();
+        let err = run(
+            &mut h,
+            Command::SetEffectParam {
+                slot: SlotId(1),
+                param: 7,
+                value: f64::NAN,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::Project(ProjectError::NonFiniteValue)
+        ));
+        // The engine was not asked: a command that fails changes nothing.
+        assert_eq!(engine.calls().len(), calls);
+        assert_eq!(slot_of(&h, 1).params.get("Threshold"), None);
+    }
+
+    #[test]
+    fn a_parameter_the_project_cannot_hold_is_refused_before_the_engine_is_told() {
+        let (mut h, engine) = with_compressor();
+        let calls = engine.calls().len();
+        let err = run(
+            &mut h,
+            Command::SetEffectParam {
+                slot: SlotId(1),
+                param: 7,
+                value: 1e300,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::Project(ProjectError::NonFiniteValue)
+        ));
+        assert_eq!(engine.calls().len(), calls);
+        assert_eq!(slot_of(&h, 1).params.get("Threshold"), None);
+    }
+
+    #[test]
+    fn a_plugin_that_reports_an_unstorable_value_leaves_the_engine_and_the_project_in_step() {
+        let (mut h, mut engine) = with_compressor();
+        // The plugin answers with a value the project cannot hold.
+        engine.report_effect_param_once(SlotId(1), 7, f64::NAN);
+        let err = run(
+            &mut h,
+            Command::SetEffectParam {
+                slot: SlotId(1),
+                param: 7,
+                value: -30.0,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::Project(ProjectError::NonFiniteValue)
+        ));
+        // The project keeps the value it had ...
+        assert_eq!(slot_of(&h, 1).params.get("Threshold"), None);
+        // ... and the plugin was put back where it was.
+        assert_eq!(engine.effect_params(SlotId(1)).unwrap()[0].value, -18.0);
+    }
+
+    #[test]
+    fn a_parameter_change_does_not_rebuild_the_graph() {
+        let (mut h, engine) = with_compressor();
+        let loads = |engine: &FakeEngine| {
+            engine
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, EngineCall::Load(_)))
+                .count()
+        };
+        let before = loads(&engine);
+        run(
+            &mut h,
+            Command::SetEffectParam {
+                slot: SlotId(1),
+                param: 7,
+                value: -30.0,
+            },
+        )
+        .unwrap();
+        // A slider tick must not rebuild the chain: the engine is not loaded again.
+        assert_eq!(loads(&engine), before);
+        // A structural edit does rebuild it.
+        add(&mut h, "gain");
+        assert_eq!(loads(&engine), before + 1);
     }
 
     #[test]
     fn live_state_is_captured_before_a_structural_reload() {
         let (mut h, engine) = with_compressor();
+        // The plugin writes new state while the session is open.
+        engine.set_effect_state(SlotId(1), b"newer".to_vec());
         add(&mut h, "gain");
         match engine
             .calls()
@@ -907,31 +1114,48 @@ mod tests {
             .unwrap()
         {
             EngineCall::Load(graph) => {
+                // The graph the engine got holds the state the plugin wrote last: a state
+                // captured after the load would be lost when the chain is rebuilt.
                 assert_eq!(
                     graph.stems[0].insert_slots[0].state,
-                    Some(EffectState::new(b"live".to_vec()))
+                    Some(EffectState::new(b"newer".to_vec()))
                 );
             }
             other => panic!("unexpected {other:?}"),
         }
         assert_eq!(
             slot_of(&h, 1).state,
-            Some(EffectState::new(b"live".to_vec()))
+            Some(EffectState::new(b"newer".to_vec()))
+        );
+    }
+
+    #[test]
+    fn the_state_of_a_removed_effect_survives_an_undo_of_the_removal() {
+        let (mut h, engine) = with_compressor();
+        engine.set_effect_state(SlotId(1), b"newer".to_vec());
+        run(&mut h, Command::RemoveEffect(SlotId(1))).unwrap();
+        assert!(h.project().unwrap().slot(SlotId(1)).is_none());
+        // The undo brings the effect back with the state the plugin wrote last.
+        run(&mut h, Command::Undo).unwrap();
+        assert_eq!(
+            slot_of(&h, 1).state,
+            Some(EffectState::new(b"newer".to_vec()))
         );
     }
 
     #[test]
     fn a_slot_the_engine_cannot_answer_for_keeps_its_stored_state() {
-        let (mut h, _) = handler(); // FakeEngine knows no effect states
+        let (mut h, engine) = handler(); // FakeEngine knows no effect states
         run(&mut h, Command::LoadGraph(spec())).unwrap();
         add(&mut h, "clap:com.example.gone");
-        // pretend the project carried a state from its file
-        let mut project = h.project().unwrap().clone();
-        project
-            .set_slot_state(SlotId(1), Some(EffectState::new(vec![9, 9])))
-            .unwrap();
-        h.project = Some(project);
+        // The plugin writes its state, and the project takes it over.
+        engine.set_effect_state(SlotId(1), vec![9, 9]);
         add(&mut h, "gain");
+        assert_eq!(slot_of(&h, 1).state, Some(EffectState::new(vec![9, 9])));
+        // The plugin disappears: the engine cannot answer for it any more.
+        engine.forget_effect(SlotId(1));
+        add(&mut h, "other");
+        // The state the project holds is the only one left, and it survives.
         assert_eq!(slot_of(&h, 1).state, Some(EffectState::new(vec![9, 9])));
     }
 

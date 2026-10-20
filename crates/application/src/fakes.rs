@@ -2,7 +2,7 @@
 //! one clone for assertions and hand another to the application.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -210,6 +210,10 @@ pub enum EngineCall {
 }
 
 /// `AudioEngine` that records its calls; clones share state.
+///
+/// The fake models a running engine: it answers about a plugin effect only for the slots the
+/// loaded graph really holds. A slot that was never loaded, or whose plugin has gone, is
+/// unknown to it — the app must then keep what the project holds.
 #[derive(Debug, Clone)]
 pub struct FakeEngine {
     calls: Rc<RefCell<Vec<EngineCall>>>,
@@ -218,6 +222,8 @@ pub struct FakeEngine {
     effect_params: Rc<RefCell<HashMap<SlotId, Vec<EffectParam>>>>,
     effect_states: Rc<RefCell<HashMap<SlotId, Vec<u8>>>>,
     loaded: Rc<RefCell<Vec<LoadedEffect>>>,
+    loaded_plugins: Rc<RefCell<HashSet<SlotId>>>,
+    reported_params: Rc<RefCell<HashMap<(SlotId, u32), f64>>>,
 }
 
 impl FakeEngine {
@@ -241,6 +247,8 @@ impl FakeEngine {
             effect_params: Rc::default(),
             effect_states: Rc::default(),
             loaded: Rc::default(),
+            loaded_plugins: Rc::default(),
+            reported_params: Rc::default(),
         }
     }
 
@@ -252,8 +260,31 @@ impl FakeEngine {
 
     /// Makes `slot` save `state`.
     pub fn with_effect_state(self, slot: SlotId, state: Vec<u8>) -> Self {
-        self.effect_states.borrow_mut().insert(slot, state);
+        self.set_effect_state(slot, state);
         self
+    }
+
+    /// Makes `slot` save `state` from now on: the plugin wrote it.
+    ///
+    /// The engine only hands the state out for a slot it really loaded, so a state that was
+    /// written before the slot was loaded is only seen after the next `load`.
+    pub fn set_effect_state(&self, slot: SlotId, state: Vec<u8>) {
+        self.effect_states.borrow_mut().insert(slot, state);
+    }
+
+    /// Makes the engine forget `slot`: it cannot answer for it any more, as if the plugin
+    /// had disappeared. The state the project holds is then the only one left.
+    pub fn forget_effect(&self, slot: SlotId) {
+        self.effect_states.borrow_mut().remove(&slot);
+        self.loaded_plugins.borrow_mut().remove(&slot);
+    }
+
+    /// Makes the plugin in `slot` answer `value` for `param` the next time it is asked, and
+    /// to really hold that value afterwards: a plugin that reports something else.
+    pub fn report_effect_param_once(&self, slot: SlotId, param: u32, value: f64) {
+        self.reported_params
+            .borrow_mut()
+            .insert((slot, param), value);
     }
 
     /// Replaces the list of loaded effects.
@@ -298,7 +329,14 @@ impl Default for FakeEngine {
 
 impl AudioEngine for FakeEngine {
     fn load(&mut self, spec: &GraphSpec) -> Result<(), PortError> {
-        self.record(EngineCall::Load(spec.clone()))
+        self.record(EngineCall::Load(spec.clone()))?;
+        // The engine runs the plugin effects of the graph it just took.
+        *self.loaded_plugins.borrow_mut() = spec
+            .slots()
+            .filter(|s| s.kind.plugin_id().is_some())
+            .map(|s| s.id)
+            .collect();
+        Ok(())
     }
     fn set_mix(&mut self, stem: StemId, mix: &StemMix) -> Result<(), PortError> {
         self.record(EngineCall::SetMix(stem, *mix))
@@ -319,6 +357,9 @@ impl AudioEngine for FakeEngine {
         self.record(EngineCall::SetLoop(region))
     }
     fn effect_params(&mut self, slot: SlotId) -> Result<Vec<EffectParam>, PortError> {
+        if !self.loaded_plugins.borrow().contains(&slot) {
+            return Err(PortError(format!("slot {} has no running plugin", slot.0)));
+        }
         self.effect_params
             .borrow()
             .get(&slot)
@@ -337,11 +378,20 @@ impl AudioEngine for FakeEngine {
             .get_mut(&slot)
             .and_then(|params| params.iter_mut().find(|p| p.id == param))
             .ok_or_else(|| PortError(format!("slot {} has no parameter {param}", slot.0)))?;
-        known.value = value.clamp(known.min, known.max);
-        known.text = known.value.to_string();
+        // A plugin that reports a value of its own answers with that one.
+        let answer = self
+            .reported_params
+            .borrow_mut()
+            .remove(&(slot, param))
+            .unwrap_or_else(|| value.clamp(known.min, known.max));
+        known.value = answer;
+        known.text = answer.to_string();
         Ok(known.clone())
     }
     fn effect_state(&mut self, slot: SlotId) -> Result<EffectState, PortError> {
+        if !self.loaded_plugins.borrow().contains(&slot) {
+            return Err(PortError(format!("slot {} has no running plugin", slot.0)));
+        }
         self.effect_states
             .borrow()
             .get(&slot)

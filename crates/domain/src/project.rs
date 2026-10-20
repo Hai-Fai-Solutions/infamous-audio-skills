@@ -336,6 +336,18 @@ impl Project {
         Ok(id)
     }
 
+    /// Raises the id counters so that they stay above every id `other` handed out.
+    ///
+    /// The counters of a session are monotonic: an undo that installs an older snapshot must
+    /// not hand out an id that was used before, or a new effect would inherit the state file
+    /// of the effect that once had the id (the state of a plugin lives in
+    /// `plugin-state/<slot-id>.bin`). The higher of the two counters wins, so an undo can
+    /// only ever raise the counters, never lower them.
+    pub fn keep_ids_above(&mut self, other: &Project) {
+        self.next_stem_id = self.next_stem_id.max(other.next_stem_id);
+        self.next_slot_id = self.next_slot_id.max(other.next_slot_id);
+    }
+
     fn stem_mut(&mut self, id: StemId) -> Result<&mut ProjectStem, ProjectError> {
         self.stems
             .iter_mut()
@@ -474,6 +486,7 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::chain_edit::{ChainSection, ChainTarget};
     use crate::graph::MAX_STEMS;
     use crate::stem::EffectKind;
     use infamous_units::{Db, FrameCount, SampleRate};
@@ -715,6 +728,58 @@ mod tests {
             }
         );
         assert_eq!(Project::restore(p.parts()).unwrap().stems().len(), 2);
+    }
+
+    #[test]
+    fn the_id_counters_stay_above_the_ones_of_an_older_snapshot() {
+        let mut p = project();
+        let a = p.add_stem("a".into(), StemSource::default()).unwrap();
+        p.set_prepared(a, prepared("ka")).unwrap();
+        let first = p
+            .add_slot(
+                ChainTarget::Stem(a, ChainSection::Insert),
+                EffectKind("gain".into()),
+                None,
+            )
+            .unwrap();
+        let older = p.clone();
+        // The session moves on: a stem and an effect are added.
+        let b = p.add_stem("b".into(), StemSource::default()).unwrap();
+        let second = p
+            .add_slot(
+                ChainTarget::Stem(a, ChainSection::Insert),
+                EffectKind("lowpass".into()),
+                None,
+            )
+            .unwrap();
+        assert_eq!((b, second), (StemId(2), SlotId(2)));
+
+        // Without the raise, the older snapshot hands out the very ids that are in use.
+        let mut careless = older.clone();
+        assert_eq!(
+            careless
+                .add_stem("c".into(), StemSource::default())
+                .unwrap(),
+            StemId(2)
+        );
+
+        // An undo raises the counters of the snapshot it installs.
+        let mut restored = older.clone();
+        restored.keep_ids_above(&p);
+        let c = restored
+            .add_stem("c".into(), StemSource::default())
+            .unwrap();
+        let third = restored
+            .add_slot(
+                ChainTarget::Stem(a, ChainSection::Insert),
+                EffectKind("comp".into()),
+                None,
+            )
+            .unwrap();
+        assert_eq!(c, StemId(3));
+        assert_eq!(third, SlotId(3));
+        assert_ne!(third, first);
+        assert_ne!(third, second);
     }
 
     #[test]
