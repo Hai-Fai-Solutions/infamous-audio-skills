@@ -1,9 +1,9 @@
 # Tempo Analysis and Grid — beat tracking, tempo curve, bar grid, snapping (sub-project 6a)
 
-**Date:** 2026-10-21 · **Branch:** `design/tempo-warp` (from `design/rust-rewrite`) · **Status:** draft for review
+**Date:** 2026-10-21 · **Branch:** `design/tempo-warp` (from `design/rust-rewrite`) · **Status:** approved 2026-10-21; plan written
 **Depends on:** sub-project 5 (waveform editor, planned in `plans/2026-10-20-waveform-editor/`, **must be
 merged before this plan starts**), and through it sub-projects 1–4
-**Plan:** not written yet (`plans/2026-10-21-tempo-analysis/` after this spec is approved)
+**Plan:** [`plans/2026-10-21-tempo-analysis/`](../plans/2026-10-21-tempo-analysis/README.md)
 **Sibling:** sub-project 6b (live warp and speed) gets its own spec after this one
 
 ## Goal
@@ -118,7 +118,7 @@ Rules and derived values (pure functions, `rate` = the project sample rate):
 | `AnalyseTempo` | checks the key and starts a job when needed | no |
 
 Events: `TempoSettingsChanged(TempoSettings)`, `TempoAnalysing { key }`,
-`TempoAnalysed(Box<BeatGrid>)`, `TempoFailed { reason }`.
+`TempoAnalysed { grid: Box<BeatGrid>, used, included }` (stems heard / stems included), `TempoFailed { reason }`.
 
 ```
 stem ready / added / removed / unavailable, SetTempoExcluded, SetTempoFactor (and their undo/redo)
@@ -146,15 +146,17 @@ Facts of v0.11.0 (`src/infamous_audio/adapters/analysis/librosa_analysis.py`,
 `application/tempo.py`), librosa **0.11.0**:
 
 - `onset_strength(y, sr, hop_length=256, aggregate=np.median)` with the defaults `n_fft=2048`,
-  `n_mels=128`, `power_to_db(ref=max, top_db=80)`, `lag=1`, half-wave rectified, `center=True`.
-- `feature.tempo(onset_envelope, sr, hop_length=256)`: autocorrelation tempogram (`win_length=384`),
-  log-normal prior (`start_bpm=120`, `std_bpm=1.0`), `max_tempo=320`; the estimate.
+  `n_mels=128`, `power_to_db(ref=max, top_db=80)`, `lag=1`, half-wave rectified, `center=True` with
+  zero padding (`pad_mode="constant"`, librosa's default since 0.10).
+- `feature.tempo(onset_envelope, sr, hop_length=256)`: autocorrelation tempogram over `ac_size=8 s`
+  (1 500 frames at 48 kHz), log-normal prior (`start_bpm=120`, `std_bpm=1.0`), `max_tempo=320`; the estimate.
+- `beat_track` re-estimates the tempo with the hint as the prior's centre, then runs the DP.
 - `beat.beat_track(onset_envelope, sr, hop_length=256, start_bpm=hint or estimate, tightness=300,
   trim=True)`: Ellis 2007 dynamic programming.
 
 | Module | Does | Checked by |
 |---|---|---|
-| `beats/stft.rs` | Hann window, centred with reflect padding, `rustfft` power spectrum | numpy on a sine and a chirp |
+| `beats/stft.rs` | Hann window, centred with zero padding, `rustfft` power spectrum, read through a `SampleSource` | librosa on a sine |
 | `beats/mel.rs` | Slaney mel filter bank (librosa's `htk=False`, `norm='slaney'`), power → dB | librosa's filter matrix as a fixture |
 | `beats/onset.rs` | onset envelope (median aggregate) | golden envelope |
 | `beats/tempo.rs` | tempogram, prior, estimate | golden BPM within 0.5 % |
@@ -166,6 +168,8 @@ Facts of v0.11.0 (`src/infamous_audio/adapters/analysis/librosa_analysis.py`,
   outputs are committed.
 - Pure and deterministic; buffers allocated once per run; cancellation checked between stages and
   every 1 000 STFT frames; progress per stage.
+- The input is read through a `SampleSource` trait and the envelope is built in two passes, so a
+  3-hour rehearsal never sits in memory as one mix (the adapter mixes block by block).
 - Cost: a 5-minute stereo stem at 48 kHz is ≈56 000 STFT frames (< 1 s); a 3-hour rehearsal ≈30 s,
   in the background with progress.
 
