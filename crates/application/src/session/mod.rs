@@ -5,6 +5,7 @@
 //! sibling modules.
 
 mod effects;
+mod export;
 mod history;
 mod import;
 mod lifecycle;
@@ -22,7 +23,7 @@ use crate::engine_ports::AudioEngine;
 use crate::error::AppError;
 use crate::event::Event;
 use crate::history::History;
-use crate::job_ports::{JobId, JobKind, JobRunner, StemImporter};
+use crate::job_ports::{JobId, JobKind, JobRunner, MixExporter, StemImporter};
 use crate::pipeline::CommandHandler;
 use crate::ports::PortError;
 use crate::storage_ports::{
@@ -50,6 +51,8 @@ pub struct SessionHandler<E> {
     jobs: Option<Rc<dyn JobRunner>>,
     /// The importer that copies files into the project folder.
     importer: Option<Arc<dyn StemImporter>>,
+    /// The exporter that renders the mix to a file.
+    exporter: Option<Arc<dyn MixExporter>>,
     /// Bumped by every open and close; a job result from an older epoch is dropped.
     epoch: u64,
     /// The jobs that are running, and the epoch they belong to.
@@ -144,6 +147,7 @@ impl<E: AudioEngine> SessionHandler<E> {
             last_dirty: false,
             jobs: None,
             importer: None,
+            exporter: None,
             epoch: 0,
             in_flight: HashMap::new(),
         }
@@ -168,6 +172,15 @@ impl<E: AudioEngine> SessionHandler<E> {
     /// A handler that tells the source store where the audio of the open project lives.
     pub fn with_cache_location(mut self, cache: Arc<dyn CacheLocation>) -> Self {
         self.cache = Some(cache);
+        self
+    }
+
+    /// A handler that exports the mix with `exporter`.
+    ///
+    /// The exporter runs on a worker thread and builds its own offline engine there, so the
+    /// plugin instances of an export are never shared with the live engine.
+    pub fn with_exporter(mut self, exporter: Arc<dyn MixExporter>) -> Self {
+        self.exporter = Some(exporter);
         self
     }
 
@@ -286,6 +299,7 @@ impl<E: AudioEngine> SessionHandler<E> {
             | Command::RenameStem { .. }
             | Command::JobUpdate(_)
             | Command::CancelJob(_) => self.handle_import(command),
+            Command::ExportMix(request) => self.export_mix(request),
             other => Err(AppError::Port {
                 port: "SessionHandler",
                 message: format!("not a session command: {}", other.kind()),
@@ -299,8 +313,8 @@ mod tests {
     use super::*;
     use crate::engine_ports::EffectParam;
     use crate::fakes::{
-        EngineCall, FakeCacheLocation, FakeEngine, FakeJobRunner, FakeProjectRepository,
-        FakeStemImporter, RepositoryCall,
+        EngineCall, FakeCacheLocation, FakeEngine, FakeJobRunner, FakeMixExporter,
+        FakeProjectRepository, FakeStemImporter, RepositoryCall,
     };
     use crate::job_ports::{JobEvent, JobId, JobKind};
     use crate::storage_ports::{OpenMode, OpenedProject, StorageError};
@@ -1955,6 +1969,94 @@ mod tests {
                     can_redo: false
                 })
         );
+    }
+
+    /// An export request for a WAV file.
+    fn request() -> Box<crate::command::ExportRequest> {
+        Box::new(crate::command::ExportRequest {
+            path: PathBuf::from("/out/mix.wav"),
+            format: infamous_domain::ExportFormat::Pcm24,
+            mode: infamous_domain::ExportMode::Peak,
+            target_lufs: -23.0,
+            ceiling_db: -1.0,
+        })
+    }
+
+    /// A handler that can also export the mix.
+    fn with_export() -> (SessionHandler<FakeEngine>, FakeJobRunner, FakeMixExporter) {
+        let runner = FakeJobRunner::new();
+        let exporter = FakeMixExporter::new();
+        let h = SessionHandler::new(FakeEngine::new())
+            .with_repository(Box::new(FakeProjectRepository::new()))
+            .with_jobs(Rc::new(runner.clone()), Arc::new(FakeStemImporter::new()))
+            .with_exporter(Arc::new(exporter.clone()));
+        (h, runner, exporter)
+    }
+
+    /// A project with one imported stem.
+    fn project_with_a_stem(h: &mut SessionHandler<FakeEngine>, runner: &FakeJobRunner) {
+        new_project(h);
+        import(h, &["kick"]);
+        finish_next(h, runner);
+    }
+
+    #[test]
+    fn exporting_an_empty_project_is_refused() {
+        let (mut h, runner, _) = with_export();
+        new_project(&mut h);
+        assert_eq!(
+            run(&mut h, Command::ExportMix(request())),
+            Err(AppError::NothingToExport)
+        );
+        assert!(runner.pending_labels().is_empty());
+    }
+
+    #[test]
+    fn export_runs_as_a_job_with_the_current_graph_and_the_chosen_format() {
+        let (mut h, runner, exporter) = with_export();
+        project_with_a_stem(&mut h, &runner);
+        let events = run(&mut h, Command::ExportMix(request())).unwrap();
+        assert!(
+            matches!(&events[0], Event::JobStarted { kind, label, .. } if *kind == JobKind::EXPORT_MIX && label == "Export mix.wav")
+        );
+        let done = runner.run_next().unwrap(); // runs the closure on this thread
+        let job = exporter.jobs().pop().unwrap();
+        assert_eq!(job.spec, h.project().unwrap().graph());
+        assert_eq!(job.path, PathBuf::from("/out/mix.wav"));
+        assert_eq!(job.format, crate::OutputFormat::Pcm24);
+        assert_eq!(job.mode, infamous_dsp::FinalizeMode::Peak);
+        assert_eq!((job.start, job.end), (FrameCount(0), FrameCount(1_000)));
+        let events = run(&mut h, Command::JobUpdate(done)).unwrap();
+        assert!(events.iter().any(|e| matches!(e, Event::ExportFinished { path, .. } if path == &PathBuf::from("/out/mix.wav"))));
+    }
+
+    #[test]
+    fn an_export_failure_is_reported_with_its_label() {
+        let (mut h, runner, exporter) = with_export();
+        project_with_a_stem(&mut h, &runner);
+        exporter.fail_with("disk full");
+        run(&mut h, Command::ExportMix(request())).unwrap();
+        let events = finish_next(&mut h, &runner);
+        assert!(
+            matches!(&events[0], Event::JobFailed { label, message, .. } if label == "Export mix.wav" && message.contains("disk full"))
+        );
+    }
+
+    #[test]
+    fn the_export_is_a_snapshot_not_a_live_view() {
+        let (mut h, runner, exporter) = with_export();
+        project_with_a_stem(&mut h, &runner);
+        run(&mut h, Command::ExportMix(request())).unwrap();
+        run(
+            &mut h,
+            Command::SetGain {
+                stem: StemId(1),
+                fader: Db(-12.0),
+            },
+        )
+        .unwrap();
+        runner.run_next().unwrap();
+        assert_eq!(exporter.jobs()[0].spec.stems[0].mix.fader, Db(0.0));
     }
 
     #[test]

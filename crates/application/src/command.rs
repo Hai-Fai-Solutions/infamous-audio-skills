@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use infamous_domain::{
-    AppSettings, ChainTarget, EffectKind, GraphSpec, LoopRegion, PluginId, ProjectName, SlotId,
-    StemId,
+    AppSettings, ChainTarget, EffectKind, ExportFormat, ExportMode, GraphSpec, LoopRegion,
+    PluginId, ProjectName, SlotId, StemId,
 };
 use infamous_units::{Db, FrameCount, SampleRate};
 
@@ -14,6 +14,21 @@ use crate::job_ports::{JobEvent, JobId};
 /// Identifies one command execution; appears in logs as `command.id`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CommandId(pub u64);
+
+/// What the user asks for when the mix is exported.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportRequest {
+    /// The file to write.
+    pub path: PathBuf,
+    /// The file format.
+    pub format: ExportFormat,
+    /// How the mix is finalised.
+    pub mode: ExportMode,
+    /// The loudness target in LUFS (loudness mode).
+    pub target_lufs: f64,
+    /// The true-peak ceiling in dBFS.
+    pub ceiling_db: f64,
+}
 
 /// Which handler executes a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -196,6 +211,8 @@ pub enum Command {
     JobUpdate(JobEvent),
     /// Ask a job to stop.
     CancelJob(JobId),
+    /// Render the mix to a file; the render runs as a background job.
+    ExportMix(Box<ExportRequest>),
 }
 
 impl Command {
@@ -246,6 +263,7 @@ impl Command {
             Self::RenameStem { .. } => "RenameStem",
             Self::JobUpdate(_) => "JobUpdate",
             Self::CancelJob(_) => "CancelJob",
+            Self::ExportMix(_) => "ExportMix",
         }
     }
 
