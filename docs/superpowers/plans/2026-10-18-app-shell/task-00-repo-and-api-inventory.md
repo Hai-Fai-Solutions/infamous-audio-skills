@@ -84,11 +84,13 @@ file instead of guessing.
 
 - [ ] **Step 5: Record the Vizia 0.4.0 facts the app needs**
 
-Open `apps/gallery` and the vizia source. **The source is the fork, not the registry**: the workspace
-consumes `git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix/arc-track-rendering` (root
-`Cargo.toml`), so the checkout is under `~/.cargo/git/checkouts/vizia-*/<commit>/` — find it from
-`Cargo.lock` (`source = "git+…#<commit>"`). There is no `~/.cargo/registry/src/*/vizia*-0.4.0` any
-more. Record the fork's API (it is upstream 0.4.0's plus the fork's own fixes). Record, with one
+Open `apps/gallery` and the vizia source. **The workspace builds against the fork, not the registry
+copy**: the workspace consumes
+`git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix/arc-track-rendering` (root `Cargo.toml`),
+so the checkout is under `~/.cargo/git/checkouts/vizia-*/<commit>/` — find it from `Cargo.lock`
+(`source = "git+…#<commit>"`). The registry copy of 0.4.0 also exists under
+`~/.cargo/registry/src/*/vizia-0.4.0`, but nothing in the workspace builds against it. Record the
+fork's API (it is upstream 0.4.0's plus the fork's own fixes). Record, with one
 code line each: creating an application and window (`Application::new`, title, size), reading the
 close request, a repeating timer, keyboard shortcut handling, file drop events (`WindowEvent::Drop`
 or the equivalent), opening a modal-like overlay inside the window (e.g. `Popup`/conditional `Binding`),

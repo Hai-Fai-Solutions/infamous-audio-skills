@@ -492,7 +492,11 @@ pub fn build(options: Options) -> anyhow::Result<Runtime> {
     // plugins: one catalog for the handler and the engine
     let exe_dir = std::env::current_exe()?.parent().map(Path::to_path_buf).unwrap_or_default();
     let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
-    let dirs = PluginDirs::for_os(std::env::consts::OS, &home, std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).as_deref(), std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).as_deref());
+    // `PluginDirs::for_os` returns `Result<_, UnsupportedPlatform>`: only "linux" and "macos" have
+    // defined plugin folders. The app refuses to start on any other system, the way the CLI does
+    // (`apps/cli/src/main.rs:287-296`): the error is propagated with `?` and the message names the
+    // operating system and the supported ones.
+    let dirs = PluginDirs::for_os(std::env::consts::OS, &home, std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).as_deref(), std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).as_deref())?;
     let catalog = SharedCatalog(Arc::new(FolderCatalog::open(
         CatalogConfig { bundled_dir: paths.bundled_plugins.clone(), dirs, allow_third_party: settings.plugins.allow_third_party },
         Box::new(ProcessScanner::new(exe_dir.join("infamous-plugin-scan"))),
@@ -545,6 +549,13 @@ let pipeline = Pipeline::new(RouterHandler::new(
 .with(TracingMiddleware::new(SystemClock))
 .with(MetricsMiddleware::new(OtelMetrics::new(logging.meter()), SystemClock));
 ```
+
+**On an unsupported platform** — `PluginDirs::for_os` returns `Err(UnsupportedPlatform(os))` for every
+system but `"linux"` and `"macos"` (`crates/adapters/plugins/src/layout.rs:31`). `build` propagates that
+error with `?` (`anyhow` turns it into the message *"plugin folders are not defined for the operating
+system \"windows\" (supported: linux, macos)"*), the app **refuses to start** and the composition root
+never gets a half-built runtime. The CLI does the same (`apps/cli/src/main.rs:296`), so the two agree
+on what happens on such a system.
 
 (`SystemClock` is the one defined in `apps/cli/src/main.rs`; copy the 6-line struct into
 `bootstrap.rs`.) `build` calls `assemble(FakeBackend::new(vec![48_000], 48_000), ..)` when `fake_audio`

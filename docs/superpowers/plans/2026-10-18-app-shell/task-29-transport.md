@@ -208,8 +208,11 @@ impl ParamBinding for SeekBinding {
 }
 ```
 
-(Names for `ValueRange::UNIT`, `ValueFormat::Percent` come from the ui-kit plan Tasks 4/6 — confirm in
-`api-inventory.md`.) Run: `cargo test -p infamous-desktop --no-default-features transport` — Expected: 6 passed.
+(`ValueRange::UNIT` is the constant range `0..=1` on a linear scale
+(`crates/ui-kit/src/value/range.rs:43`); `ValueFormat::Percent` is a **struct variant**, so it needs
+its precision: `ValueFormat::Percent { precision: 0 }` (`crates/ui-kit/src/value/format.rs:27`) — both
+are recorded in `api-inventory.md`.) Run: `cargo test -p infamous-desktop --no-default-features
+transport` — Expected: 6 passed.
 
 - [ ] **Step 4: The transport view (gui)**
 
