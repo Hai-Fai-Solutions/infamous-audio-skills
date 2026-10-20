@@ -88,6 +88,14 @@ pub fn open_project_command(path: PathBuf, read_only: bool) -> Command {
     Command::OpenProject { path, read_only }
 }
 
+/// The command that throws the autosave away: the user keeps the saved version.
+///
+/// The autosave holds the work that was not saved. When the user throws that work away,
+/// the autosave must not be offered for recovery again on the next open.
+pub fn discard_autosave_command() -> Command {
+    Command::DiscardAutosave
+}
+
 /// Whether a failed open should offer "open read-only".
 pub fn offers_read_only(error: &AppError) -> bool {
     matches!(error, AppError::Storage(StorageError::Locked { .. }))
@@ -353,6 +361,13 @@ mod tests {
             }])
         );
         assert_eq!(unsaved_steps(UnsavedChoice::Cancel), None);
+    }
+
+    #[test]
+    fn keeping_the_saved_version_throws_the_autosave_away() {
+        // The offer of the recovery comes back on every open as long as the autosave is
+        // there: keeping the saved version removes it.
+        assert_eq!(discard_autosave_command(), Command::DiscardAutosave);
     }
 
     #[test]

@@ -116,6 +116,12 @@ pub trait ProjectRepository {
     /// that (spec S12).
     fn autosave(&self, project: &Project) -> Result<(), StorageError>;
 
+    /// Removes the autosave copy of the open project.
+    ///
+    /// The autosave holds the work that was not saved. When that work is thrown away, the
+    /// autosave must not be offered for recovery again.
+    fn discard_autosave(&self) -> Result<(), StorageError>;
+
     /// Releases the open project and its lock.
     fn close(&self);
 
@@ -128,8 +134,13 @@ pub trait ProjectRepository {
     /// The path of `relative` inside the open project, after the containment check.
     fn resolve_audio(&self, relative: &str) -> Result<PathBuf, StorageError>;
 
-    /// Removes the file `relative` inside the open project.
-    fn remove_audio(&self, relative: &str) -> Result<(), StorageError>;
+    /// Removes the file `relative` inside the project folder `root`.
+    ///
+    /// The folder is the one the project had while it was open: the audio of a stem that
+    /// was removed from it is deleted when the project is left behind, and the project
+    /// that replaces it may live somewhere else already. The name must stay inside the
+    /// folder: a name that points outside it is refused.
+    fn remove_audio(&self, root: &Path, relative: &str) -> Result<(), StorageError>;
 }
 
 /// Tells the source store where the decoded audio of the open project lives.

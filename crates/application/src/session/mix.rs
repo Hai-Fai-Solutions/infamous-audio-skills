@@ -25,17 +25,18 @@ impl<E: AudioEngine> SessionHandler<E> {
         // keep the plugin instances of the old one.
         self.engine.forget_graph().map_err(port)?;
         self.engine.load(spec).map_err(port)?;
-        // The project that is open now is left behind: the files of the stems that were
-        // removed from it are not needed any more. The storage still holds that project,
-        // so the files are removed from the right folder.
-        self.forget_removed_audio();
+        // A new graph is a new starting point: the steps of the old one are forgotten, and
+        // an open gesture with them. The history that could undo the removal of a stem is
+        // gone now, so the files of the stems that were taken out may go: the project that
+        // is open now is left behind.
+        self.history.clear();
+        let stale = self.stale_audio();
+        let root = self.path.clone();
+        self.forget_audio(&stale, root.as_deref());
         // A graph has no folder: the folder that was open is released, and the project is
         // anonymous from now on, so it is never dirty.
         self.release_folder();
         self.project = Some(project);
-        // A new graph is a new starting point: the steps of the old one are forgotten, and an
-        // open gesture with them.
-        self.history.clear();
         // The jobs that are running belong to the project that was open before: their
         // results are dropped, so a late import cannot add a stem to this graph. The epoch
         // is the only guard: the running jobs are forgotten when the next job starts.

@@ -254,9 +254,28 @@ pub fn from_file(
             file.sample_rate
         )));
     }
+    // The shape of the project — how many stems and slots it holds, and whether their ids
+    // are unique — is checked before a single state blob is read: a file that claims more
+    // than a project may hold must not make the app read gigabytes of state first. The
+    // loader of that check reads nothing at all.
+    let shape = parts_of(&file, &mut |_| Ok(Vec::new()))?;
+    Project::restore(shape).map_err(|e| FormatError::Invalid(e.to_string()))?;
+    // The file is within its limits: now the state it names is read.
+    let parts = parts_of(&file, &mut *load_state)?;
+    Project::restore(parts).map_err(|e| FormatError::Invalid(e.to_string()))
+}
+
+/// The parts of the project the file describes.
+///
+/// The state of the effects is read through `load_state`, the only thing that touches the
+/// disk.
+fn parts_of(
+    file: &ProjectFile,
+    load_state: &mut dyn FnMut(&str) -> Result<Vec<u8>, StorageError>,
+) -> Result<ProjectParts, FormatError> {
     let name = ProjectName::new(&file.name).map_err(|e| FormatError::Invalid(e.to_string()))?;
     let mut stems = Vec::with_capacity(file.stems.len());
-    for stem in file.stems {
+    for stem in &file.stems {
         let mix = StemMix {
             trim: Db(finite("trim_db", stem.mix.trim_db)?),
             fader: Db(finite("fader_db", stem.mix.fader_db)?),
@@ -266,19 +285,19 @@ pub fn from_file(
             polarity_inverted: stem.mix.polarity_inverted,
         };
         let mut input_slots = Vec::with_capacity(stem.input_slots.len());
-        for slot in stem.input_slots {
-            input_slots.push(slot_from_dto(slot, &mut *load_state)?);
+        for slot in &stem.input_slots {
+            input_slots.push(slot_from_dto(slot.clone(), &mut *load_state)?);
         }
         let mut insert_slots = Vec::with_capacity(stem.insert_slots.len());
-        for slot in stem.insert_slots {
-            insert_slots.push(slot_from_dto(slot, &mut *load_state)?);
+        for slot in &stem.insert_slots {
+            insert_slots.push(slot_from_dto(slot.clone(), &mut *load_state)?);
         }
         stems.push(ProjectStem {
             id: StemId(stem.id),
-            name: stem.name,
+            name: stem.name.clone(),
             source: StemSource {
-                audio_file: stem.audio,
-                content_hash: stem.content_hash,
+                audio_file: stem.audio.clone(),
+                content_hash: stem.content_hash.clone(),
             },
             // The decoded audio is runtime state: the file cannot hold it, so the stems are
             // decoded again after a load.
@@ -289,22 +308,22 @@ pub fn from_file(
         });
     }
     let mut master_slots = Vec::with_capacity(file.master.slots.len());
-    for slot in file.master.slots {
-        master_slots.push(slot_from_dto(slot, &mut *load_state)?);
+    for slot in &file.master.slots {
+        master_slots.push(slot_from_dto(slot.clone(), &mut *load_state)?);
     }
     let master = MasterSpec {
         slots: master_slots,
         safety_limiter: file.master.safety_limiter,
         ceiling: Db(finite("ceiling_db", file.master.ceiling_db)?),
     };
-    let loop_region = match file.r#loop {
+    let loop_region = match &file.r#loop {
         Some(region) => Some(
             LoopRegion::new(FrameCount(region.start), FrameCount(region.end))
                 .map_err(|e| FormatError::Invalid(e.to_string()))?,
         ),
         None => None,
     };
-    Project::restore(ProjectParts {
+    Ok(ProjectParts {
         name,
         sample_rate: SampleRate(file.sample_rate),
         mono_pan_compensation: file.mono_pan_compensation,
@@ -314,13 +333,12 @@ pub fn from_file(
         next_stem_id: file.next_stem_id,
         next_slot_id: file.next_slot_id,
     })
-    .map_err(|e| FormatError::Invalid(e.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::format::{LoopDto, ProjectFile};
+    use crate::format::{LoopDto, ProjectFile, SlotDto};
     use infamous_application::StorageError;
     use infamous_domain::{
         CacheKey, ChainSection, ChainTarget, Channels, EffectKind, EffectState, LoopRegion,
@@ -514,6 +532,68 @@ mod tests {
                 "{label}: {result:?}"
             );
         }
+    }
+
+    /// A file that claims more slots than a project may hold is refused before a single
+    /// state blob is read: a crafted file must not make the app read gigabytes first.
+    #[test]
+    fn a_file_with_too_many_slots_is_refused_before_any_state_is_read() {
+        let mut file = to_file(&project(), "x").0;
+        // Nine insert slots: the limit is eight.
+        file.stems[0].insert_slots = (1..=9)
+            .map(|id| SlotDto {
+                id,
+                kind: "gain".into(),
+                bypassed: false,
+                params: BTreeMap::new(),
+                state_file: Some(format!("plugin-state/{id}.bin")),
+            })
+            .collect();
+        let mut read = false;
+        let result = from_file(file, &mut |_| {
+            read = true;
+            Ok(Vec::new())
+        });
+        match result {
+            Err(FormatError::Invalid(reason)) => {
+                assert!(reason.contains("too many insert slots"), "{reason}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(
+            !read,
+            "the state of a file that is too big must not be read"
+        );
+    }
+
+    /// The stems of a project are limited as well, and the limit is checked before the
+    /// state is read.
+    #[test]
+    fn a_file_with_too_many_stems_is_refused_before_any_state_is_read() {
+        let mut file = to_file(&project(), "x").0;
+        let stem = file.stems[0].clone();
+        file.stems = (1..=65)
+            .map(|id| {
+                let mut stem = stem.clone();
+                stem.id = id;
+                stem
+            })
+            .collect();
+        let mut read = false;
+        let result = from_file(file, &mut |_| {
+            read = true;
+            Ok(Vec::new())
+        });
+        match result {
+            Err(FormatError::Invalid(reason)) => {
+                assert!(reason.contains("too many stems"), "{reason}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(
+            !read,
+            "the state of a file that is too big must not be read"
+        );
     }
 
     #[test]

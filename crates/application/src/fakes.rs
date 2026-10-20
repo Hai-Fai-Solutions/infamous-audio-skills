@@ -807,10 +807,17 @@ pub enum RepositoryCall {
     Save,
     /// `autosave`.
     Autosave,
+    /// `discard_autosave`.
+    DiscardAutosave,
     /// `close`.
     Close,
     /// `remove_audio`.
-    RemoveAudio(String),
+    RemoveAudio {
+        /// The folder of the project the file belongs to.
+        root: PathBuf,
+        /// The name of the file, relative to that folder.
+        relative: String,
+    },
 }
 
 /// `ProjectRepository` that remembers its calls; clones share state.
@@ -821,6 +828,9 @@ pub struct FakeProjectRepository {
     autosaved: Rc<RefCell<Option<Project>>>,
     to_open: Rc<RefCell<Option<OpenedProject>>>,
     failure: Rc<RefCell<Option<StorageError>>>,
+    cache_dirs: Rc<RefCell<Vec<PathBuf>>>,
+    /// Whether the open project may be written.
+    read_only: Rc<Cell<bool>>,
 }
 
 impl FakeProjectRepository {
@@ -847,6 +857,13 @@ impl FakeProjectRepository {
     /// Calls so far.
     pub fn calls(&self) -> Vec<RepositoryCall> {
         self.calls.borrow().clone()
+    }
+
+    /// The cache folders the repository was asked for.
+    ///
+    /// A reader writes nothing: it must not ask for the cache folder of the project.
+    pub fn cache_dir_calls(&self) -> Vec<PathBuf> {
+        self.cache_dirs.borrow().clone()
     }
 
     /// The project of the last successful `save`.
@@ -885,6 +902,7 @@ impl ProjectRepository for FakeProjectRepository {
             mode,
             recover,
         })?;
+        self.read_only.set(matches!(mode, OpenMode::ReadOnly));
         self.to_open
             .borrow()
             .clone()
@@ -905,6 +923,17 @@ impl ProjectRepository for FakeProjectRepository {
         Ok(())
     }
 
+    fn discard_autosave(&self) -> Result<(), StorageError> {
+        if self.read_only.get() {
+            // A reader writes nothing: it may not remove the autosave of the project.
+            return Err(StorageError::Io {
+                path: PathBuf::new(),
+                reason: "the project is open read-only".into(),
+            });
+        }
+        self.record(RepositoryCall::DiscardAutosave)
+    }
+
     fn close(&self) {
         self.calls.borrow_mut().push(RepositoryCall::Close);
     }
@@ -917,9 +946,11 @@ impl ProjectRepository for FakeProjectRepository {
     }
 
     fn cache_dir(&self) -> Result<PathBuf, StorageError> {
+        let directory = PathBuf::from("/fake/project/cache");
+        self.cache_dirs.borrow_mut().push(directory.clone());
         match self.failure.borrow().clone() {
             Some(error) => Err(error),
-            None => Ok(PathBuf::from("/fake/project/cache")),
+            None => Ok(directory),
         }
     }
 
@@ -927,8 +958,11 @@ impl ProjectRepository for FakeProjectRepository {
         Ok(PathBuf::from("/fake/project").join(relative))
     }
 
-    fn remove_audio(&self, relative: &str) -> Result<(), StorageError> {
-        self.record(RepositoryCall::RemoveAudio(relative.to_owned()))
+    fn remove_audio(&self, root: &Path, relative: &str) -> Result<(), StorageError> {
+        self.record(RepositoryCall::RemoveAudio {
+            root: root.to_path_buf(),
+            relative: relative.to_owned(),
+        })
     }
 }
 

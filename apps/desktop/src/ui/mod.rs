@@ -840,6 +840,9 @@ impl Model for Root {
                 }
             }
             ShellEvent::KeepSavedVersion => {
+                // The unsaved work is thrown away: the autosave that holds it goes with
+                // it, so the offer of the recovery does not come back on every open.
+                self.ui.send(flows::discard_autosave_command());
                 self.signals.recovery.set(None);
                 self.signals.screen.set(Screen::None);
             }

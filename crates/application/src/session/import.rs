@@ -159,6 +159,11 @@ impl<E: AudioEngine> SessionHandler<E> {
 
     /// Submits a prepare job for every stem that has an audio file but no decoded audio.
     pub(super) fn prepare_missing_stems(&mut self) -> Vec<Event> {
+        // A reader writes nothing: the decoded audio is not written anywhere, so the stems
+        // of a project that is open read-only stay unprepared.
+        if self.read_only {
+            return Vec::new();
+        }
         let Some(project) = self.project.as_ref() else {
             return Vec::new();
         };
@@ -361,7 +366,7 @@ impl<E: AudioEngine> SessionHandler<E> {
     /// The copied file stays in the project folder: an undo brings the stem back, and its
     /// audio must still be there. The file is removed when the project is left behind and
     /// the undo that could have brought the stem back is gone (see
-    /// [`SessionHandler::forget_removed_audio`]).
+    /// [`SessionHandler::forget_audio`]).
     fn remove_stem(&mut self, stem: StemId) -> Result<Vec<Event>, AppError> {
         let before = self.snapshot();
         let mut next = self.project.clone().ok_or(AppError::NoProject)?;
@@ -389,31 +394,30 @@ impl<E: AudioEngine> SessionHandler<E> {
         Ok(self.commit_edit(before, events))
     }
 
-    /// Removes the audio files of the stems that were taken out of the open project.
+    /// The audio files of the stems that were taken out of the open project and that the
+    /// project does not use any more.
     ///
-    /// The history that could undo a removal lives in memory only, and it is gone when the
-    /// project is closed or replaced: the files of the stems that were taken out are
-    /// removed then, so they do not stay in the project folder forever.
+    /// The file of a stem that an undo brought back is not in the list: that stem is
+    /// part of the project again.
     ///
-    /// The file of a stem that an undo brought back is kept: that stem is part of the
-    /// project again.
-    pub(super) fn forget_removed_audio(&mut self) {
+    /// The list is only a list: the files are removed when the history that could bring
+    /// the stems back is really gone (see [`SessionHandler::forget_audio`]).
+    pub(super) fn stale_audio(&self) -> Vec<String> {
         let Some(project) = self.project.as_ref() else {
-            self.removed_audio.clear();
-            return;
+            return Vec::new();
         };
         let still_used: Vec<&str> = project
             .stems()
             .iter()
             .filter_map(|stem| stem.source.audio_file.as_deref())
             .collect();
-        let removed = std::mem::take(&mut self.removed_audio);
-        for relative in removed {
+        let mut stale = Vec::new();
+        for relative in &self.removed_audio {
             if still_used.contains(&relative.as_str()) {
                 // An undo brought the stem back: its audio is part of the project again.
                 continue;
             }
-            if !inside_folder(&relative) {
+            if !inside_folder(relative) {
                 // A name that points outside the project folder is never removed here. The
                 // storage checks the containment again, but such a name is not handed to it.
                 tracing::warn!(
@@ -422,7 +426,22 @@ impl<E: AudioEngine> SessionHandler<E> {
                 );
                 continue;
             }
-            if let Err(error) = self.repository.remove_audio(&relative) {
+            stale.push(relative.clone());
+        }
+        stale
+    }
+
+    /// Removes the audio files of the stems that a project no longer holds.
+    ///
+    /// The files live in the folder `root`, which is the folder of the project they
+    /// belong to. They are only removed when the history that could undo the removal of
+    /// the stem is gone: the caller clears the history first.
+    pub(super) fn forget_audio(&mut self, files: &[String], root: Option<&Path>) {
+        let Some(root) = root else {
+            return;
+        };
+        for relative in files {
+            if let Err(error) = self.repository.remove_audio(root, relative) {
                 tracing::warn!(%relative, %error, "could not remove the audio of a removed stem");
             }
         }

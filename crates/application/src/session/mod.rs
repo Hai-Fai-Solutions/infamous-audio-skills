@@ -116,6 +116,10 @@ impl ProjectRepository for NoRepository {
         Err(Self::error())
     }
 
+    fn discard_autosave(&self) -> Result<(), StorageError> {
+        Err(Self::error())
+    }
+
     fn close(&self) {}
 
     fn audio_dir(&self) -> Result<PathBuf, StorageError> {
@@ -130,7 +134,7 @@ impl ProjectRepository for NoRepository {
         Err(Self::error())
     }
 
-    fn remove_audio(&self, _relative: &str) -> Result<(), StorageError> {
+    fn remove_audio(&self, _root: &Path, _relative: &str) -> Result<(), StorageError> {
         Err(Self::error())
     }
 }
@@ -334,7 +338,8 @@ impl<E: AudioEngine> SessionHandler<E> {
             | Command::OpenRecovered { .. }
             | Command::SaveProject
             | Command::CloseProject { .. }
-            | Command::Autosave => self.handle_lifecycle(command),
+            | Command::Autosave
+            | Command::DiscardAutosave => self.handle_lifecycle(command),
             Command::ImportStems(_)
             | Command::RemoveStem(_)
             | Command::RenameStem { .. }
@@ -2410,12 +2415,190 @@ mod tests {
         assert!(removed_audio_calls(&repo).contains(&"audio/kick.wav".to_owned()));
     }
 
+    /// The audio of a removed stem may only be deleted when the history that could
+    /// bring the stem back is really gone.
+    ///
+    /// A failed open leaves the project that is open exactly as it was: its history is
+    /// still there, so the file of the removed stem must be there too.
+    #[test]
+    fn a_failed_open_keeps_the_audio_of_a_removed_stem() {
+        let (mut h, _, repo, runner, _) = with_jobs();
+        new_project(&mut h);
+        import(&mut h, &["kick"]);
+        finish_next(&mut h, &runner);
+        run(&mut h, Command::RemoveStem(StemId(1))).unwrap();
+        // The project is saved, so it is clean and may be replaced by another one.
+        run(&mut h, Command::SaveProject).unwrap();
+        // The open of the other project fails.
+        repo.fail_with(StorageError::NotFound {
+            path: PathBuf::from("/music/Broken.infamous"),
+        });
+        assert!(matches!(
+            run(
+                &mut h,
+                Command::OpenProject {
+                    path: PathBuf::from("/music/Broken.infamous"),
+                    read_only: false,
+                }
+            ),
+            Err(AppError::Storage(StorageError::NotFound { .. }))
+        ));
+        assert!(
+            !removed_audio_calls(&repo).contains(&"audio/kick.wav".to_owned()),
+            "the audio of a removed stem must stay while an undo can bring it back"
+        );
+        // The undo still brings the stem back, and its audio is still there.
+        run(&mut h, Command::Undo).unwrap();
+        assert!(h.project().unwrap().stem(StemId(1)).is_some());
+    }
+
+    /// The same for a create that fails: the project that is open stays open, with its
+    /// history and with the audio of the stem that was removed from it.
+    #[test]
+    fn a_failed_create_keeps_the_audio_of_a_removed_stem() {
+        let (mut h, _, repo, runner, _) = with_jobs();
+        new_project(&mut h);
+        import(&mut h, &["kick"]);
+        finish_next(&mut h, &runner);
+        run(&mut h, Command::RemoveStem(StemId(1))).unwrap();
+        run(&mut h, Command::SaveProject).unwrap();
+        repo.fail_with(StorageError::Io {
+            path: PathBuf::from("/music"),
+            reason: "disk full".into(),
+        });
+        assert!(matches!(
+            run(
+                &mut h,
+                Command::NewProject {
+                    name: ProjectName::new("Other").unwrap(),
+                    parent: PathBuf::from("/music"),
+                    sample_rate: SampleRate(48_000),
+                }
+            ),
+            Err(AppError::Storage(StorageError::Io { .. }))
+        ));
+        assert!(
+            !removed_audio_calls(&repo).contains(&"audio/kick.wav".to_owned()),
+            "the audio of a removed stem must stay while an undo can bring it back"
+        );
+        run(&mut h, Command::Undo).unwrap();
+        assert!(h.project().unwrap().stem(StemId(1)).is_some());
+    }
+
+    /// The work the user threw away must not be offered for recovery again: the autosave
+    /// of the discarded work is removed with it.
+    #[test]
+    fn a_discard_removes_the_autosave_of_the_discarded_work() {
+        let (mut h, _, repo) = session();
+        new_project(&mut h);
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        run(&mut h, Command::Autosave).unwrap();
+        assert!(repo.calls().contains(&RepositoryCall::Autosave));
+        run(
+            &mut h,
+            Command::CloseProject {
+                discard_changes: true,
+            },
+        )
+        .unwrap();
+        assert!(
+            repo.calls().contains(&RepositoryCall::DiscardAutosave),
+            "the discarded work must not be offered for recovery again"
+        );
+    }
+
+    /// A project that is closed without throwing anything away keeps its autosave: the
+    /// work in it is still work.
+    #[test]
+    fn closing_a_project_without_a_discard_does_not_throw_the_autosave_away() {
+        let (mut h, _, repo) = session();
+        new_project(&mut h);
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        run(&mut h, Command::Autosave).unwrap();
+        run(&mut h, Command::SaveProject).unwrap();
+        run(
+            &mut h,
+            Command::CloseProject {
+                discard_changes: false,
+            },
+        )
+        .unwrap();
+        assert!(!repo.calls().contains(&RepositoryCall::DiscardAutosave));
+    }
+
+    /// The user keeps the saved version: the autosave of the unsaved work is removed, so
+    /// it is not offered again on the next open.
+    #[test]
+    fn keeping_the_saved_version_removes_the_autosave() {
+        let (mut h, _, repo) = session();
+        new_project(&mut h);
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        run(&mut h, Command::Autosave).unwrap();
+        run(&mut h, Command::DiscardAutosave).unwrap();
+        assert!(
+            repo.calls().contains(&RepositoryCall::DiscardAutosave),
+            "the work the user threw away must not be offered again"
+        );
+    }
+
+    /// A reader writes nothing: a read-only open does not ask for the cache folder of the
+    /// project, and the engine is told that there is no cache.
+    #[test]
+    fn a_read_only_open_asks_for_no_cache() {
+        let engine = FakeEngine::new();
+        let repo = FakeProjectRepository::new();
+        let cache = FakeCacheLocation::new();
+        let mut h = SessionHandler::new(engine)
+            .with_repository(Box::new(repo.clone()))
+            .with_cache_location(Arc::new(cache.clone()));
+        repo.will_open(opened(false, true));
+        run(
+            &mut h,
+            Command::OpenProject {
+                path: PathBuf::from("/music/Old.infamous"),
+                read_only: true,
+            },
+        )
+        .unwrap();
+        assert!(
+            repo.cache_dir_calls().is_empty(),
+            "a reader writes nothing into the project folder"
+        );
+        assert_eq!(cache.current(), None);
+    }
+
+    /// A reader writes nothing: a project that is open read-only can still be closed with
+    /// a discard, and the autosave of an earlier session is left alone.
+    #[test]
+    fn a_read_only_project_can_be_closed_with_a_discard() {
+        let engine = FakeEngine::new();
+        let repo = FakeProjectRepository::new();
+        let mut h = SessionHandler::new(engine).with_repository(Box::new(repo.clone()));
+        repo.will_open(opened(false, true));
+        run(
+            &mut h,
+            Command::OpenProject {
+                path: PathBuf::from("/music/Old.infamous"),
+                read_only: true,
+            },
+        )
+        .unwrap();
+        run(
+            &mut h,
+            Command::CloseProject {
+                discard_changes: true,
+            },
+        )
+        .expect("a reader may close its project");
+        assert!(h.project().is_none());
+    }
+
     /// The audio files the repository was asked to remove.
     fn removed_audio_calls(repo: &FakeProjectRepository) -> Vec<String> {
         repo.calls()
             .into_iter()
             .filter_map(|call| match call {
-                RepositoryCall::RemoveAudio(relative) => Some(relative),
+                RepositoryCall::RemoveAudio { relative, .. } => Some(relative),
                 _ => None,
             })
             .collect()

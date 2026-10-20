@@ -198,6 +198,11 @@ pub enum Command {
     },
     /// Write the autosave copy of the open project.
     Autosave,
+    /// Throw the autosave copy of the open project away.
+    ///
+    /// The autosave holds the work that was not saved. When that work is thrown away, the
+    /// autosave must not be offered for recovery again.
+    DiscardAutosave,
     /// Report the current user settings.
     GetSettings,
     /// Replace the user settings; invalid values are replaced and reported.
@@ -274,6 +279,7 @@ impl Command {
             Self::SaveProject => "SaveProject",
             Self::CloseProject { .. } => "CloseProject",
             Self::Autosave => "Autosave",
+            Self::DiscardAutosave => "DiscardAutosave",
             Self::GetSettings => "GetSettings",
             Self::SetSettings(_) => "SetSettings",
             Self::NoteRecentProject(_) => "NoteRecentProject",

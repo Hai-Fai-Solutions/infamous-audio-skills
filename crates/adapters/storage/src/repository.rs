@@ -15,7 +15,9 @@
 //!   is open for writing; a second writer gets [`StorageError::Locked`].
 
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -274,6 +276,71 @@ fn write_project_into(
     Ok(())
 }
 
+/// Whether two files hold the same bytes.
+///
+/// The files are read in pieces: a state blob may be large, and the whole of it does not
+/// have to fit in the memory.
+fn same_content(one: &Path, other: &Path) -> bool {
+    let (Ok(left), Ok(right)) = (File::open(one), File::open(other)) else {
+        return false;
+    };
+    let mut left = BufReader::new(left);
+    let mut right = BufReader::new(right);
+    let mut a = [0_u8; 16 * 1024];
+    let mut b = [0_u8; 16 * 1024];
+    loop {
+        let read_left = read_full(&mut left, &mut a);
+        let read_right = read_full(&mut right, &mut b);
+        match (read_left, read_right) {
+            (Ok(left), Ok(right)) if left == right && a[..left] == b[..right] => {
+                if left == 0 {
+                    return true;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Fills `buffer` and returns how many bytes were read; `0` means the end of the file.
+fn read_full(reader: &mut impl Read, buffer: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        let read = reader.read(&mut buffer[filled..])?;
+        if read == 0 {
+            break;
+        }
+        filled += read;
+    }
+    Ok(filled)
+}
+
+/// Whether the state of the effects differs between the autosave and the saved project.
+///
+/// The state of a plugin is not in `project.json`: it lives in the blobs beside it, so two
+/// projects with the same json may still hold a different plugin state.
+fn states_differ(autosave: &Path, root: &Path) -> bool {
+    let names = |dir: &Path| -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        if let Ok(entries) = fs::read_dir(dir.join(STATE_DIR)) {
+            for entry in entries.flatten() {
+                found.insert(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        found
+    };
+    let auto = names(autosave);
+    let saved = names(root);
+    // Only the blobs that both have are compared: a blob that is missing in one of them
+    // is a blob the json of that project does not name either.
+    auto.intersection(&saved).any(|name| {
+        !same_content(
+            &autosave.join(STATE_DIR).join(name),
+            &root.join(STATE_DIR).join(name),
+        )
+    })
+}
+
 impl FolderRepository {
     /// A repository that stamps every file it saves with `app_version`.
     pub fn new(app_version: impl Into<String>) -> Self {
@@ -400,7 +467,11 @@ impl FolderRepository {
         })
     }
 
-    /// Whether the autosave of the project is newer than the project itself.
+    /// Whether the autosave of the project holds work that the saved project does not.
+    ///
+    /// The content decides, not the timestamp: a file system with a coarse timestamp, a
+    /// copy that keeps the timestamp, or a save that is followed by an autosave in the
+    /// same tick must not hide the work that was not saved.
     ///
     /// An autosave folder that is not a real folder of the project is not read at all: it
     /// may be a link out of the project.
@@ -408,14 +479,16 @@ impl FolderRepository {
         if own_dir_inside(root, AUTOSAVE_DIR).is_err() {
             return false;
         }
-        let modified = |p: PathBuf| fs::metadata(p).and_then(|m| m.modified()).ok();
-        match (
-            modified(root.join(AUTOSAVE_DIR).join(PROJECT_FILE)),
-            modified(root.join(PROJECT_FILE)),
-        ) {
-            (Some(auto), Some(saved)) => auto > saved,
-            (Some(_), None) => true,
-            _ => false,
+        let autosave = root.join(AUTOSAVE_DIR);
+        let Ok(auto) = read_limited(&autosave.join(PROJECT_FILE), MAX_PROJECT_JSON) else {
+            // There is no autosave: there is nothing to offer.
+            return false;
+        };
+        match read_limited(&root.join(PROJECT_FILE), MAX_PROJECT_JSON) {
+            // The saved project cannot be read: the autosave is the only copy of the work,
+            // so it is offered.
+            Err(_) => true,
+            Ok(saved) => auto != saved || states_differ(&autosave, root),
         }
     }
 
@@ -549,6 +622,13 @@ impl ProjectRepository for FolderRepository {
         Ok(())
     }
 
+    fn discard_autosave(&self) -> Result<(), StorageError> {
+        // The autosave holds work that was not saved. When that work is thrown away, the
+        // autosave must not be offered for recovery again.
+        let root = self.writable_root()?;
+        remove_autosave(&root)
+    }
+
     fn close(&self) {
         // An autosave that is on its way is dropped: the project is closed, and another
         // instance may open it — the copy must not land in a folder it owns.
@@ -558,14 +638,18 @@ impl ProjectRepository for FolderRepository {
     }
 
     fn audio_dir(&self) -> Result<PathBuf, StorageError> {
-        let root = self.open_root()?;
+        // A reader writes nothing: the audio folder of a project that is open read-only is
+        // not created.
+        let root = self.writable_root()?;
         // The audio folder is a real folder of the project: a symlink is refused, and a
         // folder that is not there yet is created inside the project.
         ensure_dir(&root, AUDIO_DIR)
     }
 
     fn cache_dir(&self) -> Result<PathBuf, StorageError> {
-        let root = self.open_root()?;
+        // A reader writes nothing: the cache of a project that is open read-only is not
+        // created, and the reader is not given one.
+        let root = self.writable_root()?;
         // The cache is derived data: a project copied without it, or one whose cache was
         // deleted, still opens. The folder is a real folder of the project, though.
         ensure_dir(&root, CACHE_DIR)
@@ -575,8 +659,10 @@ impl ProjectRepository for FolderRepository {
         resolve_inside(&self.open_root()?, relative)
     }
 
-    fn remove_audio(&self, relative: &str) -> Result<(), StorageError> {
-        let path = self.resolve_audio(relative)?;
+    fn remove_audio(&self, root: &Path, relative: &str) -> Result<(), StorageError> {
+        // The file belongs to the project that lived in `root`: the name must stay inside
+        // that folder.
+        let path = resolve_inside(root, relative)?;
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -926,23 +1012,42 @@ mod tests {
         assert!(matches!(err, StorageError::Escapes { .. }), "{err:?}");
     }
 
+    /// The audio of a project that is not open any more can still be removed: the project
+    /// that replaced it lives somewhere else, and the file belongs to the old folder.
+    #[test]
+    fn the_audio_of_a_project_that_is_not_open_can_be_removed() {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        std::fs::write(path.join("audio/kick.wav"), b"x").unwrap();
+        // Another project is opened: the folder of the first one is not the open project
+        // any more, but the file still belongs to it.
+        let other = r.create(parent.path(), &project("Other")).unwrap();
+        r.remove_audio(&path, "audio/kick.wav").unwrap();
+        assert!(!path.join("audio/kick.wav").exists());
+        assert!(other.is_dir());
+    }
+
     #[test]
     fn a_stem_path_escaping_the_project_is_rejected() {
         let parent = tempfile::tempdir().unwrap();
         let r = repo();
-        r.create(parent.path(), &project("Song")).unwrap();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
         for bad in ["../../etc/passwd", "/etc/passwd", "audio/../../x"] {
             assert!(
                 matches!(r.resolve_audio(bad), Err(StorageError::Escapes { .. })),
                 "{bad}"
             );
             assert!(
-                matches!(r.remove_audio(bad), Err(StorageError::Escapes { .. })),
+                matches!(
+                    r.remove_audio(&path, bad),
+                    Err(StorageError::Escapes { .. })
+                ),
                 "{bad}"
             );
         }
         std::fs::write(parent.path().join("Song.infamous/audio/a.wav"), b"x").unwrap();
-        r.remove_audio("audio/a.wav").unwrap();
+        r.remove_audio(&path, "audio/a.wav").unwrap();
         assert!(!parent.path().join("Song.infamous/audio/a.wav").exists());
     }
 
@@ -1200,6 +1305,189 @@ mod tests {
                 .open(&path, OpenMode::ReadWrite, false)
                 .unwrap()
                 .autosave_newer
+        );
+    }
+
+    /// The work the user threw away must not be offered for recovery again: the autosave
+    /// is gone after a discard.
+    #[test]
+    fn a_discard_removes_the_autosave_and_the_recovery_is_not_offered_again() {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        r.autosave(&with_stem_and_state()).unwrap();
+        assert!(path.join("autosave/project.json").is_file());
+        r.discard_autosave().unwrap();
+        assert!(
+            !path.join("autosave").exists(),
+            "the autosave of the discarded work must be gone"
+        );
+        r.close();
+        assert!(
+            !repo()
+                .open(&path, OpenMode::ReadWrite, false)
+                .unwrap()
+                .autosave_newer,
+            "the discarded work must not be offered again"
+        );
+    }
+
+    /// A reader throws nothing away: it may not remove the autosave of the project.
+    #[test]
+    fn a_read_only_project_keeps_its_autosave() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = {
+            let r = repo();
+            let p = r.create(parent.path(), &project("Song")).unwrap();
+            r.autosave(&with_stem_and_state()).unwrap();
+            r.close();
+            p
+        };
+        let r = repo();
+        r.open(&path, OpenMode::ReadOnly, false).unwrap();
+        assert!(matches!(r.discard_autosave(), Err(StorageError::Io { .. })));
+        assert!(path.join("autosave/project.json").is_file());
+    }
+
+    /// A reader writes nothing: the cache of a project that is open read-only is not
+    /// created, and the reader is not asked for one.
+    #[test]
+    fn a_read_only_project_has_no_cache_folder() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = {
+            let r = repo();
+            let p = r.create(parent.path(), &project("Song")).unwrap();
+            r.close();
+            p
+        };
+        // The cache folder is gone: a read-only open must not bring it back.
+        std::fs::remove_dir_all(path.join("cache")).unwrap();
+        let r = repo();
+        r.open(&path, OpenMode::ReadOnly, false).unwrap();
+        assert!(
+            matches!(r.cache_dir(), Err(StorageError::Io { .. })),
+            "a reader is not given a cache folder"
+        );
+        assert!(
+            !path.join("cache").exists(),
+            "a reader writes nothing into the project folder"
+        );
+    }
+
+    /// A project file that claims more slots than a project may hold is refused before
+    /// its state blobs are read: a crafted file must not make the app read gigabytes
+    /// first.
+    #[test]
+    fn a_project_with_too_many_slots_is_refused_with_the_limit_error() {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        r.close();
+        // Nine insert slots that name a state file that is not there: the limit is eight.
+        let slots: Vec<String> = (1..=9)
+            .map(|id| {
+                format!(
+                    r#"{{"id": {id}, "kind": "gain", "params": {{}}, "state_file": "plugin-state/{id}.bin"}}"#
+                )
+            })
+            .collect();
+        let json = format!(
+            r#"{{
+                "format_version": 1,
+                "app_version": "0.11.0",
+                "name": "Song",
+                "sample_rate": 48000,
+                "next_stem_id": 2,
+                "next_slot_id": 10,
+                "master": {{"safety_limiter": true, "ceiling_db": -1.0, "slots": []}},
+                "stems": [{{
+                    "id": 1,
+                    "name": "kick",
+                    "mix": {{"trim_db": 0.0, "fader_db": 0.0, "pan": 0.0, "mute": false, "solo": false}},
+                    "insert_slots": [{}]
+                }}]
+            }}"#,
+            slots.join(",")
+        );
+        std::fs::write(path.join("project.json"), json).unwrap();
+        match repo().open(&path, OpenMode::ReadWrite, false).unwrap_err() {
+            StorageError::Unreadable { reason, .. } => {
+                assert!(reason.contains("too many insert slots"), "{reason}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// The offer of the recovery is decided by the content, not by the timestamp.
+    ///
+    /// A file system with a coarse timestamp, a copy that keeps the timestamp, or a save
+    /// that is followed by an autosave in the same tick must not hide the work that was
+    /// not saved.
+    #[test]
+    fn an_autosave_with_the_same_timestamp_is_offered() {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        r.autosave(&with_stem_and_state()).unwrap();
+        r.close();
+        // The autosave and the saved project carry the same timestamp.
+        let saved = std::fs::metadata(path.join("project.json"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path.join("autosave/project.json"))
+            .unwrap()
+            .set_modified(saved)
+            .unwrap();
+        assert!(
+            repo()
+                .open(&path, OpenMode::ReadWrite, false)
+                .unwrap()
+                .autosave_newer,
+            "the work that was not saved must be offered, whatever the timestamp says"
+        );
+    }
+
+    /// The state of a plugin is not in the json: an autosave that holds a different state
+    /// holds work that the saved project does not.
+    #[test]
+    fn an_autosave_with_a_different_plugin_state_is_offered() {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        let mut other = with_stem_and_state();
+        other
+            .set_slot_state(SlotId(1), Some(EffectState::new(vec![1, 2, 3])))
+            .unwrap();
+        r.save(&with_stem_and_state()).unwrap();
+        r.autosave(&other).unwrap();
+        r.close();
+        assert!(
+            repo()
+                .open(&path, OpenMode::ReadWrite, false)
+                .unwrap()
+                .autosave_newer,
+            "the work that was not saved must be offered"
+        );
+    }
+
+    /// An autosave that holds the very same project is nothing to recover.
+    #[test]
+    fn an_autosave_with_the_same_content_is_not_offered() {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        r.save(&with_stem_and_state()).unwrap();
+        r.autosave(&with_stem_and_state()).unwrap();
+        r.close();
+        assert!(
+            !repo()
+                .open(&path, OpenMode::ReadWrite, false)
+                .unwrap()
+                .autosave_newer,
+            "there is nothing to recover"
         );
     }
 
