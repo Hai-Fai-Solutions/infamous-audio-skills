@@ -170,6 +170,34 @@ it. The fork is upstream 0.4.0 (`51b9fc55`) plus two arc-rendering fixes, so **t
   (`crates/vizia_core/src/views/scrollview.rs:57`); a virtualised `List::new(cx, list: impl Res<V>, item_content:
   impl Fn(&mut Context, usize, Signal<T>))` (`crates/vizia_core/src/views/list.rs:288`); `VirtualList` exists.
 
+## Task 1 — dependency probe (scratch crate `/tmp/dep-probe`)
+
+`cargo tree -e normal --prefix none | sort -u | wc -l` → **198** crates for the four candidates
+together (`toml`, `rfd`, `tokio`, `rmcp`). The count is high because `rfd`'s `xdg-portal` backend
+drags in the whole `ashpd`/`zbus` 5 stack (zbus, zvariant, zbus_names, `urlencoding`, `pollster`,
+`icu_*` data crates) and `rmcp`'s `server` feature adds `schemars`, `uuid` and `tokio-util`.
+
+| Crate | Version probed | Licence | Workspace entry |
+|---|---|---|---|
+| `toml` | 0.9.12+spec-1.1.0 | MIT OR Apache-2.0 | `toml = "0.9"` |
+| `rfd` | 0.15.4 | MIT | `rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }` |
+| `tokio` | 1.54.0 | MIT | `tokio = { version = "1", default-features = false, features = ["rt", "macros", "io-std", "sync"] }` |
+| `rmcp` | 3.6.0 | Apache-2.0 | `rmcp = { version = "3.6", default-features = false, features = ["server", "transport-io"] }` |
+
+Notes:
+
+- `rmcp` 3.6.0's `Cargo.toml` declares `license = "Apache-2.0"`; its `LICENSE` file is a
+  relicensing notice (the MCP project moved from MIT to Apache-2.0), not a plain licence text.
+  `cargo-deny` reads the SPDX expression, so the check sees Apache-2.0 — on the allow list.
+- `rfd` 0.15.4's default features already are `xdg-portal` + `async-std`; `gtk3` is opt-in and the
+  probed tree contains **no** GTK crate.
+- The probed `rmcp` tree contains **no** `rmcp-macros` (the `#[tool]` macro crate): `macros` stays
+  off until Task 24 asks for it.
+- Licences encountered in the probe tree: `MIT`, `Apache-2.0`, `Apache-2.0 WITH LLVM-exception`,
+  `BSD-2-Clause`, `ISC`, `Unicode-3.0`, `Zlib`, plus two `OR` expressions whose permissive branch is
+  chosen — `Unlicense OR MIT` (`memchr`) and `MIT OR Apache-2.0 OR LGPL-2.1-or-later` (`r-efi`).
+  Nothing GPL/AGPL/SSPL/BUSL. `cargo deny check licenses bans advisories` on the probe: **ok**.
+
 ## Plan corrections made
 
 1. `task-00` Step 5 — the workspace builds against the Vizia **fork**
@@ -196,4 +224,13 @@ it. The fork is upstream 0.4.0 (`51b9fc55`) plus two arc-rendering fixes, so **t
 10. `task-29` — `ValueRange::UNIT` (`crates/ui-kit/src/value/range.rs:43`) and
     `ValueFormat::Percent { precision: u8 }` (`crates/ui-kit/src/value/format.rs:27`) are now recorded
     in this file, which the task defers to.
+11. `task-01` Step 1 — `cargo add` applies one `--features` set to every package it adds, so the
+    plan's single command would have given `rfd` tokio's feature names (it has none) and `toml`
+    tokio's features instead of its own. The four candidates are now added one at a time with their
+    own feature sets. The scratch crate also needs `license = "MIT"`, or `cargo deny` fails on the
+    probe itself (`probe` is a path dependency, not a workspace member, so `[licenses.private]
+    ignore` does not cover it).
+12. `task-01` Steps 1 and 3 — `rmcp` is 3.6.0 now (3.5.x when the plan was written) and `rfd` is
+    0.15.4; the workspace entries carry those probed versions. The probe's tree count (198) and the
+    per-crate licences are recorded above.
 

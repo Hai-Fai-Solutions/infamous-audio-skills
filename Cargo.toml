@@ -69,6 +69,10 @@ cpal = "0.16"
 ebur128 = "0.1"
 hound = "3.5"
 nice-plug = { version = "0.4", default-features = false }
+# Linux file dialogs through the XDG portal (no GTK); see task-01 of the app-shell plan.
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+# The MCP server SDK, for the CLI's `mcp` subcommand only (spec S15). `macros` stays off.
+rmcp = { version = "3.6", default-features = false, features = ["server", "transport-io"] }
 rubato = "0.16"
 rtrb = "0.3"
 # Used on Unix only, for killing the scan helper's process group (safe API, no `unsafe` here).
@@ -78,6 +82,8 @@ serde_json = "1"
 sha2 = "0.10"
 symphonia = { version = "0.5", default-features = false, features = ["all"] }
 thiserror = "2"
+toml = "0.9"
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "io-std", "sync"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "registry"] }
 tracing-appender = "0.2"
