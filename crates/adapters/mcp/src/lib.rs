@@ -11,6 +11,7 @@ mod bridge;
 mod handler;
 mod status;
 mod tools;
+mod transport;
 
 pub use bridge::{ToolBridge, ToolRequest, serve_requests};
 pub use handler::{DiagnosticsServer, protocol_error, run_stdio, text_of, tool_list, tool_result};

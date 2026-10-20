@@ -15,7 +15,8 @@ rmcp.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+# The transport reads and writes byte streams, which needs tokio's "io-util".
+tokio = { workspace = true, features = ["io-util"] }
 
 [dev-dependencies]
 # Only the tests need the domain: the production code never names a domain type.

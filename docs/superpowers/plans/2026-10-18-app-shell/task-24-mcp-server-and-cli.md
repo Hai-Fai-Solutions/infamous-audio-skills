@@ -19,12 +19,14 @@ main thread (owns Application)            worker thread (tokio current-thread)
 
 Rules carried over from the protocol: nothing but MCP messages may ever reach stdout (logging goes to
 files, diagnostics to stderr); a tool that fails is a normal result with `isError: true`; an unknown
-tool is a protocol error (invalid params); the server exits when stdin closes. How oversized or garbage
-lines are handled is the SDK's behaviour — Step 5 **tests** it and, if the SDK does not hold the
-line, wraps stdin in a bounded reader.
+tool is a protocol error (invalid params); the server exits when stdin closes. An **oversized** line is
+answered with a JSON-RPC parse error (-32700): the SDK's own reader drops such a line in silence, and
+silence looks like a hang to a client, so this task brings its own bounded transport
+(`crates/adapters/mcp/src/transport.rs`) — see Step 4b.
 
 **Files:**
-- Create: `crates/adapters/mcp/src/bridge.rs`, `crates/adapters/mcp/src/handler.rs`
+- Create: `crates/adapters/mcp/src/bridge.rs`, `crates/adapters/mcp/src/handler.rs`,
+  `crates/adapters/mcp/src/transport.rs`
 - Modify: `crates/adapters/mcp/Cargo.toml`, `crates/adapters/mcp/src/lib.rs`, `apps/cli/Cargo.toml`,
   `apps/cli/src/main.rs`, `apps/cli/tests/mcp.rs` (new)
 
@@ -42,7 +44,8 @@ line, wraps stdin in a bounded reader.
     JSON objects), `call_tool` (forwards to the bridge; `ToolError::UnknownTool` → invalid-params error, any other
     `ToolError` → a result with `is_error = true` and the message as text, success → one text content holding the JSON).
   - `run_stdio(tools: Vec<ToolInfo>, bridge: ToolBridge, name: &str, version: &str) -> std::io::Result<()>` — builds the
-    current-thread runtime, serves `DiagnosticsServer` over `rmcp`'s stdio transport, returns when the client disconnects.
+    current-thread runtime, serves `DiagnosticsServer` over the bounded stdio transport of this crate
+    (`LineTransport`), returns when the client disconnects.
   - CLI: `infamous-audio mcp [--status-file <path>]`; default status file
     `<state dir>/infamous-audio/status.json` via `status_file_path(os, home, xdg_state_home)`.
 
@@ -318,16 +321,69 @@ pub fn run_stdio(
         .enable_all()
         .build()?;
     runtime.block_on(async move {
+        // The replies go through one queue that one task empties: they can never
+        // interleave, and a queued line is written even when the SDK drops the
+        // transport's read future.
+        let (lines, queue) = tokio::sync::mpsc::unbounded_channel();
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let writer = tokio::spawn(write_lines(tokio::io::stdout(), queue, stopped));
+        // The transport is ours, not the SDK's: it answers an oversized line with a
+        // parse error instead of dropping it in silence.
+        let transport = LineTransport::new(tokio::io::stdin(), lines);
         let running = server
-            .serve(rmcp::transport::stdio())
+            .serve(transport)
             .await
             .map_err(std::io::Error::other)?;
-        running.waiting().await.map(|_| ()).map_err(std::io::Error::other)
+        running
+            .waiting()
+            .await
+            .map(|_| ())
+            .map_err(std::io::Error::other)?;
+        // Everything that is queued is written before the process leaves.
+        let _ = stop.send(());
+        let _ = writer.await;
+        Ok(())
     })
 }
 ```
 
 (adapt method and type names to Step 0). Run `cargo test -p infamous-adapter-mcp` — Expected: all pass.
+
+- [x] **Step 4b: The bounded transport — an oversized line gets an answer**
+
+The SDK's stdio transport reads through `AsyncRwTransport`, whose line reader is bounded at
+`DEFAULT_MAX_LINE_LENGTH = 16 MiB` (`rmcp-3.6.0/src/transport/async_rw.rs:56`): a longer line is
+**dropped**, the connection stays open and the next line is served. The shared review focus 10 wants
+every bad input to *get an answer* ("unknown tools, malformed arguments, oversized lines and a missing
+`status.json` give a JSON-RPC error or a 'not running' result"), and silence looks like a hang to a
+client. So the SDK's transport is replaced by one of ours (`crates/adapters/mcp/src/transport.rs`):
+
+- the line is framed by hand, with the same 16 MiB limit;
+- a line over the limit is **dropped and answered** with a JSON-RPC parse error (-32700) that carries
+  no id (the request could not be read, so there is no id to answer — JSON-RPC 2.0 and MCP 2026-07-28
+  §Error Responses);
+- the connection stays open: the next line is read and answered as usual;
+- a line that is not JSON is ignored (the SDK's behaviour, and the other MCP SDKs' too), a line that is
+  JSON but not a message gets the SDK's "invalid request" (-32600).
+
+The replies go through **one queue that one task empties** (`write_lines`), for two reasons: two
+replies can never interleave on the wire, and queuing a line is synchronous — the SDK drops the
+transport's read future whenever another event comes in (`tokio::select!` in the SDK's service loop),
+and a queued line is never lost that way. (This is not theoretical: the first version wrote the parse
+error from the read future and lost it exactly when another reply was on its way.)
+
+The transport is generic over its reader, so it is tested over in-memory pipes:
+`an_oversized_line_is_answered_with_a_parse_error_and_the_next_line_is_read`,
+`the_tail_of_an_oversized_line_is_dropped`, `a_line_that_is_not_json_is_ignored`,
+`a_line_that_is_not_a_message_is_answered_with_an_invalid_request`,
+`a_notification_of_another_protocol_is_not_answered`, `the_end_of_the_stream_ends_the_transport`,
+`a_message_is_written_as_one_line`, `a_line_is_read_and_parsed`,
+`a_line_with_a_carriage_return_and_a_byte_order_mark_is_read`,
+`the_error_of_an_oversized_line_names_the_limit`.
+
+One difference to the SDK's transport: a notification of another protocol (an LSP-style client, say)
+is handed to the service instead of being dropped on the way. The default handler ignores it, so the
+client sees the same thing.
 
 - [x] **Step 5: The CLI subcommand — failing end-to-end tests first**
 
@@ -462,12 +518,13 @@ fn an_oversized_line_is_refused_and_the_next_line_still_works() {
     let dir = tempfile::tempdir().unwrap();
     let mut child = start(dir.path());
     let mut lines = handshake();
-    // A line under the SDK's 16 MiB cap is held and answered.
+    // A line under the server's 16 MiB cap is held and answered.
     lines.push(format!(
         "{{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"{}\"}}",
         "x".repeat(2 * 1024 * 1024)
     ));
-    // A line over the cap is refused: the SDK drops it and keeps the connection.
+    // A line over the cap is refused: the server answers with a parse error and
+    // keeps the connection.
     lines.push(format!(
         "{{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"{}\"}}",
         "x".repeat(17 * 1024 * 1024)
@@ -480,8 +537,10 @@ fn an_oversized_line_is_refused_and_the_next_line_still_works() {
         "the long line under the cap was answered"
     );
     assert!(
-        !replies.iter().any(|reply| reply["id"] == 9),
-        "the oversized line was refused, not answered"
+        replies
+            .iter()
+            .any(|reply| reply["error"]["code"] == -32700),
+        "the oversized line is answered with a parse error: {replies:?}"
     );
     assert_eq!(
         by_id(&replies, 10)["result"]["isError"],
@@ -489,11 +548,87 @@ fn an_oversized_line_is_refused_and_the_next_line_still_works() {
         "the next line still works"
     );
 }
+
+/// The server may be given its status file, so a missing home directory (a service, a
+/// container) must not stop it: the plugin catalogue is then empty, the other tools work.
+#[test]
+fn the_server_does_not_need_a_home_directory_when_the_status_file_is_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
+        .arg("--log-dir")
+        .arg(dir.path().join("logs"))
+        .arg("mcp")
+        .arg("--status-file")
+        .arg(dir.path().join("status.json"))
+        .env_remove("HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lines = handshake();
+    lines.push(call(2, "app_status", json!({})));
+    lines.push(call(3, "plugins_list", json!({})));
+    let replies = exchange(&mut child, &lines);
+    assert_eq!(by_id(&replies, 2)["result"]["isError"], false);
+    assert_eq!(
+        by_id(&replies, 3)["result"]["isError"], false,
+        "the empty catalogue lists nothing, but it does not fail"
+    );
+}
+
+/// The server opens the plugin catalogue read-only, like `plugin list`: it must never
+/// touch the crash ledger of a running application, and it must not need a writable
+/// home directory.
+#[test]
+fn the_server_leaves_the_plugin_crash_ledger_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let config = dir.path().join("config");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
+    // The app is running: a third-party plugin is active right now, recorded in the ledger.
+    let state_file = config.join("infamous-audio/plugins-state.json");
+    std::fs::create_dir_all(state_file.parent().unwrap()).unwrap();
+    let ledger = br#"{"active": ["com.example.running"], "enabled": ["com.example.running"]}"#;
+    std::fs::write(&state_file, ledger).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_infamous-audio"))
+        .arg("--log-dir")
+        .arg(dir.path().join("logs"))
+        .arg("mcp")
+        .arg("--status-file")
+        .arg(dir.path().join("status.json"))
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &config)
+        .env("XDG_DATA_HOME", dir.path().join("data"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lines = handshake();
+    lines.push(call(2, "plugins_list", json!({})));
+    let replies = exchange(&mut child, &lines);
+    assert_eq!(by_id(&replies, 2)["result"]["isError"], false);
+    assert_eq!(
+        std::fs::read(&state_file).unwrap(),
+        ledger,
+        "the plugin crash ledger was rewritten by the MCP server"
+    );
+    assert!(
+        std::fs::read_dir(&home).unwrap().next().is_none(),
+        "the server wrote to the home directory"
+    );
+}
 ```
 
 Run `cargo test -p infamous-cli --test mcp` (FAIL: no `mcp` subcommand).
 
-**What the SDK does with a bad line — the finding Step 5 asked for.** rmcp 3.6's stdio transport
+**What the server does with a bad line — the finding Step 5 asked for.** rmcp 3.6's stdio transport
 reads through `AsyncRwTransport`, whose line reader is **bounded**:
 `DEFAULT_MAX_LINE_LENGTH = 16 MiB` (`src/transport/async_rw.rs:56`). Measured on the built server:
 
@@ -501,13 +636,14 @@ reads through `AsyncRwTransport`, whose line reader is **bounded**:
 |---|---|
 | A line that is not JSON (`{ this is not json`) | **ignored**, no reply, the connection stays open (the SDK drops unparsable input, as the other MCP SDKs do) |
 | A 2 MiB line | held (under the 16 MiB cap), answered with `-32601 method not found` for the unknown method; the next line is served |
-| A 17 MiB line | **refused**: the SDK's bounded reader drops it, the connection stays open and the next line is served |
+| A 17 MiB line | **refused**: the server's bounded reader drops it and answers `-32700 parse error` (the SDK drops it in silence — see Step 4b) |
 | Well-formed JSON that is not a request (a bare response) | ignored, no reply |
 | An unknown method | `-32601 method not found` |
 | An unknown tool | `-32602 invalid params` (`unknown tool "play"`) |
 | Bad tool arguments | a normal result with `"isError": true` and the message as text |
 
-So the SDK already holds the line and no bounded reader had to be put in front of it. Both tests stay.
+So the SDK already holds the line; what it does **not** do is answer it, which is why this task brings
+its own bounded transport (Step 4b). All the tests stay.
 
 `apps/cli/Cargo.toml`: `infamous-adapter-mcp.workspace = true`. In `main.rs` add `TopLevel::Mcp(McpArgs)`
 (`--status-file`), `status_file_path` with unit tests (Linux with/without `XDG_STATE_HOME`, relative value
@@ -569,6 +705,30 @@ which lets `join` return. The `mcp` subcommand opens the plugin catalog like `pl
 (`FolderCatalog::open_read_only_scanning`): it lists plugins with their real status but never touches the
 crash ledger of a running app. Nothing in the arm may print to stdout.
 
+**stdout is protected by the lint, not by review.** The crate-level
+`#![allow(clippy::print_stdout)]` is gone: the subcommands that print their results (`logs query`,
+`logs settings`, `plugin …`) carry `#[allow(clippy::print_stdout)]` on their own function, and the
+`mcp` path carries nothing — so a `println!` in it fails the build
+(`error: use of `println!` … clippy::print_stdout`).
+
+**A missing home directory does not stop the server.** `catalog_config` gives the `mcp` arm the
+plugin folders of the platform when there are any, and *empty* folders when there are not (no home
+directory, or an unknown platform). The catalogue then lists nothing — the other four tools still
+work — and the server says so on stderr:
+
+```rust
+        // The MCP server may be given its status file explicitly, so a missing home
+        // directory must not stop it: without one there are no plugin folders to look
+        // in, and the catalog lists nothing. The other tools still work.
+        TopLevel::Mcp(_) => match plugin_dirs() {
+            Ok(dirs) => dirs,
+            Err(reason) => {
+                eprintln!("note: no plugin catalogue ({reason}); the plugin tools list nothing");
+                empty_plugin_dirs()
+            }
+        },
+```
+
 - [x] **Step 6: Run to verify it passes**
 
 Run: `cargo test -p infamous-cli` and `cargo test -p infamous-adapter-mcp` — Expected: all pass. By hand
@@ -595,17 +755,19 @@ git commit -m "feat(mcp): rmcp stdio server forwarding to the read-only tools, a
 2. **The trait's methods are RPITIT** (`-> impl Future + MaybeSendFuture`), not `async fn` in the
    trait. The implementation writes them as `async fn`; the futures are `Send`, as the bound requires.
 3. **The conversion helpers are public** (`tool_result`, `text_of`, `protocol_error`, `tool_list`) and
-   re-exported from `lib.rs`: they are only used by the tests otherwise, which rustc reports as dead
-   code. The plan did not say whether they are public.
+   re-exported from `lib.rs`: `text_of` is used by the tests only, and rustc reports an unreachable
+   public item as dead code; the other three are used by the handler as well. The plan did not say
+   whether they are public.
 4. **`listed[0].name.as_ref()`** (the plan's assertion) is ambiguous in rmcp 3.6 — `Cow<str>` has
    several `AsRef` impls (`str`, `Path`, `OsStr`) — so the test reads `&*listed[0].name`.
 5. **The CLI arm is a function**, `serve_mcp(app, args)`, called from `run`, instead of an inline arm:
    the arm in `run` would have to borrow `app` mutably for the whole call.
 6. **`status_file_path` returns `anyhow::Result<PathBuf>`** and refuses an unknown platform (the plan
    only described Linux and macOS).
-7. **The `mcp` subcommand needs a home directory**: `catalog_config` gives it the same plugin
-   directories as `plugin list`, and the catalog is opened read-only and scanning, so the server lists
-   the real plugins without touching the crash ledger of a running app.
+7. **The `mcp` subcommand does not need a home directory**: `catalog_config` gives it the plugin
+   directories of the platform when there are any and empty ones when there are not, and the catalogue
+   is opened read-only and scanning, so the server lists the real plugins without touching the crash
+   ledger of a running app (proved by `the_server_leaves_the_plugin_crash_ledger_untouched`).
 8. **`apps/cli/tests/mcp.rs` needs `#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]`**:
    the workspace denies `unwrap`, `expect` and `panic`, and `clippy.toml` exempts only `#[test]`
    functions, not the helpers of a `tests/*.rs` file.
@@ -616,5 +778,12 @@ git commit -m "feat(mcp): rmcp stdio server forwarding to the read-only tools, a
     (`unknown_methods_garbage_and_non_requests_get_the_standard_errors` and
     `an_oversized_line_is_refused_and_the_next_line_still_works`) instead of the ones this file
     sketched, because a reviewer looks for those names. The second test sends **both** a 2 MiB line
-    (under the SDK's cap: held and answered) and a 17 MiB line (over the cap: refused), so the
+    (under the cap: held and answered) and a 17 MiB line (over the cap: refused), so the
     "refused" in the name is true.
+11. **The transport is ours, not the SDK's** (Step 4b): rmcp's `Transport` trait is public, so
+    `crates/adapters/mcp/src/transport.rs` implements it and answers an oversized line with a parse
+    error instead of dropping it in silence. The crate gains tokio's `io-util` feature (the transport
+    reads and writes byte streams); the tool layer stays SDK-free.
+12. **The crate-level `#![allow(clippy::print_stdout)]` in `apps/cli/src/main.rs` is gone**: the
+    subcommands that print carry the allowance themselves, so the `mcp` path is guarded by the lint
+    again.

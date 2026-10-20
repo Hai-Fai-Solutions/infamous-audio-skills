@@ -1,8 +1,10 @@
 //! `infamous-audio`: command line interface of the Rust rewrite and its first composition root.
 //! It wires the logging adapter into the application and exposes the diagnostics commands.
-
-// A command line tool prints its results.
-#![allow(clippy::print_stdout)]
+//!
+//! Most subcommands print their results, so they carry `#[allow(clippy::print_stdout)]`.
+//! The `mcp` subcommand does **not**: it speaks a protocol on stdout, and nothing else may
+//! be written there. The lint is therefore allowed per function and not for the crate, so
+//! a `println!` in the `mcp` path fails the build.
 
 mod render;
 
@@ -328,33 +330,51 @@ fn catalog_config(
     allow_third_party: bool,
 ) -> anyhow::Result<CatalogConfig> {
     let dirs = match command {
-        TopLevel::Plugin(_) | TopLevel::Mcp(_) => {
-            let home = std::env::var("HOME")
-                .ok()
-                .filter(|value| !value.is_empty())
-                .context("cannot determine the home directory (HOME is not set)")?;
-            PluginDirs::for_os(
-                std::env::consts::OS,
-                Path::new(&home),
-                std::env::var_os("XDG_DATA_HOME")
-                    .map(PathBuf::from)
-                    .as_deref(),
-                std::env::var_os("XDG_CONFIG_HOME")
-                    .map(PathBuf::from)
-                    .as_deref(),
-            )?
-        }
-        TopLevel::Logs(_) => PluginDirs {
-            managed: PathBuf::new(),
-            state_file: PathBuf::new(),
-            third_party: Vec::new(),
+        TopLevel::Plugin(_) => plugin_dirs()?,
+        // The MCP server may be given its status file explicitly, so a missing home
+        // directory must not stop it: without one there are no plugin folders to look
+        // in, and the catalog lists nothing. The other tools still work.
+        TopLevel::Mcp(_) => match plugin_dirs() {
+            Ok(dirs) => dirs,
+            Err(reason) => {
+                eprintln!("note: no plugin catalogue ({reason}); the plugin tools list nothing");
+                empty_plugin_dirs()
+            }
         },
+        TopLevel::Logs(_) => empty_plugin_dirs(),
     };
     Ok(CatalogConfig {
         bundled_dir,
         dirs,
         allow_third_party,
     })
+}
+
+/// The plugin folders of this platform, or why they are not known.
+fn plugin_dirs() -> anyhow::Result<PluginDirs> {
+    let home = std::env::var("HOME")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .context("cannot determine the home directory (HOME is not set)")?;
+    Ok(PluginDirs::for_os(
+        std::env::consts::OS,
+        Path::new(&home),
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .as_deref(),
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .as_deref(),
+    )?)
+}
+
+/// Plugin folders that hold nothing: the catalogue then lists nothing and reads no state.
+fn empty_plugin_dirs() -> PluginDirs {
+    PluginDirs {
+        managed: PathBuf::new(),
+        state_file: PathBuf::new(),
+        third_party: Vec::new(),
+    }
 }
 
 fn run(mut cli: Cli) -> anyhow::Result<()> {
@@ -489,6 +509,8 @@ fn serve_mcp(app: &mut Application, args: McpArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The `logs query` subcommand: it prints the records it found.
+#[allow(clippy::print_stdout)]
 fn query(app: &mut Application, args: QueryArgs) -> anyhow::Result<()> {
     let since_unix_ms = match args.since_minutes {
         Some(minutes) => {
@@ -537,6 +559,8 @@ fn query(app: &mut Application, args: QueryArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The `logs settings` subcommand: it prints the effective settings.
+#[allow(clippy::print_stdout)]
 fn show_settings(app: &mut Application, status: &LoggingStatus) -> anyhow::Result<()> {
     for event in app.execute(Command::GetLogSettings)? {
         if let Event::LogSettingsReported(s) = event {
@@ -557,6 +581,8 @@ fn show_settings(app: &mut Application, status: &LoggingStatus) -> anyhow::Resul
     bail!("the application reported no settings")
 }
 
+/// The `plugin` subcommands: they print what they did.
+#[allow(clippy::print_stdout)]
 fn plugins(app: &mut Application, command: PluginCommand) -> anyhow::Result<()> {
     if let PluginCommand::Enable { id, yes: false } = &command {
         refuse_unconfirmed_suspect(app, id)?;
