@@ -1202,6 +1202,50 @@ mod tests {
         );
     }
 
+    /// A project file that claims more slots than a project may hold is refused before
+    /// its state blobs are read: a crafted file must not make the app read gigabytes
+    /// first.
+    #[test]
+    fn a_project_with_too_many_slots_is_refused_with_the_limit_error() {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        r.close();
+        // Nine insert slots that name a state file that is not there: the limit is eight.
+        let slots: Vec<String> = (1..=9)
+            .map(|id| {
+                format!(
+                    r#"{{"id": {id}, "kind": "gain", "params": {{}}, "state_file": "plugin-state/{id}.bin"}}"#
+                )
+            })
+            .collect();
+        let json = format!(
+            r#"{{
+                "format_version": 1,
+                "app_version": "0.11.0",
+                "name": "Song",
+                "sample_rate": 48000,
+                "next_stem_id": 2,
+                "next_slot_id": 10,
+                "master": {{"safety_limiter": true, "ceiling_db": -1.0, "slots": []}},
+                "stems": [{{
+                    "id": 1,
+                    "name": "kick",
+                    "mix": {{"trim_db": 0.0, "fader_db": 0.0, "pan": 0.0, "mute": false, "solo": false}},
+                    "insert_slots": [{}]
+                }}]
+            }}"#,
+            slots.join(",")
+        );
+        std::fs::write(path.join("project.json"), json).unwrap();
+        match repo().open(&path, OpenMode::ReadWrite, false).unwrap_err() {
+            StorageError::Unreadable { reason, .. } => {
+                assert!(reason.contains("too many insert slots"), "{reason}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
     /// The offer of the recovery is decided by the content, not by the timestamp.
     ///
     /// A file system with a coarse timestamp, a copy that keeps the timestamp, or a save
