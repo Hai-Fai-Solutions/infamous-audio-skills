@@ -165,6 +165,31 @@ fn named(error: PrepareError, file: &Path) -> PrepareError {
     }
 }
 
+/// The error of a folder the importer may not write into.
+fn refused(dir: &Path) -> PrepareError {
+    PrepareError::Port(PortError(format!(
+        "{} is not a folder of the project",
+        dir.display()
+    )))
+}
+
+/// Checks that `dir` is a real folder and not a symlink.
+///
+/// A symlink may point anywhere, so it is never written through: the folders of a project
+/// are real folders of that project. The storage checks this as well, but the importer
+/// writes the files itself and must not be tricked into writing them elsewhere.
+fn check_folder(dir: &Path) -> Result<(), PrepareError> {
+    match fs::symlink_metadata(dir) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(refused(dir)),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(refused(dir)),
+        Err(e) => Err(PrepareError::Port(PortError(format!(
+            "{}: {e}",
+            dir.display()
+        )))),
+    }
+}
+
 /// Copies `source` to `target` through a temporary name, checking `cancel` every megabyte.
 ///
 /// The copy is published with a rename, so `target` never holds half a file; a failure
@@ -223,6 +248,10 @@ impl StemImporter for FileStemImporter {
         }
         let name = safe_audio_name(&request.source, &|n| request.audio_dir.join(n).exists());
         let target = request.audio_dir.join(&name);
+        // The folders of the project are checked before anything is written: a symlink is
+        // never written through.
+        check_folder(&request.audio_dir).map_err(|e| named(e, &target))?;
+        check_folder(&request.cache_dir).map_err(|e| named(e, &target))?;
         copy_atomically(&request.source, &target, cancel, progress)?;
         let outcome = self.finish_import(request, &name, &target, cancel, progress);
         if outcome.is_err() {
@@ -240,6 +269,9 @@ impl StemImporter for FileStemImporter {
         cancel: &CancelToken,
         progress: &mut dyn FnMut(f32),
     ) -> Result<PreparedSource, PrepareError> {
+        // The cache folder is checked before anything is written: a symlink is never written
+        // through.
+        check_folder(cache_dir).map_err(|e| named(e, audio_file))?;
         self.run_prepare(audio_file, cache_dir, rate, cancel, 0.0, progress)
     }
 }

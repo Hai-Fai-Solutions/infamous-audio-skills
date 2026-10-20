@@ -113,27 +113,39 @@ impl<E: AudioEngine> SessionHandler<E> {
             .as_ref()
             .ok_or(AppError::NoProject)?
             .sample_rate();
-        let audio_dir = self.repository.audio_dir()?;
-        let cache_dir = self.repository.cache_dir()?;
+        // The folders of the project must be real folders of the project. A refusal is not
+        // a silent success: every import fails, and every failure names its file.
+        let folders = self
+            .repository
+            .audio_dir()
+            .and_then(|audio| self.repository.cache_dir().map(|cache| (audio, cache)));
         let importer = self.importer.clone().ok_or(AppError::Port {
             port: "StemImporter",
             message: "no importer is configured".into(),
         })?;
         let mut events = Vec::new();
         for source in paths {
-            let request = ImportRequest {
-                source: source.clone(),
-                audio_dir: audio_dir.clone(),
-                cache_dir: cache_dir.clone(),
-                rate,
-            };
-            // The job owns everything it needs: the session never crosses into the worker
-            // thread.
             let importer = importer.clone();
+            let folders = folders.clone();
+            let source = source.clone();
             let spec = JobSpec {
                 kind: JobKind::IMPORT_STEM,
-                label: file_label("Import", source),
+                label: file_label("Import", &source),
                 run: Box::new(move |ctx| {
+                    let (audio_dir, cache_dir) = match &folders {
+                        Ok(folders) => folders.clone(),
+                        // The folders of the project are refused: the import fails and says
+                        // why, and the file it would have copied is named.
+                        Err(error) => return Err(JobFailure(error.to_string())),
+                    };
+                    let request = ImportRequest {
+                        source: source.clone(),
+                        audio_dir,
+                        cache_dir,
+                        rate,
+                    };
+                    // The job owns everything it needs: the session never crosses into the
+                    // worker thread.
                     importer
                         .import(&request, ctx.cancel(), &mut |f| ctx.report(f))
                         .map(JobOutput::StemImported)

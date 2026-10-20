@@ -6,7 +6,8 @@
 //!
 //! * **nothing outside the folder is read or written.** Every path that comes out of a project
 //!   file goes through [`resolve_inside`], which refuses `..`, an absolute path and a symlink
-//!   that leaves the folder;
+//!   that leaves the folder; the folders of the project — `audio/`, `cache/` and `autosave/` —
+//!   are checked the same way, and a folder that is a symlink is never followed;
 //! * **a failed write never destroys what was there.** Every file is written to a temporary
 //!   name, synced and renamed over the old one, and the temporary file is removed when the
 //!   write fails;
@@ -22,7 +23,7 @@ use infamous_domain::Project;
 
 use crate::atomic::{read_limited, write_atomic};
 use crate::convert::{FormatError, check_supported, from_file, peek_header, to_file};
-use crate::paths::resolve_inside;
+use crate::paths::{contained, own_dir_inside, resolve_inside};
 
 /// The file that holds the project.
 const PROJECT_FILE: &str = "project.json";
@@ -123,6 +124,47 @@ fn same_folder(one: &Path, other: &Path) -> bool {
     }
 }
 
+/// The name of `dir` inside `root`, for the error messages.
+fn relative_name(root: &Path, dir: &Path) -> String {
+    let relative = dir.strip_prefix(root).unwrap_or(dir);
+    let name = relative.to_string_lossy().into_owned();
+    if name.is_empty() {
+        dir.to_string_lossy().into_owned()
+    } else {
+        name
+    }
+}
+
+/// The folder `root/name`, created when it is missing.
+///
+/// The folder must be a real folder of the project: a symlink is refused, and so is a
+/// folder that points out of the project. A folder that is not there yet is created inside
+/// the project, and never through a link.
+fn ensure_dir(root: &Path, name: &str) -> Result<PathBuf, StorageError> {
+    let dir = own_dir_inside(root, name)?;
+    if !dir.is_dir() {
+        fs::create_dir_all(&dir).map_err(|e| io(&dir, &e))?;
+        // The folder is checked again: it must be a real folder of the project.
+        own_dir_inside(root, name)?;
+    }
+    Ok(dir)
+}
+
+/// Removes the autosave folder of a project.
+///
+/// A symlink is removed as a link: the folder it points at is never touched.
+fn remove_autosave(root: &Path) -> Result<(), StorageError> {
+    let dir = root.join(AUTOSAVE_DIR);
+    match fs::symlink_metadata(&dir) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            fs::remove_file(&dir).map_err(|e| io(&dir, &e))
+        }
+        Ok(_) => fs::remove_dir_all(&dir).map_err(|e| io(&dir, &e)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(io(&dir, &e)),
+    }
+}
+
 impl FolderRepository {
     /// A repository that stamps every file it saves with `app_version`.
     pub fn new(app_version: impl Into<String>) -> Self {
@@ -172,10 +214,22 @@ impl FolderRepository {
     /// Writes `project` (its json and its state blobs) under `dir`, which must exist.
     ///
     /// The state blobs are written first, so a failure leaves the old `project.json` and the
-    /// project it describes untouched.
-    fn write_project(&self, dir: &Path, project: &Project) -> Result<(), StorageError> {
+    /// project it describes untouched. `root` is the folder of the project: `dir` is the
+    /// folder the files go into, and it must be inside `root` — that is what keeps the
+    /// autosave copy inside the project as well.
+    fn write_project(
+        &self,
+        root: &Path,
+        dir: &Path,
+        project: &Project,
+    ) -> Result<(), StorageError> {
+        // The folder the files go into must be inside the project folder.
+        let name = relative_name(root, dir);
+        contained(root, dir, &name)?;
         let (file, blobs) = to_file(project, &self.app_version);
         let state_dir = dir.join(STATE_DIR);
+        // The state folder is inside the project folder, also for the autosave copy.
+        contained(root, &state_dir, &relative_name(root, &state_dir))?;
         fs::create_dir_all(&state_dir).map_err(|e| io(&state_dir, &e))?;
         for blob in &blobs {
             let target = resolve_inside(dir, &blob.path)?;
@@ -253,7 +307,13 @@ impl FolderRepository {
     }
 
     /// Whether the autosave of the project is newer than the project itself.
+    ///
+    /// An autosave folder that is not a real folder of the project is not read at all: it
+    /// may be a link out of the project.
     fn newer_autosave(root: &Path) -> bool {
+        if own_dir_inside(root, AUTOSAVE_DIR).is_err() {
+            return false;
+        }
         let modified = |p: PathBuf| fs::metadata(p).and_then(|m| m.modified()).ok();
         match (
             modified(root.join(AUTOSAVE_DIR).join(PROJECT_FILE)),
@@ -300,7 +360,7 @@ impl ProjectRepository for FolderRepository {
         let lock = Self::take_lock(&root)?;
         // When the write fails the lock is released here: the folder stays, but it holds no
         // project.
-        self.write_project(&root, project)?;
+        self.write_project(&root, &root, project)?;
         *self.open.borrow_mut() = Some(Open {
             root: root.clone(),
             lock: Some(lock),
@@ -333,6 +393,9 @@ impl ProjectRepository for FolderRepository {
         };
         let autosave_newer = Self::newer_autosave(path);
         let source = if recover {
+            // The autosave copy is read from the project's own folder: a folder that points
+            // out of the project is refused.
+            own_dir_inside(path, AUTOSAVE_DIR)?;
             path.join(AUTOSAVE_DIR)
         } else {
             path.to_path_buf()
@@ -359,18 +422,21 @@ impl ProjectRepository for FolderRepository {
 
     fn save(&self, project: &Project) -> Result<(), StorageError> {
         let root = self.writable_root()?;
-        self.write_project(&root, project)?;
-        // The autosave is the copy of unsaved work: a save replaces it.
-        let _ = fs::remove_dir_all(root.join(AUTOSAVE_DIR));
+        self.write_project(&root, &root, project)?;
+        // The autosave is the copy of unsaved work: a save replaces it. A folder that
+        // cannot be removed is not a reason to fail the save: the project was written.
+        let _ = remove_autosave(&root);
         Ok(())
     }
 
     fn autosave(&self, project: &Project) -> Result<(), StorageError> {
         let root = self.writable_root()?;
-        let dir = root.join(AUTOSAVE_DIR);
-        fs::create_dir_all(&dir).map_err(|e| io(&dir, &e))?;
+        // The autosave folder is checked against the project folder: a folder that points out
+        // of the project is refused, and a folder that is not there yet is created inside
+        // the project.
+        let dir = ensure_dir(&root, AUTOSAVE_DIR)?;
         // The autosave has the layout of the project: the json and the state blobs.
-        self.write_project(&dir, project)
+        self.write_project(&root, &dir, project)
     }
 
     fn close(&self) {
@@ -379,15 +445,17 @@ impl ProjectRepository for FolderRepository {
     }
 
     fn audio_dir(&self) -> Result<PathBuf, StorageError> {
-        Ok(self.open_root()?.join(AUDIO_DIR))
+        let root = self.open_root()?;
+        // The audio folder is a real folder of the project: a symlink is refused, and a
+        // folder that is not there yet is created inside the project.
+        ensure_dir(&root, AUDIO_DIR)
     }
 
     fn cache_dir(&self) -> Result<PathBuf, StorageError> {
-        let dir = self.open_root()?.join(CACHE_DIR);
+        let root = self.open_root()?;
         // The cache is derived data: a project copied without it, or one whose cache was
-        // deleted, still opens.
-        fs::create_dir_all(&dir).map_err(|e| io(&dir, &e))?;
-        Ok(dir)
+        // deleted, still opens. The folder is a real folder of the project, though.
+        ensure_dir(&root, CACHE_DIR)
     }
 
     fn resolve_audio(&self, relative: &str) -> Result<PathBuf, StorageError> {
@@ -774,6 +842,160 @@ mod tests {
             ),
             "a symlink out of the folder must not be followed"
         );
+    }
+
+    /// The names of the entries of a folder, sorted.
+    #[cfg(unix)]
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A project whose `audio/` is a symlink out of the project folder.
+    #[cfg(unix)]
+    fn project_with_symlinked_audio(outside: &Path) -> (tempfile::TempDir, PathBuf) {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        r.close();
+        std::fs::remove_dir(path.join("audio")).unwrap();
+        std::os::unix::fs::symlink(outside, path.join("audio")).unwrap();
+        (parent, path)
+    }
+
+    /// The `audio/` folder is a symlink: it must not be handed out, and nothing may be
+    /// written through it.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_audio_folder_is_refused() {
+        let outside = tempfile::tempdir().unwrap();
+        let (_parent, path) = project_with_symlinked_audio(outside.path());
+        let r = repo();
+        r.open(&path, OpenMode::ReadWrite, false).unwrap();
+        match r.audio_dir() {
+            Err(StorageError::Escapes { ref name }) => assert_eq!(name, "audio"),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(
+            entries(outside.path()).is_empty(),
+            "nothing may be written outside the project folder"
+        );
+    }
+
+    /// The `cache/` folder is a symlink: the cache must not be written through it.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_cache_folder_is_refused() {
+        let outside = tempfile::tempdir().unwrap();
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        r.close();
+        std::fs::remove_dir(path.join("cache")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), path.join("cache")).unwrap();
+        let r = repo();
+        r.open(&path, OpenMode::ReadWrite, false).unwrap();
+        match r.cache_dir() {
+            Err(StorageError::Escapes { ref name }) => assert_eq!(name, "cache"),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(
+            entries(outside.path()).is_empty(),
+            "nothing may be written outside the project folder"
+        );
+    }
+
+    /// The `autosave/` folder is a symlink: the autosave must not be written through it.
+    ///
+    /// The check is against the project folder, not against the autosave folder: a folder
+    /// that points out of the project is out of bounds, whichever folder it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_autosave_folder_is_refused() {
+        let outside = tempfile::tempdir().unwrap();
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        r.close();
+        std::os::unix::fs::symlink(outside.path(), path.join("autosave")).unwrap();
+        let r = repo();
+        r.open(&path, OpenMode::ReadWrite, false).unwrap();
+        match r.autosave(&project("Song")) {
+            Err(StorageError::Escapes { ref name }) => assert_eq!(name, "autosave"),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(
+            entries(outside.path()).is_empty(),
+            "nothing may be written outside the project folder"
+        );
+        assert!(!outside.path().join("project.json").exists());
+    }
+
+    /// A symlink is never followed, not even one that points inside the project folder: the
+    /// folders of a project are real folders of that project.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_inside_the_project_is_refused_too() {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        r.close();
+        std::fs::create_dir(path.join("inside")).unwrap();
+        std::fs::remove_dir(path.join("audio")).unwrap();
+        std::os::unix::fs::symlink(path.join("inside"), path.join("audio")).unwrap();
+        let r = repo();
+        r.open(&path, OpenMode::ReadWrite, false).unwrap();
+        assert!(
+            matches!(r.audio_dir(), Err(StorageError::Escapes { .. })),
+            "a symlink is never followed"
+        );
+    }
+
+    /// A folder that is not there yet is created inside the project folder.
+    #[test]
+    fn a_missing_folder_is_created_inside_the_project() {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        std::fs::remove_dir(path.join("audio")).unwrap();
+        std::fs::remove_dir(path.join("cache")).unwrap();
+        assert_eq!(r.audio_dir().unwrap(), path.join("audio"));
+        assert_eq!(r.cache_dir().unwrap(), path.join("cache"));
+        assert!(path.join("audio").is_dir());
+        assert!(path.join("cache").is_dir());
+        // The folders are real folders, not links.
+        assert!(
+            !std::fs::symlink_metadata(path.join("audio"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert!(
+            !std::fs::symlink_metadata(path.join("cache"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    /// An ordinary project — no symlinks — still imports, autosaves and saves.
+    #[test]
+    fn an_ordinary_project_still_works() {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        assert_eq!(r.audio_dir().unwrap(), path.join("audio"));
+        assert_eq!(r.cache_dir().unwrap(), path.join("cache"));
+        r.autosave(&with_stem_and_state()).unwrap();
+        assert!(path.join("autosave/project.json").is_file());
+        assert!(path.join("autosave/plugin-state/1.bin").is_file());
+        r.save(&with_stem_and_state()).unwrap();
+        assert!(path.join("project.json").is_file());
+        assert!(!path.join("autosave").exists());
     }
 
     #[test]

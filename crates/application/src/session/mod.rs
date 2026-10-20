@@ -1895,6 +1895,34 @@ mod tests {
         assert!(matches!(engine.calls().last(), Some(EngineCall::Load(g)) if g.stems.is_empty()));
     }
 
+    /// The folders of the project are refused: the import fails, and the failure names the
+    /// file that was to be imported.
+    #[test]
+    fn a_refused_project_folder_makes_the_import_fail_and_names_the_file() {
+        let (mut h, engine, repo, runner, importer) = with_jobs();
+        new_project(&mut h);
+        repo.fail_with(StorageError::Escapes {
+            name: "audio".to_owned(),
+        });
+        let calls = engine.calls().len();
+        let events = import(&mut h, &["kick"]);
+        assert!(
+            matches!(&events[0], Event::JobStarted { label, .. } if label == "Import kick.wav")
+        );
+        let events = finish_next(&mut h, &runner);
+        assert!(
+            matches!(&events[0], Event::JobFailed { label, message, .. } if label == "Import kick.wav" && message.contains("audio")),
+            "{events:?}"
+        );
+        assert!(
+            importer.imported().is_empty(),
+            "nothing was imported: {:?}",
+            importer.imported()
+        );
+        assert!(h.project().unwrap().stems().is_empty());
+        assert_eq!(engine.calls().len(), calls);
+    }
+
     #[test]
     fn a_failed_import_removes_the_copied_file_and_changes_nothing() {
         let (mut h, engine, _, runner, importer) = with_jobs();
