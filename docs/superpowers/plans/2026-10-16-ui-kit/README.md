@@ -44,6 +44,23 @@ the task files is therefore not speculative, but:
 Where the plan and reality differ, **the plan is wrong**: fix the plan file in the same commit as
 the code.
 
+## Progress record — the checkboxes were never ticked
+
+The `- [ ]` boxes in the task files of this plan were **not** ticked: all 154 of them are still
+empty, and they will stay that way. The record of what was actually done is
+
+- this plan's [`LEDGER.md`](LEDGER.md) (one row per task, with the commit hash), and
+- the follow-up ledger
+  ([`../2026-10-19-ui-kit-followups/LEDGER.md`](../2026-10-19-ui-kit-followups/LEDGER.md)),
+  which records the review of this plan's output and the fixes that followed it
+  ([`../2026-10-19-ui-kit-followups/`](../2026-10-19-ui-kit-followups/)).
+
+The follow-up plan
+([`../2026-10-19-ui-kit-followups/`](../2026-10-19-ui-kit-followups/)) closed the code review of
+2026-10-19; its closure table, in
+[`../../reviews/2026-10-19-subproject-3-ui-kit-widget-code-review.md`](../../reviews/2026-10-19-subproject-3-ui-kit-widget-code-review.md),
+names the commit behind every finding.
+
 ## Phases
 
 | Phase | Tasks | What it delivers |

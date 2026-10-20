@@ -10,11 +10,23 @@ publish.workspace = true
 [features]
 # `gui` holds the Vizia views. Without it the crate is a headless core that builds in seconds.
 default = ["gui"]
-gui = ["dep:vizia_core"]
+gui = ["dep:vizia_core", "dep:accesskit"]
+# `test-support` exports the window-less harness (`gui::testing::Harness`) so a downstream
+# crate can test its own panels. It implies `gui`: the harness builds Vizia views.
+test-support = ["gui"]
 
 [dependencies]
 thiserror.workspace = true
 vizia_core = { workspace = true, optional = true }
+# AccessKit is the accessibility data model `vizia_core` itself depends on. The widgets need to name
+# `accesskit::ActionRequest`/`ActionData` to answer a screen reader's actions (review I3, D5);
+# `vizia_core` re-exports only `Action`/`Live`/`Role`.
+accesskit = { workspace = true, optional = true }
+
+[dev-dependencies]
+# The theme tests write a user stylesheet to a temporary directory: a fixed path under
+# `std::env::temp_dir()` leaks the directory when a test panics.
+tempfile.workspace = true
 
 [lints]
 workspace = true

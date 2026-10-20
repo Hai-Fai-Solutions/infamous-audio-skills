@@ -24,8 +24,11 @@ impl Normalized {
         self.0
     }
 
-    /// This position moved by `delta`, clamped.
+    /// This position moved by `delta`, clamped. A non-finite `delta` moves nothing.
     pub fn offset(self, delta: f32) -> Self {
+        if !delta.is_finite() {
+            return self;
+        }
         Self::new(self.0 + delta)
     }
 }
@@ -53,5 +56,12 @@ mod tests {
         assert_eq!(Normalized::new(0.5).offset(0.25).get(), 0.75);
         assert_eq!(Normalized::new(0.9).offset(0.5), Normalized::MAX);
         assert_eq!(Normalized::new(0.1).offset(-0.5), Normalized::MIN);
+    }
+
+    #[test]
+    fn offset_ignores_a_non_finite_delta() {
+        assert_eq!(Normalized::new(0.4).offset(f32::NAN).get(), 0.4);
+        assert_eq!(Normalized::new(0.4).offset(f32::INFINITY).get(), 0.4);
+        assert_eq!(Normalized::new(0.4).offset(f32::NEG_INFINITY).get(), 0.4);
     }
 }

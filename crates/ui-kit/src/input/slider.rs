@@ -1,8 +1,7 @@
 //! The behaviour of a slider with a title, margin labels and a live status value.
 
-use super::{
-    ControlKey, Effect, FINE_FACTOR, GestureTracker, SCROLL_PER_NOTCH, fine_factor, key_target,
-};
+use super::scalar::Scalar;
+use super::{ControlKey, Effect, FINE_FACTOR, SCROLL_PER_NOTCH, fine_factor};
 use crate::binding::ParamMeta;
 use crate::value::Normalized;
 
@@ -45,6 +44,26 @@ pub enum SliderInput {
     },
     /// Double click: reset to the default.
     DoubleClick,
+    /// An absolute position — assistive tech's `SetValue`, percent of range
+    /// converted by [`SliderInput::set_from_percent`]. One complete gesture:
+    /// `Begin`, `Set`, `End`, as for [`SliderInput::Key`].
+    Set(Normalized),
+}
+
+impl SliderInput {
+    /// The absolute set of an assistive-tech action carrying percent of range —
+    /// the same scale the slider's accessibility node reports (`numeric_value` is
+    /// position × 100).
+    ///
+    /// Out-of-range readings clamp into the range; a non-finite reading (NaN or
+    /// an infinity leaking through a platform action) is dropped, so a broken
+    /// action can never move the slider (M2).
+    pub fn set_from_percent(percent: f64) -> Option<Self> {
+        if !percent.is_finite() {
+            return None;
+        }
+        Some(Self::Set(Normalized::new((percent / 100.0) as f32)))
+    }
 }
 
 /// The pointer position along a track as a fraction in `0..=1`.
@@ -70,27 +89,20 @@ struct Anchor {
 /// State and input handling of one slider.
 #[derive(Debug)]
 pub struct SliderModel {
-    meta: ParamMeta,
+    scalar: Scalar,
     left_label: Option<String>,
     right_label: Option<String>,
-    value: Normalized,
-    gesture: GestureTracker,
     anchor: Option<Anchor>,
-    enabled: bool,
 }
 
 impl SliderModel {
     /// A slider for `meta`, starting at its default.
     pub fn new(meta: ParamMeta) -> Self {
-        let value = meta.default_normalized();
         Self {
-            meta,
+            scalar: Scalar::new(meta),
             left_label: None,
             right_label: None,
-            value,
-            gesture: GestureTracker::default(),
             anchor: None,
-            enabled: true,
         }
     }
 
@@ -103,77 +115,84 @@ impl SliderModel {
 
     /// The parameter description.
     pub fn meta(&self) -> &ParamMeta {
-        &self.meta
+        self.scalar.meta()
     }
 
     /// The title above the track.
     pub fn title(&self) -> &str {
-        &self.meta.name
+        self.scalar.meta().name()
     }
 
     /// Left margin label: the override, or the formatted minimum.
     pub fn left_label(&self) -> String {
-        self.left_label
-            .clone()
-            .unwrap_or_else(|| self.meta.format.format(self.meta.range.min()))
+        self.left_label.clone().unwrap_or_else(|| {
+            self.scalar
+                .meta()
+                .format()
+                .format(self.scalar.meta().range().min())
+        })
     }
 
     /// Right margin label: the override, or the formatted maximum.
     pub fn right_label(&self) -> String {
-        self.right_label
-            .clone()
-            .unwrap_or_else(|| self.meta.format.format(self.meta.range.max()))
+        self.right_label.clone().unwrap_or_else(|| {
+            self.scalar
+                .meta()
+                .format()
+                .format(self.scalar.meta().range().max())
+        })
     }
 
     /// The live status value, also the accessibility text.
     pub fn status(&self) -> String {
-        self.meta.display(self.value)
+        self.scalar.meta().display(self.scalar.value())
     }
 
     /// The binding's normalised value.
     pub fn value(&self) -> Normalized {
-        self.value
+        self.scalar.value()
     }
 
     /// Takes a value from the host. Ignored while the user holds the control.
     pub fn set_host_value(&mut self, value: Normalized) {
-        if !self.gesture.is_open() {
-            self.value = value;
-        }
+        self.scalar.set_host_value(value);
     }
 
     /// Enables or disables input; disabling mid-gesture ends it.
     pub fn set_enabled(&mut self, enabled: bool) -> Vec<Effect> {
-        let mut out = Vec::new();
         if !enabled {
             self.anchor = None;
-            self.gesture.end(&mut out);
         }
-        self.enabled = enabled;
-        out
+        self.scalar.set_enabled(enabled)
     }
 
     /// True when the slider accepts input.
     pub fn is_enabled(&self) -> bool {
-        self.enabled
+        self.scalar.is_enabled()
     }
 
     /// Handles one input and returns the effects for the binding.
     pub fn handle(&mut self, input: SliderInput) -> Vec<Effect> {
         let mut out = Vec::new();
-        if !self.enabled {
+        if !self.scalar.is_enabled() {
             return out;
         }
         match input {
+            // A non-finite pointer or wheel reading moves nothing: dropped here (M2),
+            // because `Normalized::new(NaN)` reads as the minimum and would snap the
+            // slider to the bottom of its range.
+            SliderInput::PointerDown { fraction, fine: _ } if !fraction.is_finite() => {}
+            SliderInput::PointerMove { fraction, fine: _ } if !fraction.is_finite() => {}
+            SliderInput::Scroll { notches, fine: _ } if !notches.is_finite() => {}
             SliderInput::PointerDown { fraction, fine } => {
                 self.anchor = Some(Anchor {
                     fraction,
-                    value: self.value,
+                    value: self.scalar.value(),
                     fine,
                 });
-                self.gesture.begin(&mut out);
+                self.scalar.begin(&mut out);
                 if !fine {
-                    self.move_to(Normalized::new(fraction), &mut out);
+                    self.scalar.move_to(Normalized::new(fraction), &mut out);
                 }
             }
             SliderInput::PointerMove { fraction, fine } => {
@@ -183,7 +202,7 @@ impl SliderModel {
                 if anchor.fine != fine {
                     *anchor = Anchor {
                         fraction,
-                        value: self.value,
+                        value: self.scalar.value(),
                         fine,
                     };
                 }
@@ -194,53 +213,44 @@ impl SliderModel {
                 } else {
                     Normalized::new(fraction)
                 };
-                self.move_to(target, &mut out);
+                self.scalar.move_to(target, &mut out);
             }
             SliderInput::PointerUp => {
                 self.anchor = None;
-                self.gesture.end(&mut out);
+                self.scalar.end(&mut out);
             }
             SliderInput::Scroll { notches, fine } => {
                 if self.anchor.is_none() {
                     let delta = notches * SCROLL_PER_NOTCH * fine_factor(fine);
-                    self.move_to(self.value.offset(delta), &mut out);
+                    let value = self.scalar.value();
+                    self.scalar.move_to(value.offset(delta), &mut out);
                 }
             }
             SliderInput::ScrollIdle => {
                 if self.anchor.is_none() {
-                    self.gesture.end(&mut out);
+                    self.scalar.end(&mut out);
                 }
             }
             SliderInput::Key { key, fine } => {
-                let target = key_target(self.value, key, fine);
-                if target != self.value {
-                    self.value = target;
-                    self.gesture.complete(target, &mut out);
-                }
+                out.extend(self.scalar.key(key, fine));
             }
             SliderInput::DoubleClick => {
                 self.anchor = None;
-                let target = self.meta.default_normalized();
-                if target != self.value {
-                    self.value = target;
-                    self.gesture.complete(target, &mut out);
-                }
+                out.extend(self.scalar.reset());
             }
+            // An absolute set is a one-shot change like a key press: normally its
+            // own `Begin, Set, End` (the gesture tracker folds it into an open
+            // gesture instead, so a drag the user still holds is not cut in half).
+            SliderInput::Set(target) => out.extend(self.scalar.complete(target)),
         }
         out
-    }
-
-    fn move_to(&mut self, target: Normalized, out: &mut Vec<Effect>) {
-        if target != self.value {
-            self.value = target;
-            self.gesture.set(target, out);
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::input::settle::SETTLE_TICKS;
     use crate::value::{ValueFormat, ValueRange};
 
     fn n(v: f32) -> Normalized {
@@ -248,13 +258,44 @@ mod tests {
     }
 
     fn threshold() -> SliderModel {
-        SliderModel::new(ParamMeta::continuous(
-            "threshold",
-            "Threshold",
-            ValueRange::linear(-60.0, 0.0).unwrap(),
-            -30.0,
-            ValueFormat::Db { precision: 1 },
-        ))
+        SliderModel::new(
+            ParamMeta::continuous(
+                "threshold",
+                "Threshold",
+                ValueRange::linear(-60.0, 0.0).unwrap(),
+                -30.0,
+                ValueFormat::Db { precision: 1 },
+            )
+            .unwrap(),
+        )
+    }
+
+    #[test]
+    fn after_release_a_stale_host_value_does_not_snap_the_control_back() {
+        use crate::input::settle::SETTLE_TICKS;
+
+        let mut slider = threshold();
+        let old = slider.value();
+        slider.handle(SliderInput::PointerDown {
+            fraction: 0.8,
+            fine: false,
+        });
+        slider.handle(SliderInput::PointerUp);
+        assert!((slider.value().get() - 0.8).abs() < 1e-6);
+
+        slider.set_host_value(old);
+        assert!(
+            (slider.value().get() - 0.8).abs() < 1e-6,
+            "the first stale host value must be ignored"
+        );
+
+        for _ in 0..SETTLE_TICKS {
+            slider.set_host_value(old);
+        }
+        assert!(
+            (slider.value().get() - old.get()).abs() < 1e-6,
+            "the host value wins once the settle window closes"
+        );
     }
 
     #[test]
@@ -264,6 +305,104 @@ mod tests {
         assert_eq!(track_fraction(100.0, 200.0, 400.0, false), 1.0);
         assert_eq!(track_fraction(100.0, 200.0, 125.0, true), 0.875);
         assert_eq!(track_fraction(0.0, 0.0, 5.0, false), 0.0);
+    }
+
+    #[test]
+    fn track_fraction_of_a_nan_pointer_is_ignored() {
+        // `track_fraction` keeps its `f32` signature (it is re-exported from
+        // `input/mod.rs`): a NaN pointer propagates through it, and the model drops
+        // the non-finite fraction instead of snapping to the minimum (M2).
+        assert!(track_fraction(100.0, 200.0, f32::NAN, false).is_nan());
+        assert!(track_fraction(100.0, 200.0, f32::NAN, true).is_nan());
+        let mut slider = threshold();
+        for fraction in [
+            track_fraction(100.0, 200.0, f32::NAN, false),
+            track_fraction(100.0, 200.0, f32::NAN, true),
+            f32::NAN,
+        ] {
+            assert!(
+                slider
+                    .handle(SliderInput::PointerDown {
+                        fraction,
+                        fine: false,
+                    })
+                    .is_empty(),
+                "a NaN fraction opens no gesture and sets nothing"
+            );
+            assert!((slider.value().get() - 0.5).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_nan_pointer_changes_nothing() {
+        let mut slider = threshold();
+        assert!(
+            slider
+                .handle(SliderInput::PointerDown {
+                    fraction: f32::NAN,
+                    fine: false,
+                })
+                .is_empty(),
+            "a NaN press is dropped: no gesture, no effects"
+        );
+        assert!((slider.value().get() - 0.5).abs() < 1e-6);
+        assert!(
+            slider
+                .handle(SliderInput::PointerMove {
+                    fraction: f32::NAN,
+                    fine: false,
+                })
+                .is_empty(),
+            "a NaN move is dropped"
+        );
+        assert!((slider.value().get() - 0.5).abs() < 1e-6);
+        // A NaN move inside a real drag must not move the value either, and the drag
+        // stays usable afterwards.
+        let down = slider.handle(SliderInput::PointerDown {
+            fraction: 0.8,
+            fine: false,
+        });
+        assert_eq!(down, vec![Effect::Begin, Effect::Set(n(0.8))]);
+        assert!(
+            slider
+                .handle(SliderInput::PointerMove {
+                    fraction: f32::NAN,
+                    fine: false,
+                })
+                .is_empty(),
+            "the NaN move inside a drag is dropped too"
+        );
+        assert!((slider.value().get() - 0.8).abs() < 1e-6);
+        let moved = slider.handle(SliderInput::PointerMove {
+            fraction: 0.9,
+            fine: false,
+        });
+        assert_eq!(moved, vec![Effect::Set(n(0.9))]);
+    }
+
+    #[test]
+    fn a_nan_scroll_is_ignored() {
+        let mut slider = threshold();
+        assert!(
+            slider
+                .handle(SliderInput::Scroll {
+                    notches: f32::NAN,
+                    fine: false,
+                })
+                .is_empty(),
+            "a NaN scroll opens no gesture and moves nothing"
+        );
+        assert!((slider.value().get() - 0.5).abs() < 1e-6);
+        assert!(
+            slider
+                .handle(SliderInput::Scroll {
+                    notches: f32::INFINITY,
+                    fine: false,
+                })
+                .is_empty(),
+            "an infinite scroll moves nothing"
+        );
+        assert!((slider.value().get() - 0.5).abs() < 1e-6);
     }
 
     #[test]
@@ -381,10 +520,13 @@ mod tests {
             "held means ignored"
         );
         slider.handle(SliderInput::PointerUp);
-        slider.set_host_value(n(0.9));
+        // The first host values after release are absorbed by the settle window.
+        for _ in 0..=SETTLE_TICKS {
+            slider.set_host_value(n(0.9));
+        }
         assert!(
             (slider.value().get() - 0.9).abs() < 1e-6,
-            "released means applied"
+            "released means applied once the settle window closes"
         );
     }
 
@@ -514,11 +656,57 @@ mod tests {
             fine: false,
         });
         slider.handle(SliderInput::PointerUp);
-        slider.set_host_value(n(0.5));
+        // Adopt the host default after the settle window.
+        for _ in 0..=SETTLE_TICKS {
+            slider.set_host_value(n(0.5));
+        }
         assert_eq!(
             slider.handle(SliderInput::DoubleClick),
             vec![],
             "a double click that resets nothing emits no empty gesture"
+        );
+    }
+
+    #[test]
+    fn set_is_one_complete_gesture() {
+        let mut slider = threshold();
+        let effects = slider.handle(SliderInput::Set(n(0.7)));
+        assert_eq!(
+            effects,
+            vec![Effect::Begin, Effect::Set(n(0.7)), Effect::End],
+            "an absolute set from assistive tech is one whole gesture"
+        );
+        assert!((slider.value().get() - 0.7).abs() < 1e-6);
+    }
+
+    #[test]
+    fn set_ignores_nan() {
+        // The percent of range a `SetValue` action carries enters through
+        // `SliderInput::set_from_percent`: out-of-range readings clamp into the
+        // range …
+        assert_eq!(
+            SliderInput::set_from_percent(25.0),
+            Some(SliderInput::Set(n(0.25)))
+        );
+        assert_eq!(
+            SliderInput::set_from_percent(150.0),
+            Some(SliderInput::Set(n(1.0)))
+        );
+        assert_eq!(
+            SliderInput::set_from_percent(-20.0),
+            Some(SliderInput::Set(n(0.0)))
+        );
+        // … and a non-finite reading never becomes a value (M2: nothing moves).
+        assert_eq!(SliderInput::set_from_percent(f64::NAN), None);
+        assert_eq!(SliderInput::set_from_percent(f64::INFINITY), None);
+        assert_eq!(SliderInput::set_from_percent(f64::NEG_INFINITY), None);
+
+        let mut slider = threshold();
+        let clamped = SliderInput::set_from_percent(150.0).expect("finite");
+        assert_eq!(
+            slider.handle(clamped),
+            vec![Effect::Begin, Effect::Set(n(1.0)), Effect::End],
+            "the clamped value reaches the binding as a complete gesture"
         );
     }
 

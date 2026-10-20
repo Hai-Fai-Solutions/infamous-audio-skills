@@ -1,5 +1,6 @@
 //! A generic panel built from parameter metadata.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use vizia_core::prelude::*;
@@ -8,27 +9,36 @@ use super::{Dial, Selector, SliderLabels, Toggle, labeled_slider, panel};
 use crate::binding::{ParamBinding, ParamKind};
 use crate::input::{Controller, ErrorHandler};
 
+/// A parameter [`param_panel`] could not build a control for, with the reason it was
+/// skipped. The panel still builds; the caller decides how to surface the issue.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelIssue {
+    /// The bound parameter's id.
+    pub param_id: String,
+    /// Why the parameter has no control (the [`SelectorError`](crate::model::SelectorError)
+    /// message, in this version's only fallible arm).
+    pub reason: String,
+}
+
 /// One control per binding: continuous -> labelled slider, stepped -> stepped dial, toggle ->
-/// toggle, choice -> selector. `on_error` receives every binding error.
+/// toggle, choice -> selector. `on_error` receives every binding failure with the parameter id,
+/// widget name and gesture phase.
 ///
-/// A degenerate `Choice` (fewer than two options) is skipped silently: `Selector::new` yields
-/// `None`, so that parameter renders no control — graceful (no crash, no leaked gesture) but
-/// silent, the v1 trade-off. `ParamMeta::choice` cannot build such a meta; only a hand-built
-/// one can reach this arm.
-///
-/// Errors reach `on_error` without the parameter id — `BindingError` carries none — so a
-/// composition root using this shared handler cannot log `ui.param.id` as the spec's logging
-/// table asks; a root that needs it must wrap each binding (or handle errors per widget).
+/// A parameter the panel cannot build a control for is not silently dropped: it is skipped
+/// and returned in the issues alongside the panel root, so the composition root can log or
+/// render the gap (`Selector::new` is the only fallible builder).
 pub fn param_panel<'a>(
     cx: &'a mut Context,
     title: &str,
     bindings: Vec<Rc<dyn ParamBinding>>,
     on_error: ErrorHandler,
-) -> Handle<'a, VStack> {
-    panel(cx, title, move |cx| {
+) -> (Handle<'a, VStack>, Vec<PanelIssue>) {
+    let issues = Rc::new(RefCell::new(Vec::new()));
+    let collected = Rc::clone(&issues);
+    let root = panel(cx, title, move |cx| {
         for binding in bindings {
             let controller = Controller::new(binding.clone()).with_error_handler(on_error.clone());
-            match binding.meta().kind {
+            match binding.meta().kind().clone() {
                 ParamKind::Continuous => {
                     labeled_slider(cx, controller, SliderLabels::default());
                 }
@@ -39,15 +49,23 @@ pub fn param_panel<'a>(
                     Toggle::new(cx, controller);
                 }
                 ParamKind::Choice(_) => {
-                    // A degenerate `Choice` (fewer than two options) also yields `None`: that
-                    // parameter renders no control — graceful (no crash, no leaked gesture) but
-                    // silent, which is the v1 trade-off; `ParamMeta::choice` cannot build one,
-                    // only a hand-built meta can.
-                    let _ = Selector::new(cx, controller);
+                    if let Err(error) = Selector::new(cx, controller) {
+                        collected.borrow_mut().push(PanelIssue {
+                            param_id: binding.meta().id().to_owned(),
+                            reason: error.to_string(),
+                        });
+                    }
                 }
             }
         }
-    })
+    });
+    // The build closure ran to completion inside `panel`, so its handle to the cell is
+    // gone; a surviving clone would mean something else still holds it, and an empty
+    // issue list is the graceful answer rather than a panic.
+    let issues = Rc::try_unwrap(issues)
+        .map(|cell| cell.into_inner())
+        .unwrap_or_default();
+    (root, issues)
 }
 
 #[cfg(test)]
@@ -61,13 +79,16 @@ mod tests {
     fn every_parameter_kind_gets_a_control() {
         let mut harness = Harness::new();
         let steps = Steps::new([1.0, 3.0, 7.0, 10.0]).unwrap();
-        let threshold = Rc::new(MemoryBinding::new(ParamMeta::continuous(
-            "threshold",
-            "Threshold",
-            ValueRange::linear(-60.0, 0.0).unwrap(),
-            -30.0,
-            ValueFormat::Db { precision: 1 },
-        )));
+        let threshold = Rc::new(MemoryBinding::new(
+            ParamMeta::continuous(
+                "threshold",
+                "Threshold",
+                ValueRange::linear(-60.0, 0.0).unwrap(),
+                -30.0,
+                ValueFormat::Db { precision: 1 },
+            )
+            .unwrap(),
+        ));
         let reduction = Rc::new(MemoryBinding::new(
             ParamMeta::stepped(
                 "gr",
@@ -81,14 +102,19 @@ mod tests {
         let bindings: Vec<Rc<dyn ParamBinding>> = vec![
             threshold.clone(),
             reduction.clone(),
-            Rc::new(MemoryBinding::new(ParamMeta::toggle(
-                "bypass", "Bypass", false,
-            ))),
+            Rc::new(MemoryBinding::new(
+                ParamMeta::toggle("bypass", "Bypass", false).unwrap(),
+            )),
             Rc::new(MemoryBinding::new(
                 ParamMeta::choice("mode", "Mode", vec!["A".to_owned(), "B".to_owned()], 0).unwrap(),
             )),
         ];
-        let root = param_panel(harness.cx(), "Compressor", bindings, Rc::new(|_| {})).entity();
+        let (root, issues) = param_panel(harness.cx(), "Compressor", bindings, Rc::new(|_| {}));
+        let root = root.entity();
+        assert!(
+            issues.is_empty(),
+            "a well-formed panel reports no issues; got {issues:?}"
+        );
 
         // One control per kind, identified by the root class each view attaches.
         for class in ["ui-labeled-slider", "ui-dial", "ui-toggle", "ui-selector"] {

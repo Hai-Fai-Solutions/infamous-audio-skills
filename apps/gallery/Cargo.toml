@@ -9,7 +9,13 @@ publish.workspace = true
 
 [dependencies]
 infamous-ui-kit.workspace = true
+thiserror.workspace = true
 vizia.workspace = true
+
+[dev-dependencies]
+# The gallery's own tests build its view tree in the window-less harness the kit exports
+# behind the `test-support` feature.
+infamous-ui-kit = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

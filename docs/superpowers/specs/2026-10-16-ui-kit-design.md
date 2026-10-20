@@ -59,6 +59,28 @@ Success criteria:
 | U16 | **No text entry in v1** (typing a value into a dial or slider) | Not in the old UI either; a follow-up widget |
 | U17 | **The gallery is `apps/gallery`**, not a `ui-kit` example | A dev-dependency on `vizia` would be compiled even for `--no-default-features` and break the headless guarantee |
 
+### Amendments after the 2026-10-19 review
+
+The code review of the merged widget library (2026-10-19, `docs/superpowers/reviews/2026-10-19-subproject-3-ui-kit-widget-code-review.md`)
+found thirty-three issues (I1-I8, M1-M15, P1-P10) and asked for nine decisions. The decisions were
+taken with the user on 2026-10-19 (a tenth, D10, was added the same day when the accessibility work
+showed the layer rule had to change) and are recorded, one line each, in the follow-up plan's README
+([`../plans/2026-10-19-ui-kit-followups/README.md`](../plans/2026-10-19-ui-kit-followups/README.md),
+"Decisions"); the closure table with the commit that closed each finding is in the review itself.
+
+| # | Decision (2026-10-19) | Effect on this spec |
+|---|---|---|
+| D1 | The bipolar arc, `Dial::show_value(false)`, `spacer` and a configurable meter range are implemented; the **vertical meter is deferred to sub-project 5** (follow-up plan README, D1) | section 5 amended: the meter range and `spacer` are delivered, the vertical meter is deferred, the centre arc is drawn only for symmetric bipolar ranges |
+| D2 | Read-your-writes is owned by **both** the trait and the kit: the trait documents the requirement and ships `binding::conformance::check`, and the models ignore host values for 250 ms after `End` unless they equal the value the widget last wrote (README, D2) | section 3: the `ParamBinding` contract is optimistic; a host that lags is defended against in the models |
+| D3 | The sync timer is **guarded**: `start_sync` is idempotent, the kit ships a tick scheduler (`gui::Ticker`) so no consumer needs a second timer, and the upstream `modify_timer` defect is **drafted, not filed** (README, D3) | U10 and `ARCHITECTURE.md`: one timer per window, all other periodic work goes through `gui::Ticker` |
+| D4 | `gui` stays a default feature (U7), the gallery leaves the default workspace members, and the Skia download is cached in CI; mirroring the Skia archive needs a hosting decision from the user (README, D4) | section 11 (CI) and section 13 (build cost) |
+| D5 | Accessibility is **full for v1**: ranges, `ActionRequest` handling mapped onto the existing input enums, orientation, radio roles and named arrows (README, D5) | section 5: every widget answers a screen reader's actions, not only its name and value |
+| D6 | `BindingFailure { param_id, widget, phase, error }` replaces the bare `BindingError` at the handler boundary (README, D6) | section 10 amended |
+| D7 | `ParamMeta` has private fields and validated constructors that return `Result<_, MetaError>` (README, D7) | section 3: `ParamMeta` is built through `continuous`/`stepped`/`toggle`/`choice` and read through `id()`, `name()`, `kind()`, `range()`, `default_plain()`, `format()` |
+| D8 | The test harness is exported behind the `test-support` feature (README, D8) | section 9: a downstream crate can test its own panels with `gui::testing::Harness` |
+| D9 | The toggle activates on Vizia's `Press` event, like the selector (README, D9) | section 5: a second click within `double_click_interval` is not swallowed |
+| D10 | `ui-kit` may depend on `accesskit` (gui-gated, the version `vizia_core` pins): AccessKit is the accessibility data model `vizia_core` itself depends on, not a rendering toolkit (README, D10) | section 5: `ActionRequest` handling is nameable and testable; the layer rule in `xtask` allows AccessKit for the ui-kit layer only |
+
 ## Non-goals
 
 XY pad, waveform and spectrum displays (sub-project 5), text entry, dropdown menus, drag-and-drop,
@@ -139,7 +161,10 @@ pub trait ParamBinding {
 All methods are called on the GUI thread only and take `&self` (implementations use interior
 mutability); widgets hold `Rc<dyn ParamBinding>`. `ParamMeta` carries `id`, `name`, `kind`
 (`Continuous`, `Stepped(Steps)`, `Toggle`, `Choice(Vec<String>)`), `range: ValueRange`,
-`default_plain`, `format: ValueFormat`.
+`default_plain`, `format: ValueFormat`. **Amended 2026-10-19 (D7):** `ParamMeta`'s fields are
+private and read through accessors (`id()`, `name()`, `kind()`, `range()`, `default_plain()`,
+`format()`); it is built by the validated constructors `continuous`, `stepped`, `toggle` and
+`choice`, which return `Result<ParamMeta, MetaError>`.
 
 | Implementation | Where | Behaviour |
 |---|---|---|
@@ -147,9 +172,20 @@ mutability); widgets hold `Rc<dyn ParamBinding>`. `ParamMeta` carries `id`, `nam
 | nice-plug binding | each plugin crate | `begin_gesture` -> `ParamSetter::begin_set_parameter`, `set_normalized` -> `set_parameter_normalized`, `end_gesture` -> `end_set_parameter`; `normalized()` reads the plugin's own atomic param |
 | app binding | `apps/desktop` | Sends `BeginGesture`, `SetParam`, `EndGesture` commands through `Application::execute` (overview section 2); `normalized()` reads the view model that is updated from `Event`s |
 
-Guarantees: `Begin` and `End` are always paired (a `GestureTracker` closes a gesture if the widget is
-dropped or disabled mid-drag); a failing `begin_gesture` aborts the gesture and no `Set` is issued;
-errors are returned to an optional `on_error` callback, never swallowed or panicked.
+Guarantees: `Begin` and `End` are always paired; a failing `begin_gesture` aborts the gesture and
+no `Set` is issued; errors are returned to an optional `on_error` callback, never swallowed or
+panicked. **Amended 2026-10-19:** the pairing is two separate jobs, and the text used to credit
+both to the `GestureTracker`. A `GestureTracker` pairs the *effects* a model emits (it never
+opens a second `Begin` and never ends a gesture it did not open); the **open gesture is closed by
+`Controller::drop`** — dropping a widget (or dropping the controller that drives it) ends the
+gesture, so a host never sees an unmatched `Begin`. A widget that is *disabled* mid-gesture ends
+its gesture on the next window event or sync tick, not at the moment it is disabled.
+**Amended 2026-10-19 (D2):** the binding is **read-your-writes** - `normalized()` must return the
+value last passed to `set_normalized` (or the host's own value, if the host moved it since) without
+waiting for a round trip; a binding backed by a command queue keeps an optimistic local copy.
+`ui_kit::binding::conformance::check` verifies the contract. The kit defends against a lagging
+host as well: the widgets ignore host values for 250 ms after a gesture ends, unless the host value
+equals the value the widget last wrote.
 
 ## 4. Value model
 
@@ -168,7 +204,8 @@ All widgets expose CSS classes (section 7), set an accessibility role, name, num
 value, accept keyboard focus (`navigable`), and ignore input while disabled.
 
 **Dial** - sweep 300 degrees (start -150, end +150 from 12 o'clock). Caption (meta name) above,
-value text below (hidden with `.show_value(false)`).
+value text below (hidden with `.show_value(false)`; **delivered 2026-10-19** - the label is hidden,
+the accessibility tree keeps the value either way).
 
 | Input | Continuous | Stepped |
 |---|---|---|
@@ -179,7 +216,12 @@ value text below (hidden with `.show_value(false)`).
 | PageUp / PageDown | `+-0.1` | +-1 step |
 | Home / End | min / max | first / last step |
 | Double click | reset to `default_plain` | reset to the step nearest `default_plain` |
-| Display | arc from min (or from centre for bipolar ranges) to the value; tick marks at step positions when stepped | head only sits on a step |
+| Display | arc from min to the value, or **from the centre for a symmetric bipolar range**; tick marks at step positions when stepped | head only sits on a step |
+
+**Amended 2026-10-19 (delivered):** the bipolar arc exists, but it is drawn from the centre **only
+for a symmetric range** (the range's zero sits exactly in the middle of the sweep, e.g. -12..12). An
+asymmetric bipolar range (e.g. -12..24, zero at a third) is drawn from the minimum, because
+Vizia's centred arc anchors at the middle of the sweep and would draw a wrong angle for it.
 
 Stepped example: `Steps::new([1.0, 3.0, 7.0, 10.0])` with `ValueRange::new(1.0, 10.0, Linear)`; the
 four steps sit at 0, 1/3, 2/3 and 1 of the sweep; the binding receives `(plain - 1) / 9`.
@@ -192,11 +234,15 @@ track sets the value to the pointer position and the drag follows it; with the f
 the drag is relative at x 0.1 and does not jump. Scroll, keys (arrows 0.01, Page 0.1, Home/End) and
 double-click reset as for the dial. The status value is also the accessibility text value.
 
-**Meter** - `MeterSource { fn read(&self) -> MeterReading }` (peak in dBFS, wait-free). Horizontal or
-vertical bar over a dB range (default -60..0). `MeterKind::Level` fills from the low end;
+**Meter** - `MeterSource { fn read(&self) -> MeterReading }` (peak in dBFS, wait-free). A bar over
+a dB range (default -60..0). `MeterKind::Level` fills from the low end;
 `MeterKind::GainReduction` fills from the top/left and shows reduction as positive dB (range 0..24).
 Ballistics are pure (`MeterBallistics::advance(reading, dt)`): instant attack, fall 20 dB/s, peak
 hold 1.5 s, clip latch at >= 0 dBFS cleared by a click. Role `Meter`, text value the held peak.
+**Amended 2026-10-19 (delivered):** the range is configurable - `Meter::with_range(cx, source,
+kind, name, floor_db, ceiling_db)` builds a meter over any validated range and reports an invalid
+one as a `MeterError` instead of panicking. **Amended 2026-10-19 (deferred):** the **vertical**
+meter is **deferred to sub-project 5**; v1 ships the horizontal bar only.
 
 **Toggle / Bypass** - two states bound to normalised 0 / 1. Click or Space/Enter toggles
 (`Begin Set End`). `Bypass` is a Toggle with class `bypass` whose *on* state means "bypassed" and is
@@ -207,10 +253,13 @@ the label otherwise. Click, Up/Down/Left/Right keys, scroll (one option per notc
 selection; normalised value is `index / (n - 1)`.
 
 **Layout helpers** - `panel(cx, title, content)`, `row`, `column`, `spacer`; they only attach
-classes and set layout; spacing comes from tokens.
+classes and set layout; spacing comes from tokens. **Amended 2026-10-19 (delivered):** `spacer`
+exists (`gui::spacer(cx)`).
 
 **ParamPanel** - builds a `Panel` of controls from bindings: `Continuous` -> `LabeledSlider`,
-`Stepped` -> stepped `Dial`, `Toggle` -> `Toggle`, `Choice` -> `Selector`.
+`Stepped` -> stepped `Dial`, `Toggle` -> `Toggle`, `Choice` -> `Selector`. **Amended 2026-10-19:**
+`param_panel` returns the panel *and* the issues it found (`Vec<PanelIssue>`), so a binding it
+cannot build is reported instead of being skipped in silence.
 
 ## 6. Realtime boundary and threads
 
@@ -226,22 +275,29 @@ classes and set layout; spacing comes from tokens.
 
 ## 7. Theming
 
-- Three files: `tokens-dark.css` and `tokens-light.css` (only `--ui-*` custom properties on `:root`),
-  and `widgets.css` (class rules using `var(--ui-...)`). Tokens are colours only: surface, panel, text,
+- Three files: `tokens-dark.css` and `tokens-light.css` (only `--ui-*` custom properties, **scoped
+  by a class, not on `:root`** - see below), and `widgets.css` (class rules using `var(--ui-...)`).
+  Tokens are colours only: surface, panel, text,
   text-dim, accent, accent-dim, warn, danger, track, tick, thumb, focus, meter-low/mid/high. Lengths
   (radius, spacing, sizes, fonts) are plain values in `widgets.css`; whether `var()` works for
   lengths in Vizia 0.4.0 is unverified, and a user restyles those through a class rule instead.
 - Vizia's stylesheet list is append-only (no public removal), so themes are not swapped by replacing
   sheets. Both token sets are loaded once, scoped by a class: `.ui-theme-dark { --ui-...: ... }` and
-  `.ui-theme-light { ... }`; the window root carries exactly one of the two classes. Verified in
+  `.ui-theme-light { ... }`; the window root carries exactly one of the two classes. The class of a
+  theme is `ThemeId::class()` (the single source of truth: the token file, the contract test and the
+  root class all come from it). Verified in
   Vizia 0.4.0 by a headless test: a widget's `var(--ui-surface)` resolves per root class and
   changes when the class changes. Pitfall: `Context::toggle_class` does nothing on the root (it has
   no class list); use `EventContext::toggle_class` inside `with_current(Entity::root(), ..)`.
 - `ThemeId` (name, root class, token CSS) and `widgets_css()` are pure data. `gui::install(cx,
   theme, user_css)` adds both token sheets, `widgets.css`, then the optional user file, then activates
   the class and builds the `ThemeManager` model, which understands `ThemeEvent::Select(ThemeId)` and
-  `ThemeEvent::Reload` (Vizia's `reload_styles`, re-reading file-backed sheets; F5 does the same in
-  debug builds).
+  `ThemeEvent::Reload` (Vizia's `reload_styles`, re-reading file-backed sheets; **F5 does the same
+  in every build, debug or release** - Vizia 0.4.0 handles the key without a debug gate).
+  **Amended 2026-10-19:** `install` returns `Result<(), ThemeError>`: a user stylesheet that cannot
+  be read, or that the stylesheet engine cannot parse, is reported instead of silently taking the
+  shipped theme with it; and `install` puts the `ui-surface` class on the window root, so a
+  composition root does not have to remember it.
 - **How users override:** a CSS file in the settings folder (`<config>/infamous-audio/ui/user.css`),
   passed to `install` by the app and loaded last, so it can redefine tokens (`.ui-theme-dark {
   --ui-accent: #ff0066; }`) or restyle a class. It is read from disk, so edits need only `Reload`.
@@ -275,6 +331,7 @@ drawn by CSS and Vizia's `ArcTrack`/`Ticks` views.
 | Pixel goldens | **Not in CI** (U4). Skia text and anti-aliasing differ between Linux, macOS, GPU and software GL; a tolerance that survives that also hides real regressions. Instead: model-level snapshots (arc angles, tick positions, label strings as text goldens) plus the gallery |
 | Gallery | `apps/gallery` shows every widget in either theme (`--light`); `--smoke-test` closes the window after two seconds. CI runs it under Xvfb and takes a screenshot of the X root window with ImageMagick `import` as a non-gating artifact (no screenshot code in the gallery) |
 | Headless guard | `mise run ui-kit-headless` (also a CI step): `cargo test -p infamous-ui-kit --no-default-features` and `cargo tree -p infamous-ui-kit --no-default-features -e normal,dev,build` must not mention `vizia` or `skia` |
+| Downstream tests | **Amended 2026-10-19 (D8):** the harness is exported behind the Cargo feature `test-support`, so an application or a plugin editor can build its own panels in a window-less context and test them (`gui::testing::Harness`). Without the feature the harness stays private to the crate. |
 
 ## 10. Logging fields
 
@@ -282,11 +339,19 @@ drawn by CSS and Vizia's `ArcTrack`/`Ticks` views.
 implement `ParamBinding` or an `on_error` callback log with these OpenTelemetry-style fields, so a
 user action can be followed from click to engine:
 
+**Amended 2026-10-19 (delivered):** the error handler does not receive the bare `BindingError` any
+more. It receives a `BindingFailure { param_id, widget, phase, error }`, so `ui.param.id`,
+`ui.widget` and `ui.gesture` are carried by the failure itself instead of having to be
+reconstructed by the composition root. `phase` is the `GesturePhase` of the call that failed
+(`Begin`, `Set`, `End`); `error` is the `BindingError` the host returned. `Controller::widget(name)`
+sets the widget name the failure carries (the views set `"dial"`, `"slider"`, `"toggle"` and
+`"selector"`; a meter has no binding).
+
 | Field | Value |
 |---|---|
 | `ui.widget` | `dial`, `slider`, `meter`, `toggle`, `selector` |
 | `ui.param.id` | `ParamMeta::id` |
-| `ui.gesture` | `begin`, `set`, `end` |
+| `ui.gesture` | `begin`, `set`, `end` (the `GesturePhase` of the failed call) |
 | `ui.value.normalized` | the value (set only, at `trace`) |
 | `ui.theme` | `dark`, `light`, `user` (on theme change, `info`) |
 | `error.type` | `BindingError` variant name |
@@ -302,7 +367,14 @@ user action can be followed from click to engine:
 
 Build cost: `skia-bindings` downloads a prebuilt Skia per target; the first build needs network
 access, and a cache (`Swatinem/rust-cache`) keeps later runs short. An air-gapped build is not
-supported.
+supported. **Amended 2026-10-19 (D4):** the gallery is no longer a *default* workspace member, so a
+bare `cargo build|test|clippy` no longer builds it — but `crates/ui-kit` is a default member and its
+`gui` feature is on by default, so **Skia is still compiled** by a workspace build, and
+`--workspace` (what `rs-check` and the CI test step use) builds the gallery as well. CI caches the
+Skia download. The archive is still fetched **without a content hash**, so the cache makes builds
+fast but does not make the download verifiable: *where a mirror of the Skia archive would live* is
+still an open decision for the user. The gallery smoke steps stay `continue-on-error` until one run
+has passed on a real runner.
 
 ## 12. Licences
 

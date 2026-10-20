@@ -72,6 +72,33 @@ snippet follows the signatures found in the repository, but none has been compil
       (`EffectParam::slot_key`).
     - `PluginLocator::locate` can fail with `LocateError::Unusable` when a third-party claim cannot be
       recorded or a bundle no longer matches its manifest (fails closed).
+- **Sub-project 3 (`ui-kit`) prerequisites** (from its
+    [code review](../../reviews/2026-10-19-subproject-3-ui-kit-widget-code-review.md); closed by the
+    [ui-kit follow-ups](../2026-10-19-ui-kit-followups/), on branch `feat/ui-kit-followups` — the
+    merge into `design/rust-rewrite` is still an open item, so Task 0 must check which side it sees):
+  - The review's findings **I1, I2, I5, I6, I7 are closed** before the app or a plugin editor builds
+    on the widgets; the closure table in the review names the commit behind every finding.
+  - **New shapes the tasks below must use** (this plan predates them; where it says otherwise, follow
+    this list):
+    - `ParamMeta` has **private fields** and is read through `id()`, `name()`, `kind()`, `range()`,
+      `default_plain()` and `format()`; the constructors `ParamMeta::{continuous, stepped, toggle,
+      choice}` return `Result<ParamMeta, MetaError>` (Task 2, `abca8e2`).
+    - The error handler is `ErrorHandler = Rc<dyn Fn(&BindingFailure)>` and receives a
+      `BindingFailure { param_id, widget, phase, error }`; `Controller::widget(name)` sets the widget
+      name the report carries (Task 5, `9dd3cd7`).
+    - `ParamBinding` is **read-your-writes**: `normalized()` must return the value last passed to
+      `set_normalized` (or the host's own value, if the host moved it since) without waiting for a
+      round trip — a binding backed by the app's command queue keeps an optimistic local copy.
+      `ui_kit::binding::conformance::check` verifies the contract; run it in the binding's own tests
+      (Task 6, `f3e76a4`).
+    - `gui::start_sync` is idempotent, and **all periodic work goes through `gui::Ticker`**
+      (`Ticker::every`, `Ticker::after`, `Ticker::cancel`) — a window may run at most one started
+      Vizia timer, because a second one busy-loops the window (Task 7, `a2aa453`).
+    - `gui::install(cx, theme, user_css)` returns `Result<(), ThemeError>`; it also puts the
+      `ui-surface` class on the window root, so the composition root does not have to (Task 18,
+      `dbe00c1`).
+    - The Cargo feature `test-support` exports `gui::testing::Harness`, so the app and the plugin
+      editors can test their own panels (Task 19, `21565ec`).
 
 ## Phases
 

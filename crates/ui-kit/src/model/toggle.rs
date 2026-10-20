@@ -1,5 +1,6 @@
 //! An on/off control.
 
+use crate::input::settle::Settle;
 use crate::input::{Effect, GestureTracker};
 use crate::value::Normalized;
 
@@ -16,6 +17,7 @@ pub struct ToggleModel {
     on: bool,
     enabled: bool,
     gesture: GestureTracker,
+    settle: Settle,
 }
 
 impl ToggleModel {
@@ -25,6 +27,7 @@ impl ToggleModel {
             on,
             enabled: true,
             gesture: GestureTracker::default(),
+            settle: Settle::default(),
         }
     }
 
@@ -35,7 +38,9 @@ impl ToggleModel {
 
     /// Takes a value from the host (`>= 0.5` is on).
     pub fn set_host_value(&mut self, value: Normalized) {
-        self.on = value.get() >= 0.5;
+        if self.settle.accept(value) {
+            self.on = value.get() >= 0.5;
+        }
     }
 
     /// Enables or disables input.
@@ -62,7 +67,11 @@ impl ToggleModel {
                 } else {
                     Normalized::MIN
                 };
+                self.settle.wrote(value);
                 self.gesture.complete(value, &mut out);
+                if !self.gesture.is_open() {
+                    self.settle.ended();
+                }
             }
         }
         out
@@ -102,5 +111,25 @@ mod tests {
         toggle.set_enabled(false);
         assert!(toggle.handle(ToggleInput::Toggle).is_empty());
         assert!(!toggle.is_on());
+    }
+
+    #[test]
+    fn after_release_a_stale_host_value_does_not_snap_the_control_back() {
+        use crate::input::settle::SETTLE_TICKS;
+
+        let mut toggle = ToggleModel::new(false);
+        toggle.handle(ToggleInput::Toggle);
+        assert!(toggle.is_on());
+
+        toggle.set_host_value(Normalized::MIN);
+        assert!(toggle.is_on(), "the first stale host value must be ignored");
+
+        for _ in 0..SETTLE_TICKS {
+            toggle.set_host_value(Normalized::MIN);
+        }
+        assert!(
+            !toggle.is_on(),
+            "the host value wins once the settle window closes"
+        );
     }
 }

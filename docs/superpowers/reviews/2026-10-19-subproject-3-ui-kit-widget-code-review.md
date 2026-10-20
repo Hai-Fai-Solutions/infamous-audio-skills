@@ -332,3 +332,81 @@ Suggested order for the plan: **(1)** I4 harness/seam → I1, I2, I6, M8 togethe
 - **Assistive technology:** no screen reader or AT-SPI client was run; I3 compares node properties with Vizia's own widgets.
 - **Not re-run:** `cargo xtask arch-check`, `cargo deny check` (taken from the earlier pass); the `nice-plug`/clap-validator side; the spec's headless claim "`cargo tree … must not mention vizia or skia`" was re-run by the mise logic and by `cargo tree -p infamous-ui-kit -i`, not by CI.
 - The probe crate and scratch workspace used for edge-case checks live in the session scratchpad, not in the repository.
+
+## Closure (2026-10-20)
+
+Every finding of this review, the follow-up task that closed it, the commit that did it, and the
+outcome. The plan is [`../plans/2026-10-19-ui-kit-followups/`](../plans/2026-10-19-ui-kit-followups/);
+its [ledger](../plans/2026-10-19-ui-kit-followups/LEDGER.md) records the per-round merges (round 2
+`977b535`, round 3 `622f101`, round 4 `d59963b`, round 5 `2afbca6`, round 6 `964efc2`, round 7
+`db6c003`) and the decisions D1-D10 taken with the user on 2026-10-19. Status: **fixed** (the
+change is in the tree and pinned by a test), **accepted** (a deliberate decision to keep the
+behaviour), **deferred** (moved to a later sub-project).
+
+| Finding | Task | Commit | Status | What closed it |
+|---|---|---|---|---|
+| **I1** a toggle ignores the second of two quick clicks | 11 | `e86d62a` | fixed | the toggle acts on Vizia's `Press`, like the selector's `on_press`; two clicks in 500 ms flip it twice |
+| **I2** drag sensitivity is in physical pixels | 9 | `3293815` | fixed | the pointer path divides by `cx.scale_factor()`, so a drag covers the same *logical* distance on a 2x display |
+| **I3** accessibility is half-done (values without range, no actions) | 14, 15, 16 | `5d00d43`, `41e8964`, `ec2b072` | fixed | ranges, steps, `ActionRequest` handling, orientation, radio roles and named arrows, asserted through the accessibility tree |
+| **I4** the pointer path is untested; the harness cannot exercise Vizia's pre-processing | 1 | `0a102f9` | fixed | `Harness` routes events through the real `EventManager`; the dial and slider pointer paths are tested through it |
+| **I5** the binding contract is silent on read-your-writes, mid-gesture failure and parameter-info change | 6 | `f3e76a4` | fixed | the trait states the contract, `binding::conformance::check` verifies it, the models ignore host values for 250 ms after `End`; `meta()` is documented as static, `normalized()` as unmodulated |
+| **I6** gestures can be left open (disabled mid-drag, lost release, no sync timer) | 9, 10 | `3293815`, `6f270ca` | fixed | the enabled state is reconciled on every window event *and* on every sync tick, a pointer that is no longer down ends the gesture, and the wheel gesture ends on an idle deadline that is checked on every event, not only on a tick |
+| **I7** `start_sync` is a loaded gun | 7 | `a2aa453` | fixed | `start_sync` is idempotent and the kit ships `gui::Ticker`, so no consumer needs a second timer; the upstream defect itself is **deferred** (drafted, not filed) |
+| **I8** spec section 5 items neither delivered nor amended | 13, 14, 17 | `9c05536`, `5d00d43`, `9581af5` | fixed | the meter range, the bipolar arc, `show_value(false)` and `spacer` are delivered and the spec amended; the **vertical meter is deferred** to sub-project 5 |
+| **M1** public numeric constructors accept values that panic or produce garbage | 2, 13 | `abca8e2`, `9c05536` | fixed | `MeterBallistics::new` and `ValueRange::new` return `Result` and validate finite bounds, log ratios and exponents |
+| **M2** NaN/inf pointer and scroll input slam values | 9, 10 | `3293815`, `6f270ca` | fixed | non-finite input is dropped at the model boundary; a poisoned drag or step accumulator cannot happen |
+| **M3** error reporting cannot satisfy spec section 10 and has no per-gesture discipline | 5 | `9dd3cd7` | fixed | the handler receives `BindingFailure { param_id, widget, phase, error }` and a failing `Set` is reported once per gesture |
+| **M4** `ParamMeta` invariants are not enforced | 2 | `abca8e2` | fixed | private fields, validated constructors returning `Result<_, MetaError>`, accessors `id()`, `name()`, `kind()`, `range()`, `default_plain()`, `format()` |
+| **M5** `Controller` tests miss the double-End regression | 5 | `9dd3cd7` | fixed | a test asserts that a dropped, cleanly finished controller ends nothing |
+| **M6** the theme contract does not pin what it claims | 8, 18 | `aa43dc3`, `dbe00c1` | fixed | an allow-list for colour values, a scope check per token file, a two-way class/selector cross-check, and `install` returns `Result<(), ThemeError>` |
+| **M7** contrast is unchecked and some pairs fail WCAG | 8 | `aa43dc3` | fixed | `--ui-on-accent`/`--ui-on-warn` tokens in both themes and a contrast assertion over the text pairs |
+| **M8** views never consume the events they handle | 9, 10, 11, 12 | `3293815`, `6f270ca`, `e86d62a`, `859ffea` | fixed | every handled scroll, key and press is consumed, so a surrounding `ScrollView` no longer turns the dial |
+| **M9** selector details (wheel residue, `Option`, no Home/End/Page) | 12 | `859ffea` | fixed | the residue is forgotten on idle, the selector reports why it cannot be built instead of returning `None` |
+| **M10** meter view smaller points (`hot` threshold, a11y chatter, hold marker) | 13 | `9c05536` | fixed | `hot` is gated on `MeterKind::Level`, the announced value only changes on a 0.5 dB step; the hold-marker overhang at 100 % is unverified (no display) |
+| **M11** build gates are weaker than they look | 3 | `c0185e7` | fixed | the headless guard is in `rs-check` and in CI (as `mise run ui-kit-headless`), the macOS smoke has a wall-clock guard, the workflow runs on pushes to `main` as well as pull requests, and the unpinned `cargo-deny` action was replaced by the pinned `mise` tool (`cargo-deny 0.20.2`); the workflow has still never run on a runner |
+| **M12** the gallery can hang CI and hides construction errors | 18 | `dbe00c1` | fixed | strict options with an error exit, a wall-clock close deadline, no `unwrap_or` fallback ranges, and a test that builds the gallery's view tree |
+| **M13** architecture rules do not protect the UI boundary | 4 | `55a24d6` | fixed | `arch-check` forbids the UI toolkits (Vizia, Skia, winit, AccessKit, baseview) outside `ui-kit`, the apps and the plugin route of EDITOR-SPIKE.md; `ui-kit` may use `vizia_core` only, plus AccessKit for the screen-reader actions (`a5b1234`, decision D10) |
+| **M14** supply chain and build cost | 3 | `c0185e7` | accepted | the gallery left the *default* workspace members (a bare `cargo build|test|clippy` no longer builds it; `--workspace` still builds the gallery and therefore Skia) and CI caches the Skia download; **where a Skia mirror would live is still the user's decision**, and the archive is still fetched without a content hash |
+| **M15** doc and plan drift | 21 | this commit | fixed | the spec, `ARCHITECTURE.md`, the original plan and this review are amended; the checkboxes stay unticked and the ledgers are the record |
+| **P1** the dial and slider duplicate their gesture core | 20 | `3544a31` | fixed | one shared `input::scalar` core behind both models |
+| **P2** `Inter-SemiBold.ttf` is embedded but unused | 18 | `dbe00c1` | fixed | the SemiBold weight is dropped; no CSS rule asked for it |
+| **P3** the root must carry the class `ui-surface` | 18 | `dbe00c1` | fixed | `install` puts the class on the window root, so no composition root has to remember it |
+| **P4** per-tick allocation (a `String` per widget every 33 ms) | - | - | accepted | GUI thread only, not a real-time issue, trivial at 100 widgets; not worth the code |
+| **P5** releasing Shift mid slider-drag makes the value jump to the pointer | - | - | accepted | pinned by a test, so it is intentional; revisit if it feels wrong |
+| **P6** tests with no assertion, a misleading name, or leaking temp paths | 9, 18 | `3293815`, `dbe00c1` | fixed | the dial's sync test now asserts that the host value is followed, the labelled composite test asserts the exposed labels, the theme tests use a `tempfile` directory |
+| **P7** the toggle activates on any Space/Enter `KeyUp` | 11 | `e86d62a` | fixed | the key is armed by its `KeyDown` and released by its `KeyUp`, so a release whose key-down happened elsewhere is not a gesture |
+| **P8** a glob re-export exposes tuning constants (`pub use continuous::*`) | 20 | `3544a31` | fixed | the `input` re-exports are an explicit list now; `SCROLL_PER_NOTCH` stays public because the task's keep-list names it, even though no consumer outside the crate uses it |
+| **P8** `ParamKind::Choice(Vec<String>)` clones the option list per widget | - | - | accepted | the clone is one `Vec` per parameter at build time; an `Rc<[String]>` would change a public type for no measurable gain |
+| **P9** `ValueFormat::Hz` renders 999.6 as "1000 Hz"; a `Percent` is unclamped | - | - | accepted | documented and tested; the values are what the host asked for |
+| **P10** `param_panel` silently skips an invalid `Choice` | 12 | `859ffea` | fixed | `param_panel` returns the issues it found (`Vec<PanelIssue>`) instead of skipping them in silence |
+| **P10** no read-only/automation-only state besides `disabled`; `param_panel` has no scroll container | - | - | accepted | the widgets know `disabled` and nothing else; a read-only mode and a scrolling panel are for a later sub-project |
+
+One further point from a finding was decided rather than implemented:
+
+| Point | Where | Status | Why |
+|---|---|---|---|
+| `BindingError::Gesture(String)` allocates its message | M3 | accepted | the string is the host's own message and is only built on a failure; `BindingFailure` now carries the context around it |
+
+### Not verified — carried over to sub-project 4/5
+
+These were never verified by the review and were not verified by the follow-up either. They are
+prerequisites of the app and the plugin editors, not of the widgets:
+
+- **Anything visual or interactive on a real window.** No display was used; the gallery was not run.
+  Layout, arc direction, the bipolar arc's shape, the thumb at 0 %, the hold-marker overhang, the
+  focus ring and the fonts as rendered are unconfirmed.
+- **macOS, Wayland, XWayland and fractional scaling**; I2's effect on a real HiDPI display.
+- **A real binding.** No nice-plug or app `ParamBinding` exists yet; I5's implementability claims
+  are by reading the trait, not by compiling one. `binding::conformance::check` is the tool for the
+  first real binding.
+- **Plugin-editor threading and the per-open signal leak.** `vizia_reactive` pins one process-global
+  UI thread, and widgets built outside a `Binding`/`List` scope put their `Signal`s in the thread's
+  root reactive scope, which is never disposed when the window closes - a small per-open leak,
+  unmeasured.
+- **Assistive technology.** No screen reader or AT-SPI client was run; the accessibility work
+  compares node properties with Vizia's own widgets.
+- **CI.** `ci.yml` and the Skia download have still never been executed on a runner; build times and
+  disk numbers are not measured, and the gallery smoke steps stay `continue-on-error` until one
+  green run has happened.
+- **The Skia download's integrity.** The archive is fetched without a content hash; the CI cache
+  makes builds fast but does not make the download verifiable, and no mirror exists yet.

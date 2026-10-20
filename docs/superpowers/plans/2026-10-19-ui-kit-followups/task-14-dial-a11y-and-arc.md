@@ -15,6 +15,14 @@ says the arc runs from the minimum "or from centre for bipolar ranges"; `ArcTrac
 
 **Files:**
 - Modify: `crates/ui-kit/src/gui/dial.rs`, `crates/ui-kit/src/input/dial/mod.rs`
+- Modify: `crates/ui-kit/src/gui/mod.rs` (one word: re-export `DialModifiers` — the Interfaces
+  block below produces a public trait, and `gui::dial` is a private module, so without the
+  re-export the modifier would be unreachable for the gallery; corrected here by Task 14,
+  whose commit carries it)
+- Dependency: `crates/ui-kit/Cargo.toml` already gained a `gui`-gated `accesskit` (see the
+  `feat(xtask)!: allow AccessKit in ui-kit` commit) because `vizia_core` re-exports only
+  `Action`/`Live`/`Role`; name `accesskit::{ActionRequest, ActionData, NodeId, TreeId}` directly.
+  `accesskit` is already the version `vizia_core` pins, so there is no second copy in the tree.
 
 **Interfaces (Produces):**
 
@@ -24,6 +32,13 @@ pub enum DialInput { /* existing */, Set(Normalized) }       // one complete ges
 // gui/dial.rs — builder modifier on the handle
 pub trait DialModifiers { fn show_value(self, show: bool) -> Self; }   // implemented for Handle<'_, Dial>; default true
 ```
+
+**Probing note (2026-10-19):** `show_value_false_hides_the_value_label` cannot read the label's
+`display` directly — `Style.display` and `Context.style` are `pub(crate)` in `vizia_core` 0.4, and
+`DrawContext::display()` cannot be built outside the crate. Observe it indirectly: after
+`BackendContext::process_visual_updates()`, layout's `Node::visible` skips `Display::None`, so a
+hidden label never receives bounds — assert the label entity's cache bounds are empty, or that a
+routed click at the old label position no longer hits it. Say in your report which seam you used.
 
 - [ ] **Step 1: Write the failing tests**
 

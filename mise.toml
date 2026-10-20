@@ -18,13 +18,14 @@ _.file = ".env"
 # uv is only used as tooling (commitizen and pre-commit run through it); there is no Python code.
 
 [tasks.rs-check]
-description = "Rust workspace: format check, clippy, tests, architecture rules, licence policy"
+description = "Rust workspace: format check, clippy, tests, architecture rules, licence policy, ui-kit headless core"
 run = [
     "cargo fmt --all --check",
     "cargo clippy --workspace --all-targets --all-features -- -D warnings",
     "cargo test --workspace --all-features",
     "cargo xtask arch-check",
     "cargo deny check",
+    { task = "ui-kit-headless" },
 ]
 
 [tasks.rs-test]
@@ -40,10 +41,10 @@ description = "Run the engine stress benchmark (reports only)"
 run = "cargo bench -p infamous-adapter-engine"
 
 [tasks.ui-kit-headless]
-description = "ui-kit's headless core builds and tests without Vizia or Skia"
+description = "ui-kit's headless core builds and tests without Vizia, Skia or AccessKit"
 run = [
     "cargo test -p infamous-ui-kit --no-default-features",
-    "sh -c 'out=$(cargo tree -p infamous-ui-kit --no-default-features -e normal,dev,build) || exit 1; if printf \"%s\\n\" \"$out\" | grep -i -E \"vizia|skia\"; then echo \"ui-kit-headless: Vizia/Skia leaked into the headless tree\" >&2; exit 1; fi'",
+    "sh -c 'out=$(cargo tree -p infamous-ui-kit --no-default-features -e normal,dev,build) || exit 1; if printf \"%s\\n\" \"$out\" | grep -i -E \"vizia|skia|accesskit\"; then echo \"ui-kit-headless: a GUI-only crate leaked into the headless tree\" >&2; exit 1; fi'",
 ]
 
 [tasks.gallery]

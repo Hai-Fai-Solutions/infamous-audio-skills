@@ -11,6 +11,18 @@ use crate::value::Normalized;
 /// around zero or more `set_normalized` calls. A failed `begin_gesture` opens no gesture and is
 /// not paired with an `end_gesture`; a failed `set_normalized` does not end an open gesture.
 ///
+/// # Contract
+///
+/// - `normalized()` must return the value last passed to `set_normalized` (or the host's value,
+///   if the host moved it since) without waiting for any round trip. Bindings backed by a
+///   command queue keep an optimistic local copy.
+/// - `meta()` is read once when the widget is built and treated as immutable. If parameter
+///   info changes, the binding must rebuild the widget.
+/// - `normalized()` is the plain (unmodulated) value. Modulation, if any, is not shown by the
+///   v1 widgets.
+///
+/// Hosts can verify this contract with [`crate::binding::conformance::check`].
+///
 /// Host values never fight the user: while a gesture is open the widgets ignore whatever
 /// `normalized()` reports (the `Controller` enforces this). A sync tick only
 /// reads `normalized()` and never writes to the binding.

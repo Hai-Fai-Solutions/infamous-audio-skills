@@ -47,7 +47,8 @@ on crates.io (re-confirmed via the crates.io API).
   host's editor parent and returns a `WindowHandle`. Builder methods: `ignore_default_theme`,
   `with_scale_policy(WindowScalePolicy)`, `title`, `inner_size`, `user_scale_factor`,
   `skia_resource_cache_limit`, `on_idle`. The ui-kit window setup (`gui::install`,
-  `gui::start_sync`, root class `ui-surface`) is backend-agnostic and unchanged.
+  `gui::start_sync`; `install` puts the `ui-surface` class on the window root) is backend-agnostic
+  and unchanged.
 - **Baseview creates the GL context itself** (the `opengl` feature): GLX on X11
   (`src/platform/x11/gl.rs`; default `GlConfig` 3.2 core, sRGB, double-buffered), `NSOpenGLView`
   on macOS, WGL on Windows. No glutin, no winit anywhere in the plugin editor binary;
@@ -176,6 +177,16 @@ because it moves the app and gallery off the published `=0.4.0` onto git head (S
 0.99, months of unverified API drift) and must be gated on re-running this spike's resolution
 check **plus** a compile of ui-kit + gallery at the chosen revision **plus** a live editor test in
 a real host.
+
+## The one-timer rule is not in this document
+
+`ARCHITECTURE.md` used to cite this spike for Vizia's "one started timer per window" rule. That was
+wrong: this spike is about the editor backend (decision U2) and never mentioned the rule. The rule
+and its remedy live in `ARCHITECTURE.md` ("One timer per window"): a window may run at most one
+started Vizia timer, because `vizia_core 0.4.0`'s `Context::modify_timer` busy-loops when a second
+timer is started while another one runs. Periodic or delayed work goes through `gui::Ticker`
+(`Ticker::every`, `Ticker::after`, `Ticker::cancel`) instead of a second timer; the upstream defect
+is written up as a **draft that has not been filed** in `docs/upstream/vizia-modify-timer.md`.
 
 ## Open questions
 

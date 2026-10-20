@@ -21,14 +21,15 @@ notch today + 0.5 notch next week steps; `SelectorModel::new` returns `Option` w
 ```rust
 // model/selector.rs
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum SelectorError { #[error("a selector needs at least two options")] TooFewOptions, #[error("index {0} is not an option")] IndexOutOfRange(usize) }
+pub enum SelectorError { #[error("a selector needs at least two options")] TooFewOptions, #[error("index {0} is not an option")] IndexOutOfRange(usize),
+                         #[error("a selector needs a Choice parameter")] NotAChoice }   // added: `Selector::new` must also refuse a non-Choice parameter
 impl SelectorModel { pub fn new(options: Vec<String>, index: usize) -> Result<Self, SelectorError>; }
 pub enum SelectorInput { /* existing */, ScrollIdle, Home, End }      // Home/End select first/last as one complete gesture
 // gui/selector.rs
 impl Selector { pub fn new(cx: &mut Context, controller: Controller) -> Result<Handle<'_, Self>, SelectorError>; }
 // gui/panel.rs
 pub struct PanelIssue { pub param_id: String, pub reason: String }
-pub fn param_panel(.., ) -> Vec<PanelIssue>;      // skipped parameters are returned, not silently dropped
+pub fn param_panel(.., ) -> (Handle<'_, VStack>, Vec<PanelIssue>);  // skipped parameters are returned, not silently dropped; the root handle stays reachable
 ```
 
 - [ ] **Step 1: Write the failing tests**

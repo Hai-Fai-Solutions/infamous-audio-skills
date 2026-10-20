@@ -8,18 +8,26 @@ mod panel;
 mod selector;
 mod slider;
 mod sync;
-#[cfg(test)]
-pub(crate) mod testing;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 mod theme;
 mod toggle;
 
-pub use dial::{Dial, DialEvent};
-pub use fonts::{REGULAR, SEMI_BOLD};
-pub use layout::{column, panel, row};
+/// The Vizia backend types the exported harness hands out (`Harness::backend`,
+/// `IntoNode::accesskit_id`), re-exported for the same reason.
+pub use vizia_core::backend;
+/// The Vizia prelude, re-exported so a downstream crate can drive the exported test
+/// harness (`gui::testing::Harness`) without taking a direct dependency on `vizia_core`:
+/// the harness speaks in Vizia types (`Context`, `Entity`, `BoundingBox`, `WindowEvent`).
+pub use vizia_core::prelude;
+
+pub use dial::{Dial, DialEvent, DialModifiers};
+pub use fonts::REGULAR;
+pub use layout::{column, panel, row, spacer};
 pub use meter::Meter;
-pub use panel::param_panel;
+pub use panel::{PanelIssue, param_panel};
 pub use selector::{Selector, SelectorEvent};
 pub use slider::{SliderEvent, SliderLabels, SliderSignals, SliderTrack, labeled_slider};
-pub use sync::{SCROLL_IDLE, SYNC_INTERVAL, SyncTick, start_sync};
-pub use theme::{ThemeEvent, ThemeManager, install};
+pub use sync::{SCROLL_IDLE, SYNC_INTERVAL, SyncTick, TaskId, Ticker, start_sync};
+pub use theme::{ThemeError, ThemeEvent, ThemeManager, install};
 pub use toggle::Toggle;
