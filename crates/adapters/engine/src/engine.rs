@@ -886,7 +886,7 @@ impl<B: AudioBackend> NativeEngine<B> {
                 messages.push(Message::RemoveStem(previous.id));
             }
         }
-        if old.master.slots != spec.master.slots {
+        if !same_slots(&old.master.slots, &spec.master.slots) {
             let slots: Vec<&infamous_domain::EffectSlot> = spec.master.slots.iter().collect();
             let chain = ChainRuntime::build_collecting(&slots, 2, &registry, rate, &ctx.controls)
                 .map_err(port)?;
@@ -1094,21 +1094,43 @@ fn compensation(latencies: &HashMap<StemId, u32>) -> HashMap<StemId, u32> {
 
 /// True when both specs describe the same effect chain, so the compiled latency is the same.
 ///
-/// Whole `EffectSlot`s are compared, `params` and `state` included. `running.spec` is the
-/// *caller's baseline* — the last spec given to `load`, plus engine-side mix edits — and is
-/// never overwritten with live plugin values: those belong to the running instances.
-/// That is what lets a caller resend an unchanged spec without rebuilding its plugins, and
-/// why device recovery (`poll`) builds its instances from a snapshot of the controls but
-/// restores the baseline afterwards (review finding I1).
+/// `running.spec` is the *caller's baseline* — the last spec given to `load`, plus engine-side
+/// mix edits — and is never overwritten with live plugin values: those belong to the running
+/// instances. That is what lets a caller resend an unchanged spec without rebuilding its
+/// plugins, and why device recovery (`poll`) builds its instances from a snapshot of the
+/// controls but restores the baseline afterwards (review finding I1).
+///
+/// The slots themselves are compared by [`same_slot`], which ignores the values of a plugin
+/// slot: a plugin owns its values once it runs (the app moves them with `set_effect_param`),
+/// so a load that only carries new values must not restart it.
 ///
 /// Residual, closed by the caller: the first `apply_diff` that re-compiles a stem for
 /// another reason (bypass toggled, slot added or removed) re-creates its plugins from the
 /// *caller's* values. A caller that edits plugin parameters through `set_effect_param` must
 /// therefore keep those values in the spec it passes — the app shell records them in its
-/// `Project` (app-shell Tasks 8 and 16, which also make this comparison ignore plugin
-/// values).
+/// `Project` and captures the live state before a rebuild (app-shell Tasks 8 and 16).
 fn same_effects(a: &StemSpec, b: &StemSpec) -> bool {
-    a.channels == b.channels && a.input_slots == b.input_slots && a.insert_slots == b.insert_slots
+    a.channels == b.channels
+        && same_slots(&a.input_slots, &b.input_slots)
+        && same_slots(&a.insert_slots, &b.insert_slots)
+}
+
+/// True when two slots build the same effect.
+///
+/// A plugin slot is identified by its id, its kind and the bypass flag: its `params` and
+/// `state` are the values its instance was *built* with, and the plugin owns them from then
+/// on — the app moves them with `set_effect_param` and records them in its `Project`. A
+/// built-in effect is constructed from its `params`, so those are compared as well.
+fn same_slot(a: &EffectSlot, b: &EffectSlot) -> bool {
+    a.id == b.id
+        && a.kind == b.kind
+        && a.bypassed == b.bypassed
+        && (a.kind.plugin_id().is_some() || (a.params == b.params && a.state == b.state))
+}
+
+/// True when two chains hold the same slots in the same order.
+fn same_slots(a: &[EffectSlot], b: &[EffectSlot]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_slot(x, y))
 }
 
 impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
@@ -1287,7 +1309,7 @@ mod tests {
     use crate::live::build_live;
     use crate::testing::*;
     use infamous_application::{AudioEngine, SourceOpener};
-    use infamous_domain::{Channels, EffectKind, EffectSlot, SlotId};
+    use infamous_domain::{CLAP_KIND_PREFIX, Channels, EffectKind, EffectSlot, PluginId, SlotId};
     use infamous_units::FrameCount;
 
     fn engine(
@@ -2701,6 +2723,228 @@ mod tests {
         assert_eq!(
             rescale_resume((480_000, false, None), to, from),
             (441_000, false, None)
+        );
+    }
+
+    // --- Plugin values against a graph load ---------------------------------------------
+    //
+    // A plugin owns its values once it runs: `params` and `state` are the values its
+    // instance was *built* with, and the app moves them with `set_effect_param`. A load
+    // must therefore not compile the chain again just because those values differ — that
+    // would restart the plugin and glitch the audio. Everything else about a slot (its
+    // id, its kind, the bypass flag, its place in the chain) still decides.
+
+    /// A plugin slot: its kind names a CLAP plugin, so `EffectKind::plugin_id` finds it.
+    fn clap_slot(id: u32, plugin: &str, params: &[(&str, f32)]) -> EffectSlot {
+        EffectSlot {
+            id: SlotId(id),
+            kind: EffectKind::clap(&PluginId(plugin.to_owned())),
+            bypassed: false,
+            state: None,
+            params: params.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
+        }
+    }
+
+    /// One stem whose insert chain holds `slots`.
+    fn stem_with(slots: Vec<EffectSlot>) -> StemSpec {
+        let mut s = stem(1, "a", Channels::Mono, 1_000);
+        s.insert_slots = slots;
+        s
+    }
+
+    #[test]
+    fn plugin_slots_that_differ_only_in_values_count_as_the_same_chain() {
+        let a = stem_with(vec![clap_slot(1, "com.example.fake", &[("Gain", 0.1)])]);
+        let mut changed = clap_slot(1, "com.example.fake", &[("Gain", 0.9)]);
+        changed.state = Some(EffectState::new(vec![1, 2, 3]));
+        let b = stem_with(vec![changed]);
+        assert!(same_effects(&a, &b));
+    }
+
+    #[test]
+    fn a_plugin_slot_that_is_bypassed_added_or_re_kinded_is_a_different_chain() {
+        let base = stem_with(vec![clap_slot(1, "com.example.fake", &[])]);
+        let mut bypassed = base.clone();
+        bypassed.insert_slots[0].bypassed = true;
+        assert!(!same_effects(&base, &bypassed));
+        assert!(!same_effects(
+            &base,
+            &stem_with(vec![
+                clap_slot(1, "com.example.fake", &[]),
+                clap_slot(2, "com.example.fake", &[])
+            ])
+        ));
+        let mut other_kind = base.clone();
+        other_kind.insert_slots[0].kind = EffectKind::clap(&PluginId("com.example.other".into()));
+        assert!(!same_effects(&base, &other_kind));
+    }
+
+    #[test]
+    fn built_in_effects_still_compare_their_construction_parameters() {
+        let slot = |db: f32| EffectSlot {
+            id: SlotId(1),
+            kind: EffectKind("gain".into()),
+            bypassed: false,
+            state: None,
+            params: std::collections::BTreeMap::from([("db".to_owned(), db)]),
+        };
+        assert!(same_effects(
+            &stem_with(vec![slot(1.0)]),
+            &stem_with(vec![slot(1.0)])
+        ));
+        assert!(!same_effects(
+            &stem_with(vec![slot(1.0)]),
+            &stem_with(vec![slot(2.0)])
+        ));
+    }
+
+    /// An engine over one mono stem whose insert chain holds two plugin slots: slot 1 is
+    /// the one under test, slot 2 is the witness that shows whether the chain was compiled
+    /// again. The resolver is registered under the `clap:` prefix, so the slots are plugin
+    /// slots (`EffectKind::plugin_id`).
+    fn fake_clap_engine(plugin: FakePlugin) -> (NativeEngine<FakeBackend>, GraphSpec) {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let opener: Arc<dyn SourceOpener> =
+            Arc::new(opener(vec![("a", Channels::Mono, vec![0.2; 10_000])]));
+        let mut registry = EffectRegistry::with_builtin();
+        registry.register_resolver(CLAP_KIND_PREFIX, Arc::new(FakeResolver(plugin)));
+        let mut e = NativeEngine::new(
+            EngineConfig::default(),
+            Arc::new(registry),
+            opener,
+            backend.clone(),
+        );
+        let mut spec = one_stem(10_000);
+        spec.stems[0].insert_slots = vec![
+            clap_slot(1, "com.example.fake", &[]),
+            clap_slot(2, "com.example.witness", &[]),
+        ];
+        e.load(&spec).unwrap();
+        (e, spec)
+    }
+
+    /// How often the plugin of `slot` was created.
+    fn creations(created: &Arc<std::sync::Mutex<Vec<EffectSlot>>>, slot: SlotId) -> usize {
+        created
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.id == slot)
+            .count()
+    }
+
+    /// A graph load must not restart a running plugin just because its values changed.
+    #[test]
+    fn a_second_load_with_new_plugin_values_does_not_rebuild_the_plugin() {
+        let plugin = FakePlugin::new();
+        let created = Arc::clone(&plugin.created);
+        let (mut e, spec) = fake_clap_engine(plugin);
+        assert_eq!(creations(&created, SlotId(1)), 1, "the plugin was created");
+
+        let mut changed = spec.clone();
+        changed.stems[0].insert_slots[0]
+            .params
+            .insert("Gain".into(), 0.9);
+        e.load(&changed).unwrap();
+        assert_eq!(
+            creations(&created, SlotId(1)),
+            1,
+            "the plugin was rebuilt because its values changed"
+        );
+
+        changed.stems[0].insert_slots[0].state = Some(EffectState::new(vec![1, 2, 3]));
+        e.load(&changed).unwrap();
+        assert_eq!(
+            creations(&created, SlotId(1)),
+            1,
+            "the plugin was rebuilt because its state changed"
+        );
+    }
+
+    /// Only the values are ignored: a slot that is bypassed, added, removed or re-kinded
+    /// still compiles its chain again.
+    #[test]
+    fn a_bypassed_added_removed_or_re_kinded_plugin_slot_rebuilds_the_chain() {
+        let plugin = FakePlugin::new();
+        let created = Arc::clone(&plugin.created);
+        let (mut e, spec) = fake_clap_engine(plugin);
+        // The witness plugin is created again whenever the chain is compiled again.
+        let witness = SlotId(2);
+        assert_eq!(creations(&created, witness), 1, "the witness was created");
+
+        let mut bypassed = spec.clone();
+        bypassed.stems[0].insert_slots[0].bypassed = true;
+        e.load(&bypassed).unwrap();
+        assert_eq!(
+            creations(&created, witness),
+            2,
+            "a bypass does not rebuild the chain"
+        );
+
+        let mut added = spec.clone();
+        added.stems[0]
+            .insert_slots
+            .push(clap_slot(3, "com.example.third", &[]));
+        e.load(&added).unwrap();
+        assert_eq!(
+            creations(&created, witness),
+            3,
+            "an added slot does not rebuild the chain"
+        );
+
+        let mut removed = spec.clone();
+        removed.stems[0].insert_slots.remove(0);
+        e.load(&removed).unwrap();
+        assert_eq!(
+            creations(&created, witness),
+            4,
+            "a removed slot does not rebuild the chain"
+        );
+
+        let mut re_kinded = spec.clone();
+        re_kinded.stems[0].insert_slots[0].kind =
+            EffectKind::clap(&PluginId("com.example.other".into()));
+        e.load(&re_kinded).unwrap();
+        assert_eq!(
+            creations(&created, witness),
+            5,
+            "a re-kinded slot does not rebuild the chain"
+        );
+    }
+
+    /// The master chain is compared the same way: a plugin's values alone must not restart
+    /// it either.
+    #[test]
+    fn a_second_load_with_new_master_plugin_values_does_not_rebuild_the_master_chain() {
+        let plugin = FakePlugin::new();
+        let created = Arc::clone(&plugin.created);
+        let (mut e, mut spec) = fake_clap_engine(plugin);
+        spec.master.slots = vec![
+            clap_slot(3, "com.example.master", &[]),
+            clap_slot(4, "com.example.master_witness", &[]),
+        ];
+        e.load(&spec).unwrap();
+        let witness = SlotId(4);
+        let before = creations(&created, witness);
+        assert_eq!(before, 1, "the master plugin was created");
+
+        let mut changed = spec.clone();
+        changed.master.slots[0].params.insert("Gain".into(), 0.9);
+        e.load(&changed).unwrap();
+        assert_eq!(
+            creations(&created, witness),
+            before,
+            "the master chain was rebuilt because its plugin's values changed"
+        );
+
+        // A bypass is not a value: the master chain is compiled again.
+        let mut bypassed = changed.clone();
+        bypassed.master.slots[0].bypassed = true;
+        e.load(&bypassed).unwrap();
+        assert_eq!(
+            creations(&created, witness),
+            before + 1,
+            "a bypass does not rebuild the master chain"
         );
     }
 }
