@@ -19,22 +19,24 @@ failure, Task 21).
   `crates/application/src/session/{mod.rs,lifecycle.rs}`
 
 **Interfaces:**
-- Consumes: Tasks 3, 6–9 (`Project`, `SessionHandler`, `apply_project`, `ProjectRepository::{audio_dir,resolve_audio}`),
+- Consumes: Tasks 3, 6–9 (`Project`, `SessionHandler`, `apply_project`, `ProjectRepository::{audio_dir,cache_dir,resolve_audio}`),
   existing `CancelToken`, `PreparedSource`, `PrepareError`, `SourceInfo`.
 - Produces (`infamous_application`):
   - `JobId(pub u64)` (`Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord`);
     `JobKind(pub &'static str)` with consts `JobKind::IMPORT_STEM = "import-stem"`, `PREPARE_STEM = "prepare-stem"`, `EXPORT_MIX = "export-mix"`.
   - `JobContext` — `JobContext::new(cancel: CancelToken, progress: impl Fn(f32) + Send + Sync + 'static)`,
     `cancel(&self) -> &CancelToken`, `report(&self, fraction: f32)` (clamps to 0…1).
-  - `JobFailure(pub String)`; `JobOutput::{StemImported(ImportedStem), StemPrepared { stem: StemId, prepared: PreparedSource }, Exported { path: PathBuf, outcome: RenderOutcome }}` (`Debug, Clone, PartialEq`).
-  - `JobSpec { pub kind: JobKind, pub label: String, pub run: Box<dyn FnOnce(&JobContext) -> Result<JobOutput, JobFailure> + Send> }`.
+  - `JobFailure(pub String)` (a `thiserror` type); `JobOutput::{StemImported(ImportedStem), StemPrepared { stem: StemId, prepared: PreparedSource }, Exported { path: PathBuf, outcome: RenderOutcome }}` (`Debug, Clone, PartialEq`).
+  - `JobRun = Box<dyn FnOnce(&JobContext) -> Result<JobOutput, JobFailure> + Send>` (a type alias:
+    clippy denies `type_complexity`, and the raw type in the field is too complex for it);
+    `JobSpec { pub kind: JobKind, pub label: String, pub run: JobRun }`.
   - `JobEvent::{Progress { id, fraction: f32 }, Finished { id, output: JobOutput }, Failed { id, message: String }, Cancelled { id }}` (`Debug, Clone, PartialEq`).
   - `trait JobRunner { fn submit(&self, spec: JobSpec) -> JobId; fn cancel(&self, id: JobId); fn poll(&self) -> Vec<JobEvent>; }` (all `&self`, non-blocking).
   - `ImportRequest { pub source: PathBuf, pub audio_dir: PathBuf, pub cache_dir: PathBuf, pub rate: SampleRate }`;
     `ImportedStem { pub audio_file: String, pub content_hash: String, pub display_name: String, pub prepared: PreparedSource }`;
     `trait StemImporter: Send + Sync { fn import(&self, request: &ImportRequest, cancel: &CancelToken, progress: &mut dyn FnMut(f32)) -> Result<ImportedStem, PrepareError>; fn prepare(&self, audio_file: &Path, cache_dir: &Path, rate: SampleRate, cancel: &CancelToken, progress: &mut dyn FnMut(f32)) -> Result<PreparedSource, PrepareError>; }`.
   - `Command::{ImportStems(Vec<PathBuf>), RemoveStem(StemId), RenameStem { stem: StemId, name: String }, JobUpdate(JobEvent), CancelJob(JobId)}`.
-  - `Event::{JobStarted { id: JobId, kind: JobKind, label: String }, JobProgress { id: JobId, fraction: f32 }, JobFinished(JobId), JobFailed { id: JobId, label: String, message: String }, JobCancelled(JobId), StemAdded { stem: StemId }, StemReady { stem: StemId }, StemRemoved(StemId), StemRenamed { stem: StemId, name: String }, StemUnavailable { stem: StemId, reason: String }}`.
+  - `Event::{JobStarted { id: JobId, kind: JobKind, label: String }, JobProgress { id: JobId, fraction: f32 }, JobFinished(JobId), JobFailed { id: JobId, label: String, message: String }, JobCancelled(JobId), StemAdded { stem: StemId }, StemReady { stem: StemId }, StemRemoved(StemId), StemRenamed { stem: StemId, name: String }, StemUnavailable { stem: StemId, reason: String }, ExportFinished { path: PathBuf, outcome: RenderOutcome }}`.
   - `SessionHandler::with_jobs(self, runner: Rc<dyn JobRunner>, importer: Arc<dyn StemImporter>) -> Self`.
   - `fakes::{FakeJobRunner, FakeStemImporter}`.
 
@@ -53,12 +55,21 @@ pub struct JobContext {
 impl JobContext {
     /// A context reporting through `progress`.
     pub fn new(cancel: CancelToken, progress: impl Fn(f32) + Send + Sync + 'static) -> Self {
-        Self { cancel, progress: Box::new(progress) }
+        Self {
+            cancel,
+            progress: Box::new(progress),
+        }
     }
+
     /// Cooperative cancellation.
-    pub fn cancel(&self) -> &CancelToken { &self.cancel }
+    pub fn cancel(&self) -> &CancelToken {
+        &self.cancel
+    }
+
     /// Reports progress as a fraction; clamped to 0…1.
-    pub fn report(&self, fraction: f32) { (self.progress)(fraction.clamp(0.0, 1.0)); }
+    pub fn report(&self, fraction: f32) {
+        (self.progress)(fraction.clamp(0.0, 1.0));
+    }
 }
 ```
 
@@ -76,23 +87,37 @@ pub struct FakeJobRunner {
 
 impl FakeJobRunner {
     /// A runner with nothing queued.
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Labels of the jobs waiting to run, oldest first.
     pub fn pending_labels(&self) -> Vec<String> {
-        self.pending.borrow().iter().map(|(_, s)| s.label.clone()).collect()
+        self.pending
+            .borrow()
+            .iter()
+            .map(|(_, s)| s.label.clone())
+            .collect()
     }
+
     /// Kinds of the jobs waiting to run.
     pub fn pending_kinds(&self) -> Vec<JobKind> {
         self.pending.borrow().iter().map(|(_, s)| s.kind).collect()
     }
+
     /// Jobs `cancel` was called for.
-    pub fn cancelled(&self) -> Vec<JobId> { self.cancelled.borrow().clone() }
+    pub fn cancelled(&self) -> Vec<JobId> {
+        self.cancelled.borrow().clone()
+    }
+
     /// Runs the oldest waiting job on this thread and returns its terminal event
     /// (`Finished` or `Failed`); `None` when nothing waits.
     pub fn run_next(&self) -> Option<JobEvent> {
         let (id, spec) = {
             let mut pending = self.pending.borrow_mut();
-            if pending.is_empty() { return None; }
+            if pending.is_empty() {
+                return None;
+            }
             pending.remove(0)
         };
         let ctx = JobContext::new(CancelToken::new(), |_| {});
@@ -101,8 +126,11 @@ impl FakeJobRunner {
             Err(JobFailure(message)) => JobEvent::Failed { id, message },
         })
     }
+
     /// Queues an event for the next `poll`.
-    pub fn emit(&self, event: JobEvent) { self.events.borrow_mut().push(event); }
+    pub fn emit(&self, event: JobEvent) {
+        self.events.borrow_mut().push(event);
+    }
 }
 
 impl JobRunner for FakeJobRunner {
@@ -113,8 +141,14 @@ impl JobRunner for FakeJobRunner {
         self.pending.borrow_mut().push((id, spec));
         id
     }
-    fn cancel(&self, id: JobId) { self.cancelled.borrow_mut().push(id); }
-    fn poll(&self) -> Vec<JobEvent> { std::mem::take(&mut *self.events.borrow_mut()) }
+
+    fn cancel(&self, id: JobId) {
+        self.cancelled.borrow_mut().push(id);
+    }
+
+    fn poll(&self) -> Vec<JobEvent> {
+        std::mem::take(&mut *self.events.borrow_mut())
+    }
 }
 
 /// `StemImporter` over canned results; clones share state.
@@ -126,30 +160,57 @@ pub struct FakeStemImporter {
 
 impl FakeStemImporter {
     /// An importer that succeeds, naming the stem after the file.
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Every import and prepare fails with `message`.
-    pub fn fail_with(&self, message: &str) { *locked(&self.failing) = Some(message.to_owned()); }
+    pub fn fail_with(&self, message: &str) {
+        *locked(&self.failing) = Some(message.to_owned());
+    }
+
+    /// Stops failing.
+    pub fn clear_failure(&self) {
+        *locked(&self.failing) = None;
+    }
+
     /// Source paths imported so far.
-    pub fn imported(&self) -> Vec<PathBuf> { locked(&self.imported).clone() }
+    pub fn imported(&self) -> Vec<PathBuf> {
+        locked(&self.imported).clone()
+    }
 
     /// The prepared source the fake produces for any file: 1000 stereo frames.
     pub fn prepared(name: &str) -> PreparedSource {
         PreparedSource {
             key: CacheKey(format!("key-{name}")),
-            info: SourceInfo { frames: FrameCount(1_000), channels: Channels::Stereo, sample_rate: SampleRate(48_000) },
+            info: SourceInfo {
+                frames: FrameCount(1_000),
+                channels: Channels::Stereo,
+                sample_rate: SampleRate(48_000),
+            },
             from_cache: false,
         }
     }
 }
 
 impl StemImporter for FakeStemImporter {
-    fn import(&self, request: &ImportRequest, _c: &CancelToken, progress: &mut dyn FnMut(f32)) -> Result<ImportedStem, PrepareError> {
+    fn import(
+        &self,
+        request: &ImportRequest,
+        _cancel: &CancelToken,
+        progress: &mut dyn FnMut(f32),
+    ) -> Result<ImportedStem, PrepareError> {
         if let Some(message) = locked(&self.failing).clone() {
             return Err(PrepareError::Port(PortError(message)));
         }
         progress(0.5);
         locked(&self.imported).push(request.source.clone());
-        let name = request.source.file_stem().and_then(|s| s.to_str()).unwrap_or("stem").to_owned();
+        let name = request
+            .source
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("stem")
+            .to_owned();
         Ok(ImportedStem {
             audio_file: format!("audio/{name}.wav"),
             content_hash: format!("hash-{name}"),
@@ -157,11 +218,22 @@ impl StemImporter for FakeStemImporter {
             display_name: name,
         })
     }
-    fn prepare(&self, audio_file: &Path, _cache: &Path, _r: SampleRate, _c: &CancelToken, _p: &mut dyn FnMut(f32)) -> Result<PreparedSource, PrepareError> {
+
+    fn prepare(
+        &self,
+        audio_file: &Path,
+        _cache_dir: &Path,
+        _rate: SampleRate,
+        _cancel: &CancelToken,
+        _progress: &mut dyn FnMut(f32),
+    ) -> Result<PreparedSource, PrepareError> {
         if let Some(message) = locked(&self.failing).clone() {
             return Err(PrepareError::Port(PortError(message)));
         }
-        let name = audio_file.file_stem().and_then(|s| s.to_str()).unwrap_or("stem");
+        let name = audio_file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("stem");
         Ok(Self::prepared(name))
     }
 }
@@ -172,10 +244,17 @@ Run `cargo build -p infamous-application --features fakes` — Expected: compile
 - [ ] **Step 2: Write the failing tests**
 
 Append to the session test module (reuse `session()` from Task 9; add
-`use crate::fakes::{FakeJobRunner, FakeStemImporter}; use crate::job_ports::{JobEvent, JobId, JobKind, JobOutput}; use std::rc::Rc; use std::sync::Arc;`):
+`use crate::fakes::{FakeJobRunner, FakeStemImporter}; use crate::job_ports::{JobEvent, JobId, JobKind}; use std::rc::Rc;`):
 
 ```rust
-    fn with_jobs() -> (SessionHandler<FakeEngine>, FakeEngine, FakeProjectRepository, FakeJobRunner, FakeStemImporter) {
+    /// A handler that has a job runner and an importer.
+    fn with_jobs() -> (
+        SessionHandler<FakeEngine>,
+        FakeEngine,
+        FakeProjectRepository,
+        FakeJobRunner,
+        FakeStemImporter,
+    ) {
         let engine = FakeEngine::new();
         let repo = FakeProjectRepository::new();
         let runner = FakeJobRunner::new();
@@ -186,11 +265,16 @@ Append to the session test module (reuse `session()` from Task 9; add
         (h, engine, repo, runner, importer)
     }
 
+    /// Asks the session to import the named files.
     fn import(h: &mut SessionHandler<FakeEngine>, names: &[&str]) -> Vec<Event> {
-        let paths = names.iter().map(|n| PathBuf::from(format!("/in/{n}.wav"))).collect();
+        let paths = names
+            .iter()
+            .map(|n| PathBuf::from(format!("/in/{n}.wav")))
+            .collect();
         run(h, Command::ImportStems(paths)).unwrap()
     }
 
+    /// Runs the oldest waiting job and hands its result to the session.
     fn finish_next(h: &mut SessionHandler<FakeEngine>, runner: &FakeJobRunner) -> Vec<Event> {
         let event = runner.run_next().expect("a waiting job");
         run(h, Command::JobUpdate(event)).unwrap()
@@ -203,9 +287,17 @@ Append to the session test module (reuse `session()` from Task 9; add
         let calls = engine.calls().len();
         let events = import(&mut h, &["kick", "snare"]);
         assert_eq!(events.len(), 2);
-        assert!(matches!(&events[0], Event::JobStarted { kind, label, .. } if *kind == JobKind::IMPORT_STEM && label == "Import kick.wav"));
-        assert_eq!(runner.pending_labels(), ["Import kick.wav", "Import snare.wav"]);
-        assert!(importer.imported().is_empty(), "nothing ran on the calling thread");
+        assert!(
+            matches!(&events[0], Event::JobStarted { kind, label, .. } if *kind == JobKind::IMPORT_STEM && label == "Import kick.wav")
+        );
+        assert_eq!(
+            runner.pending_labels(),
+            ["Import kick.wav", "Import snare.wav"]
+        );
+        assert!(
+            importer.imported().is_empty(),
+            "nothing ran on the calling thread"
+        );
         assert_eq!(engine.calls().len(), calls);
         assert!(h.project().unwrap().stems().is_empty());
     }
@@ -218,7 +310,12 @@ Append to the session test module (reuse `session()` from Task 9; add
         let events = finish_next(&mut h, &runner);
         assert!(events.iter().any(|e| matches!(e, Event::JobFinished(_))));
         assert!(events.contains(&Event::StemAdded { stem: StemId(1) }));
-        assert!(events.iter().any(|e| matches!(e, Event::ProjectChanged(p) if p.stems().len() == 1)), "the UI rebuilds from this");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::ProjectChanged(p) if p.stems().len() == 1)),
+            "the UI rebuilds from this"
+        );
         let stem = h.project().unwrap().stem(StemId(1)).unwrap();
         assert_eq!(stem.name, "kick");
         assert_eq!(stem.source.audio_file.as_deref(), Some("audio/kick.wav"));
@@ -245,10 +342,13 @@ Append to the session test module (reuse `session()` from Task 9; add
         import(&mut h, &["broken"]);
         let calls = engine.calls().len();
         let events = finish_next(&mut h, &runner);
-        assert!(matches!(&events[0], Event::JobFailed { label, message, .. } if label == "Import broken.wav" && message.contains("unsupported format")));
+        assert!(
+            matches!(&events[0], Event::JobFailed { label, message, .. } if label == "Import broken.wav" && message.contains("unsupported format"))
+        );
         assert!(h.project().unwrap().stems().is_empty());
         assert_eq!(engine.calls().len(), calls);
-        // the importer itself removes what it copied (Task 21); the session must not remove a file it never knew
+        // the importer itself removes what it copied (Task 21); the session must not remove
+        // a file it never knew
     }
 
     #[test]
@@ -257,7 +357,13 @@ Append to the session test module (reuse `session()` from Task 9; add
         new_project(&mut h);
         import(&mut h, &["kick"]);
         let late = runner.run_next().unwrap();
-        run(&mut h, Command::CloseProject { discard_changes: true }).unwrap();
+        run(
+            &mut h,
+            Command::CloseProject {
+                discard_changes: true,
+            },
+        )
+        .unwrap();
         new_project(&mut h);
         let calls = engine.calls().len();
         let events = run(&mut h, Command::JobUpdate(late)).unwrap();
@@ -269,7 +375,13 @@ Append to the session test module (reuse `session()` from Task 9; add
     #[test]
     fn importing_needs_a_project() {
         let (mut h, _, _, _, _) = with_jobs();
-        assert_eq!(run(&mut h, Command::ImportStems(vec![PathBuf::from("/in/a.wav")])), Err(AppError::NoProject));
+        assert_eq!(
+            run(
+                &mut h,
+                Command::ImportStems(vec![PathBuf::from("/in/a.wav")])
+            ),
+            Err(AppError::NoProject)
+        );
     }
 
     #[test]
@@ -279,10 +391,17 @@ Append to the session test module (reuse `session()` from Task 9; add
         import(&mut h, &["a"]);
         let id = JobId(1);
         assert_eq!(
-            run(&mut h, Command::JobUpdate(JobEvent::Progress { id, fraction: 0.25 })).unwrap(),
+            run(
+                &mut h,
+                Command::JobUpdate(JobEvent::Progress { id, fraction: 0.25 })
+            )
+            .unwrap(),
             vec![Event::JobProgress { id, fraction: 0.25 }]
         );
-        assert_eq!(run(&mut h, Command::JobUpdate(JobEvent::Cancelled { id })).unwrap(), vec![Event::JobCancelled(id)]);
+        assert_eq!(
+            run(&mut h, Command::JobUpdate(JobEvent::Cancelled { id })).unwrap(),
+            vec![Event::JobCancelled(id)]
+        );
         run(&mut h, Command::CancelJob(id)).unwrap();
         assert_eq!(runner.cancelled(), vec![id]);
     }
@@ -299,13 +418,29 @@ Append to the session test module (reuse `session()` from Task 9; add
         parts.stems[0].source.audio_file = Some("audio/kick.wav".into());
         opened.project = Project::restore(parts).unwrap();
         repo.will_open(opened);
-        let events = run(&mut h, Command::OpenProject { path: PathBuf::from("/music/Old.infamous"), read_only: false }).unwrap();
-        assert!(events.iter().any(|e| matches!(e, Event::JobStarted { kind, .. } if *kind == JobKind::PREPARE_STEM)));
+        let events = run(
+            &mut h,
+            Command::OpenProject {
+                path: PathBuf::from("/music/Old.infamous"),
+                read_only: false,
+            },
+        )
+        .unwrap();
+        assert!(events.iter().any(
+            |e| matches!(e, Event::JobStarted { kind, .. } if *kind == JobKind::PREPARE_STEM)
+        ));
         let done = finish_next(&mut h, &runner);
         assert!(done.contains(&Event::StemReady { stem: id }));
         assert!(matches!(engine.calls().last(), Some(EngineCall::Load(g)) if g.stems.len() == 1));
         // preparing is not a user edit
-        assert!(run(&mut h, Command::Undo).unwrap().contains(&Event::HistoryChanged { can_undo: false, can_redo: false }));
+        assert!(
+            run(&mut h, Command::Undo)
+                .unwrap()
+                .contains(&Event::HistoryChanged {
+                    can_undo: false,
+                    can_redo: false
+                })
+        );
     }
 
     #[test]
@@ -314,14 +449,30 @@ Append to the session test module (reuse `session()` from Task 9; add
         new_project(&mut h);
         import(&mut h, &["kick"]);
         finish_next(&mut h, &runner);
-        let renamed = run(&mut h, Command::RenameStem { stem: StemId(1), name: "Kick 2".into() }).unwrap();
-        assert_eq!(renamed[0], Event::StemRenamed { stem: StemId(1), name: "Kick 2".into() });
+        let renamed = run(
+            &mut h,
+            Command::RenameStem {
+                stem: StemId(1),
+                name: "Kick 2".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            renamed[0],
+            Event::StemRenamed {
+                stem: StemId(1),
+                name: "Kick 2".into()
+            }
+        );
         let removed = run(&mut h, Command::RemoveStem(StemId(1))).unwrap();
         assert_eq!(removed[0], Event::StemRemoved(StemId(1)));
         assert!(h.project().unwrap().stems().is_empty());
         run(&mut h, Command::Undo).unwrap();
         assert_eq!(h.project().unwrap().stem(StemId(1)).unwrap().name, "Kick 2");
-        assert_eq!(run(&mut h, Command::RemoveStem(StemId(9))), Err(AppError::UnknownStem(StemId(9))));
+        assert_eq!(
+            run(&mut h, Command::RemoveStem(StemId(9))),
+            Err(AppError::UnknownStem(StemId(9)))
+        );
     }
 ```
 
@@ -344,25 +495,45 @@ A missing runner/importer is an error `AppError::Port { port: "JobRunner", messa
 
 ```rust
 //! Importing stems, preparing them and applying job results.
+//!
+//! Importing never blocks the session (spec S12): the command submits one job per file and
+//! returns, and the result comes back later as a job event. A result that belongs to an
+//! older epoch — a project that was closed or replaced in the meantime — is dropped, so a
+//! late import can never add a stem to the wrong project.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use infamous_domain::{PreparedStem, Project, StemId, StemSource};
+use infamous_domain::{PreparedStem, StemId, StemSource};
 
 use super::{InFlight, SessionHandler};
 use crate::command::Command;
 use crate::engine_ports::AudioEngine;
 use crate::error::AppError;
 use crate::event::Event;
-use crate::job_ports::{ImportRequest, JobEvent, JobFailure, JobId, JobKind, JobOutput, JobSpec, ImportedStem};
+use crate::job_ports::{
+    ImportRequest, ImportedStem, JobEvent, JobFailure, JobId, JobKind, JobOutput, JobRunner,
+    JobSpec,
+};
 use crate::prepare_source::PreparedSource;
 
+/// The label a job carries: what the user sees while it runs.
 fn file_label(prefix: &str, path: &Path) -> String {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
     format!("{prefix} {name}")
 }
 
+/// The prepared audio as the project holds it.
+fn prepared_stem(prepared: &PreparedSource) -> PreparedStem {
+    PreparedStem {
+        key: prepared.key.clone(),
+        channels: prepared.info.channels,
+        frames: prepared.info.frames,
+    }
+}
+
 impl<E: AudioEngine> SessionHandler<E> {
+    /// The commands that import stems, rename them, remove them and report job results.
     pub(super) fn handle_import(&mut self, command: &Command) -> Result<Vec<Event>, AppError> {
         match command {
             Command::ImportStems(paths) => self.import_stems(paths),
@@ -380,25 +551,56 @@ impl<E: AudioEngine> SessionHandler<E> {
         }
     }
 
-    fn runner(&self) -> Result<&std::rc::Rc<dyn crate::job_ports::JobRunner>, AppError> {
-        self.jobs.as_ref().ok_or(AppError::Port { port: "JobRunner", message: "no job runner is configured".into() })
+    /// The runner the jobs go to.
+    ///
+    /// The sibling modules of the session (the export job) submit their jobs the same way.
+    pub(super) fn runner(&self) -> Result<&Rc<dyn JobRunner>, AppError> {
+        self.jobs.as_ref().ok_or(AppError::Port {
+            port: "JobRunner",
+            message: "no job runner is configured".into(),
+        })
     }
 
-    fn start(&mut self, spec: JobSpec) -> Result<Event, AppError> {
-        let (kind, label) = (spec.kind, spec.label.clone());
+    /// Hands a job to the runner and remembers it as running.
+    pub(super) fn start(&mut self, spec: JobSpec) -> Result<Event, AppError> {
+        let kind = spec.kind;
+        let label = spec.label.clone();
         let id = self.runner()?.submit(spec);
-        self.in_flight.insert(id, InFlight { epoch: self.epoch, label: label.clone(), kind });
+        self.in_flight.insert(
+            id,
+            InFlight {
+                epoch: self.epoch,
+                label: label.clone(),
+                kind,
+            },
+        );
         Ok(Event::JobStarted { id, kind, label })
     }
 
+    /// Submits one import job per file and returns at once.
     fn import_stems(&mut self, paths: &[PathBuf]) -> Result<Vec<Event>, AppError> {
-        let rate = self.project.as_ref().ok_or(AppError::NoProject)?.sample_rate();
+        let rate = self
+            .project
+            .as_ref()
+            .ok_or(AppError::NoProject)?
+            .sample_rate();
         let audio_dir = self.repository.audio_dir()?;
         let cache_dir = self.repository.cache_dir()?;
-        let importer = self.importer.clone().ok_or(AppError::Port { port: "StemImporter", message: "no importer is configured".into() })?;
+        let importer = self.importer.clone().ok_or(AppError::Port {
+            port: "StemImporter",
+            message: "no importer is configured".into(),
+        })?;
         let mut events = Vec::new();
         for source in paths {
-            let (importer, request) = (importer.clone(), ImportRequest { source: source.clone(), audio_dir: audio_dir.clone(), cache_dir: cache_dir.clone(), rate });
+            let request = ImportRequest {
+                source: source.clone(),
+                audio_dir: audio_dir.clone(),
+                cache_dir: cache_dir.clone(),
+                rate,
+            };
+            // The job owns everything it needs: the session never crosses into the worker
+            // thread.
+            let importer = importer.clone();
             let spec = JobSpec {
                 kind: JobKind::IMPORT_STEM,
                 label: file_label("Import", source),
@@ -416,106 +618,155 @@ impl<E: AudioEngine> SessionHandler<E> {
 
     /// Submits a prepare job for every stem that has an audio file but no decoded audio.
     pub(super) fn prepare_missing_stems(&mut self) -> Vec<Event> {
-        let Some(project) = self.project.as_ref() else { return Vec::new() };
+        let Some(project) = self.project.as_ref() else {
+            return Vec::new();
+        };
         let rate = project.sample_rate();
-        let Ok(cache_dir) = self.repository.cache_dir() else { return Vec::new() };
+        let Ok(cache_dir) = self.repository.cache_dir() else {
+            return Vec::new();
+        };
         let wanted: Vec<(StemId, String)> = project
             .stems()
             .iter()
             .filter(|s| s.prepared.is_none())
             .filter_map(|s| s.source.audio_file.clone().map(|f| (s.id, f)))
             .collect();
-        let (Some(importer), true) = (self.importer.clone(), self.jobs.is_some()) else { return Vec::new() };
+        let (Some(importer), true) = (self.importer.clone(), self.jobs.is_some()) else {
+            return Vec::new();
+        };
         let mut events = Vec::new();
         for (stem, relative) in wanted {
             let path = match self.repository.resolve_audio(&relative) {
                 Ok(path) => path,
                 Err(error) => {
-                    events.push(Event::StemUnavailable { stem, reason: error.to_string() });
+                    events.push(Event::StemUnavailable {
+                        stem,
+                        reason: error.to_string(),
+                    });
                     continue;
                 }
             };
             let importer = importer.clone();
             let cache_dir = cache_dir.clone();
-            let label = file_label("Prepare", &path);
             let spec = JobSpec {
                 kind: JobKind::PREPARE_STEM,
-                label,
+                label: file_label("Prepare", &path),
                 run: Box::new(move |ctx| {
                     importer
-                        .prepare(&path, &cache_dir, rate, ctx.cancel(), &mut |f| ctx.report(f))
+                        .prepare(&path, &cache_dir, rate, ctx.cancel(), &mut |f| {
+                            ctx.report(f)
+                        })
                         .map(|prepared| JobOutput::StemPrepared { stem, prepared })
                         .map_err(|e| JobFailure(e.to_string()))
                 }),
             };
             match self.start(spec) {
                 Ok(event) => events.push(event),
-                Err(error) => events.push(Event::StemUnavailable { stem, reason: error.to_string() }),
+                Err(error) => events.push(Event::StemUnavailable {
+                    stem,
+                    reason: error.to_string(),
+                }),
             }
         }
         events
     }
 
+    /// Takes a job's report and turns it into events.
     fn job_update(&mut self, event: &JobEvent) -> Result<Vec<Event>, AppError> {
         let id = match event {
-            JobEvent::Progress { id, .. } | JobEvent::Finished { id, .. } | JobEvent::Failed { id, .. } | JobEvent::Cancelled { id } => *id,
+            JobEvent::Progress { id, .. }
+            | JobEvent::Finished { id, .. }
+            | JobEvent::Failed { id, .. }
+            | JobEvent::Cancelled { id } => *id,
         };
-        let Some(info) = self.in_flight.get(&id) else { return Ok(Vec::new()) };
-        if info.epoch != self.epoch {
+        let Some(info) = self.in_flight.get(&id) else {
+            // A job the session does not know: it belongs to a project that is gone.
+            return Ok(Vec::new());
+        };
+        let (epoch, kind, label) = (info.epoch, info.kind, info.label.clone());
+        if epoch != self.epoch {
+            // The project was closed or replaced while the job ran: its result belongs to a
+            // project that is not open any more.
             self.in_flight.remove(&id);
             return Ok(Vec::new());
         }
         match event {
-            JobEvent::Progress { fraction, .. } => Ok(vec![Event::JobProgress { id, fraction: *fraction }]),
+            JobEvent::Progress { fraction, .. } => Ok(vec![Event::JobProgress {
+                id,
+                fraction: *fraction,
+            }]),
             JobEvent::Cancelled { .. } => {
                 self.in_flight.remove(&id);
                 Ok(vec![Event::JobCancelled(id)])
             }
             JobEvent::Failed { message, .. } => {
-                let label = self.in_flight.remove(&id).map(|i| i.label).unwrap_or_default();
-                Ok(vec![Event::JobFailed { id, label, message: message.clone() }])
+                self.in_flight.remove(&id);
+                tracing::warn!(job = id.0, kind = kind.0, %message, "a job failed");
+                Ok(vec![Event::JobFailed {
+                    id,
+                    label,
+                    message: message.clone(),
+                }])
             }
             JobEvent::Finished { output, .. } => {
-                let info = self.in_flight.remove(&id);
-                let label = info.map(|i| i.label).unwrap_or_default();
+                self.in_flight.remove(&id);
                 self.finish(id, &label, output)
             }
         }
     }
 
-    fn finish(&mut self, id: JobId, label: &str, output: &JobOutput) -> Result<Vec<Event>, AppError> {
+    /// Applies what a finished job produced.
+    fn finish(
+        &mut self,
+        id: JobId,
+        label: &str,
+        output: &JobOutput,
+    ) -> Result<Vec<Event>, AppError> {
         match output {
             JobOutput::StemImported(imported) => match self.add_imported(imported) {
                 Ok(mut events) => {
                     events.insert(0, Event::JobFinished(id));
                     Ok(events)
                 }
-                Err(error) => Ok(vec![Event::JobFailed { id, label: label.to_owned(), message: error.to_string() }]),
+                Err(error) => Ok(vec![Event::JobFailed {
+                    id,
+                    label: label.to_owned(),
+                    message: error.to_string(),
+                }]),
             },
             JobOutput::StemPrepared { stem, prepared } => {
                 if self.project.as_ref().and_then(|p| p.stem(*stem)).is_none() {
+                    // The stem is gone: there is nothing to prepare it for.
                     return Ok(vec![Event::JobFinished(id)]);
                 }
                 let mut next = self.project.clone().ok_or(AppError::NoProject)?;
                 next.set_prepared(*stem, prepared_stem(prepared))?;
                 self.apply_project(next)?;
+                // Preparing is not a user edit: it is not a step in the history.
                 let mut events = vec![Event::JobFinished(id), Event::StemReady { stem: *stem }];
                 events.extend(self.project_changed());
                 Ok(events)
             }
             JobOutput::Exported { path, outcome } => Ok(vec![
                 Event::JobFinished(id),
-                Event::ExportFinished { path: path.clone(), outcome: *outcome },
+                Event::ExportFinished {
+                    path: path.clone(),
+                    outcome: *outcome,
+                },
             ]),
         }
     }
 
+    /// Adds an imported stem to the project; the stem is prepared before it is in the graph.
     fn add_imported(&mut self, imported: &ImportedStem) -> Result<Vec<Event>, AppError> {
         let before = self.snapshot();
         let mut next = self.project.clone().ok_or(AppError::NoProject)?;
         let stem = next.add_stem(
             imported.display_name.clone(),
-            StemSource { audio_file: Some(imported.audio_file.clone()), content_hash: Some(imported.content_hash.clone()) },
+            StemSource {
+                audio_file: Some(imported.audio_file.clone()),
+                content_hash: Some(imported.content_hash.clone()),
+            },
         )?;
         next.set_prepared(stem, prepared_stem(&imported.prepared))?;
         self.apply_project(next)?;
@@ -524,9 +775,13 @@ impl<E: AudioEngine> SessionHandler<E> {
         Ok(self.commit_edit(before, events))
     }
 
+    /// Takes a stem out of the project.
+    ///
+    /// The copied file stays in the project folder: an undo brings the stem back, and its
+    /// audio must still be there.
     fn remove_stem(&mut self, stem: StemId) -> Result<Vec<Event>, AppError> {
         let before = self.snapshot();
-        let mut next = self.project.clone().ok_or(AppError::UnknownStem(stem))?;
+        let mut next = self.project.clone().ok_or(AppError::NoProject)?;
         next.remove_stem(stem)?;
         self.apply_project(next)?;
         let mut events = vec![Event::StemRemoved(stem)];
@@ -534,23 +789,23 @@ impl<E: AudioEngine> SessionHandler<E> {
         Ok(self.commit_edit(before, events))
     }
 
+    /// Gives a stem another name.
     fn rename_stem(&mut self, stem: StemId, name: &str) -> Result<Vec<Event>, AppError> {
         let before = self.snapshot();
-        let mut next = self.project.clone().ok_or(AppError::UnknownStem(stem))?;
+        let mut next = self.project.clone().ok_or(AppError::NoProject)?;
         next.rename_stem(stem, name.to_owned())?;
         self.apply_project(next)?;
-        let mut events = vec![Event::StemRenamed { stem, name: name.to_owned() }];
+        let mut events = vec![Event::StemRenamed {
+            stem,
+            name: name.to_owned(),
+        }];
         events.extend(self.project_changed());
         Ok(self.commit_edit(before, events))
     }
 }
-
-fn prepared_stem(prepared: &PreparedSource) -> PreparedStem {
-    PreparedStem { key: prepared.key.clone(), channels: prepared.info.channels, frames: prepared.info.frames }
-}
 ```
 
-(Drop the `Project` import if clippy reports it unused.) `Event::ExportFinished { path: PathBuf, outcome: RenderOutcome }`
+The `Project` import is dropped (clippy reports it unused). `Event::ExportFinished { path: PathBuf, outcome: RenderOutcome }`
 is declared in this task's `event.rs` change (it is produced by Task 12 but the output enum already
 carries it); `RenderOutcome` is `Copy`.
 
@@ -566,6 +821,60 @@ Run: `cargo test -p infamous-application --features fakes` — Expected: all pas
 
 ```bash
 mise run rs-check
-git add -A crates
+git add -A crates docs
 git commit -m "feat(application): background stem import and preparation through a job runner"
 ```
+
+## Deviations from the plan (as of the commit that implemented this task)
+
+The plan was written against an older idea of the code; the code that was found is the
+authority. Every difference is listed here.
+
+1. **`CancelToken` lives in `crates/application/src/source_ports.rs`** (re-exported at the
+   crate root as `infamous_application::CancelToken`), not in a job module. It is
+   `Clone + Send + Sync` (`Arc<AtomicBool>`), so it can be handed to a worker thread.
+2. **`PreparedSource` and `PrepareError` live in `crates/application/src/prepare_source.rs`**
+   (a private module, re-exported at the crate root). `PreparedSource` is
+   `{ key: CacheKey, info: SourceInfo, from_cache: bool }` and `PrepareError` is
+   `{ Port(PortError), Cancelled, Empty }` — the plan's `PrepareError::Port(PortError(...))` is
+   what the fake importer returns, and its `Display` is the adapter's message, so the job
+   failure carries it verbatim.
+3. **`ProjectRepository` has four audio methods**: `audio_dir`, `cache_dir`, `resolve_audio`
+   and `remove_audio`. The plan's "Consumes" list named only two of them; `cache_dir` is
+   needed for the `ImportRequest` and for the prepare jobs.
+4. **`JobSpec::run` needed a type alias.** The raw type
+   `Box<dyn FnOnce(&JobContext) -> Result<JobOutput, JobFailure> + Send>` in the struct field
+   trips clippy's `type_complexity`, which the workspace denies. The field is now
+   `pub run: JobRun` with `pub type JobRun = Box<dyn FnOnce(&JobContext) -> ... + Send>;`.
+5. **`JobFailure` is a `thiserror` type** (`#[error("{0}")]`), so a job failure can be
+   reported like every other error of the crate. It is still `JobFailure(pub String)`.
+6. **A missing project is `AppError::NoProject`, not `AppError::UnknownStem`.** The plan's
+   `remove_stem` used `self.project.clone().ok_or(AppError::UnknownStem(stem))?`, which
+   blamed the stem for a missing project. The unknown stem is still reported as
+   `AppError::UnknownStem` — it comes from `Project::remove_stem` and the `From<ProjectError>`
+   mapping.
+7. **`InFlight::kind` is read** (in the `tracing::warn!` that reports a failed job). An
+   unread field is dead code, and the gate runs clippy with `-D warnings`.
+8. **`Event::ExportFinished` is declared in this task**, as the plan said; `JobOutput::Exported`
+   already carried it.
+9. **The fake importer got a `clear_failure()`** (like every other fake in `fakes.rs`); the
+   plan did not list it.
+10. **`RemoveStem` does not remove the copied file.** The plan's snippet does not, and it
+    should not: an undo brings the stem back, and its audio file has to be there. The
+    importer removes what it copied when it fails (Task 21) — the session never removes a
+    file it does not know.
+11. **The epoch guard has two layers.** `install` and `detach` bump `epoch` *and* clear
+    `in_flight`, and `job_update` compares the epoch of the job with the current one. The
+    first layer alone drops a stale result; the second is the belt to its braces. Both were
+    verified: with the two of them removed, the late result of an import that ran while the
+    project was closed adds a stem to the *new* project, and
+    `a_result_from_a_closed_project_is_dropped` fails.
+    `load_graph` (Task 6) replaces the open project as well, so it bumps the epoch and clears
+    `in_flight` too — the plan only named `install` and `detach`.
+12. **The plan's snippets were not rustfmt-clean**; the task file now carries the code as it
+    was written (spliced in from the sources).
+13. **`SessionHandler::runner` and `SessionHandler::start` are `pub(super)`** (inside
+    `session`), not private to `session::import.rs`: the export job of Task 12 submits its
+    job the same way, and `JobOutput::Exported` is already turned into
+    `Event::ExportFinished` by the job result path of this task.
+

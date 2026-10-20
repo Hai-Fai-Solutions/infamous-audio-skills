@@ -6,10 +6,13 @@
 
 mod effects;
 mod history;
+mod import;
 mod lifecycle;
 mod mix;
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use infamous_domain::Project;
@@ -19,6 +22,7 @@ use crate::engine_ports::AudioEngine;
 use crate::error::AppError;
 use crate::event::Event;
 use crate::history::History;
+use crate::job_ports::{JobId, JobKind, JobRunner, StemImporter};
 use crate::pipeline::CommandHandler;
 use crate::ports::PortError;
 use crate::storage_ports::{
@@ -42,6 +46,24 @@ pub struct SessionHandler<E> {
     read_only: bool,
     /// Whether the last command saw unsaved changes.
     last_dirty: bool,
+    /// The runner that runs the background jobs.
+    jobs: Option<Rc<dyn JobRunner>>,
+    /// The importer that copies files into the project folder.
+    importer: Option<Arc<dyn StemImporter>>,
+    /// Bumped by every open and close; a job result from an older epoch is dropped.
+    epoch: u64,
+    /// The jobs that are running, and the epoch they belong to.
+    in_flight: HashMap<JobId, InFlight>,
+}
+
+/// A job that is running.
+struct InFlight {
+    /// The epoch the job was started in.
+    epoch: u64,
+    /// What the user sees while it runs.
+    label: String,
+    /// What kind of job it is.
+    kind: JobKind,
 }
 
 /// The storage of a session that has none: every call fails.
@@ -120,12 +142,26 @@ impl<E: AudioEngine> SessionHandler<E> {
             saved: None,
             read_only: false,
             last_dirty: false,
+            jobs: None,
+            importer: None,
+            epoch: 0,
+            in_flight: HashMap::new(),
         }
     }
 
     /// A handler that keeps its projects in `repository`.
     pub fn with_repository(mut self, repository: Box<dyn ProjectRepository>) -> Self {
         self.repository = repository;
+        self
+    }
+
+    /// A handler that runs its background jobs in `runner` and imports files with `importer`.
+    ///
+    /// The session itself never runs a job: it submits it and returns (spec S12), so the
+    /// pump never waits for a file to be copied or decoded.
+    pub fn with_jobs(mut self, runner: Rc<dyn JobRunner>, importer: Arc<dyn StemImporter>) -> Self {
+        self.jobs = Some(runner);
+        self.importer = Some(importer);
         self
     }
 
@@ -245,6 +281,11 @@ impl<E: AudioEngine> SessionHandler<E> {
             | Command::SaveProject
             | Command::CloseProject { .. }
             | Command::Autosave => self.handle_lifecycle(command),
+            Command::ImportStems(_)
+            | Command::RemoveStem(_)
+            | Command::RenameStem { .. }
+            | Command::JobUpdate(_)
+            | Command::CancelJob(_) => self.handle_import(command),
             other => Err(AppError::Port {
                 port: "SessionHandler",
                 message: format!("not a session command: {}", other.kind()),
@@ -258,8 +299,10 @@ mod tests {
     use super::*;
     use crate::engine_ports::EffectParam;
     use crate::fakes::{
-        EngineCall, FakeCacheLocation, FakeEngine, FakeProjectRepository, RepositoryCall,
+        EngineCall, FakeCacheLocation, FakeEngine, FakeJobRunner, FakeProjectRepository,
+        FakeStemImporter, RepositoryCall,
     };
+    use crate::job_ports::{JobEvent, JobId, JobKind};
     use crate::storage_ports::{OpenMode, OpenedProject, StorageError};
     use infamous_domain::{
         BusId, CacheKey, ChainSection, ChainTarget, Channels, EffectKind, EffectSlot, EffectState,
@@ -268,6 +311,7 @@ mod tests {
     };
     use infamous_units::{Db, FrameCount, SampleRate};
     use std::path::PathBuf;
+    use std::rc::Rc;
     use std::sync::Arc;
 
     /// A stem with the given id.
@@ -1715,5 +1759,233 @@ mod tests {
         let events = run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
         assert!(!events.iter().any(|e| matches!(e, Event::DirtyChanged(_))));
         assert_eq!(run(&mut h, Command::SaveProject), Err(AppError::NoProject));
+    }
+
+    /// A handler that has a job runner and an importer.
+    fn with_jobs() -> (
+        SessionHandler<FakeEngine>,
+        FakeEngine,
+        FakeProjectRepository,
+        FakeJobRunner,
+        FakeStemImporter,
+    ) {
+        let engine = FakeEngine::new();
+        let repo = FakeProjectRepository::new();
+        let runner = FakeJobRunner::new();
+        let importer = FakeStemImporter::new();
+        let h = SessionHandler::new(engine.clone())
+            .with_repository(Box::new(repo.clone()))
+            .with_jobs(Rc::new(runner.clone()), Arc::new(importer.clone()));
+        (h, engine, repo, runner, importer)
+    }
+
+    /// Asks the session to import the named files.
+    fn import(h: &mut SessionHandler<FakeEngine>, names: &[&str]) -> Vec<Event> {
+        let paths = names
+            .iter()
+            .map(|n| PathBuf::from(format!("/in/{n}.wav")))
+            .collect();
+        run(h, Command::ImportStems(paths)).unwrap()
+    }
+
+    /// Runs the oldest waiting job and hands its result to the session.
+    fn finish_next(h: &mut SessionHandler<FakeEngine>, runner: &FakeJobRunner) -> Vec<Event> {
+        let event = runner.run_next().expect("a waiting job");
+        run(h, Command::JobUpdate(event)).unwrap()
+    }
+
+    #[test]
+    fn importing_submits_jobs_and_returns_at_once() {
+        let (mut h, engine, _, runner, importer) = with_jobs();
+        new_project(&mut h);
+        let calls = engine.calls().len();
+        let events = import(&mut h, &["kick", "snare"]);
+        assert_eq!(events.len(), 2);
+        assert!(
+            matches!(&events[0], Event::JobStarted { kind, label, .. } if *kind == JobKind::IMPORT_STEM && label == "Import kick.wav")
+        );
+        assert_eq!(
+            runner.pending_labels(),
+            ["Import kick.wav", "Import snare.wav"]
+        );
+        assert!(
+            importer.imported().is_empty(),
+            "nothing ran on the calling thread"
+        );
+        assert_eq!(engine.calls().len(), calls);
+        assert!(h.project().unwrap().stems().is_empty());
+    }
+
+    #[test]
+    fn a_finished_import_adds_a_prepared_stem_and_loads_it() {
+        let (mut h, engine, _, runner, _) = with_jobs();
+        new_project(&mut h);
+        import(&mut h, &["kick"]);
+        let events = finish_next(&mut h, &runner);
+        assert!(events.iter().any(|e| matches!(e, Event::JobFinished(_))));
+        assert!(events.contains(&Event::StemAdded { stem: StemId(1) }));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::ProjectChanged(p) if p.stems().len() == 1)),
+            "the UI rebuilds from this"
+        );
+        let stem = h.project().unwrap().stem(StemId(1)).unwrap();
+        assert_eq!(stem.name, "kick");
+        assert_eq!(stem.source.audio_file.as_deref(), Some("audio/kick.wav"));
+        assert_eq!(stem.source.content_hash.as_deref(), Some("hash-kick"));
+        assert!(matches!(engine.calls().last(), Some(EngineCall::Load(g)) if g.stems.len() == 1));
+    }
+
+    #[test]
+    fn adding_a_stem_is_undoable() {
+        let (mut h, engine, _, runner, _) = with_jobs();
+        new_project(&mut h);
+        import(&mut h, &["kick"]);
+        finish_next(&mut h, &runner);
+        run(&mut h, Command::Undo).unwrap();
+        assert!(h.project().unwrap().stems().is_empty());
+        assert!(matches!(engine.calls().last(), Some(EngineCall::Load(g)) if g.stems.is_empty()));
+    }
+
+    #[test]
+    fn a_failed_import_removes_the_copied_file_and_changes_nothing() {
+        let (mut h, engine, _, runner, importer) = with_jobs();
+        new_project(&mut h);
+        importer.fail_with("unsupported format");
+        import(&mut h, &["broken"]);
+        let calls = engine.calls().len();
+        let events = finish_next(&mut h, &runner);
+        assert!(
+            matches!(&events[0], Event::JobFailed { label, message, .. } if label == "Import broken.wav" && message.contains("unsupported format"))
+        );
+        assert!(h.project().unwrap().stems().is_empty());
+        assert_eq!(engine.calls().len(), calls);
+        // the importer itself removes what it copied (Task 21); the session must not remove
+        // a file it never knew
+    }
+
+    #[test]
+    fn a_result_from_a_closed_project_is_dropped() {
+        let (mut h, engine, _, runner, _) = with_jobs();
+        new_project(&mut h);
+        import(&mut h, &["kick"]);
+        let late = runner.run_next().unwrap();
+        run(
+            &mut h,
+            Command::CloseProject {
+                discard_changes: true,
+            },
+        )
+        .unwrap();
+        new_project(&mut h);
+        let calls = engine.calls().len();
+        let events = run(&mut h, Command::JobUpdate(late)).unwrap();
+        assert!(events.is_empty());
+        assert!(h.project().unwrap().stems().is_empty());
+        assert_eq!(engine.calls().len(), calls);
+    }
+
+    #[test]
+    fn importing_needs_a_project() {
+        let (mut h, _, _, _, _) = with_jobs();
+        assert_eq!(
+            run(
+                &mut h,
+                Command::ImportStems(vec![PathBuf::from("/in/a.wav")])
+            ),
+            Err(AppError::NoProject)
+        );
+    }
+
+    #[test]
+    fn progress_failure_and_cancel_become_events() {
+        let (mut h, _, _, runner, _) = with_jobs();
+        new_project(&mut h);
+        import(&mut h, &["a"]);
+        let id = JobId(1);
+        assert_eq!(
+            run(
+                &mut h,
+                Command::JobUpdate(JobEvent::Progress { id, fraction: 0.25 })
+            )
+            .unwrap(),
+            vec![Event::JobProgress { id, fraction: 0.25 }]
+        );
+        assert_eq!(
+            run(&mut h, Command::JobUpdate(JobEvent::Cancelled { id })).unwrap(),
+            vec![Event::JobCancelled(id)]
+        );
+        run(&mut h, Command::CancelJob(id)).unwrap();
+        assert_eq!(runner.cancelled(), vec![id]);
+    }
+
+    #[test]
+    fn opening_a_project_prepares_the_stems_that_have_audio_but_no_cache() {
+        let (mut h, engine, repo, runner, _) = with_jobs();
+        let mut opened = opened(false, false);
+        let mut project = opened.project.clone();
+        let id = project.stems()[0].id;
+        project.rename_stem(id, "kick".into()).unwrap();
+        // give the stem a stored audio file
+        let mut parts = project.parts();
+        parts.stems[0].source.audio_file = Some("audio/kick.wav".into());
+        opened.project = Project::restore(parts).unwrap();
+        repo.will_open(opened);
+        let events = run(
+            &mut h,
+            Command::OpenProject {
+                path: PathBuf::from("/music/Old.infamous"),
+                read_only: false,
+            },
+        )
+        .unwrap();
+        assert!(events.iter().any(
+            |e| matches!(e, Event::JobStarted { kind, .. } if *kind == JobKind::PREPARE_STEM)
+        ));
+        let done = finish_next(&mut h, &runner);
+        assert!(done.contains(&Event::StemReady { stem: id }));
+        assert!(matches!(engine.calls().last(), Some(EngineCall::Load(g)) if g.stems.len() == 1));
+        // preparing is not a user edit
+        assert!(
+            run(&mut h, Command::Undo)
+                .unwrap()
+                .contains(&Event::HistoryChanged {
+                    can_undo: false,
+                    can_redo: false
+                })
+        );
+    }
+
+    #[test]
+    fn a_stem_can_be_renamed_and_removed_with_undo() {
+        let (mut h, _, _, runner, _) = with_jobs();
+        new_project(&mut h);
+        import(&mut h, &["kick"]);
+        finish_next(&mut h, &runner);
+        let renamed = run(
+            &mut h,
+            Command::RenameStem {
+                stem: StemId(1),
+                name: "Kick 2".into(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            renamed[0],
+            Event::StemRenamed {
+                stem: StemId(1),
+                name: "Kick 2".into()
+            }
+        );
+        let removed = run(&mut h, Command::RemoveStem(StemId(1))).unwrap();
+        assert_eq!(removed[0], Event::StemRemoved(StemId(1)));
+        assert!(h.project().unwrap().stems().is_empty());
+        run(&mut h, Command::Undo).unwrap();
+        assert_eq!(h.project().unwrap().stem(StemId(1)).unwrap().name, "Kick 2");
+        assert_eq!(
+            run(&mut h, Command::RemoveStem(StemId(9))),
+            Err(AppError::UnknownStem(StemId(9)))
+        );
     }
 }

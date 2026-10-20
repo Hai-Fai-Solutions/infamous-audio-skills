@@ -26,6 +26,10 @@ impl<E: AudioEngine> SessionHandler<E> {
         // A new graph is a new starting point: the steps of the old one are forgotten, and an
         // open gesture with them.
         self.history.clear();
+        // The jobs that are running belong to the project that was open before: their
+        // results are dropped, so a late import cannot add a stem to this graph.
+        self.epoch += 1;
+        self.in_flight.clear();
         Ok(vec![Event::GraphLoaded {
             stems: spec.stems.len(),
         }])
