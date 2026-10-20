@@ -16,7 +16,7 @@ mod transport;
 pub use bridge::{ToolBridge, ToolRequest, serve_requests};
 pub use handler::{DiagnosticsServer, protocol_error, run_stdio, text_of, tool_list, tool_result};
 pub use status::{
-    AppStatus, EngineStatus, JobStatus, ProjectStatus, STALE_AFTER_MS, StatusReading, read_status,
-    write_status,
+    AppStatus, EngineStatus, FUTURE_TOLERANCE_MS, JobStatus, ProjectStatus, STALE_AFTER_MS,
+    StatusReading, read_status, write_status,
 };
 pub use tools::{Executor, ToolError, ToolInfo, ToolSet};

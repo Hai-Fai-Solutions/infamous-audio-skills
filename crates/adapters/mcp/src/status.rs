@@ -7,6 +7,11 @@ use serde::{Deserialize, Serialize};
 
 /// After this long without a rewrite the app is assumed not to be running.
 pub const STALE_AFTER_MS: i64 = 5_000;
+/// A snapshot may be this far ahead of the reader's clock and still be believed.
+///
+/// The app and the diagnostics server keep their own clocks, so a little skew is normal;
+/// more than this means the timestamp cannot be placed in time at all.
+pub const FUTURE_TOLERANCE_MS: i64 = 1_000;
 const MAX_STATUS_BYTES: u64 = 1 << 20;
 
 /// The project that is open.
@@ -89,6 +94,16 @@ pub enum StatusReading {
         /// Written recently enough to assume the app is running.
         running: bool,
     },
+    /// The snapshot is dated in the future: it is not believed.
+    ///
+    /// A timestamp ahead of the clock cannot be an age, and treating it as one (an age
+    /// of zero) would claim that an app is running when none is.
+    Future {
+        /// The snapshot, whose timestamp could not be trusted.
+        status: AppStatus,
+        /// How far ahead of the clock its timestamp is (always positive).
+        ahead_ms: i64,
+    },
 }
 
 /// Writes the snapshot atomically (temporary file, then rename).
@@ -137,6 +152,9 @@ fn readable(status: &AppStatus) -> AppStatus {
 }
 
 /// Reads the snapshot and classifies its age.
+///
+/// A snapshot dated in the future (by more than [`FUTURE_TOLERANCE_MS`]) is not believed:
+/// its age cannot be computed, and an age of zero would claim that an app is running.
 pub fn read_status(path: &Path, now_unix_ms: i64) -> StatusReading {
     let bytes = match std::fs::File::open(path) {
         Ok(file) => {
@@ -152,6 +170,13 @@ pub fn read_status(path: &Path, now_unix_ms: i64) -> StatusReading {
     };
     match serde_json::from_slice::<AppStatus>(&bytes) {
         Ok(status) => {
+            // A timestamp ahead of the clock is not believed: the file may come from
+            // another machine with a wrong clock, and an age of zero would claim that an
+            // app is running when nothing is.
+            let ahead_ms = status.written_at_unix_ms.saturating_sub(now_unix_ms);
+            if ahead_ms > FUTURE_TOLERANCE_MS {
+                return StatusReading::Future { status, ahead_ms };
+            }
             // The subtraction saturates: a hostile timestamp must not overflow.
             let age_ms = now_unix_ms.saturating_sub(status.written_at_unix_ms).max(0);
             StatusReading::Seen {
@@ -234,18 +259,50 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_that_runs_backwards_gives_age_zero_not_a_negative_age() {
+    fn a_file_dated_in_the_future_is_not_believed() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("status.json");
-        write_status(&path, &status(10_000)).unwrap();
+        // The reviewer's two reproducers: a timestamp a long way ahead, and the largest
+        // timestamp there is.
+        for written in [1_000_000_000_i64, i64::MAX] {
+            write_status(&path, &status(written)).unwrap();
+            match read_status(&path, 10_000) {
+                StatusReading::Future { ahead_ms, status } => {
+                    assert_eq!(ahead_ms, written - 10_000, "{written}");
+                    assert_eq!(status.written_at_unix_ms, written);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_a_little_ahead_of_the_clock_is_still_believed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status.json");
+        // The app and the reader keep their own clocks; a little skew is normal.
+        write_status(&path, &status(10_000 + FUTURE_TOLERANCE_MS)).unwrap();
         assert!(matches!(
-            read_status(&path, 5_000),
+            read_status(&path, 10_000),
             StatusReading::Seen {
                 age_ms: 0,
                 running: true,
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn a_clock_that_runs_backwards_does_not_believe_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("status.json");
+        write_status(&path, &status(10_000)).unwrap();
+        // The file is five seconds ahead of the clock: its age is never negative, and
+        // the file is not believed to be a running app.
+        match read_status(&path, 5_000) {
+            StatusReading::Future { ahead_ms, .. } => assert_eq!(ahead_ms, 5_000),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]
@@ -256,6 +313,9 @@ mod tests {
             write_status(&path, &status(hostile)).unwrap();
             match read_status(&path, 10_000) {
                 StatusReading::Seen { age_ms, .. } => assert!(age_ms >= 0, "{hostile}: {age_ms}"),
+                StatusReading::Future { ahead_ms, .. } => {
+                    assert!(ahead_ms > 0, "{hostile}: {ahead_ms}")
+                }
                 other => panic!("unexpected {other:?}"),
             }
         }

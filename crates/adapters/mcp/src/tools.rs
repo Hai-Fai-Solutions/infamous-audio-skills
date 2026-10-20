@@ -294,6 +294,16 @@ impl ToolSet {
                 age_ms,
                 running,
             } => (running, None, Some(age_ms), Some(status)),
+            StatusReading::Future { status, ahead_ms } => (
+                false,
+                Some(format!(
+                    "the status file is dated in the future (by {ahead_ms} ms), so it is not believed"
+                )),
+                // The age of a file that cannot be placed in time is not known; it is
+                // never negative.
+                Some(0),
+                Some(status),
+            ),
         };
         if tool == "engine_health" {
             json!({
@@ -602,6 +612,49 @@ mod tests {
     }
 
     #[test]
+    fn a_status_file_dated_in_the_future_does_not_claim_the_app_is_running() {
+        let (set, dir) = tools();
+        let path = dir.path().join("status.json");
+        for tool in ["engine_health", "app_status"] {
+            // A fresh file: the app is running.
+            write_status(&path, &running_status(NOW - 500)).unwrap();
+            let fresh = call(&set, tool, json!({})).0.unwrap();
+            assert_eq!(fresh["running"], true, "{tool}");
+            assert_eq!(fresh["age_ms"], 500, "{tool}");
+
+            // A file dated in the future: nothing is running, and the reason says why.
+            write_status(&path, &running_status(NOW + 1_000_000_000)).unwrap();
+            let future = call(&set, tool, json!({})).0.unwrap();
+            assert_eq!(future["running"], false, "{tool}");
+            assert!(
+                future["reason"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("future"),
+                "{tool}: {future}"
+            );
+            assert_eq!(future["age_ms"], 0, "{tool}");
+
+            // The largest timestamp there is is not believed either.
+            write_status(&path, &running_status(i64::MAX)).unwrap();
+            let hostile = call(&set, tool, json!({})).0.unwrap();
+            assert_eq!(hostile["running"], false, "{tool}");
+            assert!(
+                hostile["reason"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("future"),
+                "{tool}: {hostile}"
+            );
+
+            // An old file: the app is not running either.
+            write_status(&path, &running_status(NOW - 60_000)).unwrap();
+            let old = call(&set, tool, json!({})).0.unwrap();
+            assert_eq!(old["running"], false, "{tool}");
+        }
+    }
+
+    #[test]
     fn the_result_has_the_same_keys_whether_the_app_is_running_or_not() {
         let (set, dir) = tools();
         let path = dir.path().join("status.json");
@@ -616,21 +669,28 @@ mod tests {
             keys
         };
         for tool in ["engine_health", "app_status"] {
+            let _ = std::fs::remove_file(&path);
             let missing = call(&set, tool, json!({})).0.unwrap();
             write_status(&path, &running_status(NOW - 500)).unwrap();
             let seen = call(&set, tool, json!({})).0.unwrap();
             std::fs::write(&path, b"garbage").unwrap();
             let broken = call(&set, tool, json!({})).0.unwrap();
+            write_status(&path, &running_status(NOW + 1_000_000_000)).unwrap();
+            let future = call(&set, tool, json!({})).0.unwrap();
             assert_eq!(keys(&missing), keys(&seen), "{tool}");
             assert_eq!(keys(&missing), keys(&broken), "{tool}");
+            assert_eq!(keys(&missing), keys(&future), "{tool}");
             // The parts that are absent are null or empty, never missing.
             assert!(missing["age_ms"].is_null(), "{tool}");
             assert!(broken["age_ms"].is_null(), "{tool}");
             assert_eq!(seen["age_ms"], 500, "{tool}");
+            assert_eq!(future["age_ms"], 0, "{tool}");
             assert!(missing["reason"].is_string(), "{tool}");
             assert!(broken["reason"].is_string(), "{tool}");
+            assert!(future["reason"].is_string(), "{tool}");
             assert!(seen["reason"].is_null(), "{tool}");
         }
+        let _ = std::fs::remove_file(&path);
         let missing = call(&set, "app_status", json!({})).0.unwrap();
         assert!(missing["app_version"].is_null());
         assert!(missing["pid"].is_null());
