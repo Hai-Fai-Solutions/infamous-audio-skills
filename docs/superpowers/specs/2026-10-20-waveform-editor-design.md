@@ -1,9 +1,9 @@
 # Waveform Editor — waveform lanes, regions, region export (sub-project 5)
 
-**Date:** 2026-10-20 · **Branch:** `design/waveform-editor` (from `design/rust-rewrite`) · **Status:** draft for review
+**Date:** 2026-10-20 · **Branch:** `design/waveform-editor` (from `design/rust-rewrite`) · **Status:** approved 2026-10-20; plan written
 **Depends on:** sub-project 3 (`ui-kit`, merged), sub-project 4 (app shell, `feat/app-shell`, **must be
 merged before this plan starts**)
-**Plan:** not written yet (`plans/2026-10-20-waveform-editor/` after this spec is approved)
+**Plan:** [`plans/2026-10-20-waveform-editor/`](../plans/2026-10-20-waveform-editor/README.md)
 
 ## Goal
 
@@ -189,7 +189,7 @@ All generic: frame numbers, slices of `(i16, i16)`, colours from theme tokens; n
 | region bar | drag on empty space | `AddRegion` |
 | region bar | drag body / edge | `MoveRegion` / `ResizeRegion` (gesture); Esc cancels |
 | region bar | click | select and seek to start |
-| region bar | ⟲ on a region | `SetLoop(Some(span))` |
+| region bar | double-click a region | `SetLoop(Some(span))` (the region strip's ⟲ does the same) |
 | waveform | click | seek |
 | anywhere | wheel / Shift+wheel | horizontal / vertical scroll |
 | anywhere | Ctrl/Cmd+wheel | zoom around the pointer |
@@ -247,8 +247,9 @@ converted to seconds".
 | Situation | Behaviour |
 |---|---|
 | Peak file missing, damaged or of another version | rebuilt in the background; lane shows "preparing…" |
-| Peak job fails (disk full, cache missing) | lane shows "no waveform"; status bar message; playback and regions unaffected |
-| Region beyond the project length (a stem was removed) | kept, drawn hatched past the end; export renders silence there |
+| Peak file cannot be written (disk full) | the waveform is shown from memory, a warning is logged, the file is rebuilt next time |
+| Peak job fails (cache entry missing or unreadable) | lane shows "no waveform"; playback and regions unaffected |
+| Region beyond the project length (a stem was removed) | kept, drawn dimmed (Vizia CSS has no pattern fill); export renders silence there |
 | Export target not writable | job fails with the path; temp file removed, nothing half-written |
 | Invalid region command (end ≤ start, unknown id, too many) | typed error, project unchanged, no undo step |
 | Old project region without tempo data | listed in the import report, the rest imports |

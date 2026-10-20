@@ -1,0 +1,224 @@
+# Task 17 — `ui-kit`: `TextField`
+
+> Task 17 of the waveform editor plan. Read [`shared-constraints.md`](shared-constraints.md) and section 3 of [`api-inventory.md`](api-inventory.md) first.
+>
+> **Depends on:** 0 · **Can run in parallel with:** 2, 4, 15 · **Shared files:** **K** (`gui/mod.rs`, `widgets.css`)
+
+A one-line text field for region and stem names (W13): Vizia's `Textbox` with the kit's theme and a
+small, testable editing model — **commit** on Enter or focus loss, **cancel** on Esc (back to the
+value it started with), a maximum length in characters, and a focus report so the app can suspend
+its keyboard shortcuts while the user types (Review Focus 7).
+
+**Files:**
+- Create: `crates/ui-kit/src/input/text.rs` (headless model)
+- Create: `crates/ui-kit/src/gui/text_field.rs`
+- Modify: `crates/ui-kit/src/input/mod.rs`, `crates/ui-kit/src/gui/mod.rs`
+- Modify: `crates/ui-kit/assets/themes/widgets.css`
+
+**Interfaces:**
+- Produces:
+  - `input::TextDraft` — `TextDraft::new(initial: &str, max_chars: usize)`, `edit(&mut self, text: &str)`
+    (keeps at most `max_chars` characters), `commit(&mut self) -> Option<String>` (the new text when
+    it differs from the initial one and is not blank after trimming; then the draft's initial value
+    becomes it), `cancel(&mut self) -> String` (the initial value), `text() -> &str`
+  - `gui::TextField::new(cx, value: Signal<String>, max_chars: usize) -> Handle<TextField>` — element `text-field`
+  - `Handle<TextField>::on_commit(F) where F: Fn(&mut EventContext, String) + 'static`
+  - `gui::TextFieldFocus(pub bool)` — emitted upward when the field gains (`true`) or loses (`false`) keyboard focus
+
+- [ ] **Step 1: Write the failing tests**
+
+`input/text.rs`:
+
+```rust
+//! The editing model of a one-line text field.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_changed_name_is_committed_once() {
+        let mut d = TextDraft::new("Verse", 64);
+        d.edit("Chorus");
+        assert_eq!(d.commit(), Some("Chorus".to_owned()));
+        assert_eq!(d.commit(), None, "nothing changed since");
+    }
+
+    #[test]
+    fn an_unchanged_or_blank_text_commits_nothing() {
+        let mut d = TextDraft::new("Verse", 64);
+        assert_eq!(d.commit(), None);
+        d.edit("   ");
+        assert_eq!(d.commit(), None);
+    }
+
+    #[test]
+    fn cancel_goes_back_to_the_start() {
+        let mut d = TextDraft::new("Verse", 64);
+        d.edit("Chor");
+        assert_eq!(d.cancel(), "Verse");
+        assert_eq!(d.text(), "Verse");
+    }
+
+    #[test]
+    fn the_length_is_counted_in_characters() {
+        let mut d = TextDraft::new("", 3);
+        d.edit("äöüß");
+        assert_eq!(d.text(), "äöü");
+    }
+}
+```
+
+`gui/text_field.rs`:
+
+```rust
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::gui::testing::Harness;
+
+    struct Seen(Rc<RefCell<Vec<bool>>>);
+    impl Model for Seen {
+        fn event(&mut self, _cx: &mut EventContext, event: &mut Event) {
+            event.map(|f: &TextFieldFocus, _| self.0.borrow_mut().push(f.0));
+        }
+    }
+
+    #[test]
+    fn the_field_reports_focus() {
+        let mut h = Harness::new();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        Seen(Rc::clone(&seen)).build(h.cx());
+        let e = TextField::new(h.cx(), Signal::new("Verse".to_owned()), 64).entity();
+        h.set_bounds(e, BoundingBox { x: 0.0, y: 0.0, w: 120.0, h: 24.0 });
+        h.click_at(10.0, 10.0);
+        h.click_at(500.0, 500.0);
+        assert_eq!(seen.borrow().as_slice(), &[true, false]);
+    }
+
+    #[test]
+    fn enter_commits_and_escape_restores() {
+        let mut h = Harness::new();
+        let committed = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&committed);
+        let value = Signal::new("Verse".to_owned());
+        let e = TextField::new(h.cx(), value, 64)
+            .on_commit(move |_, text| sink.borrow_mut().push(text))
+            .entity();
+        h.set_bounds(e, BoundingBox { x: 0.0, y: 0.0, w: 120.0, h: 24.0 });
+        h.click_at(10.0, 10.0);
+        h.send(e, TextEvent::SelectAll);
+        h.send(e, WindowEvent::CharInput('X'));
+        h.send(e, WindowEvent::KeyDown(Code::Enter, None));
+        assert_eq!(committed.borrow().as_slice(), &["X".to_owned()]);
+        h.click_at(10.0, 10.0);
+        h.send(e, WindowEvent::CharInput('Y'));
+        h.send(e, WindowEvent::KeyDown(Code::Escape, None));
+        assert_eq!(committed.borrow().len(), 1, "Esc commits nothing");
+    }
+}
+```
+
+(Use the event names the inventory records for selecting all, typing a character and pressing a
+key in a `Textbox`; if a key does not reach the textbox through `send`, route it with
+`Harness::route` and say so.)
+
+- [ ] **Step 2: Run the tests to see them fail**
+
+Run: `cargo test -p infamous-ui-kit --no-default-features text:: && cargo test -p infamous-ui-kit --features test-support text_field`
+Expected: FAIL to compile.
+
+- [ ] **Step 3: Implement**
+
+`input/text.rs`:
+
+```rust
+/// What a one-line text field holds while it is edited.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextDraft {
+    initial: String,
+    text: String,
+    max_chars: usize,
+}
+
+impl TextDraft {
+    /// A draft starting at `initial`, at most `max_chars` characters long.
+    pub fn new(initial: &str, max_chars: usize) -> Self {
+        let initial: String = initial.chars().take(max_chars).collect();
+        Self { text: initial.clone(), initial, max_chars }
+    }
+
+    /// The text was edited.
+    pub fn edit(&mut self, text: &str) {
+        self.text = text.chars().take(self.max_chars).collect();
+    }
+
+    /// The text to commit, when it changed and is not blank; the draft then starts from it.
+    pub fn commit(&mut self) -> Option<String> {
+        if self.text.trim().is_empty() || self.text == self.initial {
+            return None;
+        }
+        self.initial = self.text.clone();
+        Some(self.text.clone())
+    }
+
+    /// Throws the edit away and returns the text the draft started with.
+    pub fn cancel(&mut self) -> String {
+        self.text = self.initial.clone();
+        self.initial.clone()
+    }
+
+    /// The text as it stands.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+}
+```
+
+`gui/text_field.rs`: a `View` holding `RefCell<TextDraft>`, the `value` signal and an optional
+commit callback. `new` builds a `Textbox` over an internal `Signal<String>` mirroring the draft
+(class `text-field-box`), wired as:
+- `on_edit(text)` → `draft.edit(&text)`;
+- `on_submit(text, _)` → `draft.edit(&text)`, then `if let Some(t) = draft.commit() { callback(cx, t) }`
+  (Vizia submits on Enter **and** on focus loss, so both commit);
+- `on_cancel` → `let t = draft.cancel();` set the mirror signal to `t`;
+- a `Binding` on `value` resets the draft to the new value when the app changes it from outside
+  (an undo of a rename).
+Focus: the inventory section 3 names how focus in/out is visible; on each change emit
+`TextFieldFocus(true|false)` with `cx.emit`. The callbacks Vizia takes must be `Send + Sync`
+(textbox.rs:1004-1036): forward them as events to the `TextField` itself
+(`cx.emit(FieldMsg::Submitted(text))`) and run the non-`Send` commit callback in
+`TextField::event`.
+
+`widgets.css`:
+
+```css
+text-field .text-field-box {
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    border-width: 1px;
+    border-color: var(--ui-tick);
+    border-radius: 3px;
+    height: 22px;
+}
+
+text-field .text-field-box:focus {
+    border-color: var(--ui-focus);
+}
+```
+
+- [ ] **Step 4: Run the tests**
+
+Run the commands of Step 2 and `cargo test -p infamous-ui-kit --test theme_contract`.
+Expected: PASS.
+
+- [ ] **Step 5: Gate and commit**
+
+```sh
+mise run rs-check
+git add crates/ui-kit
+git commit -m "feat(ui-kit): a one-line text field that commits on Enter, cancels on Esc and reports its focus"
+```

@@ -1,0 +1,179 @@
+# Task 22 — Headless walk, smoke test, docs and the sub-project 5 review
+
+> Task 22 of the waveform editor plan. Read [`shared-constraints.md`](shared-constraints.md) first.
+> Runs last, after every other task is `done` in the ledger and `mise run rs-check` plus
+> `mise run desktop-headless` are green.
+>
+> **Depends on:** all other tasks · **Can run in parallel with:** none · **Shared files:** none
+
+Four deliverables: one headless test that drives the whole feature through the real adapters, the
+window smoke test opening the Editor tab, the documentation, and an independent review written into
+a file whose name **and** header name sub-project 5 (project rule).
+
+**Files:**
+- Modify: `apps/desktop/tests/headless.rs` (new test)
+- Modify: `scripts/desktop-smoke.sh` (or the smoke test it runs) — the Editor tab is shown
+- Modify: `ARCHITECTURE.md`, `README.md`
+- Modify: `docs/superpowers/specs/2026-10-20-waveform-editor-design.md` (status → "implemented; see the review"; amend what the review changed)
+- Create: `docs/superpowers/reviews/2026-10-20-subproject-5-waveform-editor-review.md`
+- Possibly modify: any file a blocking finding touches (each in its own `fix(...)` commit)
+
+- [ ] **Step 1: Write the headless walk (it must fail before Tasks 1–21 — it cannot: write it, run it, and if it passes at once, break one line of `FilePeakStore::peaks` locally to see it fail, then revert)**
+
+Add to `apps/desktop/tests/headless.rs` (it has `tone`, `runtime` and `until`):
+
+```rust
+#[test]
+fn a_region_is_marked_looped_exported_and_survives_a_reopen() {
+    use infamous_application::{RegionExportKind, RegionExportRequest};
+    use infamous_domain::RegionId;
+    use infamous_units::FrameCount;
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("in")).unwrap();
+    let wav = root.path().join("in/kick.wav");
+    tone(&wav, 48_000, 48_000 * 2);
+    let mut rt = runtime(root.path());
+    let parent = root.path().join("projects");
+    std::fs::create_dir_all(&parent).unwrap();
+    rt.execute(Command::NewProject {
+        name: ProjectName::new("Song").unwrap(),
+        parent: parent.clone(),
+        sample_rate: SampleRate(48_000),
+    })
+    .unwrap();
+    rt.execute(Command::ImportStems(vec![wav])).unwrap();
+
+    // The waveform arrives after the stem, from a peak file in cache/.
+    let events = until(&mut rt, |e| e.iter().any(|x| matches!(x, Event::PeaksReady { .. })));
+    let key = events.iter().find_map(|e| match e {
+        Event::PeaksReady { key, peaks } => {
+            assert_eq!(peaks.frames(), 96_000);
+            Some(key.clone())
+        }
+        _ => None,
+    }).unwrap();
+    let project_dir = parent.join("Song.infamous");
+    assert!(project_dir.join(format!("cache/{}.peaks", key.0)).is_file());
+
+    // A region, renamed, dragged in one gesture, looped.
+    rt.execute(Command::AddRegion { start: FrameCount(12_000), end: FrameCount(24_000) }).unwrap();
+    rt.execute(Command::RenameRegion { region: RegionId(1), name: "Hit".into() }).unwrap();
+    rt.execute(Command::BeginGesture).unwrap();
+    for start in [13_000, 14_000, 15_000] {
+        rt.execute(Command::MoveRegion { region: RegionId(1), start: FrameCount(start) }).unwrap();
+    }
+    rt.execute(Command::EndGesture).unwrap();
+    rt.execute(Command::SetLoop(Some(infamous_domain::LoopRegion::new(FrameCount(15_000), FrameCount(27_000)).unwrap()))).unwrap();
+
+    // Export it four times as a mixdown: one file, four region lengths long.
+    rt.execute(Command::ExportRegion(Box::new(RegionExportRequest {
+        region: RegionId(1),
+        kind: RegionExportKind::Mixdown,
+        repetitions: 4,
+        format: ExportFormat::Float32,
+        mode: ExportMode::Peak,
+        target_lufs: -23.0,
+        ceiling_db: -1.0,
+    })))
+    .unwrap();
+    let events = until(&mut rt, |e| e.iter().any(|x| matches!(x, Event::RegionExported { .. })));
+    let path = events.iter().find_map(|e| match e {
+        Event::RegionExported { paths, .. } => Some(paths[0].clone()),
+        _ => None,
+    }).unwrap();
+    assert!(path.starts_with(project_dir.join("exports")));
+    assert_eq!(hound::WavReader::open(&path).unwrap().duration(), 48_000);
+
+    // Save, close, reopen: the region is there and the waveform comes from the file.
+    rt.execute(Command::SaveProject).unwrap();
+    rt.execute(Command::CloseProject { discard_changes: false }).unwrap();
+    let events = rt.execute(Command::OpenProject { path: project_dir.clone(), read_only: false }).unwrap();
+    let project = events.iter().find_map(|e| match e {
+        Event::ProjectOpened { project, .. } => Some(project.clone()),
+        _ => None,
+    }).unwrap();
+    let region = &project.regions()[0];
+    assert_eq!((region.name.as_str(), region.span.start()), ("Hit", FrameCount(15_000)));
+    until(&mut rt, |e| e.iter().any(|x| matches!(x, Event::PeaksReady { .. })));
+    rt.shutdown();
+}
+```
+
+Run: `cargo test -p infamous-desktop --no-default-features --test headless a_region_is_marked`
+Expected: PASS (and FAIL with the deliberate break described in the step title).
+
+- [ ] **Step 2: Smoke test**
+
+Extend the smoke test of sub-project 4 (`scripts/desktop-smoke.sh` and what it starts) so the window
+starts with the Editor tab visible (it is the default tab) and the run still exits cleanly on X11
+and Wayland. Run `mise run desktop-smoke` (or the task name the script is registered under) and
+paste the result line into your report.
+
+- [ ] **Step 3: Documentation**
+
+`ARCHITECTURE.md` (keep its style):
+1. The waveform pipeline: stem ready → peaks job → `PeakStore` → `cache/<key>.peaks` →
+   `PeaksReady` → model keyed by `CacheKey` → `Waveform` view. Say why the key and not the stem id
+   (undo).
+2. Regions: project data that never reaches the engine; one undo step per drag; `CancelGesture`.
+3. `ui-kit::timeline` (headless) vs `ui-kit::gui` timeline views; the rule that ui-kit takes frames
+   and plain keys only.
+4. The project folder: `cache/` now also holds `.peaks` files (derived, safe to delete);
+   `exports/` receives region exports; `project.json` is format 2.
+
+`README.md`: a **Waveforms and regions** section — the Editor tab, creating/moving/resizing a
+region, Esc to cancel a drag, double-click to loop, the region strip, exporting a region (mixdown or
+stems, repetitions), where the files go, renaming stems; and in **Importing old projects** that
+regions come along when `beats.json` (or their saved times) are there. Verify every UI statement in
+the running app.
+
+- [ ] **Step 4: The review**
+
+Dispatch **fresh** reviewers (not the workers), each given only the branch diff against
+`design/rust-rewrite`, `shared-constraints.md` and the spec:
+
+1. *Correctness and data safety* — Review Focus 1–6, 8: find the named test, read it, try to break
+   the behaviour by hand (truncate a `.peaks` file, put a symlink at `exports/`, hand-edit
+   `project.json` regions, a 3-hour stem, a region past the end, cancel a stems export).
+2. *UI* — run the app (`--fake-audio` and real audio), walk the manual checklists of Tasks 19–21,
+   screenshots in both themes; Review Focus 7.
+3. *Layering* — `cargo xtask arch-check` plus a read: no domain type in ui-kit, no I/O in
+   application, no audio-thread change.
+
+Write `docs/superpowers/reviews/2026-10-20-subproject-5-waveform-editor-review.md`:
+
+```markdown
+# Sub-project 5 (waveform editor) — review
+
+**Date:** <today> · **Branch:** `feat/waveform-editor` · **Scope:** `design/rust-rewrite..feat/waveform-editor`
+**Reviewers:** <who/what> · **Plan:** `plans/2026-10-20-waveform-editor/` · **Spec:** `specs/2026-10-20-waveform-editor-design.md`
+```
+
+one section per finding (id `W-A1`…, severity blocking / should fix / note, where, what happens, the
+input that triggers it, the fix or the decision needed). Fix every blocking finding test-first in
+its own `fix(...)` commit and mark it fixed.
+
+- [ ] **Step 5: Record the follow-ups**
+
+The review contains the spec's G1–G6 plus what the reviewers add (do not delete entries):
+
+| # | Follow-up | Why not now |
+|---|---|---|
+| G1 | Beat grid and snapping | sub-project 6 |
+| G2 | Cue markers in exported WAVs | most useful with G1 |
+| G3 | Sample-level zoom | reads decoded audio, not peaks |
+| G4 | Region control over MCP | overview D9 |
+| G5 | Vertical meter | nothing needs it yet (ui-kit D1) |
+| G6 | Input-slot UI, polarity switch | rest of app-shell F7 |
+| G7 | A splitter between the top and bottom areas | fixed 45 % in v1 (Task 19) |
+| G8 | Hatched rendering past the end | Vizia CSS has no pattern fill; dimmed in v1 (Task 16) |
+
+- [ ] **Step 6: Gate and commit**
+
+```sh
+mise run rs-check
+mise run desktop-headless
+git add -A ARCHITECTURE.md README.md docs apps/desktop/tests scripts
+git commit -m "docs(waveform-editor): architecture notes, user guide and the sub-project 5 review"
+```
