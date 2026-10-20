@@ -4,12 +4,12 @@
 //! model through the signals. The heartbeat (the window's 30 Hz ticker) writes the
 //! model into the signals, so a view never has to know that a pump exists.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use infamous_application::{AppError, Command, Event, ImportReport, Peak};
-use infamous_domain::{SlotId, StemId, StemMix};
+use infamous_domain::{AppSettings, SlotId, StemId, StemMix};
 use vizia::prelude::Signal;
 
 use crate::bindings::{SessionIo, StripKey};
@@ -21,6 +21,7 @@ use crate::model::{AppModel, Severity};
 use crate::plugin_rows::{PluginConfirm, PluginRow};
 use crate::pump::Pump;
 use crate::rack::{EffectChoice, EffectIo, RackTarget, SlotRow};
+use crate::settings_draft::{SettingsDraft, restart_notice};
 
 use super::Screen;
 
@@ -30,6 +31,21 @@ pub struct Ui {
     pump: Rc<RefCell<Pump>>,
     dialogs: Rc<dyn Dialogs>,
     home: PathBuf,
+    /// The settings the app **started** with.
+    ///
+    /// They are what the next start would use, so they are what a setting that only
+    /// takes effect at a restart is compared with. They never change while the app
+    /// runs.
+    started_with: AppSettings,
+    /// The settings being edited, while the settings screen is open.
+    draft: Rc<RefCell<Option<Rc<RefCell<SettingsDraft>>>>>,
+    /// The theme the window shows: the light one or the dark one.
+    theme_light: Rc<Cell<bool>>,
+    /// The theme the window showed when the settings screen opened.
+    ///
+    /// Cancel goes back to it: the light/dark switch takes effect at once, so it has
+    /// to be undone when the user throws the draft away.
+    theme_at_open: Rc<Cell<bool>>,
 }
 
 impl Ui {
@@ -41,10 +57,73 @@ impl Ui {
     /// `home` is the home folder of the user: the projects of the old Python version
     /// live in it, so the window knows where the import of an old project starts.
     pub fn new(pump: Pump, dialogs: Rc<dyn Dialogs>, home: PathBuf) -> Self {
+        // The settings the app started with are the ones the model runs with: the
+        // composition root loaded and sanitized them before the window opened.
+        let started_with = pump.model().settings.clone();
+        let theme_light = started_with.ui.light_theme;
         Self {
             pump: Rc::new(RefCell::new(pump)),
             dialogs,
             home,
+            started_with,
+            draft: Rc::new(RefCell::new(None)),
+            theme_light: Rc::new(Cell::new(theme_light)),
+            theme_at_open: Rc::new(Cell::new(theme_light)),
+        }
+    }
+
+    /// The settings the app started with.
+    pub fn started_with(&self) -> &AppSettings {
+        &self.started_with
+    }
+
+    /// Starts a new draft of the settings and remembers it.
+    ///
+    /// The draft is a copy of the settings the app runs with, so the settings screen
+    /// always opens on what the app really uses.
+    pub fn begin_settings(&self) -> Rc<RefCell<SettingsDraft>> {
+        let settings = self.with_model(|model| model.settings.clone());
+        let draft = Rc::new(RefCell::new(SettingsDraft::from(settings)));
+        *self.draft.borrow_mut() = Some(draft.clone());
+        // The theme the window shows now is the one Cancel goes back to.
+        self.theme_at_open.set(self.theme_light.get());
+        draft
+    }
+
+    /// The draft being edited, if the settings screen is open.
+    pub fn settings_draft(&self) -> Option<Rc<RefCell<SettingsDraft>>> {
+        self.draft.borrow().clone()
+    }
+
+    /// Throws the draft away: the settings screen is closed.
+    pub fn end_settings(&self) {
+        *self.draft.borrow_mut() = None;
+    }
+
+    /// The theme the window shows.
+    pub fn theme_light(&self) -> bool {
+        self.theme_light.get()
+    }
+
+    /// Remembers the theme the window shows.
+    pub fn set_theme_light(&self, light: bool) {
+        self.theme_light.set(light);
+    }
+
+    /// The theme the window showed when the settings screen opened.
+    pub fn theme_at_open(&self) -> bool {
+        self.theme_at_open.get()
+    }
+
+    /// What the settings screen shows about the draft.
+    pub fn settings_view(&self) -> SettingsView {
+        let Some(draft) = self.settings_draft() else {
+            return SettingsView::default();
+        };
+        let draft = draft.borrow();
+        SettingsView {
+            restart_notice: restart_notice(&draft, &self.started_with),
+            projects_dir: draft.settings().projects_dir.clone(),
         }
     }
 
@@ -279,6 +358,18 @@ impl LegacyReportView {
     }
 }
 
+/// What the settings screen shows about the draft.
+///
+/// The heartbeat writes it into a signal, so the texts of the panel follow the draft
+/// without the panel holding it: the draft is a plain value, not a signal.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SettingsView {
+    /// The line about the settings that only take effect at the next start.
+    pub restart_notice: String,
+    /// Where the new and open dialogs start.
+    pub projects_dir: Option<PathBuf>,
+}
+
 /// The parts of the model the views read through signals.
 ///
 /// Every signal is written by the heartbeat and read by the views, so a view never
@@ -363,6 +454,11 @@ pub struct Signals {
     pub legacy_report: Signal<Option<LegacyReportView>>,
     /// Whether there is a report of an old import to look at.
     pub has_legacy_report: Signal<bool>,
+    /// What the settings screen shows about the draft.
+    ///
+    /// It changes only when the draft really changes, so the panel's texts are
+    /// rewritten when the user edits something and not thirty times a second.
+    pub settings: Signal<SettingsView>,
 }
 
 impl Signals {
@@ -406,6 +502,7 @@ impl Signals {
             legacy_rate: Signal::new(1),
             legacy_report: Signal::new(None),
             has_legacy_report: Signal::new(false),
+            settings: Signal::new(SettingsView::default()),
         }
     }
 }
