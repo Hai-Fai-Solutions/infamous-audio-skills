@@ -198,6 +198,8 @@ impl Clock for FakeClock {
 pub enum EngineCall {
     /// `load`
     Load(GraphSpec),
+    /// `forget_graph`
+    ForgetGraph,
     /// `set_mix`
     SetMix(StemId, StemMix),
     /// `set_safety_limiter`
@@ -355,6 +357,12 @@ impl AudioEngine for FakeEngine {
             .filter(|s| s.kind.plugin_id().is_some())
             .map(|s| s.id)
             .collect();
+        Ok(())
+    }
+    fn forget_graph(&mut self) -> Result<(), PortError> {
+        self.record(EngineCall::ForgetGraph)?;
+        // The running graph is gone: the engine runs no plugin effect any more.
+        self.loaded_plugins.borrow_mut().clear();
         Ok(())
     }
     fn set_mix(&mut self, stem: StemId, mix: &StemMix) -> Result<(), PortError> {

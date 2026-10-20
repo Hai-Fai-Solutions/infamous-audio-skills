@@ -1222,6 +1222,57 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
         }
     }
 
+    fn forget_graph(&mut self) -> Result<(), PortError> {
+        let Some(running) = self.running.as_mut() else {
+            // Nothing is running: there is nothing to forget.
+            return Ok(());
+        };
+        // The audio thread lets go of the stems it runs and of the master chain. The
+        // device keeps running: the engine goes on with no stems until a new graph is
+        // loaded.
+        let mut messages: Vec<Message> = Vec::new();
+        for stem in &running.spec.stems {
+            messages.push(Message::RemoveStem(stem.id));
+        }
+        let empty = ChainRuntime::build_collecting(
+            &[],
+            2,
+            &self.registry,
+            running.spec.sample_rate,
+            &ControlSink::default(),
+        )
+        .map_err(port)?;
+        messages.push(Message::ReplaceMaster(Box::new(empty)));
+        if running.messages.slots() < messages.len() {
+            // Nothing was delivered, so nothing is forgotten: the running graph stays as
+            // it is, and the load that follows still finds the chains it may keep.
+            return Err(PortError("the engine is busy; try again".into()));
+        }
+        for message in messages {
+            let _ = running.messages.push(message);
+        }
+        // The baseline is emptied: the next load finds no chain it could keep and builds
+        // every chain from the spec it is given — with that spec's own values.
+        //
+        // This is what a generation counter would do, without carrying one: the running
+        // graph is gone, so there is nothing left that a slot of the next graph could be
+        // "the same" as. The chains of the next graph are therefore compiled from its own
+        // values, and the instances of the old graph are destroyed on their way out.
+        running.spec.stems.clear();
+        running.spec.master.slots.clear();
+        running.latencies.clear();
+        // The restart budget belongs to the instances that are on their way out.
+        running.restart_budget.clear();
+        // The controls of the running plugins are released. They wait in the graveyard
+        // until the audio thread has dropped the effects they belong to: a plugin
+        // instance may only be destroyed by its main-thread control, and only once its
+        // audio half is gone (the drop-order contract).
+        for (_, controls) in running.controls.drain() {
+            running.graveyard.push(controls);
+        }
+        Ok(())
+    }
+
     fn set_mix(&mut self, stem: StemId, mix: &StemMix) -> Result<(), PortError> {
         // Validate before sending, so an unknown stem never reaches the audio thread.
         let known = self
@@ -3135,6 +3186,122 @@ mod tests {
             creations(&created, witness),
             before + 1,
             "a bypass does not rebuild the master chain"
+        );
+    }
+
+    // --- A new project against a running one ---------------------------------------------
+    //
+    // The slot and stem ids are per-project counters, so two projects collide: project A
+    // and project B both have a `SlotId(1)`. A load of B's graph while A's graph still
+    // runs therefore sees the same id, the same kind and the same bypass flag — and for a
+    // plugin slot the values are ignored on purpose (the plugin owns them once it runs).
+    // The engine would keep A's running instance, and B would play with A's parameter
+    // values and A's plugin state.
+
+    /// Like [`fake_clap_engine`], but the fake device is handed back as well: the test
+    /// drives it, so the audio thread lets go of the chains the engine retires.
+    fn fake_clap_engine_with_backend(
+        plugin: FakePlugin,
+    ) -> (NativeEngine<FakeBackend>, FakeBackend) {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let opener: Arc<dyn SourceOpener> =
+            Arc::new(opener(vec![("a", Channels::Mono, vec![0.2; 10_000])]));
+        let mut registry = EffectRegistry::with_builtin();
+        registry.register_resolver(CLAP_KIND_PREFIX, Arc::new(FakeResolver(plugin)));
+        let e = NativeEngine::new(
+            EngineConfig::default(),
+            Arc::new(registry),
+            opener,
+            backend.clone(),
+        );
+        (e, backend)
+    }
+
+    /// A project whose stem carries one plugin slot with `params` and `state`.
+    fn project_with_plugin_slot(params: &[(&str, f32)], state: Option<Vec<u8>>) -> GraphSpec {
+        let mut spec = one_stem(10_000);
+        let mut slot = clap_slot(1, "com.example.fake", params);
+        slot.state = state.map(EffectState::new);
+        spec.stems[0].insert_slots = vec![slot];
+        spec
+    }
+
+    /// A new project must not inherit the plugin instances of the project it replaces.
+    ///
+    /// The engine is told that a different graph is coming: it lets go of the running one
+    /// — destroying its plugin instances — and the load that follows builds the new
+    /// project's plugins from the new project's own values.
+    #[test]
+    fn a_graph_that_replaces_another_one_does_not_keep_the_plugin_instances() {
+        let plugin = FakePlugin::new();
+        let created = Arc::clone(&plugin.created);
+        let drops = Arc::clone(&plugin.drops);
+        let (mut e, backend) = fake_clap_engine_with_backend(plugin);
+
+        // Project A: a plugin slot with a parameter value and a plugin state.
+        let project_a = project_with_plugin_slot(&[("Gain", 0.9)], Some(vec![1, 2, 3]));
+        e.load(&project_a).unwrap();
+        assert_eq!(created.lock().unwrap().len(), 1, "A's plugin was created");
+
+        // Project B: the same slot id and the same kind, but B's own values.
+        let project_b = project_with_plugin_slot(&[("Gain", 0.1)], Some(vec![9, 9, 9]));
+        // The engine is told that a different graph is coming.
+        e.forget_graph().unwrap();
+        e.load(&project_b).unwrap();
+
+        {
+            let created = created.lock().unwrap();
+            assert_eq!(
+                created.len(),
+                2,
+                "the plugin instance was not rebuilt: {created:?}"
+            );
+            assert_eq!(
+                created[1].params.get("Gain"),
+                Some(&0.1),
+                "B's instance was built with A's values: {created:?}"
+            );
+            assert_eq!(
+                created[1].state, project_b.stems[0].insert_slots[0].state,
+                "B's instance was built with A's state: {created:?}"
+            );
+        }
+
+        // The old instance is destroyed, not detached: both of its halves are dropped.
+        backend.drive(64);
+        e.poll();
+        let drops = drops.lock().unwrap();
+        assert_eq!(
+            drops.iter().filter(|(_, half)| *half == "control").count(),
+            1,
+            "the old instance was not destroyed: {drops:?}"
+        );
+        assert_eq!(
+            drops.iter().filter(|(_, half)| *half == "effect").count(),
+            1,
+            "the old effect was not released: {drops:?}"
+        );
+    }
+
+    /// The device stays open when the running graph is forgotten: the engine goes on with
+    /// no stems, and the graph that follows is played by the same device. Opening a
+    /// project must not interrupt the device.
+    #[test]
+    fn forgetting_the_graph_keeps_the_device_open() {
+        let plugin = FakePlugin::new();
+        let (mut e, backend) = fake_clap_engine_with_backend(plugin);
+        let mut spec = one_stem(10_000);
+        spec.stems[0].insert_slots = vec![clap_slot(1, "com.example.fake", &[])];
+        e.load(&spec).unwrap();
+        assert_eq!(backend.opened_requests().len(), 1, "the device was opened");
+
+        e.forget_graph().unwrap();
+        e.load(&spec).unwrap();
+
+        assert_eq!(
+            backend.opened_requests().len(),
+            1,
+            "the device was closed and opened again"
         );
     }
 }
