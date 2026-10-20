@@ -31,9 +31,9 @@ cargo add rmcp --no-default-features --features server,transport-io 2>&1 | tail 
 cargo tree -e normal --prefix none | sort -u | wc -l
 ```
 
-The scratch crate needs `license = "MIT"` in its `Cargo.toml`: `cargo deny` sees it as a path
-dependency (not a workspace member), so `[licenses.private] ignore` does not cover it and the
-probe itself would fail the licence check.
+The scratch crate needs `license = "MIT"` in its `Cargo.toml`: cargo-deny's privacy test exempts
+only crates with `publish = false`, and `cargo init` leaves `publish` unset, so the probe counts
+as publishable and is licence-checked — without a licence expression the probe itself fails.
 
 Use the newest compatible versions; record the exact versions. `rmcp` was 3.5.x when this plan was written (spec S15): check its licence in the repository's
 `LICENSE` file (the docs page does not state it) and that `--no-default-features --features
@@ -53,13 +53,14 @@ sentence.
 
 - [ ] **Step 3: Add the entries to the workspace**
 
-In `[workspace.dependencies]` of the root `Cargo.toml`, alphabetically near the others:
+In `[workspace.dependencies]` of the root `Cargo.toml`, alphabetically among the other entries
+(`rfd`, `rmcp`, `tokio`, `toml` — the four are in alphabetical order too):
 
 ```toml
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
-toml = "0.9"
 rmcp = { version = "3.6", default-features = false, features = ["server", "transport-io"] }
 tokio = { version = "1", default-features = false, features = ["rt", "macros", "io-std", "sync"] }
+toml = "0.9"
 ```
 
 (replace with the versions and features from Step 1; keep `default-features = false`).
