@@ -20,7 +20,7 @@ already have `LogSettings` and `SetLogSettings`.
   - `AudioSettings { pub buffer_frames: u32, pub device: Option<String> }`
   - `ExportSettings { pub mode: ExportMode, pub target_lufs: f64, pub ceiling_db: f64, pub format: ExportFormat }`
   - `PluginSettings { pub allow_third_party: bool }`, `UiSettings { pub light_theme: bool }`
-  - `AppSettings { pub audio, pub export, pub plugins, pub ui, pub projects_dir: Option<PathBuf>, pub recent_projects: Vec<PathBuf> }` (`Default`, `Clone`, `PartialEq`)
+  - `AppSettings { pub audio, pub export, pub plugins, pub ui, pub projects_dir: Option<PathBuf>, pub recent_projects: Vec<PathBuf> }` (`Default`, `Clone`, `PartialEq`); `projects_dir` must be absolute — a relative one is replaced by `None` with a warning
   - `AppSettings::BUFFER_CHOICES: [u32; 6]` = `[64, 128, 256, 512, 1024, 2048]`; `AppSettings::MAX_RECENT: usize = 10`
   - `AppSettings::sanitized(self) -> (AppSettings, Vec<SettingsWarning>)`
   - `AppSettings::note_recent(&mut self, PathBuf)` (moves to front, dedupes, truncates to `MAX_RECENT`)
@@ -38,6 +38,12 @@ plan: `sanitizing_also_caps_and_dedupes_recent_projects` builds the settings wit
 expression instead of `let mut s = AppSettings::default(); s.recent_projects = …;`, because
 `clippy::field_reassign_with_default` (denied by the workspace lints) fires on the assignment
 form. The behaviour under test is unchanged.
+
+`sanitizing_also_caps_and_dedupes_recent_projects` puts the duplicates *inside* the first
+`MAX_RECENT` entries and asserts the exact expected list, so it fails for an implementation that
+only caps and never dedupes, one that only removes *adjacent* duplicates, and one that keeps the
+last instead of the first occurrence. The list is newest first, so the first occurrence of a path
+wins.
 
 ```rust
 #[cfg(test)]
@@ -122,17 +128,71 @@ mod tests {
 
     #[test]
     fn sanitizing_also_caps_and_dedupes_recent_projects() {
+        // The duplicates sit inside the first MAX_RECENT entries, so an
+        // implementation that only caps (and never dedupes) cannot pass.
         let s = AppSettings {
-            recent_projects: (0..20)
-                .map(|i| PathBuf::from(format!("/p/{}.infamous", i % 15)))
-                .collect(),
+            recent_projects: [
+                "/p/a.infamous",
+                "/p/b.infamous",
+                "/p/a.infamous",
+                "/p/c.infamous",
+                "/p/d.infamous",
+                "/p/b.infamous",
+                "/p/e.infamous",
+                "/p/f.infamous",
+                "/p/c.infamous",
+                "/p/g.infamous",
+                "/p/h.infamous",
+                "/p/i.infamous",
+                "/p/j.infamous",
+                "/p/a.infamous",
+            ]
+            .map(PathBuf::from)
+            .to_vec(),
             ..AppSettings::default()
         };
         let (fixed, _) = s.sanitized();
+        // The list is newest first, so the first occurrence of a path wins.
+        assert_eq!(
+            fixed.recent_projects,
+            [
+                "/p/a.infamous",
+                "/p/b.infamous",
+                "/p/c.infamous",
+                "/p/d.infamous",
+                "/p/e.infamous",
+                "/p/f.infamous",
+                "/p/g.infamous",
+                "/p/h.infamous",
+                "/p/i.infamous",
+                "/p/j.infamous",
+            ]
+            .map(PathBuf::from)
+        );
         assert_eq!(fixed.recent_projects.len(), AppSettings::MAX_RECENT);
-        let mut seen = fixed.recent_projects.clone();
-        seen.dedup();
-        assert_eq!(seen.len(), fixed.recent_projects.len());
+    }
+
+    #[test]
+    fn an_absolute_projects_dir_is_kept() {
+        let s = AppSettings {
+            projects_dir: Some(PathBuf::from("/music")),
+            ..AppSettings::default()
+        };
+        let (fixed, warnings) = s.sanitized();
+        assert_eq!(fixed.projects_dir, Some(PathBuf::from("/music")));
+        assert!(warnings.is_empty());
+    }
+
+    #[test]
+    fn a_relative_projects_dir_falls_back_to_the_default_with_a_warning() {
+        let s = AppSettings {
+            projects_dir: Some(PathBuf::from("music/relative")),
+            ..AppSettings::default()
+        };
+        let (fixed, warnings) = s.sanitized();
+        assert_eq!(fixed.projects_dir, None);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].field, "projects_dir");
     }
 }
 ```
@@ -223,6 +283,10 @@ pub struct AppSettings {
     /// Look and feel.
     pub ui: UiSettings,
     /// Where the New and Open dialogs start; `None` is the home directory.
+    ///
+    /// Must be an absolute path: a relative one is replaced by `None` with a
+    /// warning, because the working directory of a GUI app is no place to
+    /// start a file dialog.
     pub projects_dir: Option<PathBuf>,
     /// Recently opened project folders, newest first.
     pub recent_projects: Vec<PathBuf>,
@@ -287,6 +351,13 @@ impl AppSettings {
             );
             self.audio.device = None;
         }
+        if matches!(self.projects_dir.as_ref(), Some(dir) if !dir.is_absolute()) {
+            warn(
+                "projects_dir",
+                "must be an absolute path; the default is used instead".into(),
+            );
+            self.projects_dir = None;
+        }
         let mut seen: Vec<PathBuf> = Vec::new();
         for path in std::mem::take(&mut self.recent_projects) {
             if !seen.contains(&path) && seen.len() < Self::MAX_RECENT {
@@ -307,6 +378,13 @@ impl AppSettings {
 ```
 
 Note `(-40.0..=-6.0).contains(&NaN)` is false, so NaN falls back — the test relies on that.
+
+`projects_dir` is rejected when it is relative: `sanitized` replaces it with the default (`None`,
+the home directory) and warns under the field name `projects_dir`. A relative path would resolve
+against the working directory of the app, which is arbitrary for a GUI program and differs between
+a terminal launch and a desktop launcher; v0.11.0's Python settings validated the projects root as
+absolute for the same reason. The warning keeps the user informed instead of silently changing
+the folder the dialog starts in.
 
 The ranges match v0.11.0's Python settings (`src/infamous_audio/ui/settings.py`:
 `NORMALIZE_TARGET_RANGE = (-40.0, -6.0)`, `PEAK_CEILING_RANGE = (-12.0, 0.0)`, defaults
