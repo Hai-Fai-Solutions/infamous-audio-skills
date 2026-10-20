@@ -6,11 +6,13 @@
 
 A project name becomes a folder name (`<name>.infamous`), so it is validated in the domain once and
 carried as a type. Rules (ported from v0.11.0's `is_valid_project_name`, widened from ASCII to Unicode
-letters and digits because the users are not all English-speaking): 1–100 characters; letters and
+letters and digits because the users are not all English-speaking): 1–100 characters (counted in
+characters, not bytes, so a 100-character accented or CJK name is valid); letters and
 digits of any script, space, `-`, `_`, `(`, `)`; no leading or trailing space; nothing else (so no
 path separators, dots, control characters or reserved device names that need dots).
 
-> The code snippets below are `rustfmt`-formatted, because the gate runs `cargo fmt --all --check`.
+> The code snippets below are `rustfmt`-formatted, so they match the shipped code verbatim
+> (the plan file and the code are kept in step, as `shared-constraints.md` requires).
 
 **Files:**
 - Create: `crates/domain/src/project_name.rs`
@@ -59,6 +61,20 @@ mod tests {
             Err(ProjectNameError::TooLong { len: 101 })
         );
         assert!(ProjectName::new(&"a".repeat(100)).is_ok());
+    }
+
+    #[test]
+    fn the_length_is_measured_in_characters_not_bytes() {
+        // "é" is two bytes, so a byte-length rule would reject a 100-character name.
+        let hundred = "é".repeat(100);
+        assert_eq!(hundred.chars().count(), 100);
+        assert_eq!(hundred.len(), 200);
+        assert_eq!(ProjectName::new(&hundred).unwrap().as_str(), hundred);
+        let hundred_and_one = "é".repeat(101);
+        assert_eq!(
+            ProjectName::new(&hundred_and_one),
+            Err(ProjectNameError::TooLong { len: 101 })
+        );
     }
 
     #[test]
@@ -175,7 +191,7 @@ impl ProjectName {
 - [ ] **Step 4: Run to verify it passes**
 
 Run: `cargo test -p infamous-domain project_name`
-Expected: 6 passed.
+Expected: 7 passed.
 
 - [ ] **Step 5: Gate and commit**
 
