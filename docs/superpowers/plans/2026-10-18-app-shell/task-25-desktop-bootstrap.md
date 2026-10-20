@@ -208,31 +208,36 @@ mod tests {
         }
     }
 
-    /// The plugin catalogue's crash ledger is the app's own state: it belongs with the
-    /// status file, not in the user's config folder and never in a place the app does not
-    /// control (a test must not write into the user's home).
+    /// The plugin catalogue's crash ledger is the platform's own ledger: the desktop app
+    /// and the CLI open the catalogue on the same file, so both see the same crash
+    /// suspects. The ledger is guarded by a lease per process, which is what lets a CLI
+    /// command run beside a running app without turning its plugins into crash suspects.
     #[test]
-    fn the_plugin_ledger_lives_with_the_app_s_own_state() {
-        let p = Paths::for_os(
-            "linux",
-            Path::new("/home/me"),
-            &none(),
-            Path::new("/opt/ia"),
-        );
-        assert_eq!(
-            p.plugin_state_file,
-            Path::new("/home/me/.local/state/infamous-audio/plugins-state.json")
-        );
-        let p = Paths::for_os(
-            "macos",
-            Path::new("/Users/me"),
-            &none(),
-            Path::new("/Applications/ia.app/Contents/MacOS"),
-        );
-        assert_eq!(
-            p.plugin_state_file,
-            Path::new("/Users/me/Library/Application Support/infamous-audio/plugins-state.json")
-        );
+    fn the_app_and_the_cli_share_one_plugin_ledger() {
+        let home = Path::new("/home/me");
+        for xdg in [
+            none(),
+            XdgDirs {
+                config: Some("/cfg".into()),
+                state: None,
+            },
+        ] {
+            let paths = Paths::for_os("linux", home, &xdg, Path::new("/opt/ia"));
+            // The data home does not take part in the ledger's path.
+            let dirs = PluginDirs::for_os("linux", home, None, xdg.config.as_deref())
+                .expect("linux has plugin folders");
+            assert_eq!(paths.plugin_state_file, dirs.state_file);
+        }
+        let home = Path::new("/Users/me");
+        let paths = Paths::for_os("macos", home, &none(), Path::new("/opt/ia"));
+        let dirs = PluginDirs::for_os("macos", home, None, None).expect("macos has plugin folders");
+        assert_eq!(paths.plugin_state_file, dirs.state_file);
+    }
+
+    /// A test that builds a runtime must not write into the user's home: the ledger of a
+    /// test run lies in the test's own folder, not in the platform's.
+    #[test]
+    fn a_test_run_keeps_the_plugin_ledger_out_of_the_user_s_home() {
         let p = Paths::under(Path::new("/tmp/t"));
         assert!(
             p.plugin_state_file.starts_with("/tmp/t"),
@@ -273,9 +278,10 @@ pub struct Paths {
     pub status_file: PathBuf,
     /// The plugin catalogue's crash ledger (the enabled plugins and the crash list).
     ///
-    /// It is the app's own state, so it lives with the status file and never in a place the
-    /// app does not control: a test that builds a runtime must not write into the user's
-    /// home, and the ledger is a leased file that a running app would refuse.
+    /// It is the platform's own ledger, the one the CLI uses as well: the two binaries
+    /// must see the same crash suspects, and the ledger is guarded by a lease per process.
+    /// A test that builds a runtime with [`Paths::under`] puts it in the test's own folder,
+    /// so the test never writes into the user's home.
     pub plugin_state_file: PathBuf,
     /// The first-party `.clap` bundles and their manifest.
     pub bundled_plugins: PathBuf,
@@ -310,7 +316,9 @@ impl Paths {
             settings_file: config.join("infamous-audio/settings.toml"),
             log_dir: state.join("infamous-audio/logs"),
             status_file: state.join("infamous-audio/status.json"),
-            plugin_state_file: state.join("infamous-audio/plugins-state.json"),
+            // The platform's own ledger, where the CLI keeps it too: the crash list is
+            // shared state between two binaries.
+            plugin_state_file: config.join("infamous-audio/plugins-state.json"),
             bundled_plugins,
         }
     }
@@ -328,9 +336,12 @@ impl Paths {
 }
 ```
 
-Run: `cargo test -p infamous-desktop --no-default-features paths` — Expected: 4 passed. (The settings
+Run: `cargo test -p infamous-desktop --no-default-features paths` — Expected: 6 passed. (The settings
 adapter's `default_settings_path` from Task 19 is for callers that need only that file; `Paths`
-duplicates the rule for the whole set so there is a single place that lists locations.)
+duplicates the rule for the whole set so there is a single place that lists locations. The plugin
+ledger's rule is duplicated the same way — it is pinned by
+`the_app_and_the_cli_share_one_plugin_ledger`, which compares `Paths` with the catalogue's own
+`PluginDirs::for_os`.)
 
 - [x] **Step 5: `catalog.rs` and `export.rs`**
 
@@ -621,14 +632,15 @@ fn build_with_a_corrupt_settings_file_starts_with_defaults_and_a_notice() {
     rt.shutdown();
 }
 
-/// The plugin catalogue's crash ledger is a shared, leased file: the app keeps it in its
-/// own data directory, so a test that builds a runtime never writes into the user's home.
+/// The plugin catalogue's crash ledger is a shared, leased file: the app and the CLI open
+/// the catalogue on the platform's own ledger, but a test run must not write into the
+/// user's home — it uses `Paths::under`, so its ledger lies in the test's own folder.
 #[test]
-fn the_plugin_ledger_lives_in_the_app_data_directory_and_not_in_the_user_s_home() {
+fn a_test_run_keeps_the_plugin_ledger_out_of_the_user_s_home() {
     let root = tempfile::tempdir().unwrap();
     let paths = Paths::under(root.path());
 
-    // Where the platform would put the ledger, and whether that folder is there already.
+    // Where the platform puts the ledger, and whether that folder is there already.
     let home = std::env::var_os("HOME").map(PathBuf::from).expect("HOME is set");
     let platform = PluginDirs::for_os(
         std::env::consts::OS,
@@ -653,7 +665,7 @@ fn the_plugin_ledger_lives_in_the_app_data_directory_and_not_in_the_user_s_home(
     })
     .unwrap();
 
-    // The catalogue writes its ledger under the app's own data directory ...
+    // The catalogue wrote its ledger in the test's own folder ...
     assert_eq!(rt.plugin_state_file, rt.paths.plugin_state_file);
     assert!(
         rt.plugin_state_file.starts_with(root.path()),
@@ -743,10 +755,16 @@ pub fn build(options: Options) -> anyhow::Result<Runtime> {
 ```
 
 **The plugin catalogue's crash ledger.** `PluginDirs::for_os` puts the ledger in the user's config
-folder (`~/.config/infamous-audio/plugins-state.json` on Linux). That file is shared and leased: it
-records which plugins crashed, and a running app refuses to work beside another lease. It is the
-app's own state, so the composition root overrides it with the app's own data directory, and the
-managed and third-party folders (which hold code, not state) stay where the platform says:
+folder (`~/.config/infamous-audio/plugins-state.json` on Linux) — and that is where it belongs: the
+ledger is **shared state between two binaries**. The desktop app and the CLI must open the
+catalogue on the same file, so both see the same crash suspects; the CLI's "this plugin crashed,
+confirm before enabling" flow needs the desktop app's suspects, and the desktop app needs the
+CLI's. The ledger is guarded by a **lease per process** (sub-project 2's I2), which is what lets a
+CLI command run beside a running app without turning its plugins into crash suspects.
+
+`Paths::for_os` therefore names the platform's own ledger, and the composition root hands that
+path to the catalogue. The managed and the third-party folders (which hold code, not state) stay
+where the platform says:
 
 ```rust
     let mut dirs = PluginDirs::for_os(
@@ -759,11 +777,18 @@ managed and third-party folders (which hold code, not state) stay where the plat
             .map(PathBuf::from)
             .as_deref(),
     )?;
-    // The crash ledger is the app's own state: it belongs in the app's data directory, not
-    // in the user's config folder. The managed and the third-party folders stay where the
-    // platform says: they hold code, not state.
+    // The crash ledger is shared state: the app and the CLI must open the catalogue on the
+    // same file, so both see the same crash suspects (the ledger is guarded by a lease per
+    // process). `Paths` names the platform's own ledger, so this is the platform's path for
+    // the app — and the test's own folder for a test run, which keeps the test out of the
+    // user's home. The managed and the third-party folders stay where the platform says:
+    // they hold code, not state.
     dirs.state_file = paths.plugin_state_file.clone();
 ```
+
+The one place that decides is `Paths`: `Paths::for_os` gives the platform's ledger (the path the
+CLI uses as well — pinned by `the_app_and_the_cli_share_one_plugin_ledger`), and `Paths::under`
+gives the test's own folder, which is what keeps a headless test out of the user's home.
 
 **The process-wide logging.** The first runtime of the process installs its subscriber
 process-wide, so the engine, the jobs and the adapters log into the same files. A runtime that
@@ -849,7 +874,7 @@ doc test on `Runtime`:
 
 - [x] **Step 9: Run to verify it passes**
 
-Run: `cargo test -p infamous-desktop --no-default-features` — Expected: all pass (paths 5, headless 3,
+Run: `cargo test -p infamous-desktop --no-default-features` — Expected: all pass (paths 6, headless 3,
 doc test 1). The headless test was run three times to catch timing flakiness: green every time.
 
 - [x] **Step 10: Gate and commit**
@@ -860,24 +885,23 @@ git add -A Cargo.toml Cargo.lock apps/desktop
 git commit -m "feat(desktop): composition root and a headless walking skeleton"
 ```
 
-## Follow-up — the plugin catalogue must not write into the user's home
+## Follow-up 1 — the plugin catalogue must not write into the user's home
 
 Two defects the first implementation of this task left behind were fixed in
 `fix/app-shell-task-25-home`:
 
-1. **The plugin catalogue's crash ledger was written into the user's own
-   `~/.config/infamous-audio/`.** `PluginDirs::for_os` decides where the ledger lives, and the
-   composition root took that path as it was. The ledger is shared and leased (it records which
-   plugins crashed), so a test that wrote it could corrupt the user's ledger, take a lease that a
-   running app would refuse, and make the test depend on the user's home directory. `Paths` now has
-   a `plugin_state_file` field and `build` overrides `PluginDirs::state_file` with it, so the ledger
-   lives in the app's own data directory (the state directory, next to the status file). The managed
-   and the third-party plugin folders stay where the platform says: they hold code, not state. The
-   headless test
-   (`the_plugin_ledger_lives_in_the_app_data_directory_and_not_in_the_user_s_home`) proves it: the
-   resolved ledger path lies under the app's data directory, it is not the platform's path in the
-   user's home, the ledger really was written there, and the user's own folder was neither created
-   nor written.
+1. **The headless test wrote the plugin catalogue's crash ledger into the user's own
+   `~/.config/infamous-audio/`.** The ledger is shared and leased (it records which plugins
+   crashed, and a second process refuses to work beside a live lease), so a test that wrote it
+   could corrupt the user's ledger, take a lease that a running app would refuse, and make the
+   test depend on the user's home directory. `Paths` gained a `plugin_state_file` field and
+   `build` hands that path to the catalogue, so a test run (`Paths::under`) writes its ledger
+   into the test's own folder. The headless test
+   (`a_test_run_keeps_the_plugin_ledger_out_of_the_user_s_home`) proves it: the resolved ledger
+   path lies under the test's folder, it is not the platform's path in the user's home, the ledger
+   really was written there, and the user's own folder was neither created nor written.
+   *Follow-up 1 also moved the app's own ledger into the app's state directory; that was wrong
+   and follow-up 2 below puts it back to the platform's own ledger.*
 2. **The headless test's output was full of log lines.** `Runtime::shutdown` closed the log files,
    which switches the log writer to stderr (the logging adapter's `close` has no other mode), so
    with several runtimes in one process the later ones logged to stderr — about 110 JSON lines per
@@ -885,6 +909,29 @@ Two defects the first implementation of this task left behind were fixed in
    the first runtime of the process installs its subscriber process-wide, a runtime that finds the
    global subscriber already taken keeps its own subscriber for its own thread, and the files are
    closed when the last runtime goes away. The headless test's stderr is now empty.
+
+## Follow-up 2 — the app and the CLI share one plugin crash ledger
+
+Follow-up 1 moved the ledger to the app's *state* directory, which was wrong: the ledger is
+**shared state between two binaries**, and the plan of this sub-project says that "the desktop app
+and the CLI must open the catalog through the same `FolderCatalog` API" so that both see the same
+suspects. Two ledgers mean neither does — the CLI's "this plugin crashed, confirm before enabling"
+flow would not see the desktop app's suspects and the desktop app would not see the CLI's.
+
+The bug was a **test** bug, not an app bug: only the test had to stay out of the user's home. So
+follow-up 2 (`fix/app-shell-task-25-ledger`) puts the ledger back:
+
+- `Paths::for_os` names the **platform's own** ledger — the same path `PluginDirs::for_os` gives
+  for `state_file` (`~/.config/infamous-audio/plugins-state.json` on Linux,
+  `~/Library/Application Support/infamous-audio/plugins-state.json` on macOS) — so the desktop app
+  and the CLI open the catalogue on the same file.
+- `Paths::under(root)` still puts it under the test's own folder, so the headless test never
+  touches the user's home.
+- `build` still hands `Paths::plugin_state_file` to the catalogue (one place decides): for the app
+  that is the platform's path, for a test run the test's folder.
+- `the_app_and_the_cli_share_one_plugin_ledger` pins the sharing property: `Paths::for_os` and
+  `PluginDirs::for_os` must name the same file for the same environment (Linux with and without an
+  absolute `XDG_CONFIG_HOME`, and macOS). It fails if the two rules ever drift apart.
 
 ## Deviations from the plan (found while implementing)
 
@@ -914,20 +961,18 @@ snippets above are the code that was committed.
    build `Options { paths: Paths::under(root), .. }` and `Paths::for_os(..)`, so the four fields stay
    where they are; the new one is where the plugin catalogue's crash ledger lives (see below).
    `Options` keeps its three fields.
-5. **The plugin catalogue's crash ledger is the app's own state, not the platform's.** The plan had
-   `PluginDirs::for_os` decide it, which put it in the user's config folder
-   (`~/.config/infamous-audio/plugins-state.json` on Linux). That file is shared and leased: it
-   records which plugins crashed, and a second process refuses to work beside a live lease — so a
-   test that wrote it corrupted the user's ledger, took a lease a running app would refuse, and
-   made the test depend on the user's home directory. `build` now overrides `PluginDirs::state_file`
-   with `Paths::plugin_state_file` (the app's state directory: `~/.local/state/infamous-audio/` on
-   Linux, `~/Library/Application Support/infamous-audio/` on macOS, `root/state/` under
-   `Paths::under`). The managed and the third-party folders stay where the platform says: they hold
-   code, not state. The headless test proves it
-   (`the_plugin_ledger_lives_in_the_app_data_directory_and_not_in_the_user_s_home`).
-   *Consequence:* the CLI still reads and writes the ledger in the user's config folder, so the two
-   tools no longer share one crash ledger. The CLI is a separate composition root and was not
-   touched here; whoever owns the CLI decides whether it follows the desktop app.
+5. **The plugin catalogue's crash ledger is the platform's own ledger — the one the CLI uses.**
+   The plan had `PluginDirs::for_os` decide it, which is right: the ledger is **shared state
+   between two binaries**. The desktop app and the CLI must open the catalogue on the same file,
+   so both see the same crash suspects — the CLI's "this plugin crashed, confirm before enabling"
+   flow needs the desktop app's suspects and the desktop app needs the CLI's — and the ledger is
+   guarded by a lease per process (sub-project 2's I2), which is what lets a CLI command run beside
+   a running app without turning its plugins into crash suspects. `Paths::for_os` therefore names
+   the platform's ledger, `Paths::under` names the test's own folder (that is what keeps a headless
+   test out of the user's home), and `build` hands `Paths::plugin_state_file` to the catalogue, so
+   one place decides. The rule is duplicated in `Paths` (like the settings rule), and
+   `the_app_and_the_cli_share_one_plugin_ledger` pins that `Paths` and `PluginDirs::for_os` never
+   drift apart.
 6. **The CLI's "the executable's own folder holds the manifest" rule lives in `bootstrap.rs`.**
    `Paths::for_os` computes `exe_dir/plugins` without touching the file system, so the fallback
    `cargo xtask dist` needs (the bundles and `manifest.json` next to the binaries) is applied by the

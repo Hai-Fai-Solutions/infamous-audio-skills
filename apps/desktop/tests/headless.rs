@@ -158,14 +158,15 @@ fn build_with_a_corrupt_settings_file_starts_with_defaults_and_a_notice() {
     rt.shutdown();
 }
 
-/// The plugin catalogue's crash ledger is a shared, leased file: the app keeps it in its
-/// own data directory, so a test that builds a runtime never writes into the user's home.
+/// The plugin catalogue's crash ledger is a shared, leased file: the app and the CLI open
+/// the catalogue on the platform's own ledger, but a test run must not write into the
+/// user's home — it uses `Paths::under`, so its ledger lies in the test's own folder.
 #[test]
-fn the_plugin_ledger_lives_in_the_app_data_directory_and_not_in_the_user_s_home() {
+fn a_test_run_keeps_the_plugin_ledger_out_of_the_user_s_home() {
     let root = tempfile::tempdir().unwrap();
     let paths = Paths::under(root.path());
 
-    // Where the platform would put the ledger, and whether that folder is there already.
+    // Where the platform puts the ledger, and whether that folder is there already.
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .expect("HOME is set");
@@ -194,7 +195,7 @@ fn the_plugin_ledger_lives_in_the_app_data_directory_and_not_in_the_user_s_home(
     })
     .unwrap();
 
-    // The catalogue writes its ledger under the app's own data directory ...
+    // The catalogue wrote its ledger in the test's own folder ...
     assert_eq!(rt.plugin_state_file, rt.paths.plugin_state_file);
     assert!(
         rt.plugin_state_file.starts_with(root.path()),

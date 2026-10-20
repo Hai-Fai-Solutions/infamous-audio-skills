@@ -74,9 +74,9 @@ pub struct Runtime {
     pub paths: Paths,
     /// The plugin catalogue's crash ledger: the file the catalogue leases and writes.
     ///
-    /// It is the app's own state (see [`Paths::plugin_state_file`]) and lies inside the app's
-    /// data directory: never a file the app borrows from elsewhere, and never one a test
-    /// would write into the user's home.
+    /// It is the platform's own ledger, the one the CLI uses as well, so both binaries see
+    /// the same crash suspects. A test run that uses [`Paths::under`] puts it in the test's
+    /// own folder, so the test never writes into the user's home.
     pub plugin_state_file: PathBuf,
     /// The fake audio device, when the app was built with one.
     pub fake_backend: Option<FakeBackend>,
@@ -233,9 +233,12 @@ pub fn build(options: Options) -> anyhow::Result<Runtime> {
             .map(PathBuf::from)
             .as_deref(),
     )?;
-    // The crash ledger is the app's own state: it belongs in the app's data directory, not
-    // in the user's config folder. The managed and the third-party folders stay where the
-    // platform says: they hold code, not state.
+    // The crash ledger is shared state: the app and the CLI must open the catalogue on the
+    // same file, so both see the same crash suspects (the ledger is guarded by a lease per
+    // process). `Paths` names the platform's own ledger, so this is the platform's path for
+    // the app — and the test's own folder for a test run, which keeps the test out of the
+    // user's home. The managed and the third-party folders stay where the platform says:
+    // they hold code, not state.
     dirs.state_file = paths.plugin_state_file.clone();
     let catalog = SharedCatalog(Arc::new(FolderCatalog::open(
         CatalogConfig {
