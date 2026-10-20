@@ -113,11 +113,20 @@ what has to be shown. The helper therefore takes the plugin id (the re-kinded ca
 second one) and the state is set in the test that needs it, and the stem carries a second
 plugin slot — the *witness* — which is created again whenever the chain is compiled again:
 
+**DEVIATION (round 2)** — the witness slot holds the *same* plugin as the slot under test. With
+two different plugins a move would be caught by the kinds alone, so the test would not pin the
+*order*; with two instances of one plugin only the ids and the order tell them apart, and a
+comparison that compared kinds and flags alone would miss the move.
+
 ```rust
     /// An engine over one mono stem whose insert chain holds two plugin slots: slot 1 is
     /// the one under test, slot 2 is the witness that shows whether the chain was compiled
     /// again. The resolver is registered under the `clap:` prefix, so the slots are plugin
     /// slots (`EffectKind::plugin_id`).
+    ///
+    /// Both slots hold the *same* plugin: only their ids and their order tell them apart,
+    /// so a comparison that looked at the kinds alone would mistake a move for the same
+    /// chain.
     fn fake_clap_engine(plugin: FakePlugin) -> (NativeEngine<FakeBackend>, GraphSpec) {
         let backend = FakeBackend::new(vec![48_000], 48_000);
         let opener: Arc<dyn SourceOpener> =
@@ -133,7 +142,7 @@ plugin slot — the *witness* — which is created again whenever the chain is c
         let mut spec = one_stem(10_000);
         spec.stems[0].insert_slots = vec![
             clap_slot(1, "com.example.fake", &[]),
-            clap_slot(2, "com.example.witness", &[]),
+            clap_slot(2, "com.example.fake", &[]),
         ];
         e.load(&spec).unwrap();
         (e, spec)
@@ -207,6 +216,28 @@ plugin slot — the *witness* — which is created again whenever the chain is c
         e.load(&re_kinded).unwrap();
         assert_eq!(creations(&created, witness), 5, "a re-kinded slot does not rebuild the chain");
     }
+
+    /// A chain whose slots were *moved* is a different chain: the plugins sit in another
+    /// order now, so the chain has to be compiled again. A comparison that looked at the
+    /// kinds and the flags alone would miss the move and leave the old order playing.
+    #[test]
+    fn a_reordered_plugin_chain_is_rebuilt() {
+        let plugin = FakePlugin::new();
+        let created = Arc::clone(&plugin.created);
+        let (mut e, spec) = fake_clap_engine(plugin);
+        // The witness plugin is created again whenever the chain is compiled again.
+        let witness = SlotId(2);
+        assert_eq!(creations(&created, witness), 1, "the witness was created");
+
+        let mut reordered = spec.clone();
+        reordered.stems[0].insert_slots.swap(0, 1);
+        assert!(
+            !same_effects(&spec.stems[0], &reordered.stems[0]),
+            "a moved slot must be a different chain"
+        );
+        e.load(&reordered).unwrap();
+        assert_eq!(creations(&created, witness), 2, "a reordered chain is not rebuilt");
+    }
 ```
 
 The master chain is compared the same way (see Step 3), so it gets the matching test:
@@ -221,7 +252,7 @@ The master chain is compared the same way (see Step 3), so it gets the matching 
         let (mut e, mut spec) = fake_clap_engine(plugin);
         spec.master.slots = vec![
             clap_slot(3, "com.example.master", &[]),
-            clap_slot(4, "com.example.master_witness", &[]),
+            clap_slot(4, "com.example.master", &[]),
         ];
         e.load(&spec).unwrap();
         let witness = SlotId(4);
@@ -260,6 +291,31 @@ the others pass.
 Replace `same_effects` and extend its doc comment with the reasoning above:
 
 ```rust
+/// True when both specs describe the same effect chain — the same slots in the same order,
+/// ignoring the values of plugin slots — so the compiled latency is the same.
+///
+/// `running.spec` is the *caller's baseline* — the last spec given to `load`, plus engine-side
+/// mix edits — and is never overwritten with live plugin values: those belong to the running
+/// instances. That is what lets a caller resend an unchanged spec without rebuilding its
+/// plugins, and why device recovery (`poll`) builds its instances from a snapshot of the
+/// controls but restores the baseline afterwards (review finding I1).
+///
+/// The slots themselves are compared by [`same_slot`], which ignores the values of a plugin
+/// slot: a plugin owns its values once it runs (the app moves them with `set_effect_param`),
+/// so a load that only carries new values must not restart it.
+///
+/// Residual, closed by the caller: the first `apply_diff` that re-compiles a stem for
+/// another reason (bypass toggled, slot added, removed or moved) re-creates its plugins from
+/// the *caller's* values. A caller that edits plugin parameters through `set_effect_param`
+/// must therefore keep those values in the spec it passes — the app shell records them in its
+/// `Project` (`sync_params`) and captures the live state before a rebuild (`capture_states`,
+/// app-shell Task 8).
+fn same_effects(a: &StemSpec, b: &StemSpec) -> bool {
+    a.channels == b.channels
+        && same_slots(&a.input_slots, &b.input_slots)
+        && same_slots(&a.insert_slots, &b.insert_slots)
+}
+
 /// True when two slots build the same effect.
 ///
 /// A plugin slot is identified by its id, its kind and the bypass flag: its `params` and
@@ -276,12 +332,6 @@ fn same_slot(a: &EffectSlot, b: &EffectSlot) -> bool {
 /// True when two chains hold the same slots in the same order.
 fn same_slots(a: &[EffectSlot], b: &[EffectSlot]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_slot(x, y))
-}
-
-fn same_effects(a: &StemSpec, b: &StemSpec) -> bool {
-    a.channels == b.channels
-        && same_slots(&a.input_slots, &b.input_slots)
-        && same_slots(&a.insert_slots, &b.insert_slots)
 }
 ```
 
