@@ -28,6 +28,7 @@ infamous-adapter-engine.workspace = true
 infamous-adapter-jobs.workspace = true
 infamous-adapter-legacy-import.workspace = true
 infamous-adapter-logging.workspace = true
+infamous-adapter-mcp.workspace = true
 infamous-adapter-plugins.workspace = true
 infamous-adapter-settings.workspace = true
 infamous-adapter-storage.workspace = true

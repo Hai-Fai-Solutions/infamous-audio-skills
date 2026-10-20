@@ -1,0 +1,505 @@
+//! The main-thread heartbeat: jobs, engine notices, telemetry, autosave and the status file.
+//!
+//! Everything that has to happen regularly happens here, on the thread that owns the
+//! window. One tick does, in this order:
+//!
+//! 1. take the results of the jobs that finished ([`Runtime::drain_jobs`]);
+//! 2. ask the engine what happened (`Command::PollEngine`);
+//! 3. read the telemetry (the meters, the playhead, the health) and apply it;
+//! 4. autosave the project when it has been dirty for five seconds;
+//! 5. write the status snapshot the diagnostics server reads;
+//! 6. apply every event the tick produced to the model.
+//!
+//! **Nothing in a tick waits.** The pump never blocks on a job, on a channel, on a file or
+//! on the engine: the jobs run on worker threads and the pump only takes what has already
+//! arrived. The meters and the playhead keep moving while a job runs (spec S12, review
+//! focus 9).
+//!
+//! The pump also owns the *user command path*: [`Pump::run`] executes a command, applies
+//! the events to the model and turns an error into a status line. It is the single place
+//! the views send commands through, so no view repeats the error handling.
+
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use infamous_adapter_mcp::{AppStatus, EngineStatus, JobStatus, ProjectStatus, write_status};
+use infamous_application::{Command, EngineTelemetry, Event};
+
+use crate::bootstrap::Runtime;
+use crate::model::{AppModel, Severity};
+
+/// How often a dirty project is autosaved.
+pub const AUTOSAVE_EVERY: Duration = Duration::from_secs(5);
+/// How often the status file is rewritten.
+pub const STATUS_EVERY: Duration = Duration::from_secs(1);
+
+/// The time source the pump runs its timers on.
+///
+/// It is injected, so a test can decide when a second has passed: the pump never reads
+/// the clock of the machine itself.
+pub trait Clock {
+    /// A monotonic instant.
+    fn now(&self) -> Instant;
+    /// Wall-clock time in Unix milliseconds.
+    fn unix_ms(&self) -> i64;
+}
+
+/// The real clock.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn unix_ms(&self) -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |since| {
+                i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+            })
+    }
+}
+
+/// Owns the runtime and the model and keeps them in step.
+pub struct Pump {
+    /// The application, the engine and the jobs.
+    runtime: Runtime,
+    /// What the window shows.
+    model: AppModel,
+    /// The clock the timers run on.
+    clock: Box<dyn Clock>,
+    /// When the open project became dirty; `None` while it is clean.
+    dirty_since: Option<Instant>,
+    /// When the last autosave was written.
+    last_autosave: Option<Instant>,
+    /// When the status file was last written.
+    last_status: Option<Instant>,
+    /// Whether the last write of the status file failed.
+    status_failed: bool,
+}
+
+impl Pump {
+    /// A pump over the given runtime and model.
+    pub fn new(runtime: Runtime, model: AppModel, clock: Box<dyn Clock>) -> Self {
+        Self {
+            runtime,
+            model,
+            clock,
+            dirty_since: None,
+            last_autosave: None,
+            last_status: None,
+            status_failed: false,
+        }
+    }
+
+    /// One tick of the heartbeat.
+    ///
+    /// Nothing here waits for a job, a channel, a file or the engine: the tick takes what
+    /// has already arrived and goes on.
+    pub fn tick(&mut self) {
+        let now = self.clock.now();
+        let mut events = Vec::new();
+
+        // 1. the results of the jobs that finished.
+        events.extend(self.runtime.drain_jobs());
+
+        // 2. what happened inside the engine since the last tick.
+        match self.runtime.execute(Command::PollEngine) {
+            Ok(produced) => events.extend(produced),
+            Err(error) => tracing::warn!(%error, "the engine could not be polled"),
+        }
+
+        // 3. the meters, the playhead and the health.
+        let snapshot = self.runtime.telemetry.snapshot();
+        self.model.apply_telemetry(&snapshot);
+        self.runtime.record_health(&snapshot);
+
+        // 4. the autosave of a project that has been dirty for long enough.
+        self.autosave(now, &mut events);
+
+        // 5. the status snapshot the diagnostics server reads.
+        self.publish_status(now);
+
+        // 6. everything the tick produced reaches the model.
+        self.apply_all(&events);
+    }
+
+    /// Runs a command and applies what it produced to the model.
+    ///
+    /// This is the single place the views send commands through: a failed command becomes
+    /// an error in the status line, so no view has to handle the error itself. The result
+    /// is `true` when the command succeeded.
+    pub fn run(&mut self, command: Command) -> bool {
+        match self.runtime.execute(command) {
+            Ok(events) => {
+                self.apply_all(&events);
+                true
+            }
+            Err(error) => {
+                self.model.set_status(Severity::Error, error.to_string());
+                false
+            }
+        }
+    }
+
+    /// The model the window shows.
+    pub fn model(&self) -> &AppModel {
+        &self.model
+    }
+
+    /// The model the window shows, to be changed.
+    pub fn model_mut(&mut self) -> &mut AppModel {
+        &mut self.model
+    }
+
+    /// The runtime the pump drives.
+    pub fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+
+    /// The runtime, for the window that takes the pump apart when it closes.
+    pub fn into_runtime(self) -> Runtime {
+        self.runtime
+    }
+
+    /// Writes the autosave copy of the open project, when it is due.
+    ///
+    /// The timer starts in the tick that sees the project become dirty, so an edit is
+    /// never autosaved in the same tick. A failed autosave is a warning, not an error:
+    /// the unsaved work is still there, and the next interval tries again.
+    fn autosave(&mut self, now: Instant, events: &mut Vec<Event>) {
+        let dirty = self
+            .model
+            .project
+            .as_ref()
+            .is_some_and(|project| project.dirty);
+        if !dirty {
+            // A clean project has nothing to autosave, and the next dirty period starts
+            // its own timer.
+            self.dirty_since = None;
+            self.last_autosave = None;
+            return;
+        }
+        let Some(since) = self.dirty_since else {
+            // The project became dirty in this tick: the timer starts now.
+            self.dirty_since = Some(now);
+            return;
+        };
+        if now.saturating_duration_since(since) < AUTOSAVE_EVERY {
+            return;
+        }
+        if self
+            .last_autosave
+            .is_some_and(|last| now.saturating_duration_since(last) < AUTOSAVE_EVERY)
+        {
+            return;
+        }
+        self.last_autosave = Some(now);
+        match self.runtime.execute(Command::Autosave) {
+            Ok(produced) => events.extend(produced),
+            Err(error) => {
+                self.model
+                    .set_status(Severity::Warning, format!("Autosave failed: {error}"));
+            }
+        }
+    }
+
+    /// Writes the status snapshot, about once a second.
+    ///
+    /// A failure is logged once per streak and never shown: the status file is for the
+    /// diagnostics server, not for the user.
+    fn publish_status(&mut self, now: Instant) {
+        if self
+            .last_status
+            .is_some_and(|last| now.saturating_duration_since(last) < STATUS_EVERY)
+        {
+            return;
+        }
+        self.last_status = Some(now);
+        let status = self.status_snapshot();
+        let path = self.runtime.paths.status_file.clone();
+        match write_status(&path, &status) {
+            Ok(()) => self.status_failed = false,
+            Err(error) => {
+                if !self.status_failed {
+                    tracing::warn!(
+                        %error,
+                        path = %path.display(),
+                        "the status file could not be written"
+                    );
+                }
+                self.status_failed = true;
+            }
+        }
+    }
+
+    /// The snapshot the diagnostics server reads.
+    fn status_snapshot(&self) -> AppStatus {
+        AppStatus {
+            written_at_unix_ms: self.clock.unix_ms(),
+            pid: std::process::id(),
+            app_version: env!("CARGO_PKG_VERSION").to_owned(),
+            project: self.model.project.as_ref().map(|project| ProjectStatus {
+                name: project.name.clone(),
+                stems: self.model.stems.len(),
+                dirty: project.dirty,
+                path: project.path.as_ref().map(|path| path.display().to_string()),
+            }),
+            engine: self.model.health.as_ref().map(|health| EngineStatus {
+                dsp_load: health.dsp_load,
+                xruns: health.xruns,
+                underruns: health.underruns,
+                read_errors: health.read_errors,
+                sample_rate: health.sample_rate.0,
+                buffer_frames: health.buffer_frames,
+                resampling: health.resampling,
+                playing: health.playing,
+                position_frames: health.position.0,
+            }),
+            jobs: self
+                .model
+                .jobs
+                .iter()
+                .map(|job| JobStatus {
+                    id: job.id.0,
+                    label: job.label.clone(),
+                    fraction: job.fraction,
+                })
+                .collect(),
+        }
+    }
+
+    /// Applies events to the model.
+    fn apply_all(&mut self, events: &[Event]) {
+        for event in events {
+            self.model.apply(event);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bootstrap::{Options, build};
+    use crate::paths::Paths;
+    use infamous_adapter_mcp::{StatusReading, read_status};
+    use infamous_application::{JobFailure, JobKind, JobSpec};
+    use infamous_domain::{AppSettings, ProjectName, StemId};
+    use infamous_units::SampleRate;
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    /// A clock the test moves by hand.
+    #[derive(Clone)]
+    struct ManualClock {
+        start: Instant,
+        offset: Rc<Cell<Duration>>,
+    }
+
+    impl ManualClock {
+        fn new() -> Self {
+            Self {
+                start: Instant::now(),
+                offset: Rc::default(),
+            }
+        }
+
+        fn advance(&self, by: Duration) {
+            self.offset.set(self.offset.get() + by);
+        }
+    }
+
+    impl Clock for ManualClock {
+        fn now(&self) -> Instant {
+            self.start + self.offset.get()
+        }
+
+        fn unix_ms(&self) -> i64 {
+            1_760_000_000_000 + i64::try_from(self.offset.get().as_millis()).unwrap()
+        }
+    }
+
+    /// A pump over a fake audio device, with the clock the test moves.
+    fn pump(root: &std::path::Path) -> (Pump, ManualClock) {
+        let rt = build(Options {
+            paths: Paths::under(root),
+            fake_audio: true,
+            allow_third_party_override: None,
+        })
+        .unwrap();
+        let clock = ManualClock::new();
+        (
+            Pump::new(
+                rt,
+                AppModel::new(AppSettings::default()),
+                Box::new(clock.clone()),
+            ),
+            clock,
+        )
+    }
+
+    /// Opens a project named "Song" in the pump.
+    fn new_project(p: &mut Pump, root: &std::path::Path) {
+        std::fs::create_dir_all(root.join("projects")).unwrap();
+        assert!(p.run(Command::NewProject {
+            name: ProjectName::new("Song").unwrap(),
+            parent: root.join("projects"),
+            sample_rate: SampleRate(48_000),
+        }));
+    }
+
+    #[test]
+    fn a_user_command_updates_the_model_and_a_failure_becomes_a_status_line() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = pump(root.path());
+        new_project(&mut p, root.path());
+        assert_eq!(p.model().project.as_ref().unwrap().name, "Song");
+        assert!(p.run(Command::SaveProject), "saving a fresh project works");
+        assert!(!p.run(Command::RemoveStem(StemId(9))));
+        assert_eq!(
+            p.model().status.as_ref().unwrap().severity,
+            crate::model::Severity::Error
+        );
+    }
+
+    #[test]
+    fn a_tick_applies_telemetry_to_the_model() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = pump(root.path());
+        new_project(&mut p, root.path());
+        p.tick();
+        assert_eq!(p.model().health.unwrap().sample_rate, SampleRate(48_000));
+    }
+
+    #[test]
+    fn autosave_runs_only_after_five_seconds_and_only_when_dirty() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, clock) = pump(root.path());
+        new_project(&mut p, root.path());
+        let autosave = root.path().join("projects/Song.infamous/autosave");
+        clock.advance(Duration::from_secs(6));
+        p.tick();
+        assert!(!autosave.exists(), "a clean project is not autosaved");
+        assert!(p.run(Command::SetSafetyLimiter(false)));
+        p.tick();
+        assert!(
+            !autosave.exists(),
+            "the first tick after an edit only starts the timer"
+        );
+        clock.advance(Duration::from_secs(4));
+        p.tick();
+        assert!(!autosave.exists());
+        clock.advance(Duration::from_secs(2));
+        p.tick();
+        assert!(autosave.join("project.json").exists());
+    }
+
+    #[test]
+    fn the_status_file_is_rewritten_about_once_a_second() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, clock) = pump(root.path());
+        new_project(&mut p, root.path());
+        let path = p.runtime().paths.status_file.clone();
+        p.tick();
+        let first = match read_status(&path, clock.unix_ms()) {
+            StatusReading::Seen {
+                status, running, ..
+            } => {
+                assert!(running);
+                status
+            }
+            other => panic!("unexpected {other:?}"),
+        };
+        assert_eq!(first.project.as_ref().unwrap().name, "Song");
+        assert_eq!(first.pid, std::process::id());
+        clock.advance(Duration::from_millis(300));
+        p.tick();
+        let StatusReading::Seen { status: same, .. } = read_status(&path, clock.unix_ms()) else {
+            panic!("the status file is missing")
+        };
+        assert_eq!(
+            same.written_at_unix_ms, first.written_at_unix_ms,
+            "not rewritten within the second"
+        );
+        clock.advance(Duration::from_millis(800));
+        p.tick();
+        let StatusReading::Seen { status: later, .. } = read_status(&path, clock.unix_ms()) else {
+            panic!("the status file is missing")
+        };
+        assert!(later.written_at_unix_ms > first.written_at_unix_ms);
+    }
+
+    #[test]
+    fn a_tick_without_a_project_still_works() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = pump(root.path());
+        p.tick();
+        p.tick();
+        assert!(p.model().project.is_none());
+    }
+
+    /// The heartbeat must never wait for a job: the meters and the playhead keep moving
+    /// while a slow job runs.
+    #[test]
+    fn a_slow_job_does_not_stall_the_pump() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = pump(root.path());
+        new_project(&mut p, root.path());
+
+        // A job that really is slow: it sits on its worker thread for two seconds.
+        let finished = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&finished);
+        p.runtime().submit_job(JobSpec {
+            kind: JobKind::IMPORT_STEM,
+            label: "Slow job".into(),
+            run: Box::new(move |context| {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline {
+                    if context.cancel().is_cancelled() {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                flag.store(true, Ordering::SeqCst);
+                Err(JobFailure("the slow job gave up".into()))
+            }),
+        });
+
+        let start = Instant::now();
+        for _ in 0..50 {
+            p.tick();
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "50 ticks took {:?}",
+            start.elapsed()
+        );
+        assert!(
+            !finished.load(Ordering::SeqCst),
+            "the job was still running: the pump waited for it"
+        );
+    }
+
+    #[test]
+    fn job_results_reach_the_model_through_the_pump() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = pump(root.path());
+        new_project(&mut p, root.path());
+        assert!(p.run(Command::ImportStems(vec![root.path().join("missing.wav")])));
+        assert_eq!(p.model().jobs.len(), 1, "the job started");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !p.model().jobs.is_empty() && Instant::now() < deadline {
+            p.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(p.model().jobs.is_empty());
+        assert_eq!(
+            p.model().status.as_ref().unwrap().severity,
+            crate::model::Severity::Error
+        );
+    }
+}
