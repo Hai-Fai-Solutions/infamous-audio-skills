@@ -143,9 +143,15 @@ impl FolderRepository {
             .map_err(|e| io(&path, &e))?;
         match file.try_lock() {
             Ok(()) => Ok(file),
-            Err(TryLockError::WouldBlock) => Err(StorageError::Locked {
-                path: root.to_path_buf(),
-            }),
+            Err(TryLockError::WouldBlock) => {
+                tracing::warn!(
+                    path = %root.display(),
+                    "the project folder is locked by another instance"
+                );
+                Err(StorageError::Locked {
+                    path: root.to_path_buf(),
+                })
+            }
             Err(TryLockError::Error(e)) => Err(io(&path, &e)),
         }
     }
@@ -236,7 +242,14 @@ impl FolderRepository {
                 }
             })
         })
-        .map_err(|e| format(&json_path, e))
+        .map_err(|e| {
+            tracing::warn!(
+                path = %json_path.display(),
+                error = %e,
+                "the project file was refused"
+            );
+            format(&json_path, e)
+        })
     }
 
     /// Whether the autosave of the project is newer than the project itself.
@@ -626,6 +639,50 @@ mod tests {
             matches!(err, StorageError::NewerFormat { found: 9, supported: 1, written_by: Some(ref v) } if v == "2.0.0"),
             "{err:?}"
         );
+    }
+
+    /// A file of format zero predates this format and is not read.
+    #[test]
+    fn a_format_version_of_zero_is_rejected() {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        r.close();
+        std::fs::write(
+            path.join("project.json"),
+            br#"{"format_version": 0, "app_version": "0.10.0"}"#,
+        )
+        .unwrap();
+        let err = repo().open(&path, OpenMode::ReadWrite, false).unwrap_err();
+        assert!(
+            matches!(err, StorageError::NewerFormat { found: 0, supported: 1, written_by: Some(ref v) } if v == "0.10.0"),
+            "{err:?}"
+        );
+    }
+
+    /// A parameter that is not a finite number never reaches the engine.
+    #[test]
+    fn a_parameter_that_overflows_into_an_infinity_makes_the_file_unreadable() {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        let mut p = with_stem_and_state();
+        p.set_slot_param(SlotId(1), "Threshold".into(), -18.0)
+            .unwrap();
+        r.save(&p).unwrap();
+        r.close();
+        // 1e39 is a finite number in JSON and an infinity in f32.
+        let json = std::fs::read_to_string(path.join("project.json"))
+            .unwrap()
+            .replace("\"Threshold\": -18.0", "\"Threshold\": 1e39");
+        std::fs::write(path.join("project.json"), json).unwrap();
+        match repo().open(&path, OpenMode::ReadWrite, false).unwrap_err() {
+            StorageError::Unreadable { path: p, reason } => {
+                assert!(p.ends_with("project.json"));
+                assert!(reason.contains("Threshold"), "{reason}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     #[test]

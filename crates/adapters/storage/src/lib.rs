@@ -1,10 +1,10 @@
 //! Project folders on disk: the `project.json` format and the folder repository.
 //!
-//! This crate owns two things:
+//! This crate owns three things:
 //!
-//! 1. the **format** of `project.json` (version 1, the shape of the project's file format) and
-//!    the pure mapping between that file and the domain's [`infamous_domain::Project`];
-//! 2. the **repository**: the folder that holds a project, its audio and its plugin state.
+//! 1. the **format** of `project.json` (version 1, the shape of the project's file format);
+//! 2. the pure **mapping** between that file and the domain's [`infamous_domain::Project`];
+//! 3. the **repository**: the folder that holds a project, its audio and its plugin state.
 //!
 //! The format and the mapping are pure: they read and write no file. The repository (which
 //! locks a folder, writes it atomically and resolves the paths a file names) sits on top of

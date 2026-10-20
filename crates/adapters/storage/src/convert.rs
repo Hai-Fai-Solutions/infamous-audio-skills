@@ -9,6 +9,8 @@
 //! the only thing that touches the disk. The repository (Task 18) owns that closure and checks
 //! that the path it is given stays inside the project folder.
 
+use std::collections::BTreeMap;
+
 use infamous_application::StorageError;
 use infamous_domain::{
     EffectKind, EffectSlot, EffectState, LoopRegion, MasterSpec, Project, ProjectName,
@@ -30,9 +32,9 @@ pub struct StateBlob {
 /// Why a project file could not become a [`Project`].
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum FormatError {
-    /// The file was written by a newer build of the app.
+    /// The file carries a format version this build does not read: a newer one, or none at all.
     #[error(
-        "this build reads format {supported}, but the file is format {found} (written by {written_by:?})"
+        "this build reads format {supported}, but the file claims format {found} (written by {written_by:?})"
     )]
     NewerFormat {
         /// The format version the file carries.
@@ -87,8 +89,12 @@ pub fn peek_version(json: &str) -> Result<u32, FormatError> {
 }
 
 /// Refuses a format version this build does not read.
+///
+/// A version above [`FORMAT_VERSION`] was written by a newer build; a version of zero predates
+/// this format altogether. Both are refused with the same typed error, whose message names the
+/// version this build reads.
 pub fn check_supported(found: u32, written_by: Option<String>) -> Result<(), FormatError> {
-    if found > FORMAT_VERSION {
+    if found == 0 || found > FORMAT_VERSION {
         Err(FormatError::NewerFormat {
             found,
             supported: FORMAT_VERSION,
@@ -98,6 +104,12 @@ pub fn check_supported(found: u32, written_by: Option<String>) -> Result<(), For
         Ok(())
     }
 }
+
+/// The lowest sample rate a project file may claim, in hertz.
+const MIN_SAMPLE_RATE: u32 = 8_000;
+
+/// The highest sample rate a project file may claim, in hertz.
+const MAX_SAMPLE_RATE: u32 = 768_000;
 
 /// The path of the state file of the effect in `slot`.
 fn state_path(slot: &EffectSlot) -> String {
@@ -195,11 +207,23 @@ fn slot_from_dto(
         )),
         None => None,
     };
+    // A parameter is a number the engine puts into a plugin: the domain refuses a value that is
+    // not finite (`Project::set_slot_param`), and a file must not get around that rule.
+    let mut params = BTreeMap::new();
+    for (name, value) in dto.params {
+        if !value.is_finite() {
+            return Err(FormatError::Invalid(format!(
+                "the parameter {name:?} of the effect slot {} is not a finite number",
+                dto.id
+            )));
+        }
+        params.insert(name, value);
+    }
     Ok(EffectSlot {
         id: SlotId(dto.id),
         kind: EffectKind(dto.kind),
         bypassed: dto.bypassed,
-        params: dto.params,
+        params,
         state,
     })
 }
@@ -224,6 +248,12 @@ pub fn from_file(
     load_state: &mut dyn FnMut(&str) -> Result<Vec<u8>, StorageError>,
 ) -> Result<Project, FormatError> {
     check_supported(file.format_version, file.app_version.clone())?;
+    if file.sample_rate < MIN_SAMPLE_RATE || file.sample_rate > MAX_SAMPLE_RATE {
+        return Err(FormatError::Invalid(format!(
+            "the sample rate {} is not a rate a project can use ({MIN_SAMPLE_RATE}…{MAX_SAMPLE_RATE} Hz)",
+            file.sample_rate
+        )));
+    }
     let name = ProjectName::new(&file.name).map_err(|e| FormatError::Invalid(e.to_string()))?;
     let mut stems = Vec::with_capacity(file.stems.len());
     for stem in file.stems {
@@ -518,5 +548,120 @@ mod tests {
             Err(StorageError::NotFound { path: p.into() })
         });
         assert!(matches!(result, Err(FormatError::State(_))));
+    }
+
+    /// A parameter that is not a finite number never reaches the engine.
+    #[test]
+    fn a_non_finite_parameter_is_refused_and_names_its_slot_and_parameter() {
+        let mut file = to_file(&project(), "x").0;
+        file.stems[0].insert_slots[0]
+            .params
+            .insert("Threshold".into(), f32::INFINITY);
+        let result = from_file(file, &mut |_| Ok(Vec::new()));
+        match result {
+            Err(FormatError::Invalid(reason)) => {
+                assert!(reason.contains("Threshold"), "{reason}");
+                assert!(reason.contains("slot 1"), "{reason}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// A file may say `1e39`, which is a finite number in JSON and an infinity in `f32`.
+    #[test]
+    fn a_parameter_that_overflows_into_an_infinity_is_refused() {
+        let json = r#"{
+            "format_version": 1, "name": "Tiny", "sample_rate": 48000,
+            "next_stem_id": 1, "next_slot_id": 2,
+            "master": {"safety_limiter": true, "ceiling_db": -1.0, "slots": []},
+            "stems": [{
+                "id": 1, "name": "kick", "mix": {"trim_db": 0.0, "fader_db": 0.0, "pan": 0.0, "mute": false, "solo": false},
+                "insert_slots": [{"id": 1, "kind": "gain", "params": {"db": 1e39}}]
+            }]
+        }"#;
+        let file: ProjectFile = serde_json::from_str(json).unwrap();
+        let result = from_file(file, &mut |_| Ok(Vec::new()));
+        match result {
+            Err(FormatError::Invalid(reason)) => {
+                assert!(reason.contains("db"), "{reason}");
+                assert!(reason.contains("slot 1"), "{reason}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// A parameter that is not a number at all is not a project file.
+    #[test]
+    fn a_parameter_that_is_null_is_refused() {
+        let json = r#"{
+            "format_version": 1, "name": "Tiny", "sample_rate": 48000,
+            "next_stem_id": 1, "next_slot_id": 2,
+            "master": {"safety_limiter": true, "ceiling_db": -1.0, "slots": []},
+            "stems": [{
+                "id": 1, "name": "kick", "mix": {"trim_db": 0.0, "fader_db": 0.0, "pan": 0.0, "mute": false, "solo": false},
+                "insert_slots": [{"id": 1, "kind": "gain", "params": {"db": null}}]
+            }]
+        }"#;
+        assert!(
+            serde_json::from_str::<ProjectFile>(json).is_err(),
+            "a parameter that is not a number is not a project file"
+        );
+    }
+
+    /// A rate of zero would divide by zero when a frame count becomes a time.
+    #[test]
+    fn a_sample_rate_of_zero_is_refused() {
+        let mut file = to_file(&project(), "x").0;
+        file.sample_rate = 0;
+        let result = from_file(file, &mut |_| Ok(Vec::new()));
+        match result {
+            Err(FormatError::Invalid(reason)) => {
+                assert!(reason.contains("sample rate"), "{reason}")
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// A rate nobody records at is refused as well.
+    #[test]
+    fn an_implausible_sample_rate_is_refused() {
+        for rate in [1, 7_999, 768_001, 4_000_000_000] {
+            let mut file = to_file(&project(), "x").0;
+            file.sample_rate = rate;
+            let result = from_file(file, &mut |_| Ok(Vec::new()));
+            assert!(
+                matches!(result, Err(FormatError::Invalid(_))),
+                "rate {rate} was accepted"
+            );
+        }
+    }
+
+    /// A file of format zero predates this format and is not read.
+    #[test]
+    fn a_format_version_of_zero_is_refused() {
+        let err = check_supported(0, Some("0.10.0".into())).unwrap_err();
+        assert!(
+            matches!(err, FormatError::NewerFormat { found: 0, supported: 1, written_by: Some(ref v) } if v == "0.10.0"),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("1"), "{err}");
+        let mut file = to_file(&project(), "x").0;
+        file.format_version = 0;
+        assert!(matches!(
+            from_file(file, &mut |_| Ok(Vec::new())),
+            Err(FormatError::NewerFormat { found: 0, .. })
+        ));
+    }
+
+    /// A ceiling the limiter cannot work with is refused.
+    #[test]
+    fn a_master_ceiling_the_limiter_cannot_use_is_refused() {
+        let mut file = to_file(&project(), "x").0;
+        file.master.ceiling_db = 1e30;
+        let result = from_file(file, &mut |_| Ok(Vec::new()));
+        match result {
+            Err(FormatError::Invalid(reason)) => assert!(reason.contains("ceiling"), "{reason}"),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }
