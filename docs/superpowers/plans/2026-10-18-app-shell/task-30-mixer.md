@@ -335,7 +335,9 @@ For each key build, with `gui::column`:
   the root, which calls `pump.model_mut().select_stem`); the selected strip gets class `selected` via a
   `Memo` over `selected_stem`;
 - if `!ready`: a `Label` "Preparing…" with class `dim` and nothing else;
-- otherwise a `Meter::new(cx, Rc::new(StemMeterSource::new(id, io.clone())), MeterKind::Level)` and the
+- otherwise a `Meter::new(cx, Rc::new(StemMeterSource::new(id, io.clone())), MeterKind::Level, stem_name)`
+  — `Meter::new` takes **four** arguments (`cx`, `source`, `kind`, `name`); `stem_name` is the stem's
+  display name, the same string the name `Label` shows, and it is the meter's accessible name — and the
   fader as a vertical `labeled_slider(cx, Controller::new(Rc::new(StemMixBinding::new(id, MixParam::Fader, io.clone()))), SliderLabels::default())`
   (the orientation and size come from the strip's CSS class `strip-fader`), a pan `Dial`, a trim `Dial`
   (smaller class `strip-trim`), `Toggle::new` for Mute and Solo (classes `mute`, `solo`), a small remove
