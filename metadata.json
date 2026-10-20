@@ -1,0 +1,26 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5DPT9TED6XF2DEC8S424VEP",
+  "strategy": "manual-commit",
+  "branch": "design/tempo-warp",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "docs/superpowers/specs/2026-10-21-tempo-analysis-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 5212,
+    "cache_read_tokens": 2058460,
+    "output_tokens": 12110,
+    "api_call_count": 4
+  }
+}
