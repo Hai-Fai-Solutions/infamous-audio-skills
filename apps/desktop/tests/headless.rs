@@ -9,7 +9,7 @@ use infamous_adapter_plugins::PluginDirs;
 use infamous_application::{Command, EngineTelemetry, Event, ExportRequest};
 use infamous_desktop::bootstrap::{Options, Runtime, build};
 use infamous_desktop::paths::Paths;
-use infamous_domain::{ExportFormat, ExportMode, ProjectName};
+use infamous_domain::{ExportFormat, ExportMode, ProjectName, StemId};
 use infamous_units::SampleRate;
 
 fn tone(path: &Path, rate: u32, frames: u32) {
@@ -310,6 +310,66 @@ fn an_old_project_is_imported_and_the_report_says_what_was_left_behind() {
 
     // The old folder is unchanged.
     assert_eq!(before, tree(&root.path().join("old")));
+    rt.shutdown();
+}
+
+/// The audio of a removed stem may only be deleted when the history that could bring the
+/// stem back is really gone.
+///
+/// A failed open leaves the project that is open exactly as it was: its history is still
+/// there, so the file of the removed stem must be there too.
+#[test]
+fn a_failed_open_keeps_the_audio_of_a_removed_stem() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("in")).unwrap();
+    let wav = root.path().join("in/kick.wav");
+    tone(&wav, 44_100, 44_100);
+    let mut rt = runtime(root.path());
+    let parent = root.path().join("projects");
+    std::fs::create_dir_all(&parent).unwrap();
+    rt.execute(Command::NewProject {
+        name: ProjectName::new("Song").unwrap(),
+        parent: parent.clone(),
+        sample_rate: SampleRate(48_000),
+    })
+    .unwrap();
+    rt.execute(Command::ImportStems(vec![wav])).unwrap();
+    until(&mut rt, |e| {
+        e.iter().any(|x| matches!(x, Event::StemAdded { .. }))
+    });
+    let project_dir = parent.join("Song.infamous");
+    assert!(project_dir.join("audio/kick.wav").is_file());
+
+    // The stem is taken out and the project is saved: it is clean now, so another project
+    // may replace it.
+    rt.execute(Command::RemoveStem(StemId(1))).unwrap();
+    rt.execute(Command::SaveProject).unwrap();
+
+    // The open of a damaged project fails.
+    let broken = parent.join("Broken.infamous");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join("project.json"), b"{\"format_version\": 1, \"na").unwrap();
+    assert!(
+        rt.execute(Command::OpenProject {
+            path: broken,
+            read_only: false,
+        })
+        .is_err(),
+        "the damaged project cannot be opened"
+    );
+
+    // The audio of the removed stem is still there, and the undo brings the stem back.
+    assert!(
+        project_dir.join("audio/kick.wav").is_file(),
+        "the audio of a removed stem must stay while an undo can bring it back"
+    );
+    let events = rt.execute(Command::Undo).unwrap();
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::ProjectChanged(p) if p.stems().len() == 1)),
+        "the undo brings the stem back: {events:?}"
+    );
     rt.shutdown();
 }
 

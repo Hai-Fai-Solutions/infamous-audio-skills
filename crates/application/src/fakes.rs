@@ -810,7 +810,12 @@ pub enum RepositoryCall {
     /// `close`.
     Close,
     /// `remove_audio`.
-    RemoveAudio(String),
+    RemoveAudio {
+        /// The folder of the project the file belongs to.
+        root: PathBuf,
+        /// The name of the file, relative to that folder.
+        relative: String,
+    },
 }
 
 /// `ProjectRepository` that remembers its calls; clones share state.
@@ -927,8 +932,11 @@ impl ProjectRepository for FakeProjectRepository {
         Ok(PathBuf::from("/fake/project").join(relative))
     }
 
-    fn remove_audio(&self, relative: &str) -> Result<(), StorageError> {
-        self.record(RepositoryCall::RemoveAudio(relative.to_owned()))
+    fn remove_audio(&self, root: &Path, relative: &str) -> Result<(), StorageError> {
+        self.record(RepositoryCall::RemoveAudio {
+            root: root.to_path_buf(),
+            relative: relative.to_owned(),
+        })
     }
 }
 

@@ -122,8 +122,13 @@ pub trait ProjectRepository {
     /// The path of `relative` inside the open project, after the containment check.
     fn resolve_audio(&self, relative: &str) -> Result<PathBuf, StorageError>;
 
-    /// Removes the file `relative` inside the open project.
-    fn remove_audio(&self, relative: &str) -> Result<(), StorageError>;
+    /// Removes the file `relative` inside the project folder `root`.
+    ///
+    /// The folder is the one the project had while it was open: the audio of a stem that
+    /// was removed from it is deleted when the project is left behind, and the project
+    /// that replaces it may live somewhere else already. The name must stay inside the
+    /// folder: a name that points outside it is refused.
+    fn remove_audio(&self, root: &Path, relative: &str) -> Result<(), StorageError>;
 }
 
 /// Tells the source store where the decoded audio of the open project lives.

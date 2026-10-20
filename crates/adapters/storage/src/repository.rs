@@ -462,8 +462,10 @@ impl ProjectRepository for FolderRepository {
         resolve_inside(&self.open_root()?, relative)
     }
 
-    fn remove_audio(&self, relative: &str) -> Result<(), StorageError> {
-        let path = self.resolve_audio(relative)?;
+    fn remove_audio(&self, root: &Path, relative: &str) -> Result<(), StorageError> {
+        // The file belongs to the project that lived in `root`: the name must stay inside
+        // that folder.
+        let path = resolve_inside(root, relative)?;
         match fs::remove_file(&path) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -790,23 +792,42 @@ mod tests {
         assert!(matches!(err, StorageError::Escapes { .. }), "{err:?}");
     }
 
+    /// The audio of a project that is not open any more can still be removed: the project
+    /// that replaced it lives somewhere else, and the file belongs to the old folder.
+    #[test]
+    fn the_audio_of_a_project_that_is_not_open_can_be_removed() {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        std::fs::write(path.join("audio/kick.wav"), b"x").unwrap();
+        // Another project is opened: the folder of the first one is not the open project
+        // any more, but the file still belongs to it.
+        let other = r.create(parent.path(), &project("Other")).unwrap();
+        r.remove_audio(&path, "audio/kick.wav").unwrap();
+        assert!(!path.join("audio/kick.wav").exists());
+        assert!(other.is_dir());
+    }
+
     #[test]
     fn a_stem_path_escaping_the_project_is_rejected() {
         let parent = tempfile::tempdir().unwrap();
         let r = repo();
-        r.create(parent.path(), &project("Song")).unwrap();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
         for bad in ["../../etc/passwd", "/etc/passwd", "audio/../../x"] {
             assert!(
                 matches!(r.resolve_audio(bad), Err(StorageError::Escapes { .. })),
                 "{bad}"
             );
             assert!(
-                matches!(r.remove_audio(bad), Err(StorageError::Escapes { .. })),
+                matches!(
+                    r.remove_audio(&path, bad),
+                    Err(StorageError::Escapes { .. })
+                ),
                 "{bad}"
             );
         }
         std::fs::write(parent.path().join("Song.infamous/audio/a.wav"), b"x").unwrap();
-        r.remove_audio("audio/a.wav").unwrap();
+        r.remove_audio(&path, "audio/a.wav").unwrap();
         assert!(!parent.path().join("Song.infamous/audio/a.wav").exists());
     }
 

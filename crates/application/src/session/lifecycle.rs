@@ -64,13 +64,19 @@ impl<E: AudioEngine> SessionHandler<E> {
         parent: &Path,
         rate: SampleRate,
     ) -> Result<Vec<Event>, AppError> {
-        // The project that is open now is left behind: the files of the stems that were
-        // removed from it are not needed any more.
-        self.forget_removed_audio();
+        // The audio of the stems that were removed from the project that is open now is
+        // not removed yet: the create may fail, and then that project stays open with its
+        // history and with its audio.
+        let stale = self.stale_audio();
+        let previous = self.path.clone();
         let project = Project::new(name.clone(), rate);
         let path = self.repository.create(parent, &project)?;
         let saved = Some(project.clone());
-        self.install(project, path, saved, false)
+        let events = self.install(project, path, saved, false)?;
+        // The new project is open: the history that could undo the removal of a stem is
+        // gone, so the audio of those stems is not needed any more.
+        self.forget_audio(&stale, previous.as_deref());
+        Ok(events)
     }
 
     /// Opens a project folder; `recover` opens its autosave copy instead.
@@ -81,10 +87,11 @@ impl<E: AudioEngine> SessionHandler<E> {
         recover: bool,
     ) -> Result<Vec<Event>, AppError> {
         self.refuse_unsaved()?;
-        // The project that is open now is left behind: the files of the stems that were
-        // removed from it are not needed any more. The storage still holds that project,
-        // so the files are removed from the right folder.
-        self.forget_removed_audio();
+        // The audio of the stems that were removed from the project that is open now is
+        // not removed yet: the open may fail, and then that project stays open with its
+        // history and with its audio.
+        let stale = self.stale_audio();
+        let previous = self.path.clone();
         let mode = if read_only {
             OpenMode::ReadOnly
         } else {
@@ -100,6 +107,9 @@ impl<E: AudioEngine> SessionHandler<E> {
         let offer_recovery = opened.autosave_newer && !recover;
         let location = opened.path.clone();
         let mut events = self.install(opened.project, opened.path, saved, opened.read_only)?;
+        // The new project is open: the history that could undo the removal of a stem is
+        // gone, so the audio of those stems is not needed any more.
+        self.forget_audio(&stale, previous.as_deref());
         if offer_recovery {
             events.push(Event::RecoveryAvailable { path: location });
         }
@@ -244,7 +254,10 @@ impl<E: AudioEngine> SessionHandler<E> {
         // The history that could undo a removal of a stem is gone now, so the audio of the
         // stems that were taken out is removed from the project folder. The storage still
         // holds the project, so the files are removed from the right folder.
-        self.forget_removed_audio();
+        self.history.clear();
+        let stale = self.stale_audio();
+        let root = self.path.clone();
+        self.forget_audio(&stale, root.as_deref());
         self.detach();
         Ok(vec![Event::ProjectClosed])
     }

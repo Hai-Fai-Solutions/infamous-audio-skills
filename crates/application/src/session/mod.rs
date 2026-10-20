@@ -130,7 +130,7 @@ impl ProjectRepository for NoRepository {
         Err(Self::error())
     }
 
-    fn remove_audio(&self, _relative: &str) -> Result<(), StorageError> {
+    fn remove_audio(&self, _root: &Path, _relative: &str) -> Result<(), StorageError> {
         Err(Self::error())
     }
 }
@@ -2399,12 +2399,82 @@ mod tests {
         assert!(removed_audio_calls(&repo).contains(&"audio/kick.wav".to_owned()));
     }
 
+    /// The audio of a removed stem may only be deleted when the history that could
+    /// bring the stem back is really gone.
+    ///
+    /// A failed open leaves the project that is open exactly as it was: its history is
+    /// still there, so the file of the removed stem must be there too.
+    #[test]
+    fn a_failed_open_keeps_the_audio_of_a_removed_stem() {
+        let (mut h, _, repo, runner, _) = with_jobs();
+        new_project(&mut h);
+        import(&mut h, &["kick"]);
+        finish_next(&mut h, &runner);
+        run(&mut h, Command::RemoveStem(StemId(1))).unwrap();
+        // The project is saved, so it is clean and may be replaced by another one.
+        run(&mut h, Command::SaveProject).unwrap();
+        // The open of the other project fails.
+        repo.fail_with(StorageError::NotFound {
+            path: PathBuf::from("/music/Broken.infamous"),
+        });
+        assert!(matches!(
+            run(
+                &mut h,
+                Command::OpenProject {
+                    path: PathBuf::from("/music/Broken.infamous"),
+                    read_only: false,
+                }
+            ),
+            Err(AppError::Storage(StorageError::NotFound { .. }))
+        ));
+        assert!(
+            !removed_audio_calls(&repo).contains(&"audio/kick.wav".to_owned()),
+            "the audio of a removed stem must stay while an undo can bring it back"
+        );
+        // The undo still brings the stem back, and its audio is still there.
+        run(&mut h, Command::Undo).unwrap();
+        assert!(h.project().unwrap().stem(StemId(1)).is_some());
+    }
+
+    /// The same for a create that fails: the project that is open stays open, with its
+    /// history and with the audio of the stem that was removed from it.
+    #[test]
+    fn a_failed_create_keeps_the_audio_of_a_removed_stem() {
+        let (mut h, _, repo, runner, _) = with_jobs();
+        new_project(&mut h);
+        import(&mut h, &["kick"]);
+        finish_next(&mut h, &runner);
+        run(&mut h, Command::RemoveStem(StemId(1))).unwrap();
+        run(&mut h, Command::SaveProject).unwrap();
+        repo.fail_with(StorageError::Io {
+            path: PathBuf::from("/music"),
+            reason: "disk full".into(),
+        });
+        assert!(matches!(
+            run(
+                &mut h,
+                Command::NewProject {
+                    name: ProjectName::new("Other").unwrap(),
+                    parent: PathBuf::from("/music"),
+                    sample_rate: SampleRate(48_000),
+                }
+            ),
+            Err(AppError::Storage(StorageError::Io { .. }))
+        ));
+        assert!(
+            !removed_audio_calls(&repo).contains(&"audio/kick.wav".to_owned()),
+            "the audio of a removed stem must stay while an undo can bring it back"
+        );
+        run(&mut h, Command::Undo).unwrap();
+        assert!(h.project().unwrap().stem(StemId(1)).is_some());
+    }
+
     /// The audio files the repository was asked to remove.
     fn removed_audio_calls(repo: &FakeProjectRepository) -> Vec<String> {
         repo.calls()
             .into_iter()
             .filter_map(|call| match call {
-                RepositoryCall::RemoveAudio(relative) => Some(relative),
+                RepositoryCall::RemoveAudio { relative, .. } => Some(relative),
                 _ => None,
             })
             .collect()
