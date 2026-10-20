@@ -5,7 +5,7 @@
 //! older epoch — a project that was closed or replaced in the meantime — is dropped, so a
 //! late import can never add a stem to the wrong project.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use infamous_domain::{PreparedStem, StemId, StemSource};
@@ -34,6 +34,22 @@ fn prepared_stem(prepared: &PreparedSource) -> PreparedStem {
         channels: prepared.info.channels,
         frames: prepared.info.frames,
     }
+}
+
+/// Whether `relative` names a file inside the project folder.
+///
+/// A name that points outside the folder is never removed: the storage checks the
+/// containment as well (spec: `resolve_inside`), but the session does not hand such a name
+/// to it in the first place.
+fn inside_folder(relative: &str) -> bool {
+    let path = Path::new(relative);
+    !path.is_absolute()
+        && !path.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
 }
 
 impl<E: AudioEngine> SessionHandler<E> {
@@ -67,6 +83,14 @@ impl<E: AudioEngine> SessionHandler<E> {
 
     /// Hands a job to the runner and remembers it as running.
     pub(super) fn start(&mut self, spec: JobSpec) -> Result<Event, AppError> {
+        self.start_for(spec, None)
+    }
+
+    /// Hands a job to the runner and remembers it as running, and which stem it prepares.
+    ///
+    /// The jobs of an older epoch will never report: they are forgotten here.
+    fn start_for(&mut self, spec: JobSpec, stem: Option<StemId>) -> Result<Event, AppError> {
+        self.in_flight.retain(|_, info| info.epoch == self.epoch);
         let kind = spec.kind;
         let label = spec.label.clone();
         let id = self.runner()?.submit(spec);
@@ -76,6 +100,7 @@ impl<E: AudioEngine> SessionHandler<E> {
                 epoch: self.epoch,
                 label: label.clone(),
                 kind,
+                stem,
             },
         );
         Ok(Event::JobStarted { id, kind, label })
@@ -164,7 +189,7 @@ impl<E: AudioEngine> SessionHandler<E> {
                         .map_err(|e| JobFailure(e.to_string()))
                 }),
             };
-            match self.start(spec) {
+            match self.start_for(spec, Some(stem)) {
                 Ok(event) => events.push(event),
                 Err(error) => events.push(Event::StemUnavailable {
                     stem,
@@ -187,7 +212,7 @@ impl<E: AudioEngine> SessionHandler<E> {
             // A job the session does not know: it belongs to a project that is gone.
             return Ok(Vec::new());
         };
-        let (epoch, kind, label) = (info.epoch, info.kind, info.label.clone());
+        let (epoch, kind, label, stem) = (info.epoch, info.kind, info.label.clone(), info.stem);
         if epoch != self.epoch {
             // The project was closed or replaced while the job ran: its result belongs to a
             // project that is not open any more.
@@ -206,11 +231,20 @@ impl<E: AudioEngine> SessionHandler<E> {
             JobEvent::Failed { message, .. } => {
                 self.in_flight.remove(&id);
                 tracing::warn!(job = id.0, kind = kind.0, %message, "a job failed");
-                Ok(vec![Event::JobFailed {
+                let mut events = vec![Event::JobFailed {
                     id,
                     label,
                     message: message.clone(),
-                }])
+                }];
+                if let Some(stem) = stem {
+                    // The stem the job was preparing has no audio: the user must see that it
+                    // is not playable, and not an empty row in the stem list.
+                    events.push(Event::StemUnavailable {
+                        stem,
+                        reason: message.clone(),
+                    });
+                }
+                Ok(events)
             }
             JobEvent::Finished { output, .. } => {
                 self.in_flight.remove(&id);
@@ -243,13 +277,44 @@ impl<E: AudioEngine> SessionHandler<E> {
                     // The stem is gone: there is nothing to prepare it for.
                     return Ok(vec![Event::JobFinished(id)]);
                 }
-                let mut next = self.project.clone().ok_or(AppError::NoProject)?;
-                next.set_prepared(*stem, prepared_stem(prepared))?;
-                self.apply_project(next)?;
-                // Preparing is not a user edit: it is not a step in the history.
-                let mut events = vec![Event::JobFinished(id), Event::StemReady { stem: *stem }];
-                events.extend(self.project_changed());
-                Ok(events)
+                let applied = match self.project.clone() {
+                    Some(mut next) => match next.set_prepared(*stem, prepared_stem(prepared)) {
+                        Ok(()) => self.apply_project(next),
+                        Err(error) => Err(AppError::from(error)),
+                    },
+                    None => Err(AppError::NoProject),
+                };
+                match applied {
+                    Ok(_) => {
+                        // Preparing is not a user edit: it is not a step in the history.
+                        let mut events =
+                            vec![Event::JobFinished(id), Event::StemReady { stem: *stem }];
+                        events.extend(self.project_changed());
+                        Ok(events)
+                    }
+                    Err(error) => {
+                        // The preparation could not be applied. The job failed, so it is
+                        // reported like every other failed job, and the stem is reported as
+                        // unavailable: it stays in the project, but it has no audio.
+                        tracing::warn!(
+                            job = id.0,
+                            stem = stem.0,
+                            %error,
+                            "could not apply a prepared stem"
+                        );
+                        Ok(vec![
+                            Event::JobFailed {
+                                id,
+                                label: label.to_owned(),
+                                message: error.to_string(),
+                            },
+                            Event::StemUnavailable {
+                                stem: *stem,
+                                reason: error.to_string(),
+                            },
+                        ])
+                    }
+                }
             }
             JobOutput::Exported { path, outcome } => Ok(vec![
                 Event::JobFinished(id),
@@ -282,11 +347,16 @@ impl<E: AudioEngine> SessionHandler<E> {
     /// Takes a stem out of the project.
     ///
     /// The copied file stays in the project folder: an undo brings the stem back, and its
-    /// audio must still be there.
+    /// audio must still be there. The file is removed when the project is left behind and
+    /// the undo that could have brought the stem back is gone (see
+    /// [`SessionHandler::forget_removed_audio`]).
     fn remove_stem(&mut self, stem: StemId) -> Result<Vec<Event>, AppError> {
         let before = self.snapshot();
         let mut next = self.project.clone().ok_or(AppError::NoProject)?;
-        next.remove_stem(stem)?;
+        let removed = next.remove_stem(stem)?;
+        if let Some(relative) = &removed.source.audio_file {
+            self.removed_audio.insert(relative.clone());
+        }
         self.apply_project(next)?;
         let mut events = vec![Event::StemRemoved(stem)];
         events.extend(self.project_changed());
@@ -305,5 +375,44 @@ impl<E: AudioEngine> SessionHandler<E> {
         }];
         events.extend(self.project_changed());
         Ok(self.commit_edit(before, events))
+    }
+
+    /// Removes the audio files of the stems that were taken out of the open project.
+    ///
+    /// The history that could undo a removal lives in memory only, and it is gone when the
+    /// project is closed or replaced: the files of the stems that were taken out are
+    /// removed then, so they do not stay in the project folder forever.
+    ///
+    /// The file of a stem that an undo brought back is kept: that stem is part of the
+    /// project again.
+    pub(super) fn forget_removed_audio(&mut self) {
+        let Some(project) = self.project.as_ref() else {
+            self.removed_audio.clear();
+            return;
+        };
+        let still_used: Vec<&str> = project
+            .stems()
+            .iter()
+            .filter_map(|stem| stem.source.audio_file.as_deref())
+            .collect();
+        let removed = std::mem::take(&mut self.removed_audio);
+        for relative in removed {
+            if still_used.contains(&relative.as_str()) {
+                // An undo brought the stem back: its audio is part of the project again.
+                continue;
+            }
+            if !inside_folder(&relative) {
+                // A name that points outside the project folder is never removed here. The
+                // storage checks the containment again, but such a name is not handed to it.
+                tracing::warn!(
+                    %relative,
+                    "the audio of a removed stem points outside the project folder"
+                );
+                continue;
+            }
+            if let Err(error) = self.repository.remove_audio(&relative) {
+                tracing::warn!(%relative, %error, "could not remove the audio of a removed stem");
+            }
+        }
     }
 }

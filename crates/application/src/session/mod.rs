@@ -11,12 +11,12 @@ mod import;
 mod lifecycle;
 mod mix;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use infamous_domain::Project;
+use infamous_domain::{Project, StemId};
 
 use crate::command::{Command, CommandId};
 use crate::engine_ports::AudioEngine;
@@ -57,6 +57,11 @@ pub struct SessionHandler<E> {
     epoch: u64,
     /// The jobs that are running, and the epoch they belong to.
     in_flight: HashMap<JobId, InFlight>,
+    /// The audio files of the stems that were removed from the open project.
+    ///
+    /// The files stay in the project folder as long as an undo can bring the stem back.
+    /// When the project is left behind, the files that are not needed any more are removed.
+    removed_audio: BTreeSet<String>,
 }
 
 /// A job that is running.
@@ -67,6 +72,8 @@ struct InFlight {
     label: String,
     /// What kind of job it is.
     kind: JobKind,
+    /// The stem the job prepares; `None` for the jobs that do not prepare one.
+    stem: Option<StemId>,
 }
 
 /// The storage of a session that has none: every call fails.
@@ -150,6 +157,7 @@ impl<E: AudioEngine> SessionHandler<E> {
             exporter: None,
             epoch: 0,
             in_flight: HashMap::new(),
+            removed_audio: BTreeSet::new(),
         }
     }
 
@@ -2089,5 +2097,172 @@ mod tests {
             run(&mut h, Command::RemoveStem(StemId(9))),
             Err(AppError::UnknownStem(StemId(9)))
         );
+    }
+
+    /// A project whose only stem has a stored audio file; it has to be prepared.
+    fn opened_with_audio(repo: &FakeProjectRepository) -> StemId {
+        let mut opened = opened(false, false);
+        let mut project = opened.project.clone();
+        let id = project.stems()[0].id;
+        project.rename_stem(id, "kick".into()).unwrap();
+        // give the stem a stored audio file
+        let mut parts = project.parts();
+        parts.stems[0].source.audio_file = Some("audio/kick.wav".into());
+        opened.project = Project::restore(parts).unwrap();
+        repo.will_open(opened);
+        id
+    }
+
+    /// Opens the project of [`opened_with_audio`]; its stem is prepared in the background.
+    fn open_with_audio(
+        h: &mut SessionHandler<FakeEngine>,
+        repo: &FakeProjectRepository,
+    ) -> (StemId, Vec<Event>) {
+        let id = opened_with_audio(repo);
+        let events = run(
+            h,
+            Command::OpenProject {
+                path: PathBuf::from("/music/Old.infamous"),
+                read_only: false,
+            },
+        )
+        .unwrap();
+        (id, events)
+    }
+
+    #[test]
+    fn a_failed_preparation_reports_the_stem_as_unavailable() {
+        let (mut h, _, repo, runner, importer) = with_jobs();
+        let (id, _) = open_with_audio(&mut h, &repo);
+        importer.fail_with("unsupported format");
+        let events = finish_next(&mut h, &runner);
+        // the job failed ...
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::JobFailed { message, .. } if message.contains("unsupported format")))
+        );
+        // ... and the stem is reported as unavailable, so it is not a silent row
+        assert!(events.contains(&Event::StemUnavailable {
+            stem: id,
+            reason: "unsupported format".into()
+        }));
+        // the stem stays in the project, but it is not in the graph: it is not playable
+        assert!(h.project().unwrap().stem(id).is_some());
+        assert!(h.project().unwrap().graph().stems.is_empty());
+    }
+
+    #[test]
+    fn a_failed_preparation_is_reported_as_a_job_failure() {
+        let (mut h, engine, repo, runner, _) = with_jobs();
+        let (id, _) = open_with_audio(&mut h, &repo);
+        // the engine refuses the graph the prepared stem would bring
+        engine.fail_with("device lost");
+        let events = finish_next(&mut h, &runner);
+        // the command does not fail: the job failed, and that is an event
+        assert!(events.iter().any(
+            |e| matches!(e, Event::JobFailed { message, .. } if message.contains("device lost"))
+        ));
+        // and the stem is reported as unavailable
+        assert!(events.contains(&Event::StemUnavailable {
+            stem: id,
+            reason: "AudioEngine failed: device lost".into()
+        }));
+    }
+
+    #[test]
+    fn a_failed_import_and_a_failed_preparation_are_reported_the_same_way() {
+        // the import fails
+        let (mut h, _, _, runner, importer) = with_jobs();
+        new_project(&mut h);
+        importer.fail_with("unsupported format");
+        import(&mut h, &["broken"]);
+        let imported = finish_next(&mut h, &runner);
+        // the preparation fails
+        let (mut h, _, repo, runner, importer) = with_jobs();
+        open_with_audio(&mut h, &repo);
+        importer.fail_with("unsupported format");
+        let prepared = finish_next(&mut h, &runner);
+        // the preparation cannot be applied
+        let (mut h, engine, repo, runner, _) = with_jobs();
+        open_with_audio(&mut h, &repo);
+        engine.fail_with("device lost");
+        let unapplied = finish_next(&mut h, &runner);
+        // all three are a failed job, and none of them fails the command: `finish_next`
+        // unwraps the result of the command, so a command error would panic here.
+        for events in [&imported, &prepared, &unapplied] {
+            assert!(events.iter().any(|e| matches!(e, Event::JobFailed { .. })));
+            assert!(!events.iter().any(|e| matches!(e, Event::JobFinished(_))));
+        }
+    }
+
+    #[test]
+    fn a_result_with_a_stale_epoch_is_dropped_even_while_the_job_is_in_flight() {
+        let (mut h, engine, _, runner, _) = with_jobs();
+        new_project(&mut h);
+        import(&mut h, &["kick"]);
+        let late = runner.run_next().unwrap();
+        // the epoch moves on while the job is still in the in-flight map: the epoch is the
+        // guard that drops the result, not the map.
+        h.epoch += 1;
+        assert!(h.in_flight.contains_key(&JobId(1)));
+        let calls = engine.calls().len();
+        let events = run(&mut h, Command::JobUpdate(late)).unwrap();
+        assert!(events.is_empty());
+        assert!(h.project().unwrap().stems().is_empty());
+        assert_eq!(engine.calls().len(), calls);
+    }
+
+    #[test]
+    fn a_removed_stem_keeps_its_file_while_an_undo_can_bring_it_back() {
+        let (mut h, _, repo, runner, _) = with_jobs();
+        new_project(&mut h);
+        import(&mut h, &["kick"]);
+        finish_next(&mut h, &runner);
+        run(&mut h, Command::RemoveStem(StemId(1))).unwrap();
+        // the file stays: an undo needs it
+        assert!(!removed_audio_calls(&repo).contains(&"audio/kick.wav".to_owned()));
+        run(&mut h, Command::Undo).unwrap();
+        assert!(h.project().unwrap().stem(StemId(1)).is_some());
+        run(
+            &mut h,
+            Command::CloseProject {
+                discard_changes: true,
+            },
+        )
+        .unwrap();
+        // the stem is part of the project again, so its file is not removed
+        assert!(!removed_audio_calls(&repo).contains(&"audio/kick.wav".to_owned()));
+    }
+
+    #[test]
+    fn closing_a_project_deletes_the_audio_of_a_removed_stem() {
+        let (mut h, _, repo, runner, _) = with_jobs();
+        new_project(&mut h);
+        import(&mut h, &["kick"]);
+        finish_next(&mut h, &runner);
+        run(&mut h, Command::RemoveStem(StemId(1))).unwrap();
+        // the file stays while the project is open: an undo could bring the stem back
+        assert!(!removed_audio_calls(&repo).contains(&"audio/kick.wav".to_owned()));
+        run(
+            &mut h,
+            Command::CloseProject {
+                discard_changes: true,
+            },
+        )
+        .unwrap();
+        // the history is gone now, so the file of the removed stem is removed
+        assert!(removed_audio_calls(&repo).contains(&"audio/kick.wav".to_owned()));
+    }
+
+    /// The audio files the repository was asked to remove.
+    fn removed_audio_calls(repo: &FakeProjectRepository) -> Vec<String> {
+        repo.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                RepositoryCall::RemoveAudio(relative) => Some(relative),
+                _ => None,
+            })
+            .collect()
     }
 }
