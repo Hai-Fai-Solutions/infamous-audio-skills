@@ -96,6 +96,20 @@ mod tests {
     }
 
     #[test]
+    fn the_length_is_measured_in_characters_not_bytes() {
+        // "é" is two bytes, so a byte-length rule would reject a 100-character name.
+        let hundred = "é".repeat(100);
+        assert_eq!(hundred.chars().count(), 100);
+        assert_eq!(hundred.len(), 200);
+        assert_eq!(ProjectName::new(&hundred).unwrap().as_str(), hundred);
+        let hundred_and_one = "é".repeat(101);
+        assert_eq!(
+            ProjectName::new(&hundred_and_one),
+            Err(ProjectNameError::TooLong { len: 101 })
+        );
+    }
+
+    #[test]
     fn path_syntax_and_control_characters_are_rejected() {
         for (name, bad) in [
             ("a/b", '/'),
