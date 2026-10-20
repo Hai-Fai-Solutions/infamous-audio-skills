@@ -1,0 +1,464 @@
+# Task 13 — `legacy-import`: old `regions.json` and `beats.json`
+
+> Task 13 of the waveform editor plan. Read [`shared-constraints.md`](shared-constraints.md) and section 5 of [`api-inventory.md`](api-inventory.md) first.
+>
+> **Depends on:** 10 · **Can run in parallel with:** none · **Shared files:** `crates/adapters/legacy-import/src/scan.rs`, `crates/adapters/legacy-import/Cargo.toml`
+
+The scanner reads the old project's regions and converts them to seconds (spec section 8). The old
+app defined a region by **beat positions** (`start_beat`, `end_beat`, fractional) and, on the
+"original" source, placed them with the **raw** `beats` of `beats.json` (`_source_beats` returns the
+beats unchanged for the original source, `ui/waveform_routes.py:388-392` at v0.11.0; confirm in the
+inventory). The conversion is `beat_position_seconds` of `domain/regions.py`: linear interpolation
+between the two neighbouring beats.
+
+Order (spec section 8):
+1. `beats.json` is valid tempo data (≥ 2 beats, all finite, strictly increasing) **and** the region
+   satisfies `0 ≤ start_beat < end_beat ≤ n − 1` → interpolate;
+2. else the region has finite `anchor_start_seconds` < `anchor_end_seconds` → use them;
+3. else the region becomes a report line.
+
+**Files:**
+- Create: `crates/adapters/legacy-import/src/regions.rs`
+- Modify: `crates/adapters/legacy-import/src/scan.rs` (call it; `regions.json` is no longer "left
+  behind" when it was read; the `beats.json` reason changes)
+- Modify: `crates/adapters/legacy-import/src/lib.rs` (`mod regions;`)
+- Modify: `crates/adapters/legacy-import/Cargo.toml` (`serde.workspace = true`,
+  `serde_json.workspace = true`)
+
+**Interfaces:**
+- Consumes: Task 10's `LegacyRegion`, `LegacyPlan.regions`, `SkippedItem`.
+- Produces:
+  - `pub(crate) fn read_regions(project: &Path, carried_files: &[String]) -> OldRegions` where
+    `carried_files` are the **file names** (`drums.wav`) of the carried audio
+  - `pub(crate) struct OldRegions { pub regions: Vec<LegacyRegion>, pub skipped: Vec<SkippedItem>, pub carried: Option<String>, pub used_beats: bool }`
+    — `carried` is `Some("regions.json (3 regions)")` when the file was read
+  - `pub(crate) const OLD_PALETTE: [(u8, u8, u8); 8]` — the v0.11.0 `PALETTE`, in order
+  - `pub(crate) fn nearest_colour(hex: &str) -> u8` — index of the nearest `OLD_PALETTE` entry by
+    squared RGB distance; `255` (the session's "use the default") for anything that is not `#rrggbb`
+  - `pub(crate) fn beat_seconds(beats: &[f64], position: f64) -> Option<f64>`
+- New report reasons (constants in `regions.rs`):
+  - `"its beats are outside the analysed beats"`, `"no tempo data"`,
+    `"the regions file cannot be read: <error>"`, `"region <name>: the stem file <file> was not carried over"`,
+    `"the file is larger than 1 MiB"` / `"… 4 MiB"`
+- `TEMPO_REASON` becomes `"tempo arrives with sub-project 6; the regions were converted to seconds"`
+  when `used_beats`, and stays as it is otherwise.
+
+- [ ] **Step 1: Write the failing tests**
+
+In `crates/adapters/legacy-import/src/regions.rs`:
+
+```rust
+//! The regions of an old project, converted from beat positions to seconds (spec section 8).
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::*;
+
+    fn write(dir: &Path, name: &str, text: &str) {
+        fs::write(dir.join(name), text).unwrap();
+    }
+
+    const BEATS: &str = r#"{"files":["a.wav"],"sample_rate":44100,"duration":10.0,"median_bpm":120.0,
+        "beats":[0.5,1.0,1.5,2.0,2.5,3.0]}"#;
+
+    fn carried() -> Vec<String> {
+        vec!["drums.wav".into(), "bass.wav".into()]
+    }
+
+    #[test]
+    fn beat_positions_interpolate_between_the_beats() {
+        let beats = [0.5, 1.0, 2.0];
+        assert_eq!(beat_seconds(&beats, 0.0), Some(0.5));
+        assert_eq!(beat_seconds(&beats, 1.5), Some(1.5));
+        assert_eq!(beat_seconds(&beats, 2.0), Some(2.0));
+        assert_eq!(beat_seconds(&beats, 2.5), None);
+        assert_eq!(beat_seconds(&beats, -0.1), None);
+    }
+
+    #[test]
+    fn a_region_is_converted_with_its_name_colour_loop_and_stems() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "beats.json", BEATS);
+        write(dir.path(), "regions.json", r##"[{"id":"a1","name":"Verse","color":"#64b5f6",
+            "start_beat":1.0,"end_beat":3.5,"loop":true,"stems":["drums.wav"]}]"##);
+        let old = read_regions(dir.path(), &carried());
+        assert_eq!(old.regions, vec![LegacyRegion {
+            name: "Verse".into(),
+            colour: 1,
+            start_seconds: 1.0,
+            end_seconds: 2.25,
+            looping: true,
+            stem_files: vec!["drums.wav".into()],
+        }]);
+        assert!(old.skipped.is_empty());
+        assert!(old.used_beats);
+        assert_eq!(old.carried.as_deref(), Some("regions.json (1 region)"));
+    }
+
+    #[test]
+    fn without_beats_the_anchor_seconds_are_used() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "regions.json", r#"[{"id":"a","name":"Bridge","color":"","start_beat":4,
+            "end_beat":8,"anchor_start_seconds":12.0,"anchor_end_seconds":20.5}]"#);
+        let old = read_regions(dir.path(), &carried());
+        assert_eq!((old.regions[0].start_seconds, old.regions[0].end_seconds), (12.0, 20.5));
+        assert_eq!(old.regions[0].colour, 255, "no colour: the session picks the default");
+        assert!(!old.used_beats);
+    }
+
+    #[test]
+    fn a_region_without_tempo_data_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "regions.json", r#"[{"id":"a","name":"Lost","start_beat":1,"end_beat":2}]"#);
+        let old = read_regions(dir.path(), &carried());
+        assert!(old.regions.is_empty());
+        assert_eq!(old.skipped[0].item, "region Lost");
+        assert_eq!(old.skipped[0].reason, NO_TEMPO);
+    }
+
+    #[test]
+    fn beats_out_of_order_are_not_tempo_data() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "beats.json", r#"{"beats":[1.0,0.5,2.0]}"#);
+        write(dir.path(), "regions.json", r#"[{"id":"a","name":"X","start_beat":0,"end_beat":1}]"#);
+        assert_eq!(read_regions(dir.path(), &carried()).skipped[0].reason, NO_TEMPO);
+    }
+
+    #[test]
+    fn a_region_ending_before_it_starts_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "beats.json", BEATS);
+        write(dir.path(), "regions.json", r#"[{"id":"a","name":"Back","start_beat":3,"end_beat":1}]"#);
+        let old = read_regions(dir.path(), &carried());
+        assert!(old.regions.is_empty());
+        assert_eq!(old.skipped[0].reason, OUTSIDE_BEATS);
+    }
+
+    #[test]
+    fn a_damaged_regions_file_is_one_report_line() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "regions.json", "{ not json");
+        let old = read_regions(dir.path(), &carried());
+        assert_eq!(old.skipped.len(), 1);
+        assert_eq!(old.skipped[0].item, "regions.json");
+        assert!(old.skipped[0].reason.starts_with("the regions file cannot be read"));
+        assert_eq!(old.carried, None);
+    }
+
+    #[test]
+    fn one_bad_region_does_not_lose_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "beats.json", BEATS);
+        write(dir.path(), "regions.json", r#"[{"id":"a","name":"Good","start_beat":0,"end_beat":1},
+            {"id":"b","name":7,"start_beat":"x"},
+            {"id":"c","name":"Nan","start_beat":0,"end_beat":1e999}]"#);
+        let old = read_regions(dir.path(), &carried());
+        assert_eq!(old.regions.len(), 1);
+        assert_eq!(old.skipped.len(), 2);
+    }
+
+    #[test]
+    fn an_oversized_file_is_reported_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = fs::File::create(dir.path().join("regions.json")).unwrap();
+        file.set_len(MAX_REGIONS_FILE + 1).unwrap();
+        let old = read_regions(dir.path(), &carried());
+        assert_eq!(old.skipped[0].reason, TOO_LARGE_REGIONS);
+    }
+
+    #[test]
+    fn a_stem_that_was_not_carried_is_reported_and_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "beats.json", BEATS);
+        write(dir.path(), "regions.json", r#"[{"id":"a","name":"Solo","start_beat":0,"end_beat":1,
+            "stems":["kazoo.wav","bass.wav"]}]"#);
+        let old = read_regions(dir.path(), &carried());
+        assert_eq!(old.regions[0].stem_files, vec!["bass.wav".to_owned()]);
+        assert_eq!(old.skipped[0].item, "region Solo");
+    }
+
+    #[test]
+    fn the_nearest_palette_colour_is_chosen() {
+        assert_eq!(nearest_colour("#e57373"), 0);
+        assert_eq!(nearest_colour("#a1887f"), 7);
+        assert_eq!(nearest_colour("#e57374"), 0);
+        assert_eq!(nearest_colour("red"), 255);
+    }
+
+    #[test]
+    fn a_symlinked_regions_file_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        write(outside.path(), "regions.json", "[]");
+        std::os::unix::fs::symlink(outside.path().join("regions.json"), dir.path().join("regions.json")).unwrap();
+        let old = read_regions(dir.path(), &carried());
+        assert!(old.regions.is_empty() && old.carried.is_none());
+    }
+}
+```
+
+In `scan.rs` tests, add:
+
+```rust
+    #[test]
+    fn regions_are_carried_and_beats_say_why_they_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        fs::create_dir(p.join("stems")).unwrap();
+        touch(&p.join("stems/drums.wav"));
+        fs::write(p.join("beats.json"), r#"{"beats":[0.5,1.0,1.5]}"#).unwrap();
+        fs::write(p.join("regions.json"), r#"[{"id":"a","name":"A","start_beat":0,"end_beat":1,"stems":["drums.wav"]}]"#).unwrap();
+        let plan = FolderLegacyScanner::new().scan(p).unwrap();
+        assert_eq!(plan.regions.len(), 1);
+        assert!(plan.report.carried.iter().any(|c| c == "regions.json (1 region)"));
+        assert!(!plan.report.skipped.iter().any(|s| s.item == "regions.json"));
+        let beats = plan.report.skipped.iter().find(|s| s.item == "beats.json").unwrap();
+        assert!(beats.reason.contains("converted to seconds"));
+    }
+```
+
+(`touch` is the module's existing helper. The existing scan tests that expect `regions.json` in the
+skipped list with `REGIONS_REASON` change: a `regions.json` that `touch` makes is empty and so is
+damaged — it is now a report line "the regions file cannot be read", which is still in `skipped`.
+Update those assertions; do not delete the tests.)
+
+- [ ] **Step 2: Run the tests to see them fail**
+
+Run: `cargo test -p infamous-adapter-legacy-import`
+Expected: FAIL to compile — `read_regions`, `beat_seconds`, `nearest_colour` not found.
+
+- [ ] **Step 3: Implement**
+
+```rust
+use std::fs;
+use std::io::Read;
+use std::path::Path;
+
+use infamous_application::{LegacyRegion, SkippedItem};
+use serde::Deserialize;
+
+/// The largest `regions.json` that is read.
+pub(crate) const MAX_REGIONS_FILE: u64 = 1024 * 1024;
+/// The largest `beats.json` that is read.
+pub(crate) const MAX_BEATS_FILE: u64 = 4 * 1024 * 1024;
+pub(crate) const NO_TEMPO: &str = "no tempo data";
+pub(crate) const OUTSIDE_BEATS: &str = "its beats are outside the analysed beats";
+pub(crate) const TOO_LARGE_REGIONS: &str = "the file is larger than 1 MiB";
+
+/// `PALETTE` of `src/infamous_audio/ui/regions.py` at v0.11.0, in order.
+pub(crate) const OLD_PALETTE: [(u8, u8, u8); 8] = [
+    (0xe5, 0x73, 0x73),
+    (0x64, 0xb5, 0xf6),
+    (0x81, 0xc7, 0x84),
+    (0xff, 0xb7, 0x4d),
+    (0xba, 0x68, 0xc8),
+    (0x4d, 0xb6, 0xac),
+    (0xf0, 0x62, 0x92),
+    (0xa1, 0x88, 0x7f),
+];
+
+/// One region as the old app stored it; every field is checked after parsing.
+#[derive(Debug, Deserialize)]
+struct OldRegion {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    color: String,
+    start_beat: f64,
+    end_beat: f64,
+    #[serde(default, rename = "loop")]
+    looping: bool,
+    #[serde(default)]
+    stems: Vec<String>,
+    #[serde(default)]
+    anchor_start_seconds: Option<f64>,
+    #[serde(default)]
+    anchor_end_seconds: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OldBeats {
+    beats: Vec<f64>,
+}
+
+/// What the old project's regions became.
+#[derive(Debug, Default)]
+pub(crate) struct OldRegions {
+    /// The regions that could be placed.
+    pub regions: Vec<LegacyRegion>,
+    /// What could not be placed, and why.
+    pub skipped: Vec<SkippedItem>,
+    /// The line for the "carried" list, when the file was read.
+    pub carried: Option<String>,
+    /// Whether `beats.json` placed at least one region.
+    pub used_beats: bool,
+}
+
+/// The time of a fractional beat position; `None` outside `[0, n − 1]`.
+pub(crate) fn beat_seconds(beats: &[f64], position: f64) -> Option<f64> {
+    let last = beats.len().checked_sub(1)?;
+    if !position.is_finite() || position < 0.0 || position > last as f64 {
+        return None;
+    }
+    let index = position.floor() as usize;
+    if index >= last {
+        return beats.get(last).copied();
+    }
+    let frac = position - index as f64;
+    Some(beats[index] + frac * (beats[index + 1] - beats[index]))
+}
+
+/// Index of the nearest old palette colour, or 255 for anything that is not `#rrggbb`.
+pub(crate) fn nearest_colour(hex: &str) -> u8 {
+    let Some(digits) = hex.strip_prefix('#').filter(|d| d.len() == 6) else { return 255 };
+    let Ok(value) = u32::from_str_radix(digits, 16) else { return 255 };
+    let (r, g, b) = ((value >> 16) as i32 & 0xff, (value >> 8) as i32 & 0xff, value as i32 & 0xff);
+    OLD_PALETTE
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, (pr, pg, pb))| {
+            let (dr, dg, db) = (r - i32::from(*pr), g - i32::from(*pg), b - i32::from(*pb));
+            dr * dr + dg * dg + db * db
+        })
+        .map_or(255, |(i, _)| i as u8)
+}
+
+/// Reads a small JSON file without following a link; `Err` carries the report reason.
+fn read_small(path: &Path, cap: u64, too_large: &str) -> Result<Option<Vec<u8>>, String> {
+    let Ok(meta) = fs::symlink_metadata(path) else { return Ok(None) };
+    if !meta.file_type().is_file() {
+        return Ok(None);
+    }
+    if meta.len() > cap {
+        return Err(too_large.to_owned());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|f| f.take(cap).read_to_end(&mut bytes))
+        .map_err(|e| format!("the regions file cannot be read: {e}"))?;
+    Ok(Some(bytes))
+}
+
+/// Valid tempo data: at least two beats, all finite, strictly increasing.
+fn tempo(project: &Path) -> Option<Vec<f64>> {
+    let bytes = read_small(&project.join("beats.json"), MAX_BEATS_FILE, "").ok()??;
+    let beats = serde_json::from_slice::<OldBeats>(&bytes).ok()?.beats;
+    let ok = beats.len() >= 2
+        && beats.iter().all(|b| b.is_finite())
+        && beats.windows(2).all(|w| w[0] < w[1]);
+    ok.then_some(beats)
+}
+
+/// The regions of the old project in `project`, converted to seconds.
+pub(crate) fn read_regions(project: &Path, carried_files: &[String]) -> OldRegions {
+    let mut out = OldRegions::default();
+    let bytes = match read_small(&project.join("regions.json"), MAX_REGIONS_FILE, TOO_LARGE_REGIONS) {
+        Ok(Some(bytes)) => bytes,
+        Ok(None) => return out,
+        Err(reason) => {
+            out.skipped.push(SkippedItem { item: "regions.json".into(), reason });
+            return out;
+        }
+    };
+    let items: Vec<serde_json::Value> = match serde_json::from_slice(&bytes) {
+        Ok(items) => items,
+        Err(e) => {
+            out.skipped.push(SkippedItem {
+                item: "regions.json".into(),
+                reason: format!("the regions file cannot be read: {e}"),
+            });
+            return out;
+        }
+    };
+    let beats = tempo(project);
+    for (n, item) in items.into_iter().enumerate() {
+        let old: OldRegion = match serde_json::from_value(item) {
+            Ok(old) => old,
+            Err(e) => {
+                out.skipped.push(SkippedItem { item: format!("region #{}", n + 1), reason: e.to_string() });
+                continue;
+            }
+        };
+        let label = format!("region {}", old.name.trim());
+        let from_beats = beats.as_deref().map(|b| {
+            (old.start_beat < old.end_beat)
+                .then(|| Some((beat_seconds(b, old.start_beat)?, beat_seconds(b, old.end_beat)?)))
+                .flatten()
+        });
+        let anchors = match (old.anchor_start_seconds, old.anchor_end_seconds) {
+            (Some(s), Some(e)) if s.is_finite() && e.is_finite() && s >= 0.0 && s < e => Some((s, e)),
+            _ => None,
+        };
+        let (start, end) = match (from_beats, anchors) {
+            (Some(Some(span)), _) => {
+                out.used_beats = true;
+                span
+            }
+            (Some(None), _) => {
+                out.skipped.push(SkippedItem { item: label, reason: OUTSIDE_BEATS.into() });
+                continue;
+            }
+            (None, Some(span)) => span,
+            (None, None) => {
+                out.skipped.push(SkippedItem { item: label, reason: NO_TEMPO.into() });
+                continue;
+            }
+        };
+        let mut stem_files = Vec::new();
+        for file in old.stems {
+            if carried_files.contains(&file) {
+                stem_files.push(file);
+            } else {
+                out.skipped.push(SkippedItem {
+                    item: label.clone(),
+                    reason: format!("{label}: the stem file {file} was not carried over"),
+                });
+            }
+        }
+        out.regions.push(LegacyRegion {
+            name: old.name,
+            colour: nearest_colour(&old.color),
+            start_seconds: start,
+            end_seconds: end,
+            looping: old.looping,
+            stem_files,
+        });
+    }
+    let count = out.regions.len();
+    out.carried = Some(format!("regions.json ({count} region{})", if count == 1 { "" } else { "s" }));
+    out
+}
+```
+
+`1e999` parses as infinity in `serde_json`? It does not — it is a parse error for `f64`, which makes
+that entry a report line too; the test only needs two lines, so either way it holds.
+(`as` casts above are on values already range-checked; add `#[allow(clippy::cast_…)]` only if the
+workspace enables those lints.)
+
+`scan.rs`:
+- in `scan`, after the carried files are known: `let files: Vec<String> = carried file names (last
+  path component)`; `let old = regions::read_regions(source, &files);`
+- remove the `regions.json` entry the root walk pushed (`found.skipped.retain(|s| s.item != "regions.json")`)
+  when `old.carried.is_some()`; extend `skipped` with `old.skipped`; push `old.carried` onto the
+  carried list; when `old.used_beats`, replace the `beats.json` line's reason with
+  `"tempo arrives with sub-project 6; the regions were converted to seconds"`
+- `LegacyPlan.regions = old.regions`
+- keep `regions.json` as project data for the "recognised" rule.
+
+- [ ] **Step 4: Run the tests**
+
+Run: `cargo test -p infamous-adapter-legacy-import`
+Expected: PASS. Then run one real old project if one is on this machine
+(`ls ~/.infamous-audio/projects`): `cargo run -p infamous-cli -- legacy scan <dir>` if such a
+subcommand exists, or a quick `#[ignore]` test pointing at it — record what it found in your report.
+
+- [ ] **Step 5: Gate and commit**
+
+```sh
+mise run rs-check
+git add crates/adapters/legacy-import
+git commit -m "feat(legacy-import): old regions are read and converted from beats to seconds"
+```

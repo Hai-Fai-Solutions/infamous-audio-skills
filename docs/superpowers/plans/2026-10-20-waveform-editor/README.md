@@ -88,11 +88,11 @@ Sequentially this is 23 tasks. The dependency graph allows **14 rounds** with at
 | 3 | 0 | dsp | `dsp/src/lib.rs` |
 | 4 | 0 | dsp, application, engine, desktop (`export.rs`) | `dsp/src/lib.rs`, **A** |
 | 5 | 2 | application | **A** |
-| 6 | 0 | application | **A** |
+| 6 | 5 | application | **A** |
 | 7 | 3 | application | **A** |
 | 8 | 0 | application, storage | **A**, `storage/src/repository.rs` |
 | 9 | 4, 5, 8 | application | **A** |
-| 10 | 2 | application | **A**, `session/import.rs` |
+| 10 | 2, 5 | application | **A**, `session/import.rs` |
 | 11 | 2 | storage | `storage/src/{format,convert}.rs` |
 | 12 | 3, 7 | audio-files | `audio-files/src/lib.rs` |
 | 13 | 10 | legacy-import | `legacy-import/src/scan.rs`, `Cargo.toml` of the crate |

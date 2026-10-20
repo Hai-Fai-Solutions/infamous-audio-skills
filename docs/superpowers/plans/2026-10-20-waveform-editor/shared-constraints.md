@@ -74,7 +74,7 @@ its test in the task that owns the code.
 2. **A damaged, truncated, foreign or old-version `.peaks` file** (power loss, copied project, a later
    build) → treated as missing and rebuilt; a header claiming 4 billion buckets is refused before any
    allocation. Tests: Task 12 `a_truncated_file_is_missing`, `a_header_that_lies_about_its_length_is_missing`,
-   `another_version_is_missing`, `a_file_over_the_cap_is_missing`.
+   `another_version_or_magic_is_missing`, `a_file_over_the_cap_is_missing`.
 3. **Drags at the edges** — a region dragged past the project end or before 0, an edge dragged across
    the other edge, Esc mid-drag → clamped or refused, never inverted, Esc leaves no undo step. Tests:
    Task 2 `a_move_past_the_end_is_refused_and_changes_nothing`, Task 6
@@ -89,7 +89,7 @@ its test in the task that owns the code.
    reaches past the end, the job is cancelled half-way through a stems export → a `-2` name, a failed
    job naming the path, silence past the end, and no partial file left behind. Tests: Task 8
    `a_taken_name_gets_a_number`, Task 9 `a_failed_stem_removes_the_files_already_written`,
-   `a_region_past_the_end_still_exports`, Task 4 `a_looped_render_repeats_the_range_and_keeps_tails`.
+   `a_region_past_the_end_still_exports`, Task 4 `a_looped_render_repeats_the_range_sample_exactly`, `a_looped_render_keeps_the_effect_tails_across_the_join`.
 6. **A hostile old `regions.json`/`beats.json`** (wrong types, NaN, beats out of order, end before
    start, 50 MB) → the bad regions become report lines, the rest imports. Tests: Task 13
    `a_damaged_regions_file_is_one_report_line`, `beats_out_of_order_are_not_tempo_data`,
