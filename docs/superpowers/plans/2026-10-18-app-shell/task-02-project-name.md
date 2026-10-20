@@ -10,6 +10,8 @@ letters and digits because the users are not all English-speaking): 1–100 char
 digits of any script, space, `-`, `_`, `(`, `)`; no leading or trailing space; nothing else (so no
 path separators, dots, control characters or reserved device names that need dots).
 
+> The code snippets below are `rustfmt`-formatted, because the gate runs `cargo fmt --all --check`.
+
 **Files:**
 - Create: `crates/domain/src/project_name.rs`
 - Modify: `crates/domain/src/lib.rs`
@@ -42,21 +44,38 @@ mod tests {
 
     #[test]
     fn the_folder_name_adds_the_extension() {
-        assert_eq!(ProjectName::new("MySong").unwrap().folder_name(), "MySong.infamous");
+        assert_eq!(
+            ProjectName::new("MySong").unwrap().folder_name(),
+            "MySong.infamous"
+        );
     }
 
     #[test]
     fn empty_and_overlong_names_are_rejected() {
         assert_eq!(ProjectName::new(""), Err(ProjectNameError::Empty));
         let long = "a".repeat(101);
-        assert_eq!(ProjectName::new(&long), Err(ProjectNameError::TooLong { len: 101 }));
+        assert_eq!(
+            ProjectName::new(&long),
+            Err(ProjectNameError::TooLong { len: 101 })
+        );
         assert!(ProjectName::new(&"a".repeat(100)).is_ok());
     }
 
     #[test]
     fn path_syntax_and_control_characters_are_rejected() {
-        for (name, bad) in [("a/b", '/'), ("a\\b", '\\'), ("a.b", '.'), ("..", '.'), ("a\nb", '\n'), ("a:b", ':'), ("a\0b", '\0')] {
-            assert_eq!(ProjectName::new(name), Err(ProjectNameError::InvalidChar(bad)));
+        for (name, bad) in [
+            ("a/b", '/'),
+            ("a\\b", '\\'),
+            ("a.b", '.'),
+            ("..", '.'),
+            ("a\nb", '\n'),
+            ("a:b", ':'),
+            ("a\0b", '\0'),
+        ] {
+            assert_eq!(
+                ProjectName::new(name),
+                Err(ProjectNameError::InvalidChar(bad))
+            );
         }
     }
 

@@ -5,6 +5,7 @@
 
 mod graph;
 mod plugin;
+mod project_name;
 mod stem;
 mod transport;
 
@@ -13,5 +14,6 @@ pub use graph::{
     MasterSpec, StemSpec,
 };
 pub use plugin::{CLAP_KIND_PREFIX, EffectState, PluginId};
+pub use project_name::{ProjectName, ProjectNameError};
 pub use stem::{BusId, CacheKey, Channels, EffectKind, EffectSlot, SlotId, StemId, StemMix};
 pub use transport::{LoopError, LoopRegion, TimeMap};
