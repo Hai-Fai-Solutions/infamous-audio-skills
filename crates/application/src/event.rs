@@ -14,6 +14,7 @@ use crate::job_ports::{JobId, JobKind};
 use crate::legacy_ports::ImportReport;
 use crate::plugin_ports::PluginInfo;
 use crate::render_mix::RenderOutcome;
+use crate::telemetry_ports::EngineNotice;
 
 /// Outcome notifications emitted by command handlers.
 #[derive(Debug, Clone, PartialEq)]
@@ -48,6 +49,8 @@ pub enum Event {
     SafetyLimiterChanged(bool),
     /// Answer to `GetEngineHealth`.
     EngineHealthReported(EngineHealth),
+    /// What happened inside the engine since the last poll.
+    EngineNotices(Vec<EngineNotice>),
     /// Answer to `ListPlugins`.
     PluginsListed(Vec<PluginInfo>),
     /// Answer to `RescanPlugins`: the freshly scanned list.

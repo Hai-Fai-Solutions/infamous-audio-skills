@@ -27,6 +27,7 @@ mod settings_handler;
 mod settings_ports;
 mod source_ports;
 mod storage_ports;
+mod telemetry_ports;
 
 #[cfg(any(test, feature = "fakes"))]
 pub mod fakes;
@@ -71,3 +72,4 @@ pub use source_ports::{
     ResamplerFactory, SourceCache, SourceInfo, SourceOpener, SourceReader,
 };
 pub use storage_ports::{CacheLocation, OpenMode, OpenedProject, ProjectRepository, StorageError};
+pub use telemetry_ports::{EngineNotice, EngineTelemetry, Peak, TelemetrySnapshot};

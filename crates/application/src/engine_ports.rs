@@ -5,6 +5,7 @@ use infamous_units::{FrameCount, SampleRate};
 
 use crate::ports::PortError;
 use crate::source_ports::CancelToken;
+use crate::telemetry_ports::EngineNotice;
 
 /// Read-only health snapshot of the engine (spec section 5).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -125,6 +126,11 @@ pub trait AudioEngine {
     fn loaded_effects(&mut self) -> Vec<LoadedEffect>;
     /// Current health.
     fn health(&self) -> EngineHealth;
+    /// Things that happened inside the engine since the last call (device events, counters). The
+    /// composition root's pump calls this through `Command::PollEngine`.
+    fn poll_notices(&mut self) -> Vec<EngineNotice> {
+        Vec::new()
+    }
 }
 
 /// Receives rendered interleaved stereo frames.

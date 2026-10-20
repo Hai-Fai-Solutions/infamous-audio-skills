@@ -33,6 +33,7 @@ use crate::source_ports::{
 use crate::storage_ports::{
     CacheLocation, OpenMode, OpenedProject, ProjectRepository, StorageError,
 };
+use crate::telemetry_ports::{EngineNotice, EngineTelemetry, Peak, TelemetrySnapshot};
 use infamous_domain::{
     AppSettings, CacheKey, Channels, EffectState, GraphSpec, LoopRegion, PluginId, Project, SlotId,
     StemId, StemMix,
@@ -235,6 +236,7 @@ pub struct FakeEngine {
     loaded: Rc<RefCell<Vec<LoadedEffect>>>,
     loaded_plugins: Rc<RefCell<HashSet<SlotId>>>,
     reported_params: Rc<RefCell<HashMap<(SlotId, u32), f64>>>,
+    notices: Rc<RefCell<Vec<EngineNotice>>>,
 }
 
 impl FakeEngine {
@@ -260,6 +262,7 @@ impl FakeEngine {
             loaded: Rc::default(),
             loaded_plugins: Rc::default(),
             reported_params: Rc::default(),
+            notices: Rc::default(),
         }
     }
 
@@ -321,6 +324,11 @@ impl FakeEngine {
     /// Replaces the reported health.
     pub fn set_health(&self, health: EngineHealth) {
         *self.health.borrow_mut() = health;
+    }
+
+    /// Reports `notice` as if the engine had seen it since the last poll.
+    pub fn push_notice(&self, notice: EngineNotice) {
+        self.notices.borrow_mut().push(notice);
     }
 
     fn record(&self, call: EngineCall) -> Result<(), PortError> {
@@ -415,10 +423,50 @@ impl AudioEngine for FakeEngine {
     fn health(&self) -> EngineHealth {
         *self.health.borrow()
     }
+    fn poll_notices(&mut self) -> Vec<EngineNotice> {
+        std::mem::take(&mut self.notices.borrow_mut())
+    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `EngineTelemetry` that returns what a test set; clones share state.
+#[derive(Debug, Clone)]
+pub struct FakeTelemetry {
+    snapshot: Arc<Mutex<TelemetrySnapshot>>,
+}
+
+impl FakeTelemetry {
+    /// Idle telemetry: no load, silence.
+    pub fn new() -> Self {
+        let health = FakeEngine::new().health();
+        Self {
+            snapshot: Arc::new(Mutex::new(TelemetrySnapshot {
+                health,
+                master: Peak::default(),
+                stems: Vec::new(),
+            })),
+        }
+    }
+
+    /// What the next `snapshot` returns.
+    pub fn set(&self, snapshot: TelemetrySnapshot) {
+        *locked(&self.snapshot) = snapshot;
+    }
+}
+
+impl Default for FakeTelemetry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EngineTelemetry for FakeTelemetry {
+    fn snapshot(&self) -> TelemetrySnapshot {
+        locked(&self.snapshot).clone()
+    }
 }
 
 /// Decoder over in-memory samples; clones share the `opens` counter.
