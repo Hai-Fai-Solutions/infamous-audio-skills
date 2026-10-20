@@ -15,8 +15,11 @@ use crate::bindings::{SessionIo, StripKey};
 use crate::controls::Controls;
 use crate::dialogs::Dialogs;
 use crate::model::{AppModel, Severity};
+use crate::plugin_rows::{PluginConfirm, PluginRow};
 use crate::pump::Pump;
 use crate::rack::{EffectChoice, EffectIo, RackTarget, SlotRow};
+
+use super::Screen;
 
 /// Cloneable handle to the running app.
 #[derive(Clone)]
@@ -242,6 +245,20 @@ pub struct Signals {
     pub rack_selected: Signal<Option<SlotId>>,
     /// What the rack's parameter panel shows.
     pub rack_panel: Signal<Option<RackPanel>>,
+    /// The screen the window shows over the shell.
+    ///
+    /// The shell itself is [`Screen::None`]; the other screens are the modal panels
+    /// inside the window (spec section 4).
+    pub screen: Signal<Screen>,
+    /// The plugins the plugin manager lists, one row per plugin.
+    ///
+    /// The list changes only when the catalog or the open project changes, so the
+    /// panel rebuilds its rows when the list really changed and not on every tick.
+    pub plugin_rows: Signal<Vec<PluginRow>>,
+    /// The plugin action that waits for a second click, if there is one.
+    pub plugin_confirm: Signal<Option<PluginConfirm>>,
+    /// Whether third-party plugins may be listed at all.
+    pub allow_third_party: Signal<bool>,
 }
 
 impl Signals {
@@ -267,6 +284,10 @@ impl Signals {
             rack_rows: Signal::new(Vec::new()),
             rack_selected: Signal::new(None),
             rack_panel: Signal::new(None),
+            screen: Signal::new(Screen::None),
+            plugin_rows: Signal::new(Vec::new()),
+            plugin_confirm: Signal::new(None),
+            allow_third_party: Signal::new(false),
         }
     }
 }

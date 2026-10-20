@@ -354,3 +354,151 @@
     color: var(--ui-warn);
 }
 
+/* The plugin manager: a modal panel over the shell. */
+/* The scrim: it dims the shell and takes its clicks while the panel is open. */
+.plugin-scrim {
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    background-color: var(--ui-surface);
+    opacity: 0.6;
+}
+/* The layer: it centres the panel over the window. It takes no click itself, so the
+   shell stays usable while the panel is closed. The alignment is the cross-axis one:
+   in a row it centres the column vertically. */
+.plugin-layer {
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    alignment: center;
+    pointer-events: none;
+}
+/* The column inside the layer: the panel is centred in it. */
+.plugin-layer-inner {
+    layout-type: column;
+    alignment: center;
+    width: 1s;
+    height: auto;
+}
+/* The panel itself. */
+.plugin-panel {
+    layout-type: column;
+    gap: 8px;
+    width: 640px;
+    height: auto;
+    padding: 12px;
+    background-color: var(--ui-panel);
+    corner-radius: 8px;
+    pointer-events: auto;
+    /* The panel's own children are lined up on the left; the layer centred them. */
+    alignment: top-left;
+}
+.plugin-header {
+    layout-type: row;
+    gap: 6px;
+    width: 1s;
+    height: auto;
+}
+.plugin-title {
+    color: var(--ui-text);
+    font-size: 14px;
+    width: auto;
+    text-align: left;
+}
+.plugin-button {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+/* The button that waits for a second click says so with its colour. */
+.plugin-waiting {
+    background-color: var(--ui-danger);
+    color: var(--ui-on-warn);
+}
+.plugin-rows {
+    layout-type: column;
+    gap: 4px;
+    width: 1s;
+    height: auto;
+}
+.plugin-row {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: auto;
+    padding: 4px;
+    background-color: var(--ui-surface);
+    corner-radius: 6px;
+}
+.plugin-identity {
+    layout-type: column;
+    gap: 2px;
+    width: auto;
+    height: auto;
+}
+.plugin-name {
+    color: var(--ui-text);
+    font-size: 13px;
+    width: auto;
+    text-align: left;
+}
+.plugin-meta {
+    color: var(--ui-text-dim);
+    font-size: 11px;
+    width: auto;
+    text-align: left;
+}
+.plugin-state {
+    layout-type: column;
+    gap: 2px;
+    width: auto;
+    height: auto;
+}
+.plugin-status {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: auto;
+    text-align: left;
+}
+.plugin-buttons {
+    layout-type: column;
+    gap: 4px;
+    width: auto;
+    height: auto;
+}
+.plugin-actions {
+    layout-type: row;
+    gap: 6px;
+    width: auto;
+    height: auto;
+}
+.plugin-confirm {
+    color: var(--ui-warn);
+    font-size: 11px;
+    width: 240px;
+    text-align: left;
+}
+.plugin-empty {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: 1s;
+    text-align: left;
+}
+.plugin-footer {
+    color: var(--ui-text-dim);
+    font-size: 11px;
+    width: 1s;
+    text-align: left;
+}
+/* The reason a plugin is broken. */
+.error {
+    color: var(--ui-danger);
+}
+
