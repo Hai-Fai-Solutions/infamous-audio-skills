@@ -14,11 +14,13 @@ pub mod catalog;
 pub mod export;
 pub mod model;
 pub mod paths;
+pub mod pump;
 
 pub use bootstrap::{Options, Runtime, build};
 pub use catalog::SharedCatalog;
 pub use export::OfflineMixExporter;
 pub use paths::{Paths, XdgDirs};
+pub use pump::{AUTOSAVE_EVERY, Clock, Pump, STATUS_EVERY, SystemClock};
 
 /// Runs the desktop app with the given command line arguments.
 ///

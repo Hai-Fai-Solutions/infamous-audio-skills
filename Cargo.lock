@@ -2166,6 +2166,7 @@ dependencies = [
  "infamous-adapter-jobs",
  "infamous-adapter-legacy-import",
  "infamous-adapter-logging",
+ "infamous-adapter-mcp",
  "infamous-adapter-plugins",
  "infamous-adapter-settings",
  "infamous-adapter-storage",

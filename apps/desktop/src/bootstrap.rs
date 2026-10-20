@@ -31,9 +31,10 @@ use infamous_adapter_plugins::{
 use infamous_adapter_settings::FileSettings;
 use infamous_adapter_storage::FolderRepository;
 use infamous_application::{
-    AppError, Application, Clock, Command, DiagnosticsHandler, Event, JobRunner, LogSettings,
-    MetricsMiddleware, MixExporter, Pipeline, PluginHandler, PluginLocator, RouterHandler,
-    SessionHandler, SettingsHandler, SourceOpener, StemImporter, TracingMiddleware,
+    AppError, Application, Clock, Command, DiagnosticsHandler, Event, JobId, JobRunner, JobSpec,
+    LogSettings, Metrics, MetricsMiddleware, MixExporter, Pipeline, PluginHandler, PluginLocator,
+    RouterHandler, SessionHandler, SettingsHandler, SourceOpener, StemImporter, TelemetrySnapshot,
+    TracingMiddleware,
 };
 use infamous_domain::AppSettings;
 
@@ -86,6 +87,8 @@ pub struct Runtime {
     catalog: SharedCatalog,
     /// The logging system.
     logging: LoggingRuntime,
+    /// The metrics the engine's health is recorded on.
+    metrics: OtelMetrics,
     /// The guard that keeps this runtime's own subscriber installed for its thread, when
     /// the process-wide one was already taken. It is never read: it is held for its drop.
     _subscriber: Option<tracing::dispatcher::DefaultGuard>,
@@ -278,13 +281,14 @@ pub fn build(options: Options) -> anyhow::Result<Runtime> {
         settings: settings.clone(),
     };
 
-    let (app, telemetry, fake_backend) = if fake_audio {
+    let (app, telemetry, metrics, fake_backend) = if fake_audio {
         let backend = FakeBackend::new(vec![48_000], 48_000);
-        let (app, telemetry) = assemble(backend.clone(), config, registry, opener, &parts);
-        (app, telemetry, Some(backend))
+        let (app, telemetry, metrics) = assemble(backend.clone(), config, registry, opener, &parts);
+        (app, telemetry, metrics, Some(backend))
     } else {
-        let (app, telemetry) = assemble(CpalBackend::default(), config, registry, opener, &parts);
-        (app, telemetry, None)
+        let (app, telemetry, metrics) =
+            assemble(CpalBackend::default(), config, registry, opener, &parts);
+        (app, telemetry, metrics, None)
     };
 
     let runtime = Runtime {
@@ -298,6 +302,7 @@ pub fn build(options: Options) -> anyhow::Result<Runtime> {
         jobs,
         catalog,
         logging,
+        metrics,
         _subscriber: subscriber,
     }; // The runtime is alive: the last one out closes the process-wide logging.
     LIVE_RUNTIMES.fetch_add(1, Ordering::SeqCst);
@@ -311,7 +316,7 @@ fn assemble<B: AudioBackend + 'static>(
     registry: EffectRegistry,
     opener: Arc<dyn SourceOpener>,
     parts: &Parts,
-) -> (Application, EngineTelemetryHandle) {
+) -> (Application, EngineTelemetryHandle, OtelMetrics) {
     // The engine is created here, on the main thread: its CLAP plugin instances belong to
     // this thread for their whole life.
     let engine = NativeEngine::new(config, Arc::new(registry), opener, backend);
@@ -322,6 +327,9 @@ fn assemble<B: AudioBackend + 'static>(
         .with_jobs(Rc::clone(&parts.jobs), Arc::clone(&parts.importer))
         .with_exporter(Arc::clone(&parts.exporter))
         .with_legacy(Box::new(FolderLegacyScanner::new()));
+    // One metrics port for the whole runtime: the middleware counts the commands, and the
+    // pump records the engine's health on the same instruments.
+    let metrics = OtelMetrics::new(parts.logging.meter());
     let pipeline = Pipeline::new(RouterHandler::new(
         DiagnosticsHandler::new(parts.logging.clone(), FileLogStore),
         session,
@@ -329,11 +337,8 @@ fn assemble<B: AudioBackend + 'static>(
         SettingsHandler::new(parts.file.clone(), parts.settings.clone()),
     ))
     .with(TracingMiddleware::new(SystemClock))
-    .with(MetricsMiddleware::new(
-        OtelMetrics::new(parts.logging.meter()),
-        SystemClock,
-    ));
-    (Application::new(pipeline), telemetry)
+    .with(MetricsMiddleware::new(metrics.clone(), SystemClock));
+    (Application::new(pipeline), telemetry, metrics)
 }
 
 impl Runtime {
@@ -355,6 +360,22 @@ impl Runtime {
             }
         }
         events
+    }
+
+    /// Hands a job to the pool and returns its id.
+    ///
+    /// The job runs on a worker thread; nothing waits for it (spec S12). The session
+    /// submits its own jobs; this is for the work that does not belong to the open
+    /// project.
+    pub fn submit_job(&self, spec: JobSpec) -> JobId {
+        self.jobs.submit(spec)
+    }
+
+    /// Records the engine's health on the metrics port.
+    ///
+    /// The pump calls this once a second, with the snapshot it just read.
+    pub fn record_health(&mut self, snapshot: &TelemetrySnapshot) {
+        self.metrics.record_engine(&snapshot.health);
     }
 
     /// Releases the catalog's claim on the plugin state.

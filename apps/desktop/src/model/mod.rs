@@ -348,7 +348,7 @@ impl AppModel {
     }
 
     /// Puts a line in the status bar.
-    fn set_status(&mut self, severity: Severity, text: String) {
+    pub fn set_status(&mut self, severity: Severity, text: String) {
         self.status = Some(StatusLine { severity, text });
     }
 
