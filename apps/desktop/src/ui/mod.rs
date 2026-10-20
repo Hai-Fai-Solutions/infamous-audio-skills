@@ -28,6 +28,7 @@ use vizia::prelude::*;
 
 use crate::bootstrap::Runtime;
 use crate::close_policy::{self, CloseDecision};
+use crate::controls::{Control, Controls};
 use crate::dialogs::{Dialogs, NativeDialogs};
 use crate::model::{AppModel, Severity};
 use crate::options::Cli;
@@ -210,13 +211,10 @@ impl Shell {
             jobs,
             dsp,
             project,
-            can_undo,
-            can_redo,
-            can_save,
+            controls,
             title,
             transport_time,
             transport_playing,
-            has_project,
         ) = self.ui.with_model(|model| {
             let status = model.status.clone();
             let severity = match status.as_ref().map(|line| line.severity) {
@@ -261,13 +259,10 @@ impl Shell {
                 jobs,
                 dsp,
                 project,
-                model.history.can_undo,
-                model.history.can_redo,
-                model.project.as_ref().is_some_and(|project| project.dirty),
+                Controls::of(model),
                 title,
                 crate::transport::transport_label(model),
                 model.transport.playing,
-                model.project.is_some(),
             )
         });
 
@@ -277,12 +272,13 @@ impl Shell {
         self.signals.jobs.set(jobs);
         self.signals.dsp.set(dsp);
         self.signals.project.set(project);
-        self.signals.can_undo.set(can_undo);
-        self.signals.can_redo.set(can_redo);
-        self.signals.can_save.set(can_save);
+        // The controls are written only when they really changed: the views rebuild
+        // themselves when the answer changes, and the heartbeat runs 30 times a second.
+        if self.signals.controls.get() != controls {
+            self.signals.controls.set(controls);
+        }
         self.signals.transport_time.set(transport_time);
         self.signals.transport_playing.set(transport_playing);
-        self.signals.has_project.set(has_project);
 
         // The colour of the status line follows the severity.
         cx.with_current(self.status_entity, |cx| {
@@ -291,9 +287,10 @@ impl Shell {
             cx.toggle_class("error", severity == "error");
         });
 
-        // The transport is idle without a project: it has nothing to play.
+        // The transport is idle exactly when it is not enabled: the model says there
+        // is nothing to play.
         cx.with_current(self.transport_entity, |cx| {
-            cx.toggle_class("transport-idle", !has_project);
+            cx.toggle_class("transport-idle", !controls.get(Control::Transport));
         });
 
         // The title of the window follows the project.
