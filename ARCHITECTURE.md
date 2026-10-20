@@ -186,7 +186,7 @@ the 30 Hz pump drains. The `Runtime` of the composition root is `!Send` on purpo
 ```
 UI event ─▶ Command ─▶ SessionHandler ─┬─ edits Project (domain, validated)
                                        ├─ pushes a History snapshot (state-changing commands)
-                                       ├─ AudioEngine.load / set_mix / set_effect_param
+                                       ├─ AudioEngine.load / forget_graph / set_mix / set_effect_param
                                        ├─ ProjectRepository (open, save, autosave)
                                        └─ JobRunner (import, export)
 pump (30 Hz, main thread): JobRunner.poll ─▶ Command::JobUpdate ; EngineTelemetry ─▶ AppModel ;

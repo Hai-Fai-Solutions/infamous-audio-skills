@@ -126,6 +126,16 @@ impl<E: AudioEngine> SessionHandler<E> {
             }
         };
         self.point_cache(cache);
+        // The graph that runs now belongs to the project that was open before, and the slot
+        // and stem ids of two projects are per-project counters: they collide. The engine
+        // must let go of the running graph — and with it of the plugin instances that
+        // belong to the previous project — or the new project would play with the previous
+        // project's parameter values and plugin state.
+        if let Err(error) = self.engine.forget_graph() {
+            // The storage already switched to the new project; leave nothing half-attached.
+            self.detach();
+            return Err(port(error));
+        }
         if let Err(error) = self.engine.load(&project.graph()) {
             // The storage already switched to the new project; leave nothing half-attached.
             self.detach();

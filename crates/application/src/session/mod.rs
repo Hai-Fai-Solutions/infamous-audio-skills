@@ -397,7 +397,34 @@ mod tests {
         let (mut h, engine) = handler();
         let events = run(&mut h, Command::LoadGraph(spec())).unwrap();
         assert_eq!(events, vec![Event::GraphLoaded { stems: 1 }]);
-        assert!(matches!(engine.calls().as_slice(), [EngineCall::Load(_)]));
+        assert!(matches!(
+            engine.calls().as_slice(),
+            [EngineCall::ForgetGraph, EngineCall::Load(_)]
+        ));
+    }
+
+    /// A graph replaces the open project, so the engine must let go of the graph that runs
+    /// now — and with it of the plugin instances that belong to it — before the new one is
+    /// loaded. The slot and stem ids are per-project counters, so the two graphs collide:
+    /// without the forget the new project would keep the plugin instances of the old one.
+    #[test]
+    fn loading_a_graph_forgets_the_running_one_first() {
+        let (mut h, engine) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        let calls = engine.calls();
+        assert!(
+            matches!(
+                calls.as_slice(),
+                [
+                    EngineCall::ForgetGraph,
+                    EngineCall::Load(_),
+                    EngineCall::ForgetGraph,
+                    EngineCall::Load(_),
+                ]
+            ),
+            "{calls:?}"
+        );
     }
 
     #[test]
@@ -1702,6 +1729,70 @@ mod tests {
             !events
                 .iter()
                 .any(|e| matches!(e, Event::DirtyChanged(true)))
+        );
+    }
+
+    /// An edit of the open project does not forget the running graph: the plugin that owns
+    /// the values must not be restarted (Task 16's rule).
+    #[test]
+    fn an_edit_of_the_open_project_does_not_forget_the_running_graph() {
+        let (mut h, engine, _) = session();
+        new_project(&mut h);
+        let forgets = |engine: &FakeEngine| {
+            engine
+                .calls()
+                .iter()
+                .filter(|call| matches!(call, EngineCall::ForgetGraph))
+                .count()
+        };
+        let before = forgets(&engine);
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        run(&mut h, Command::Undo).unwrap();
+        run(
+            &mut h,
+            Command::AddEffect {
+                target: ChainTarget::Master,
+                kind: EffectKind("gain".into()),
+                index: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            forgets(&engine),
+            before,
+            "an edit of the open project forgot the running graph"
+        );
+    }
+
+    /// Opening a project replaces the project that is open, so the engine must let go of the
+    /// graph that runs now before it loads the new one. The slot and stem ids are
+    /// per-project counters, so the two projects collide: without the forget the new
+    /// project would keep the plugin instances of the previous one.
+    #[test]
+    fn opening_a_project_forgets_the_running_graph_before_it_loads_the_new_one() {
+        let (mut h, engine, repo) = session();
+        new_project(&mut h);
+        repo.will_open(opened(false, false));
+        run(
+            &mut h,
+            Command::OpenProject {
+                path: PathBuf::from("/music/Old.infamous"),
+                read_only: false,
+            },
+        )
+        .unwrap();
+        let calls = engine.calls();
+        let forget = calls
+            .iter()
+            .position(|call| matches!(call, EngineCall::ForgetGraph))
+            .expect("the engine was not told to forget the running graph");
+        let load = calls
+            .iter()
+            .position(|call| matches!(call, EngineCall::Load(_)))
+            .expect("the new graph never reached the engine");
+        assert!(
+            forget < load,
+            "the running graph must be forgotten before the new one is loaded: {calls:?}"
         );
     }
 

@@ -98,6 +98,20 @@ pub trait AudioEngine {
     /// Loads or updates the whole graph (diffed against the running one). On error the engine is
     /// left unloaded or with its previous graph intact; nothing is partially applied.
     fn load(&mut self, spec: &GraphSpec) -> Result<(), PortError>;
+    /// Lets go of the running graph: the stems are taken away and every plugin instance of
+    /// the running graph is destroyed, while the device keeps running.
+    ///
+    /// A project that replaces another one must call this before it loads its graph. The
+    /// slot and stem ids are per-project counters, so two projects collide (`SlotId(1)`
+    /// exists in both), and a plugin slot is identified by its id, its kind and its bypass
+    /// flag alone — the values a plugin slot carries are the ones its *running* instance
+    /// owns. Without this call the new project would keep the plugin instances of the
+    /// previous one: it would play with their parameter values and their plugin state.
+    ///
+    /// The graph that is loaded afterwards is therefore built from scratch, from its own
+    /// values. A load that belongs to the *same* project does not call this: a live
+    /// parameter edit must not restart the plugin that owns the value.
+    fn forget_graph(&mut self) -> Result<(), PortError>;
     /// Updates one stem's mixer state with ramps; solo/mute interplay is resolved by the engine.
     fn set_mix(&mut self, stem: StemId, mix: &StemMix) -> Result<(), PortError>;
     /// Enables or disables the master safety limiter.

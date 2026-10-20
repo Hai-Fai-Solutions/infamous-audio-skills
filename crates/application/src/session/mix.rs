@@ -18,6 +18,12 @@ impl<E: AudioEngine> SessionHandler<E> {
         // The project is built first: `Project::from_graph` refuses an invalid graph, and a
         // refused graph must not reach the engine.
         let project = Project::from_graph(spec)?;
+        // A graph replaces the open project, so the running graph belongs to the project
+        // that was open before. The engine must let go of it — and with it of the plugin
+        // instances that belong to it — before the new graph is loaded: the slot and stem
+        // ids are per-project counters, so the two graphs collide, and the new graph would
+        // keep the plugin instances of the old one.
+        self.engine.forget_graph().map_err(port)?;
         self.engine.load(spec).map_err(port)?;
         // The project that is open now is left behind: the files of the stems that were
         // removed from it are not needed any more. The storage still holds that project,
