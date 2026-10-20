@@ -902,11 +902,17 @@ impl ProjectRepository for FakeProjectRepository {
     }
 
     fn audio_dir(&self) -> Result<PathBuf, StorageError> {
-        Ok(PathBuf::from("/fake/project/audio"))
+        match self.failure.borrow().clone() {
+            Some(error) => Err(error),
+            None => Ok(PathBuf::from("/fake/project/audio")),
+        }
     }
 
     fn cache_dir(&self) -> Result<PathBuf, StorageError> {
-        Ok(PathBuf::from("/fake/project/cache"))
+        match self.failure.borrow().clone() {
+            Some(error) => Err(error),
+            None => Ok(PathBuf::from("/fake/project/cache")),
+        }
     }
 
     fn resolve_audio(&self, relative: &str) -> Result<PathBuf, StorageError> {

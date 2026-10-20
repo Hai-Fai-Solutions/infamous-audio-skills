@@ -217,7 +217,10 @@ Song.infamous/
 other field of it is read, with a typed error that names the version; a missing optional field
 takes its default. Every path a project file names is resolved inside the folder: a `..`, an
 absolute path or a symlink that leaves the folder is a typed error, and nothing outside is read
-or written.
+or written. The folders of the project — `audio/`, `cache/` and `autosave/` — are checked the
+same way: a folder that points out of the project is refused, and a folder that is a symlink is
+never followed, not even one that points inside the project. A folder that is not there yet is
+created inside the project.
 
 `cache/` is derived data: it may be deleted (the stems are decoded again in the background) and
 left out of a backup. Everything else belongs to the project, so **copying a project folder

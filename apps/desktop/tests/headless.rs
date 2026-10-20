@@ -135,6 +135,58 @@ fn a_project_is_created_imported_played_saved_exported_and_reopened() {
     rt.shutdown();
 }
 
+/// A project whose `audio/` folder is a symlink out of the project folder: the import must
+/// fail, and nothing may be written outside the project folder.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_audio_folder_makes_the_import_fail_and_writes_nothing_outside() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("in")).unwrap();
+    let wav = root.path().join("in/kick.wav");
+    tone(&wav, 44_100, 44_100);
+    let outside = tempfile::tempdir().unwrap();
+    let mut rt = runtime(root.path());
+    let parent = root.path().join("projects");
+    std::fs::create_dir_all(&parent).unwrap();
+    rt.execute(Command::NewProject {
+        name: ProjectName::new("Song").unwrap(),
+        parent: parent.clone(),
+        sample_rate: SampleRate(48_000),
+    })
+    .unwrap();
+
+    // The audio folder of the project points out of the project folder.
+    let project_dir = parent.join("Song.infamous");
+    std::fs::remove_dir(project_dir.join("audio")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), project_dir.join("audio")).unwrap();
+
+    rt.execute(Command::ImportStems(vec![wav])).unwrap();
+    let events = until(&mut rt, |e| {
+        e.iter().any(|x| matches!(x, Event::JobFailed { .. }))
+    });
+    let failure = events
+        .iter()
+        .find_map(|event| match event {
+            Event::JobFailed { label, message, .. } => Some((label.clone(), message.clone())),
+            _ => None,
+        })
+        .expect("the import failed");
+    assert!(failure.0.contains("kick.wav"), "{failure:?}");
+    assert!(failure.1.contains("audio"), "{failure:?}");
+
+    // Nothing was written outside the project folder.
+    assert!(
+        std::fs::read_dir(outside.path()).unwrap().next().is_none(),
+        "the audio was written outside the project folder"
+    );
+    // And the project itself has no stem.
+    assert!(
+        !project_dir.join("audio/kick.wav").exists(),
+        "the copy is not in the project either"
+    );
+    rt.shutdown();
+}
+
 /// Every file of a folder, with its size, so a test can say that nothing changed.
 fn tree(root: &Path) -> Vec<(PathBuf, u64)> {
     let mut found = Vec::new();

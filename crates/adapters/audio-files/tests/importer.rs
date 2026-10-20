@@ -306,6 +306,85 @@ fn a_source_that_is_a_directory_is_an_error() {
     assert!(files_in(&s.audio).is_empty(), "{:?}", files_in(&s.audio));
 }
 
+// --- a folder of the project that is a symlink is never written through.
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_audio_folder_is_refused_and_nothing_is_written_outside() {
+    let s = setup();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::remove_dir_all(&s.audio).unwrap();
+    std::os::unix::fs::symlink(outside.path(), &s.audio).unwrap();
+    tone(&s.inputs.join("kick.wav"), 48_000, 4_800);
+    let err = s
+        .importer
+        .import(&request(&s, "kick.wav"), &CancelToken::new(), &mut |_| {})
+        .unwrap_err();
+    assert!(
+        matches!(&err, PrepareError::Port(m) if m.0.contains("kick.wav")),
+        "{err:?}"
+    );
+    assert!(
+        files_in(outside.path()).is_empty(),
+        "nothing may be written outside the project folder: {:?}",
+        files_in(outside.path())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_cache_folder_is_refused_and_nothing_is_written_outside() {
+    let s = setup();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::remove_dir_all(&s.cache).unwrap();
+    std::os::unix::fs::symlink(outside.path(), &s.cache).unwrap();
+    tone(&s.inputs.join("kick.wav"), 48_000, 4_800);
+    let err = s
+        .importer
+        .import(&request(&s, "kick.wav"), &CancelToken::new(), &mut |_| {})
+        .unwrap_err();
+    assert!(
+        matches!(&err, PrepareError::Port(m) if m.0.contains("kick.wav")),
+        "{err:?}"
+    );
+    assert!(
+        files_in(outside.path()).is_empty(),
+        "nothing may be written outside the project folder: {:?}",
+        files_in(outside.path())
+    );
+    assert!(
+        files_in(&s.audio).is_empty(),
+        "the copy is not left behind either: {:?}",
+        files_in(&s.audio)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_prepared_stem_is_not_cached_through_a_symlinked_cache_folder() {
+    let s = setup();
+    let outside = tempfile::tempdir().unwrap();
+    tone(&s.audio.join("kick.wav"), 48_000, 4_800);
+    std::fs::remove_dir_all(&s.cache).unwrap();
+    std::os::unix::fs::symlink(outside.path(), &s.cache).unwrap();
+    let err = s
+        .importer
+        .prepare(
+            &s.audio.join("kick.wav"),
+            &s.cache,
+            SampleRate(48_000),
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .unwrap_err();
+    assert!(matches!(err, PrepareError::Port(_)), "{err:?}");
+    assert!(
+        files_in(outside.path()).is_empty(),
+        "nothing may be written outside the project folder: {:?}",
+        files_in(outside.path())
+    );
+}
+
 // --- the store the engine reads through: it follows the open project's `cache/`.
 
 #[test]
