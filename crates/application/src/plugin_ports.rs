@@ -33,6 +33,62 @@ pub enum PluginStatus {
     NeedsConfirmation,
 }
 
+impl PluginOrigin {
+    /// The origin in the machine spelling the tools and the logs use.
+    ///
+    /// This is the one spelling of an origin outside the prose a person reads: the MCP
+    /// tool layer renders a plugin with it, and the desktop's plugin manager shows
+    /// [`PluginOrigin::label`] instead.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::FirstParty => "first_party",
+            Self::ThirdParty => "third_party",
+        }
+    }
+
+    /// The origin as a person reads it.
+    ///
+    /// A third-party plugin is experimental: it is not verified by hash and it may crash
+    /// the app, so the label says so.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::FirstParty => "Built in",
+            Self::ThirdParty => "Third party (experimental)",
+        }
+    }
+}
+
+impl PluginStatus {
+    /// The status in the machine spelling the tools and the logs use.
+    ///
+    /// This is the one spelling of a status outside the prose a person reads: the MCP
+    /// tool layer renders a plugin with it, and the desktop's plugin manager shows
+    /// [`PluginStatus::label`] instead.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Available => "available",
+            Self::Disabled => "disabled",
+            Self::Enabled => "enabled",
+            Self::Broken { .. } => "broken",
+            Self::NeedsConfirmation => "needs_confirmation",
+        }
+    }
+
+    /// The status as a person reads it.
+    ///
+    /// A broken plugin is shown as "Broken" and its reason is shown beside it, so the
+    /// reason is not part of the label.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Available => "Not installed",
+            Self::Disabled => "Installed, off",
+            Self::Enabled => "On",
+            Self::Broken { .. } => "Broken",
+            Self::NeedsConfirmation => "Was active during a crash",
+        }
+    }
+}
+
 /// What the catalog knows about one plugin.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginInfo {

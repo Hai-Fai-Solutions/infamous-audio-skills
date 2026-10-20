@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use infamous_application::{
-    AppError, Command, Event, LogLevel, LogQuery, PluginInfo, PluginOrigin, PluginStatus,
+    AppError, Command, Event, LogLevel, LogQuery, PluginInfo, PluginStatus,
 };
 use serde_json::{Value, json};
 
@@ -95,23 +95,17 @@ fn query_from(
 }
 
 fn plugin_json(p: &PluginInfo) -> Value {
-    let (status, reason) = match &p.status {
-        PluginStatus::Available => ("available", None),
-        PluginStatus::Disabled => ("disabled", None),
-        PluginStatus::Enabled => ("enabled", None),
-        PluginStatus::Broken { reason } => ("broken", Some(reason.clone())),
-        PluginStatus::NeedsConfirmation => ("needs_confirmation", None),
+    let reason = match &p.status {
+        PluginStatus::Broken { reason } => Some(reason.clone()),
+        _ => None,
     };
     let mut v = json!({
         "id": p.id.0,
         "name": p.name,
         "vendor": p.vendor,
         "version": p.version,
-        "origin": match p.origin {
-            PluginOrigin::FirstParty => "first_party",
-            PluginOrigin::ThirdParty => "third_party",
-        },
-        "status": status,
+        "origin": p.origin.code(),
+        "status": p.status.code(),
     });
     if let Some(reason) = reason {
         v["reason"] = Value::String(reason);

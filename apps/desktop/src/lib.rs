@@ -22,6 +22,7 @@ pub mod export;
 pub mod model;
 pub mod options;
 pub mod paths;
+pub mod plugin_rows;
 pub mod pump;
 pub mod rack;
 pub mod shortcuts;

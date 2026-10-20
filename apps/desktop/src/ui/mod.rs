@@ -11,6 +11,7 @@
 //! `cx.add_timer`.
 
 pub mod mixer;
+pub mod plugins;
 pub mod rack;
 pub mod state;
 pub mod statusbar;
@@ -23,7 +24,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use infamous_application::{Command, ExportRequest};
-use infamous_domain::{ExportFormat, ExportMode, SlotId, StemId};
+use infamous_domain::{ExportFormat, ExportMode, PluginId, SlotId, StemId};
 use infamous_ui_kit::gui;
 use infamous_ui_kit::theme::ThemeId;
 use vizia::prelude::*;
@@ -34,6 +35,7 @@ use crate::controls::{Control, Controls};
 use crate::dialogs::{Dialogs, NativeDialogs};
 use crate::model::{AppModel, Severity};
 use crate::options::Cli;
+use crate::plugin_rows::{PluginAction, PluginClick, plugin_click};
 use crate::pump::{Pump, SystemClock};
 use crate::rack::{EffectChoice, RackTarget, SlotRow};
 use crate::shortcuts::{self, Chord, KeyName, UiAction};
@@ -45,6 +47,31 @@ use state::{RackHeader, RackPanel, Signals, Ui};
 /// It is compiled into the binary, so the window looks the same wherever the app is
 /// started from. The colours are the ui-kit's tokens and nothing else (decision U13).
 const SHELL_CSS: &str = include_str!("../../assets/shell.css");
+
+/// The screen the window shows over the shell.
+///
+/// The shell itself is [`Screen::None`]; the other screens are the **modal panels
+/// inside the window**, not new OS windows (spec section 4). Each of them is built by
+/// its own view and shown while the screen says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    /// The shell: no panel over it.
+    None,
+    /// The plugin manager.
+    Plugins,
+    /// The settings.
+    Settings,
+    /// The new-project dialog.
+    NewProject,
+    /// The open-project dialog.
+    OpenProject,
+    /// The import of an old project.
+    Legacy,
+    /// The confirmation of unsaved work.
+    ConfirmUnsaved,
+    /// The recovery of a newer autosave.
+    Recovery,
+}
 
 /// The events the shell's own views send to the window.
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +97,12 @@ pub enum ShellEvent {
     },
     /// Take a slot out of its chain.
     RemoveEffect(SlotRow),
+    /// Close the screen that is over the shell.
+    CloseScreen,
+    /// Look at the plugin folders again.
+    RescanPlugins,
+    /// Carry out an action on a plugin of the plugin manager.
+    PluginAction(PluginId, PluginAction),
 }
 
 /// Opens the window and runs the app until the window is closed.
@@ -138,7 +171,11 @@ fn build(
 
     // The root model: the keyboard shortcuts and the close request.
     cx.with_current(Entity::root(), |cx| {
-        Root { ui: ui.clone() }.build(cx);
+        Root {
+            ui: ui.clone(),
+            signals,
+        }
+        .build(cx);
     });
 
     // The heartbeat: 30 ticks a second, on the ui-kit's ticker.
@@ -181,6 +218,10 @@ fn build_tree(cx: &mut Context, signals: &Signals, ui: &Ui) -> (Entity, Entity) 
     .class("shell-window")
     .width(Stretch(1.0))
     .height(Stretch(1.0));
+
+    // The screens that are over the shell: they are children of the window's root, so
+    // that they cover the whole window.
+    plugins::build(cx, signals);
 
     (status_entity.get(), transport_entity.get())
 }
@@ -235,6 +276,8 @@ impl Shell {
             rack_rows,
             rack_selected,
             rack_panel,
+            plugin_rows,
+            allow_third_party,
         ) = self.ui.with_model(|model| {
             let status = model.status.clone();
             let severity = match status.as_ref().map(|line| line.severity) {
@@ -312,6 +355,8 @@ impl Shell {
                 rack_rows,
                 model.selected_slot,
                 rack_panel,
+                crate::plugin_rows::plugin_rows(model),
+                model.settings.plugins.allow_third_party,
             )
         });
 
@@ -352,6 +397,14 @@ impl Shell {
         if self.signals.rack_panel.get() != rack_panel {
             self.signals.rack_panel.set(rack_panel);
         }
+        // The plugin list is written only when it really changed: the panel rebuilds
+        // its rows when it does, and the heartbeat runs 30 times a second.
+        if self.signals.plugin_rows.get() != plugin_rows {
+            self.signals.plugin_rows.set(plugin_rows);
+        }
+        if self.signals.allow_third_party.get() != allow_third_party {
+            self.signals.allow_third_party.set(allow_third_party);
+        }
 
         // The colour of the status line follows the severity.
         cx.with_current(self.status_entity, |cx| {
@@ -380,6 +433,8 @@ impl Shell {
 struct Root {
     /// The running app.
     ui: Ui,
+    /// The signals the views read and the root writes.
+    signals: Signals,
 }
 
 impl Root {
@@ -388,6 +443,31 @@ impl Root {
         let chord = chord(code, modifiers)?;
         self.ui
             .with_model(|model| shortcuts::action_for(chord, model))
+    }
+
+    /// Carries out an action on a plugin of the plugin manager.
+    ///
+    /// An action that loses something the user may care about — removing a plugin that
+    /// the open project uses — asks first: the first click only arms the button, and
+    /// the second one carries the command out.
+    fn plugin_action(&mut self, id: PluginId, action: PluginAction) {
+        let rows = self.signals.plugin_rows.get();
+        let Some(row) = rows.iter().find(|row| row.id == id) else {
+            return;
+        };
+        let pending = self.signals.plugin_confirm.get();
+        match plugin_click(row, action, pending.as_ref()) {
+            PluginClick::Ask(confirm) => {
+                self.signals.plugin_confirm.set(Some(confirm));
+            }
+            PluginClick::Run(command) => {
+                self.signals.plugin_confirm.set(None);
+                self.ui.send(command);
+                // The catalog's answer is only a notification; the list is asked for
+                // again so that it shows the catalog's new states.
+                self.ui.send(Command::ListPlugins);
+            }
+        }
     }
 }
 
@@ -398,7 +478,7 @@ impl Model for Root {
         let modifiers = *cx.modifiers();
 
         event.map(|shell_event: &ShellEvent, _| match shell_event {
-            ShellEvent::Action(action) => run_action(&self.ui, action.clone()),
+            ShellEvent::Action(action) => run_action(&self.ui, &self.signals, action.clone()),
             ShellEvent::DismissStatus => self.ui.dismiss_status(),
             ShellEvent::SelectStem(stem) => self.ui.select_stem(*stem),
             ShellEvent::SelectSlot(slot) => self.ui.select_slot(*slot),
@@ -418,13 +498,24 @@ impl Model for Root {
             ShellEvent::RemoveEffect(row) => {
                 self.ui.send(crate::rack::remove_effect(row));
             }
+            ShellEvent::CloseScreen => {
+                // The screen goes away and nothing waits for a click any more.
+                self.signals.screen.set(Screen::None);
+                self.signals.plugin_confirm.set(None);
+            }
+            ShellEvent::RescanPlugins => {
+                self.ui.send(Command::RescanPlugins);
+            }
+            ShellEvent::PluginAction(id, action) => {
+                self.plugin_action(id.clone(), *action);
+            }
         });
 
         event.map(|window_event: &WindowEvent, _| {
             if let WindowEvent::KeyDown(code, _) = window_event
                 && let Some(action) = self.action_for(*code, modifiers)
             {
-                run_action(&self.ui, action);
+                run_action(&self.ui, &self.signals, action);
             }
             if let WindowEvent::WindowClose = window_event {
                 // The close policy decides what the window does. `CloseNow` closes; the
@@ -443,7 +534,7 @@ impl Model for Root {
 ///
 /// The toolbar buttons and the keyboard shortcuts both come here, so the two can never
 /// do different things.
-pub(crate) fn run_action(ui: &Ui, action: UiAction) {
+pub(crate) fn run_action(ui: &Ui, signals: &Signals, action: UiAction) {
     match action {
         UiAction::Run(command) => {
             ui.send(command);
@@ -465,7 +556,11 @@ pub(crate) fn run_action(ui: &Ui, action: UiAction) {
             );
         }
         UiAction::OpenPlugins => {
-            ui.set_status(Severity::Info, "The plugin list is not available yet.");
+            // The panel is over the shell, and the list is asked for once: the catalog
+            // answers with the plugins it knows.
+            signals.screen.set(Screen::Plugins);
+            signals.plugin_confirm.set(None);
+            ui.send(Command::ListPlugins);
         }
         UiAction::OpenSettings => {
             ui.set_status(Severity::Info, "The settings are not available yet.");
