@@ -20,6 +20,7 @@ pub mod controls;
 pub mod dialogs;
 pub mod export;
 pub mod flows;
+pub mod legacy;
 pub mod model;
 pub mod options;
 pub mod paths;
@@ -63,7 +64,7 @@ fn start(cli: Cli) -> anyhow::Result<()> {
         .and_then(|path| path.parent().map(std::path::Path::to_path_buf))
         .unwrap_or_else(|| home.clone());
     let runtime = build(cli.to_bootstrap(std::env::consts::OS, &home, &xdg, &exe_dir))?;
-    ui::launch(runtime, &cli)
+    ui::launch(runtime, &cli, &home)
 }
 
 /// The build without the window: there is nothing to show.

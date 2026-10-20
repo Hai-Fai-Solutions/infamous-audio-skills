@@ -135,6 +135,132 @@ fn a_project_is_created_imported_played_saved_exported_and_reopened() {
     rt.shutdown();
 }
 
+/// Every file of a folder, with its size, so a test can say that nothing changed.
+fn tree(root: &Path) -> Vec<(PathBuf, u64)> {
+    let mut found = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let size = std::fs::metadata(&path).unwrap().len();
+                let name = path.strip_prefix(root).unwrap().to_path_buf();
+                found.push((name, size));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The import of an old project: the new project opens with the audio of the old one,
+/// the report says what came along and what was left behind, and the old folder is
+/// not touched.
+#[test]
+fn an_old_project_is_imported_and_the_report_says_what_was_left_behind() {
+    let root = tempfile::tempdir().unwrap();
+    // The old project, laid out as the Python version kept it.
+    let old = root.path().join("old/Song");
+    std::fs::create_dir_all(old.join("stems")).unwrap();
+    std::fs::create_dir_all(old.join("warped")).unwrap();
+    tone(&old.join("stems/kick.wav"), 44_100, 4_410);
+    std::fs::write(old.join("beats.json"), "{}").unwrap();
+    std::fs::write(old.join("warped/kick.wav"), b"render").unwrap();
+    let before = tree(&root.path().join("old"));
+
+    let mut rt = runtime(root.path());
+    let parent = root.path().join("projects");
+    std::fs::create_dir_all(&parent).unwrap();
+    let events = rt
+        .execute(Command::ImportLegacyProject {
+            source: old.clone(),
+            parent: parent.clone(),
+            sample_rate: SampleRate(48_000),
+        })
+        .unwrap();
+
+    // The report says what came along and what stayed.
+    let report = events
+        .iter()
+        .find_map(|event| match event {
+            Event::LegacyReport { report, .. } => Some(report.clone()),
+            _ => None,
+        })
+        .expect("the import reported what it carried over");
+    assert_eq!(report.carried, vec!["kick.wav".to_owned()]);
+    assert!(
+        report.skipped.iter().any(|item| item.item == "beats.json"),
+        "{:?}",
+        report.skipped
+    );
+    assert!(
+        report
+            .skipped
+            .iter()
+            .any(|item| item.item == "warped/ (1 file)"),
+        "{:?}",
+        report.skipped
+    );
+
+    // The panel shows the same thing.
+    let lines = infamous_desktop::legacy::report_lines(&report);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.carried && line.text == "kick.wav"),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| !line.carried && line.text.starts_with("beats.json — ")),
+        "{lines:?}"
+    );
+    assert_eq!(
+        infamous_desktop::legacy::report_summary(&report),
+        "1 audio file imported, 2 items left behind"
+    );
+
+    // The new project is there, and the stem arrives through the import job: it is
+    // added and it comes with its audio prepared.
+    assert!(parent.join("Song.infamous").is_dir());
+    let mut seen = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        seen.extend(rt.drain_jobs());
+        if seen
+            .iter()
+            .any(|event| matches!(event, Event::StemAdded { .. }))
+        {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, Event::StemAdded { .. })),
+        "the stem never arrived: {seen:?}"
+    );
+    let project = seen
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            Event::ProjectChanged(project) => Some(project.clone()),
+            _ => None,
+        })
+        .expect("the project changed");
+    assert!(
+        project.stems()[0].prepared.is_some(),
+        "the imported stem has no audio: {project:?}"
+    );
+
+    // The old folder is unchanged.
+    assert_eq!(before, tree(&root.path().join("old")));
+    rt.shutdown();
+}
+
 #[test]
 fn build_with_a_corrupt_settings_file_starts_with_defaults_and_a_notice() {
     let root = tempfile::tempdir().unwrap();

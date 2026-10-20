@@ -133,6 +133,48 @@
     color: var(--ui-text);
     font-size: 12px;
 }
+/* The link to the report of the last import of an old project. It is there for as
+   long as the report is. */
+.shell-status-report {
+    layout-type: row;
+    alignment: center;
+    height: 18px;
+    width: auto;
+    padding-left: 8px;
+    padding-right: 8px;
+    background-color: var(--ui-track);
+    color: var(--ui-accent-text);
+    corner-radius: 6px;
+    font-size: 11px;
+}
+
+/* The overflow of the toolbar: the entries that do not fit on it. */
+.shell-overflow {
+    width: auto;
+    height: auto;
+}
+.shell-overflow-button {
+    layout-type: row;
+    alignment: center;
+    height: 28px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 13px;
+}
+.shell-overflow-item {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    color: var(--ui-text);
+    font-size: 12px;
+}
 
 /* The mixer: the strips of the stems and the master strip. */
 .mixer {
@@ -634,5 +676,121 @@
     padding: 8px;
     background-color: var(--ui-surface);
     corner-radius: 6px;
+}
+
+/* The import of an old project and the report of the last import. They are modal
+   panels over the shell, like the project panels and the plugin manager. */
+/* The scrim: it dims the shell and takes its clicks while a panel is open. */
+.legacy-scrim {
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    background-color: var(--ui-surface);
+    opacity: 0.6;
+}
+/* The layer: it centres the panel over the window. It takes no click itself, so the
+   shell stays usable while the panel is closed. */
+.legacy-layer {
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    alignment: center;
+    pointer-events: none;
+}
+/* The column inside the layer: the panel is centred in it. */
+.legacy-layer-inner {
+    layout-type: column;
+    alignment: center;
+    width: 1s;
+    height: auto;
+}
+/* The panel itself. */
+.legacy-panel {
+    layout-type: column;
+    gap: 8px;
+    width: 520px;
+    height: auto;
+    padding: 12px;
+    background-color: var(--ui-panel);
+    corner-radius: 8px;
+    pointer-events: auto;
+    /* The panel's own children are lined up on the left; the layer centred them. */
+    alignment: top-left;
+}
+.legacy-title {
+    color: var(--ui-text);
+    font-size: 14px;
+    width: auto;
+    text-align: left;
+}
+/* A line that explains what the panel wants. */
+.legacy-note {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: 1s;
+    text-align: left;
+}
+/* The buttons of the panels. */
+.legacy-button {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+/* A row of the panel: the button beside the path it chose. */
+.legacy-row {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: auto;
+}
+/* The path the chooser returned. */
+.legacy-path {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: 1s;
+    text-align: left;
+}
+/* The row of buttons at the bottom of a panel. */
+.legacy-actions {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: auto;
+}
+/* The summary of the report. */
+.legacy-report-summary {
+    color: var(--ui-text);
+    font-size: 13px;
+    width: 1s;
+    text-align: left;
+}
+/* The lines of the report: they scroll when there are many. */
+.legacy-report-scroll {
+    width: 1s;
+    height: 220px;
+}
+.legacy-report-list {
+    layout-type: column;
+    gap: 2px;
+    width: 1s;
+    height: auto;
+}
+/* What the import carried over. */
+.ok {
+    color: var(--ui-meter-low);
+    font-size: 11px;
+    text-align: left;
+}
+/* The lines of the report take the width of the list, so that a long reason wraps
+   instead of running out of the panel. */
+.legacy-report-list .ok, .legacy-report-list .dim {
+    width: 1s;
 }
 

@@ -34,6 +34,14 @@ pub fn build(cx: &mut Context, signals: Signals) -> Entity {
             .on_press(|cx| {
                 cx.emit(ShellEvent::DismissStatus);
             });
+        // The link to the report of the last import of an old project. It is there for
+        // as long as the report is: the report stays until the user dismisses it.
+        Button::new(cx, |cx| Label::new(cx, "Import report"))
+            .class("shell-status-report")
+            .display(signals.has_legacy_report)
+            .on_press(|cx| {
+                cx.emit(ShellEvent::OpenLegacyReport);
+            });
         gui::spacer(cx);
 
         // middle: the jobs that are running

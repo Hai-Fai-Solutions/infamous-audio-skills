@@ -5,10 +5,10 @@
 //! model into the signals, so a view never has to know that a pump exists.
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use infamous_application::{AppError, Command, Event, Peak};
+use infamous_application::{AppError, Command, Event, ImportReport, Peak};
 use infamous_domain::{SlotId, StemId, StemMix};
 use vizia::prelude::Signal;
 
@@ -16,6 +16,7 @@ use crate::bindings::{SessionIo, StripKey};
 use crate::controls::Controls;
 use crate::dialogs::Dialogs;
 use crate::flows::PendingAction;
+use crate::legacy::ReportLine;
 use crate::model::{AppModel, Severity};
 use crate::plugin_rows::{PluginConfirm, PluginRow};
 use crate::pump::Pump;
@@ -28,6 +29,7 @@ use super::Screen;
 pub struct Ui {
     pump: Rc<RefCell<Pump>>,
     dialogs: Rc<dyn Dialogs>,
+    home: PathBuf,
 }
 
 impl Ui {
@@ -35,11 +37,20 @@ impl Ui {
     ///
     /// The pump stays on the thread that built it: the engine's plugin instances belong
     /// to that thread for their whole life (spec S5).
-    pub fn new(pump: Pump, dialogs: Rc<dyn Dialogs>) -> Self {
+    ///
+    /// `home` is the home folder of the user: the projects of the old Python version
+    /// live in it, so the window knows where the import of an old project starts.
+    pub fn new(pump: Pump, dialogs: Rc<dyn Dialogs>, home: PathBuf) -> Self {
         Self {
             pump: Rc::new(RefCell::new(pump)),
             dialogs,
+            home,
         }
+    }
+
+    /// The home folder of the user.
+    pub fn home(&self) -> &Path {
+        &self.home
     }
 
     /// Sends a command; errors become the status line. Returns whether it succeeded.
@@ -103,6 +114,14 @@ impl Ui {
     /// Clears the status bar.
     pub fn dismiss_status(&self) {
         self.pump.borrow_mut().model_mut().dismiss_status();
+    }
+
+    /// Forgets the report of the last import of an old project.
+    ///
+    /// The report stays in the model until the user dismisses it: the status bar
+    /// offers it for as long as it is there.
+    pub fn dismiss_legacy_report(&self) {
+        self.pump.borrow_mut().model_mut().legacy_report = None;
     }
 
     /// Picks the stem the user selected.
@@ -235,6 +254,31 @@ pub struct RackPanel {
     pub ids: Vec<u32>,
 }
 
+/// What the report of the last import of an old project says.
+///
+/// The report is built once, when the import is over, and the panel reads it from
+/// here: the views never hold the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyReportView {
+    /// The old project folder that was read.
+    pub source: PathBuf,
+    /// The one-line summary of the report.
+    pub summary: String,
+    /// The lines of the report: the files that came along and the items that stayed.
+    pub lines: Vec<ReportLine>,
+}
+
+impl LegacyReportView {
+    /// The view of the report the model holds.
+    pub fn of(source: &Path, report: &ImportReport) -> Self {
+        Self {
+            source: source.to_path_buf(),
+            summary: crate::legacy::report_summary(report),
+            lines: crate::legacy::report_lines(report),
+        }
+    }
+}
+
 /// The parts of the model the views read through signals.
 ///
 /// Every signal is written by the heartbeat and read by the views, so a view never
@@ -309,6 +353,16 @@ pub struct Signals {
     pub recovery: Signal<Option<PathBuf>>,
     /// The project that is locked by another instance and may be opened read-only.
     pub locked: Signal<Option<PathBuf>>,
+    /// The old project folder the import panel reads.
+    pub legacy_source: Signal<Option<PathBuf>>,
+    /// The folder the new project of the import panel is created in.
+    pub legacy_parent: Signal<Option<PathBuf>>,
+    /// Which of the sample rates the import panel offers is chosen.
+    pub legacy_rate: Signal<usize>,
+    /// The report of the last import of an old project, if there is one.
+    pub legacy_report: Signal<Option<LegacyReportView>>,
+    /// Whether there is a report of an old import to look at.
+    pub has_legacy_report: Signal<bool>,
 }
 
 impl Signals {
@@ -347,6 +401,11 @@ impl Signals {
             recents: Signal::new(Vec::new()),
             recovery: Signal::new(None),
             locked: Signal::new(None),
+            legacy_source: Signal::new(None),
+            legacy_parent: Signal::new(None),
+            legacy_rate: Signal::new(1),
+            legacy_report: Signal::new(None),
+            has_legacy_report: Signal::new(false),
         }
     }
 }

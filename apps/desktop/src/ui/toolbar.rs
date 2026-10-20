@@ -38,8 +38,35 @@ pub fn build(cx: &mut Context, signals: Signals) {
                 button(cx, entry.label, entry.action, controls.get(entry.control));
             }
         });
+        overflow(cx);
     });
     row.class("shell-toolbar");
+}
+
+/// The overflow of the toolbar: the entries that do not fit on it.
+///
+/// The menu is a popup of the window itself, so it needs no second OS window and no
+/// state of its own: an entry sends the same action a button of the toolbar would.
+fn overflow(cx: &mut Context) {
+    Dropdown::new(
+        cx,
+        move |cx| {
+            Button::new(cx, |cx| Label::new(cx, "More…"))
+                .class("shell-overflow-button")
+                .on_press(|cx| {
+                    cx.emit(PopupEvent::Switch);
+                });
+        },
+        move |cx| {
+            Label::new(cx, "Import old project…")
+                .class("shell-overflow-item")
+                .on_press(|cx| {
+                    cx.emit(ShellEvent::Action(UiAction::OpenLegacyImport));
+                    cx.emit(PopupEvent::Close);
+                });
+        },
+    )
+    .class("shell-overflow");
 }
 
 /// One button of the toolbar.

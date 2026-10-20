@@ -13,19 +13,16 @@
 //! [`crate::flows`], where they are tested without a window.
 
 use std::path::PathBuf;
-use std::rc::Rc;
 
-use infamous_ui_kit::binding::{BindingError, ParamBinding, ParamMeta};
 use infamous_ui_kit::gui;
-use infamous_ui_kit::input::Controller;
-use infamous_ui_kit::value::Normalized;
 use vizia::prelude::*;
 
-use crate::flows::{RATES, UnsavedChoice};
+use crate::flows::UnsavedChoice;
 
 use super::Screen;
 use super::ShellEvent;
 use super::state::Signals;
+use super::widgets::rate_selector;
 
 /// Builds the project panels: the scrim over the shell and the layer over the scrim.
 ///
@@ -51,7 +48,6 @@ pub fn build(cx: &mut Context, signals: Signals) {
                 Screen::OpenProject => open_project(cx, signals),
                 Screen::ConfirmUnsaved => confirm_unsaved(cx),
                 Screen::Recovery => recovery(cx),
-                Screen::Legacy => legacy(cx),
                 _ => {}
             });
         })
@@ -65,11 +61,7 @@ pub fn build(cx: &mut Context, signals: Signals) {
 fn owns(screen: Screen) -> bool {
     matches!(
         screen,
-        Screen::NewProject
-            | Screen::OpenProject
-            | Screen::ConfirmUnsaved
-            | Screen::Recovery
-            | Screen::Legacy
+        Screen::NewProject | Screen::OpenProject | Screen::ConfirmUnsaved | Screen::Recovery
     )
 }
 
@@ -114,7 +106,7 @@ fn new_project(cx: &mut Context, signals: Signals) {
         .class("project-row");
 
         // The sample rate.
-        rate_selector(cx, signals);
+        rate_selector(cx, signals.draft_rate);
 
         // The message of the last refusal (a name that is not valid, a folder that is
         // already taken).
@@ -272,107 +264,4 @@ fn recovery(cx: &mut Context) {
         .class("project-actions");
     })
     .class("project-panel");
-}
-
-/// The import of an old project.
-///
-/// The panel itself belongs to the task that brings the old-project import; the guard in
-/// front of it (the unsaved changes) is already in place.
-fn legacy(cx: &mut Context) {
-    gui::column(cx, move |cx| {
-        Label::new(cx, "Import an old project").class("project-title");
-        Label::new(cx, "The import of an old project is not available yet.").class("project-note");
-        gui::row(cx, move |cx| {
-            Button::new(cx, |cx| Label::new(cx, "Close"))
-                .class("project-button")
-                .on_press(|cx| {
-                    cx.emit(ShellEvent::CloseScreen);
-                });
-        })
-        .class("project-actions");
-    })
-    .class("project-panel");
-}
-
-/// The sample rate of the new project.
-///
-/// The three rates are a choice, so the ui-kit's selector shows them as three segments.
-/// The binding is the draft's own rate index: the selector writes it, and the window reads
-/// it when the project is created.
-fn rate_selector(cx: &mut Context, signals: Signals) {
-    let labels: Vec<String> = RATES.iter().copied().map(rate_label).collect();
-    let count = labels.len();
-    let Ok(meta) = ParamMeta::choice("rate", "Sample rate", labels, 1) else {
-        tracing::error!("the sample rate is not a choice of options");
-        return;
-    };
-    let binding = Rc::new(RateBinding {
-        meta,
-        count,
-        index: signals.draft_rate,
-    });
-    let controller = Controller::new(binding).on_error(report);
-    if let Err(error) = gui::Selector::new(cx, controller) {
-        tracing::warn!(%error, "the sample rate selector could not be built");
-    }
-}
-
-/// The label of a sample rate: "44.1 kHz", "48 kHz", "96 kHz".
-fn rate_label(rate: u32) -> String {
-    let khz = f64::from(rate) / 1000.0;
-    if khz.fract() == 0.0 {
-        format!("{khz:.0} kHz")
-    } else {
-        format!("{khz:.1} kHz")
-    }
-}
-
-/// The sample rate of the new project, as a parameter the ui-kit's selector can drive.
-///
-/// The normalised value of option `i` is `i / (len - 1)`, exactly what the ui-kit's
-/// selector expects.
-struct RateBinding {
-    /// The parameter the selector shows.
-    meta: ParamMeta,
-    /// How many rates there are.
-    count: usize,
-    /// The chosen rate, as the index of the rate.
-    index: Signal<usize>,
-}
-
-impl ParamBinding for RateBinding {
-    fn meta(&self) -> &ParamMeta {
-        &self.meta
-    }
-
-    fn normalized(&self) -> Normalized {
-        let last = (self.count - 1) as f32;
-        Normalized::new(self.index.get() as f32 / last)
-    }
-
-    fn begin_gesture(&self) -> Result<(), BindingError> {
-        Ok(())
-    }
-
-    fn set_normalized(&self, value: Normalized) -> Result<(), BindingError> {
-        let last = (self.count - 1) as f32;
-        let index = (value.get() * last).round() as usize;
-        self.index.set(index.min(self.count - 1));
-        Ok(())
-    }
-
-    fn end_gesture(&self) -> Result<(), BindingError> {
-        Ok(())
-    }
-}
-
-/// Reports a binding failure of the project panels.
-fn report(failure: &infamous_ui_kit::binding::BindingFailure) {
-    tracing::warn!(
-        ui.param = %failure.param_id,
-        ui.widget = failure.widget,
-        ui.phase = ?failure.phase,
-        ui.error.type = %failure.error,
-        "the project panel could not follow the widget"
-    );
 }

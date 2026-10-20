@@ -10,6 +10,7 @@
 //! the 30 Hz heartbeat is scheduled on the ui-kit's [`gui::Ticker`] and never on
 //! `cx.add_timer`.
 
+pub mod legacy;
 pub mod mixer;
 pub mod plugins;
 pub mod projects;
@@ -18,12 +19,14 @@ pub mod state;
 pub mod statusbar;
 pub mod toolbar;
 pub mod transport;
+pub mod widgets;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use infamous_adapter_legacy_import::legacy_projects_dir;
 use infamous_application::Command;
 use infamous_domain::{PluginId, SlotId, StemId};
 use infamous_ui_kit::gui;
@@ -35,6 +38,7 @@ use crate::close_policy::{self, CloseDecision};
 use crate::controls::{Control, Controls};
 use crate::dialogs::{Dialogs, NativeDialogs};
 use crate::flows::{self, DropBatcher, Guarded, NewProjectDraft, PendingAction, UnsavedChoice};
+use crate::legacy::LegacyDraft;
 use crate::model::{AppModel, Severity};
 use crate::options::Cli;
 use crate::plugin_rows::{PluginAction, PluginClick, plugin_click};
@@ -42,7 +46,7 @@ use crate::pump::{Pump, SystemClock};
 use crate::rack::{EffectChoice, RackTarget, SlotRow};
 use crate::shortcuts::{self, Chord, KeyName, UiAction};
 
-use state::{RackHeader, RackPanel, Signals, Ui};
+use state::{LegacyReportView, RackHeader, RackPanel, Signals, Ui};
 
 /// The stylesheet of the shell.
 ///
@@ -74,6 +78,8 @@ pub enum Screen {
     OpenProject,
     /// The import of an old project.
     Legacy,
+    /// The report of the last import of an old project.
+    Report,
     /// The confirmation of unsaved work.
     ConfirmUnsaved,
     /// The recovery of a newer autosave.
@@ -130,13 +136,23 @@ pub enum ShellEvent {
     OpenReadOnly,
     /// Refuse the read-only offer.
     DismissReadOnly,
+    /// The import panel wants the old project folder.
+    ChooseLegacySource,
+    /// The import panel wants the folder the new project is created in.
+    ChooseLegacyParent,
+    /// The import panel's Import button was pressed.
+    ImportLegacy,
+    /// The user wants to see the report of the last import.
+    OpenLegacyReport,
+    /// The report of the last import is dismissed.
+    DismissLegacyReport,
 }
 
 /// Opens the window and runs the app until the window is closed.
 ///
 /// The runtime stays on the main thread: it owns the engine, whose plugin instances
 /// belong to that thread for their whole life (spec S5).
-pub fn launch(runtime: Runtime, cli: &Cli) -> anyhow::Result<()> {
+pub fn launch(runtime: Runtime, cli: &Cli, home: &Path) -> anyhow::Result<()> {
     let settings = runtime.settings.clone();
     let notices = runtime.startup_notices.clone();
     // The command line wins over the stored setting: the user asked for this theme now.
@@ -152,7 +168,7 @@ pub fn launch(runtime: Runtime, cli: &Cli) -> anyhow::Result<()> {
         pump.model_mut()
             .set_status(Severity::Warning, notices.join("; "));
     }
-    let ui = Ui::new(pump, dialogs);
+    let ui = Ui::new(pump, dialogs, home.to_path_buf());
     let close_after = cli.close_after();
     let project = cli.project.clone();
 
@@ -255,6 +271,7 @@ fn build_tree(cx: &mut Context, signals: &Signals, ui: &Ui) -> (Entity, Entity) 
     // that they cover the whole window.
     plugins::build(cx, signals);
     projects::build(cx, signals);
+    legacy::build(cx, signals);
 
     (status_entity.get(), transport_entity.get())
 }
@@ -461,6 +478,23 @@ impl Shell {
         if self.signals.recents.get() != recents {
             self.signals.recents.set(recents);
         }
+        // The report of the last import of an old project. It stays in the model until
+        // the user dismisses it, and the status bar offers it for as long as it is
+        // there. The signal is written only when the report really changed, so the
+        // panel is not rebuilt on every tick.
+        let report = self.ui.with_model(|model| {
+            model
+                .legacy_report
+                .as_ref()
+                .map(|(source, report)| LegacyReportView::of(source, report))
+        });
+        let has_report = report.is_some();
+        if self.signals.legacy_report.get() != report {
+            self.signals.legacy_report.set(report);
+        }
+        if self.signals.has_legacy_report.get() != has_report {
+            self.signals.has_legacy_report.set(has_report);
+        }
         let name_error = NewProjectDraft {
             name: self.signals.draft_name.get(),
             parent: self.signals.draft_parent.get(),
@@ -558,6 +592,10 @@ impl Root {
             PendingAction::Legacy(command) => {
                 if self.ui.send(command) {
                     self.signals.screen.set(Screen::None);
+                } else {
+                    // The import failed: the panel stays open, so the user may fix the
+                    // choice and try again. The error is on the status line.
+                    self.signals.screen.set(Screen::Legacy);
                 }
             }
             // The window closes for real: the caller emits the close request.
@@ -606,6 +644,31 @@ impl Root {
             Ok(command) => {
                 self.signals.form_error.set(String::new());
                 self.guarded(PendingAction::New(command));
+            }
+            Err(error) => {
+                self.signals.form_error.set(error.to_string());
+            }
+        }
+    }
+
+    /// What the import panel says right now.
+    fn legacy_draft(&self) -> LegacyDraft {
+        LegacyDraft {
+            source: self.signals.legacy_source.get(),
+            parent: self.signals.legacy_parent.get(),
+            rate_index: self.signals.legacy_rate.get(),
+        }
+    }
+
+    /// Imports the old project the import panel describes.
+    ///
+    /// The unsaved changes of the open project are asked about first: the import opens
+    /// a new project, which would throw the open one away.
+    fn import_legacy(&self) {
+        match self.legacy_draft().finish() {
+            Ok(command) => {
+                self.signals.form_error.set(String::new());
+                self.guarded(PendingAction::Legacy(command));
             }
             Err(error) => {
                 self.signals.form_error.set(error.to_string());
@@ -742,6 +805,43 @@ impl Model for Root {
             ShellEvent::DismissReadOnly => {
                 self.signals.locked.set(None);
             }
+            ShellEvent::ChooseLegacySource => {
+                // The chooser starts in the folder the old Python version kept its
+                // projects in.
+                let start = legacy_projects_dir(self.ui.home());
+                if let Some(folder) = self.ui.dialogs().pick_folder("Old project", Some(&start)) {
+                    self.signals.legacy_source.set(Some(folder));
+                }
+            }
+            ShellEvent::ChooseLegacyParent => {
+                // The chooser starts in the projects folder of the settings, or in the
+                // home folder of the user.
+                let settings_dir = self
+                    .ui
+                    .with_model(|model| model.settings.projects_dir.clone());
+                let start = self
+                    .legacy_draft()
+                    .suggested_parent(settings_dir.as_deref(), self.ui.home());
+                if let Some(folder) = self
+                    .ui
+                    .dialogs()
+                    .pick_folder("New project location", Some(&start))
+                {
+                    self.signals.legacy_parent.set(Some(folder));
+                }
+            }
+            ShellEvent::ImportLegacy => {
+                self.import_legacy();
+            }
+            ShellEvent::OpenLegacyReport => {
+                if self.ui.with_model(|model| model.legacy_report.is_some()) {
+                    self.signals.screen.set(Screen::Report);
+                }
+            }
+            ShellEvent::DismissLegacyReport => {
+                self.ui.dismiss_legacy_report();
+                self.signals.screen.set(Screen::None);
+            }
         });
 
         event.map(|window_event: &WindowEvent, meta| {
@@ -836,6 +936,8 @@ pub(crate) fn run_action(ui: &Ui, signals: &Signals, action: UiAction) {
             ui.set_status(Severity::Info, "The settings are not available yet.");
         }
         UiAction::OpenLegacyImport => {
+            // The panel holds the old project, the destination and the sample rate.
+            signals.form_error.set(String::new());
             signals.screen.set(Screen::Legacy);
         }
     }
