@@ -11,9 +11,9 @@ The code as found on `feat/app-shell` at `ef1480f` (sub-projects 0–3 merged). 
 |---|---|---|
 | `Application::execute` | `pub fn execute(&mut self, command: Command) -> Result<Vec<Event>, AppError>` | `src/app.rs:21` |
 | `CommandHandler` | `fn handle(&mut self, id: CommandId, command: &Command) -> Result<Vec<Event>, AppError>` | `src/pipeline.rs:8` |
-| `EngineHandler<E>` | `pub struct EngineHandler<E> { engine: E, graph: Option<GraphSpec> }`; `impl<E: AudioEngine> EngineHandler<E> { pub fn new(engine: E) -> Self }` | `src/engine_handler.rs:13`, `:27` |
+| `SessionHandler<E>` | `pub struct SessionHandler<E> { engine: E, project: Option<Project>, history: History }`; `impl<E: AudioEngine> SessionHandler<E> { pub fn new(engine: E) -> Self; pub fn project(&self) -> Option<&Project> }`; sibling modules `src/session/mix.rs` (load a graph, edit a mix) and `src/session/history.rs` (undo/redo) | `src/session/mod.rs:21`, `:37`, `:46` |
 | `RouterHandler<D, E, P>` | `pub fn new(diagnostics: D, engine: E, plugins: P) -> Self` (each `D`/`E`/`P`: `CommandHandler`) | `src/router.rs:17` |
-| `Command::target` | `pub fn target(&self) -> CommandTarget`; `CommandTarget {Diagnostics, Engine, Plugins}` | `src/command.rs:126`, `:14` |
+| `Command::target` | `pub fn target(&self) -> CommandTarget`; `CommandTarget {Diagnostics, Session, Plugins}` | `src/command.rs:126`, `:14` |
 | `AudioEngine` | `load(&GraphSpec)`, `set_mix(StemId, &StemMix)`, `set_safety_limiter(bool)`, `play`, `pause`, `seek(FrameCount)`, `set_loop(Option<LoopRegion>)`, `effect_params(SlotId) -> Vec<EffectParam>`, `set_effect_param(SlotId, u32, f64) -> EffectParam`, `effect_state(SlotId) -> EffectState`, `loaded_effects() -> Vec<LoadedEffect>`, `health(&self) -> EngineHealth` — all `Result<_, PortError>` except the last two | `src/engine_ports.rs:96-128` |
 | `EffectParam` | `id: u32`, `name: String`, `module: String`, `min/max/default/value: f64`, `text: String`, `stepped: bool`; `pub fn slot_key(&self) -> String` | `src/engine_ports.rs:40-59`, `:71` |
 | `EngineHealth` | `dsp_load: f32`, `xruns/underruns/read_errors/plugin_failures: u64`, `sample_rate: SampleRate`, `buffer_frames: u32`, `resampling: bool`, `playing: bool`, `position: FrameCount` | `src/engine_ports.rs:11-33` |
@@ -190,4 +190,5 @@ Notes:
 14. `task-01` Step 5 — `Cargo.lock` and `deny.toml` needed no change: unused workspace dependency entries are not resolved into the lock file, and no probed
     licence needed allowing (every licence in the probe tree was already on `deny.toml`'s allow list).
 15. `task-03` (round 3) — `Project::from_graph` returns `Result<Project, ProjectError>` (it validates the spec); the id counters use checked arithmetic and fail with `ProjectError::IdsExhausted { counter }` instead of overflowing; `CountersTooLow` names the counter; `restore` refuses stems that are not in ascending id order (`StemsOutOfOrder`); `Project::check_mix` was extracted. `task-04` and `task-06` were updated with it.
+16. `task-06` — `EngineHandler` became `SessionHandler` and moved from `src/engine_handler.rs` to `src/session/mod.rs` (the sibling module `src/session/mix.rs` holds the graph load and the mix edits); it now owns `Option<Project>` (the source of truth) instead of `Option<GraphSpec>`, `CommandTarget::Engine` became `CommandTarget::Session`, and the new `AppError::Project(ProjectError)` carries the refusals that are neither a graph error nor an unknown stem.
 

@@ -133,16 +133,17 @@ mod tests {
     use super::*;
     use crate::fakes::{EngineCall, FakeEngine};
     use infamous_domain::{
-        BusId, CacheKey, Channels, GraphError, GraphSpec, StemId, StemMix, StemSpec, TimeMap,
+        BusId, CacheKey, Channels, GraphError, GraphSpec, ProjectError, StemId, StemMix, StemSpec,
+        TimeMap,
     };
     use infamous_units::{Db, FrameCount, SampleRate};
 
-    fn spec() -> GraphSpec {
-        let mut g = GraphSpec::new(SampleRate(48_000));
-        g.stems.push(StemSpec {
-            id: StemId(1),
-            name: "kick".into(),
-            source: CacheKey("k".into()),
+    /// A stem with the given id.
+    fn stem(id: u32) -> StemSpec {
+        StemSpec {
+            id: StemId(id),
+            name: format!("stem{id}"),
+            source: CacheKey(format!("k{id}")),
             channels: Channels::Mono,
             frames: FrameCount(1_000),
             output: BusId::Master,
@@ -150,7 +151,12 @@ mod tests {
             input_slots: vec![],
             insert_slots: vec![],
             time_map: TimeMap::identity(),
-        });
+        }
+    }
+
+    fn spec() -> GraphSpec {
+        let mut g = GraphSpec::new(SampleRate(48_000));
+        g.stems.push(stem(1));
         g
     }
 
@@ -181,6 +187,30 @@ mod tests {
             Err(AppError::InvalidGraph(_))
         ));
         assert!(engine.calls().is_empty());
+    }
+
+    #[test]
+    fn a_graph_with_stems_out_of_order_never_reaches_the_engine() {
+        let (mut h, engine) = handler();
+        let mut g = spec();
+        g.stems.push(stem(2));
+        // The stems are not in ascending id order. `GraphSpec::validate` accepts that (it only
+        // checks limits, unique ids and the mix values), but `Project::from_graph` refuses it,
+        // so this is the refusal that only the project model can make.
+        g.stems.swap(0, 1);
+        assert!(g.validate().is_ok());
+        assert_eq!(
+            run(&mut h, Command::LoadGraph(g)),
+            Err(AppError::Project(ProjectError::StemsOutOfOrder))
+        );
+        // The engine never saw the refused graph, and no project is open.
+        assert!(
+            !engine
+                .calls()
+                .iter()
+                .any(|call| matches!(call, EngineCall::Load(_)))
+        );
+        assert!(h.project().is_none());
     }
 
     #[test]
