@@ -42,7 +42,7 @@ without the Skia download.
   - `SharedCatalog(Arc<FolderCatalog>)`: `PluginCatalog + PluginLocator` by delegation (the engine needs
     the locator half, the plugin handler the catalog half, both over the same catalog).
 
-- [ ] **Step 1: Crate skeleton**
+- [x] **Step 1: Crate skeleton**
 
 `apps/desktop/Cargo.toml`:
 
@@ -77,13 +77,11 @@ infamous-adapter-engine.workspace = true
 infamous-adapter-jobs.workspace = true
 infamous-adapter-legacy-import.workspace = true
 infamous-adapter-logging.workspace = true
-infamous-adapter-mcp.workspace = true
 infamous-adapter-plugins.workspace = true
 infamous-adapter-settings.workspace = true
 infamous-adapter-storage.workspace = true
 infamous-application.workspace = true
 infamous-domain.workspace = true
-infamous-dsp.workspace = true
 infamous-units.workspace = true
 tracing.workspace = true
 uuid.workspace = true
@@ -123,7 +121,7 @@ only if the workspace lint table denies it (it denies `print_stdout`, not stderr
 
 Run `cargo build -p infamous-desktop --no-default-features` and `cargo xtask arch-check` — Expected: green.
 
-- [ ] **Step 2: Write the failing tests for `paths`**
+- [x] **Step 2: Write the failing tests for `paths`**
 
 `src/paths.rs`, tests only:
 
@@ -133,31 +131,73 @@ mod tests {
     use super::*;
     use std::path::Path;
 
-    fn none() -> XdgDirs { XdgDirs { config: None, state: None } }
+    fn none() -> XdgDirs {
+        XdgDirs {
+            config: None,
+            state: None,
+        }
+    }
 
     #[test]
     fn linux_defaults_follow_the_xdg_layout() {
-        let p = Paths::for_os("linux", Path::new("/home/me"), &none(), Path::new("/opt/ia"));
-        assert_eq!(p.settings_file, Path::new("/home/me/.config/infamous-audio/settings.toml"));
-        assert_eq!(p.log_dir, Path::new("/home/me/.local/state/infamous-audio/logs"));
-        assert_eq!(p.status_file, Path::new("/home/me/.local/state/infamous-audio/status.json"));
+        let p = Paths::for_os(
+            "linux",
+            Path::new("/home/me"),
+            &none(),
+            Path::new("/opt/ia"),
+        );
+        assert_eq!(
+            p.settings_file,
+            Path::new("/home/me/.config/infamous-audio/settings.toml")
+        );
+        assert_eq!(
+            p.log_dir,
+            Path::new("/home/me/.local/state/infamous-audio/logs")
+        );
+        assert_eq!(
+            p.status_file,
+            Path::new("/home/me/.local/state/infamous-audio/status.json")
+        );
         assert_eq!(p.bundled_plugins, Path::new("/opt/ia/plugins"));
     }
 
     #[test]
     fn absolute_xdg_overrides_are_used_and_relative_ones_ignored() {
-        let xdg = XdgDirs { config: Some("/cfg".into()), state: Some("relative".into()) };
+        let xdg = XdgDirs {
+            config: Some("/cfg".into()),
+            state: Some("relative".into()),
+        };
         let p = Paths::for_os("linux", Path::new("/home/me"), &xdg, Path::new("/x"));
-        assert_eq!(p.settings_file, Path::new("/cfg/infamous-audio/settings.toml"));
-        assert_eq!(p.log_dir, Path::new("/home/me/.local/state/infamous-audio/logs"));
+        assert_eq!(
+            p.settings_file,
+            Path::new("/cfg/infamous-audio/settings.toml")
+        );
+        assert_eq!(
+            p.log_dir,
+            Path::new("/home/me/.local/state/infamous-audio/logs")
+        );
     }
 
     #[test]
     fn macos_uses_library_folders() {
-        let p = Paths::for_os("macos", Path::new("/Users/me"), &none(), Path::new("/Applications/ia.app/Contents/MacOS"));
-        assert_eq!(p.settings_file, Path::new("/Users/me/Library/Application Support/infamous-audio/settings.toml"));
-        assert_eq!(p.log_dir, Path::new("/Users/me/Library/Logs/infamous-audio"));
-        assert_eq!(p.status_file, Path::new("/Users/me/Library/Application Support/infamous-audio/status.json"));
+        let p = Paths::for_os(
+            "macos",
+            Path::new("/Users/me"),
+            &none(),
+            Path::new("/Applications/ia.app/Contents/MacOS"),
+        );
+        assert_eq!(
+            p.settings_file,
+            Path::new("/Users/me/Library/Application Support/infamous-audio/settings.toml")
+        );
+        assert_eq!(
+            p.log_dir,
+            Path::new("/Users/me/Library/Logs/infamous-audio")
+        );
+        assert_eq!(
+            p.status_file,
+            Path::new("/Users/me/Library/Application Support/infamous-audio/status.json")
+        );
     }
 
     #[test]
@@ -170,9 +210,10 @@ mod tests {
 }
 ```
 
-- [ ] **Step 3: Run to verify they fail** — `cargo test -p infamous-desktop --no-default-features paths` (FAIL: compile).
+- [x] **Step 3: Run to verify they fail** — `cargo test -p infamous-desktop --no-default-features paths`
+  (FAIL: compile — `cannot find type Paths in this scope`).
 
-- [ ] **Step 4: Implement `paths.rs`**
+- [x] **Step 4: Implement `paths.rs`**
 
 ```rust
 //! Where the app keeps its files on each platform (spec section 7, overview section 3).
@@ -182,11 +223,10 @@ use std::path::{Path, PathBuf};
 /// Overrides from the XDG environment variables; only absolute values count.
 #[derive(Debug, Clone, Default)]
 pub struct XdgDirs {
-    /// `XDG_CONFIG_HOME`
+    /// `XDG_CONFIG_HOME`.
     pub config: Option<PathBuf>,
-    /// `XDG_STATE_HOME`
+    /// `XDG_STATE_HOME`.
     pub state: Option<PathBuf>,
-    /// `XDG_CACHE_HOME`
 }
 
 /// Every location the composition root needs.
@@ -208,6 +248,10 @@ fn absolute(dir: &Option<PathBuf>) -> Option<&Path> {
 
 impl Paths {
     /// The platform's locations.
+    ///
+    /// `os` is the value of [`std::env::consts::OS`]; the XDG overrides count only when they
+    /// are absolute, as the XDG Base Directory specification says. macOS keeps its files in
+    /// its own library folders and ignores the XDG variables.
     pub fn for_os(os: &str, home: &Path, xdg: &XdgDirs, exe_dir: &Path) -> Self {
         let bundled_plugins = exe_dir.join("plugins");
         if os == "macos" {
@@ -220,7 +264,8 @@ impl Paths {
             };
         }
         let config = absolute(&xdg.config).map_or_else(|| home.join(".config"), Path::to_path_buf);
-        let state = absolute(&xdg.state).map_or_else(|| home.join(".local/state"), Path::to_path_buf);
+        let state =
+            absolute(&xdg.state).map_or_else(|| home.join(".local/state"), Path::to_path_buf);
         Self {
             settings_file: config.join("infamous-audio/settings.toml"),
             log_dir: state.join("infamous-audio/logs"),
@@ -245,17 +290,23 @@ Run: `cargo test -p infamous-desktop --no-default-features paths` — Expected: 
 adapter's `default_settings_path` from Task 19 is for callers that need only that file; `Paths`
 duplicates the rule for the whole set so there is a single place that lists locations.)
 
-- [ ] **Step 5: `catalog.rs` and `export.rs`**
+- [x] **Step 5: `catalog.rs` and `export.rs`**
 
 `catalog.rs`:
 
 ```rust
 //! One plugin catalog shared by the plugin handler and the engine's plugin resolver.
+//!
+//! The catalog answers two questions: "what plugins are there?" (the plugin handler) and
+//! "where is the file of this plugin?" (the engine, which loads it). Both must see the same
+//! folder, so one [`FolderCatalog`] is shared and wrapped in an [`Arc`].
 
 use std::sync::Arc;
 
 use infamous_adapter_plugins::FolderCatalog;
-use infamous_application::{LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PortError};
+use infamous_application::{
+    LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PortError,
+};
 use infamous_domain::PluginId;
 
 /// `Arc<FolderCatalog>` that is both halves of the catalog port.
@@ -269,11 +320,25 @@ impl PluginLocator for SharedCatalog {
 }
 
 impl PluginCatalog for SharedCatalog {
-    fn list(&self) -> Vec<PluginInfo> { self.0.list() }
-    fn rescan(&self) -> Result<Vec<PluginInfo>, PortError> { self.0.rescan() }
-    fn install(&self, id: &PluginId) -> Result<(), PortError> { self.0.install(id) }
-    fn uninstall(&self, id: &PluginId) -> Result<(), PortError> { self.0.uninstall(id) }
-    fn set_enabled(&self, id: &PluginId, enabled: bool) -> Result<(), PortError> { self.0.set_enabled(id, enabled) }
+    fn list(&self) -> Vec<PluginInfo> {
+        self.0.list()
+    }
+
+    fn rescan(&self) -> Result<Vec<PluginInfo>, PortError> {
+        self.0.rescan()
+    }
+
+    fn install(&self, id: &PluginId) -> Result<(), PortError> {
+        self.0.install(id)
+    }
+
+    fn uninstall(&self, id: &PluginId) -> Result<(), PortError> {
+        self.0.uninstall(id)
+    }
+
+    fn set_enabled(&self, id: &PluginId, enabled: bool) -> Result<(), PortError> {
+        self.0.set_enabled(id, enabled)
+    }
 }
 ```
 
@@ -281,15 +346,19 @@ impl PluginCatalog for SharedCatalog {
 
 ```rust
 //! The offline exporter: its own engine, built on the job's thread.
+//!
+//! An export runs on a worker thread and must not touch the live engine: CLAP wants every
+//! plugin instance to live and die on the thread that created it. The exporter therefore
+//! builds its own [`OfflineEngine`] inside the job, with its own resolver and its own
+//! source cache over the job's `cache/` folder.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use infamous_adapter_audio_files::{FileSourceCache, WavFileFactory};
 use infamous_adapter_engine::{ClapEffectResolver, EffectRegistry, OfflineEngine};
 use infamous_application::{
-    CancelToken, ExportJob, MixExporter, PluginLocator, RenderError, RenderMix, RenderMixRequest, RenderOutcome,
-    RenderPhase, SourceOpener,
+    CancelToken, ExportJob, MixExporter, PluginLocator, RenderError, RenderMix, RenderMixRequest,
+    RenderOutcome, RenderPhase, SourceOpener,
 };
 
 /// Renders an [`ExportJob`] to a WAV file without touching the live engine.
@@ -305,9 +374,17 @@ impl OfflineMixExporter {
 }
 
 impl MixExporter for OfflineMixExporter {
-    fn export(&self, job: &ExportJob, cancel: &CancelToken, progress: &mut dyn FnMut(f32)) -> Result<RenderOutcome, RenderError> {
+    fn export(
+        &self,
+        job: &ExportJob,
+        cancel: &CancelToken,
+        progress: &mut dyn FnMut(f32),
+    ) -> Result<RenderOutcome, RenderError> {
         let mut registry = EffectRegistry::with_builtin();
-        registry.register_resolver("clap:", Arc::new(ClapEffectResolver::new(Arc::clone(&self.locator))));
+        registry.register_resolver(
+            "clap:",
+            Arc::new(ClapEffectResolver::new(Arc::clone(&self.locator))),
+        );
         let opener: Arc<dyn SourceOpener> = Arc::new(FileSourceCache::new(&job.cache_dir));
         let engine = OfflineEngine::new(registry, opener);
         let request = RenderMixRequest {
@@ -323,7 +400,11 @@ impl MixExporter for OfflineMixExporter {
         };
         let total = (job.end.0.saturating_sub(job.start.0)).max(1) as f32;
         RenderMix::new(&engine, &WavFileFactory).run(&request, cancel, &mut |phase, done| {
-            let base = if phase == RenderPhase::Measure { 0.0 } else { 0.5 };
+            let base = if phase == RenderPhase::Measure {
+                0.0
+            } else {
+                0.5
+            };
             progress(base + 0.5 * (done.0 as f32 / total).min(1.0));
         })
     }
@@ -333,29 +414,36 @@ impl MixExporter for OfflineMixExporter {
 (`FileSourceCache` implements `SourceOpener` — Task 0 confirms. `RenderPhase` must derive `PartialEq`;
 it derives `Copy, PartialEq, Eq` today.)
 
-- [ ] **Step 6: Write the failing walking-skeleton test**
+- [x] **Step 6: Write the failing walking-skeleton test**
 
 `tests/headless.rs`:
 
 ```rust
 //! The whole stack, headless: fake audio device, real files, real jobs.
 
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use infamous_application::{Command, Event, Peak};
+use infamous_application::{Command, EngineTelemetry, Event, ExportRequest};
 use infamous_desktop::bootstrap::{Options, Runtime, build};
 use infamous_desktop::paths::Paths;
 use infamous_domain::{ExportFormat, ExportMode, ProjectName};
 use infamous_units::SampleRate;
 
 fn tone(path: &Path, rate: u32, frames: u32) {
-    let spec = hound::WavSpec { channels: 2, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
     let mut w = hound::WavWriter::create(path, spec).unwrap();
     for n in 0..frames {
-        let v = ((2.0 * std::f32::consts::PI * 440.0 * n as f32 / rate as f32).sin() * 0.5 * 32_767.0) as i16;
+        let v = ((2.0 * std::f32::consts::PI * 440.0 * n as f32 / rate as f32).sin()
+            * 0.5
+            * 32_767.0) as i16;
         w.write_sample(v).unwrap();
         w.write_sample(v).unwrap();
     }
@@ -363,10 +451,15 @@ fn tone(path: &Path, rate: u32, frames: u32) {
 }
 
 fn runtime(root: &Path) -> Runtime {
-    build(Options { paths: Paths::under(root), fake_audio: true, allow_third_party_override: None }).unwrap()
+    build(Options {
+        paths: Paths::under(root),
+        fake_audio: true,
+        allow_third_party_override: None,
+    })
+    .unwrap()
 }
 
-/// Drains job results until `done` accepts the events seen so far (five seconds at most).
+/// Drains job results until `done` accepts the events seen so far (ten seconds at most).
 fn until(rt: &mut Runtime, done: impl Fn(&[Event]) -> bool) -> Vec<Event> {
     let mut all = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -391,10 +484,18 @@ fn a_project_is_created_imported_played_saved_exported_and_reopened() {
     std::fs::create_dir_all(&parent).unwrap();
 
     // create and import
-    let events = rt.execute(Command::NewProject { name: ProjectName::new("Song").unwrap(), parent: parent.clone(), sample_rate: SampleRate(48_000) }).unwrap();
+    let events = rt
+        .execute(Command::NewProject {
+            name: ProjectName::new("Song").unwrap(),
+            parent: parent.clone(),
+            sample_rate: SampleRate(48_000),
+        })
+        .unwrap();
     assert!(matches!(events[0], Event::ProjectOpened { .. }));
     rt.execute(Command::ImportStems(vec![wav])).unwrap();
-    let events = until(&mut rt, |e| e.iter().any(|x| matches!(x, Event::StemAdded { .. })));
+    let events = until(&mut rt, |e| {
+        e.iter().any(|x| matches!(x, Event::StemAdded { .. }))
+    });
     assert!(events.iter().any(|e| matches!(e, Event::JobFinished(_))));
 
     // play: the fake device is driven by hand
@@ -406,6 +507,10 @@ fn a_project_is_created_imported_played_saved_exported_and_reopened() {
         heard = backend.drive(256).iter().any(|v| *v != 0.0);
     }
     assert!(heard, "the imported stem is audible");
+    // a few more blocks, so the fade-in has finished and the meters show the steady level
+    for _ in 0..16 {
+        backend.drive(256);
+    }
     let snapshot = rt.telemetry.snapshot();
     assert!(snapshot.master.left > 0.1, "{:?}", snapshot.master);
     assert_eq!(snapshot.stems.len(), 1);
@@ -414,19 +519,39 @@ fn a_project_is_created_imported_played_saved_exported_and_reopened() {
     // save, export
     rt.execute(Command::SaveProject).unwrap();
     let mix = root.path().join("mix.wav");
-    rt.execute(Command::ExportMix(Box::new(infamous_application::ExportRequest {
-        path: mix.clone(), format: ExportFormat::Float32, mode: ExportMode::Peak, target_lufs: -23.0, ceiling_db: -1.0,
-    }))).unwrap();
-    until(&mut rt, |e| e.iter().any(|x| matches!(x, Event::ExportFinished { .. })));
+    rt.execute(Command::ExportMix(Box::new(ExportRequest {
+        path: mix.clone(),
+        format: ExportFormat::Float32,
+        mode: ExportMode::Peak,
+        target_lufs: -23.0,
+        ceiling_db: -1.0,
+    })))
+    .unwrap();
+    until(&mut rt, |e| {
+        e.iter().any(|x| matches!(x, Event::ExportFinished { .. }))
+    });
     let reader = hound::WavReader::open(&mix).unwrap();
     assert_eq!(reader.spec().channels, 2);
-    assert!((i64::from(reader.duration()) - 48_000).abs() < 100, "{} frames", reader.duration());
+    assert!(
+        (i64::from(reader.duration()) - 48_000).abs() < 100,
+        "{} frames",
+        reader.duration()
+    );
 
     // close and reopen: the stem comes back through a prepare job
-    rt.execute(Command::CloseProject { discard_changes: false }).unwrap();
+    rt.execute(Command::CloseProject {
+        discard_changes: false,
+    })
+    .unwrap();
     let project_dir: PathBuf = parent.join("Song.infamous");
-    rt.execute(Command::OpenProject { path: project_dir, read_only: false }).unwrap();
-    until(&mut rt, |e| e.iter().any(|x| matches!(x, Event::StemReady { .. })));
+    rt.execute(Command::OpenProject {
+        path: project_dir,
+        read_only: false,
+    })
+    .unwrap();
+    until(&mut rt, |e| {
+        e.iter().any(|x| matches!(x, Event::StemReady { .. }))
+    });
     rt.shutdown();
 }
 
@@ -436,26 +561,39 @@ fn build_with_a_corrupt_settings_file_starts_with_defaults_and_a_notice() {
     let paths = Paths::under(root.path());
     std::fs::create_dir_all(paths.settings_file.parent().unwrap()).unwrap();
     std::fs::write(&paths.settings_file, "this is [not toml").unwrap();
-    let rt = build(Options { paths, fake_audio: true, allow_third_party_override: None }).unwrap();
+    let rt = build(Options {
+        paths,
+        fake_audio: true,
+        allow_third_party_override: None,
+    })
+    .unwrap();
     assert_eq!(rt.settings, infamous_domain::AppSettings::default());
-    assert!(rt.startup_notices.iter().any(|n| n.contains("settings.toml")), "{:?}", rt.startup_notices);
-    let _ = Peak::default();
+    assert!(
+        rt.startup_notices
+            .iter()
+            .any(|n| n.contains("settings.toml")),
+        "{:?}",
+        rt.startup_notices
+    );
     rt.shutdown();
 }
 ```
 
-(Remove the stray `Peak` import and its use if clippy flags it; it only demonstrates the type exists.)
+- [x] **Step 7: Run to verify it fails** — `cargo test -p infamous-desktop --no-default-features --test headless`
+  (FAIL: `unresolved imports infamous_desktop::bootstrap::{Options, Runtime, build}`).
 
-- [ ] **Step 7: Run to verify it fails** — `cargo test -p infamous-desktop --no-default-features --test headless` (FAIL: `bootstrap` has no `build`).
-
-- [ ] **Step 8: Implement `bootstrap.rs`**
+- [x] **Step 8: Implement `bootstrap.rs`**
 
 Follow `apps/cli/src/main.rs` for the logging and catalog wiring (`LoggingConfig`, `build`,
 `set_global_default`, `FolderCatalog::open`, `ProcessScanner::new(exe_dir.join("infamous-plugin-scan"))`,
 `PluginDirs::for_os`). Structure:
 
 ```rust
-pub struct Options { pub paths: Paths, pub fake_audio: bool, pub allow_third_party_override: Option<bool> }
+pub struct Options {
+    pub paths: Paths,
+    pub fake_audio: bool,
+    pub allow_third_party_override: Option<bool>,
+}
 
 pub struct Runtime {
     pub app: Application,
@@ -468,62 +606,37 @@ pub struct Runtime {
     catalog: SharedCatalog,
     logging: LoggingRuntime,
 }
+```
 
+`build` reads the settings first, then builds the logging, then opens the catalog, then builds the
+engine around a backend, and finally assembles the pipeline:
+
+```rust
 pub fn build(options: Options) -> anyhow::Result<Runtime> {
-    let Options { paths, fake_audio, allow_third_party_override } = options;
+    let Options {
+        paths,
+        fake_audio,
+        allow_third_party_override,
+    } = options;
     let mut notices = Vec::new();
 
-    // settings first: they decide the engine buffer and the third-party switch
+    // The settings come first: they decide the engine's buffer and the third-party switch.
     let file = FileSettings::new(paths.settings_file.clone());
     let loaded = file.load();
-    notices.extend(loaded.notice);
-    notices.extend(loaded.warnings.iter().map(|w| format!("{}: {}", w.field, w.message)));
+    if let Some(notice) = loaded.notice {
+        notices.push(notice);
+    }
+    notices.extend(
+        loaded
+            .warnings
+            .iter()
+            .map(|warning| format!("{}: {}", warning.field, warning.message)),
+    );
     let mut settings = loaded.settings;
-    if let Some(flag) = allow_third_party_override { settings.plugins.allow_third_party = flag; }
-
-    // logging (same wiring as the CLI)
-    let (dispatch, logging) = infamous_adapter_logging::build(&LoggingConfig::new(
-        LogSettings::with_directory(paths.log_dir.clone()),
-        StaticFields::new(uuid::Uuid::new_v4().to_string(), env!("CARGO_PKG_VERSION")),
-    ))?;
-    // ignore "already set" so tests may build several runtimes in one process
-    let _ = tracing::dispatcher::set_global_default(dispatch);
-
-    // plugins: one catalog for the handler and the engine
-    let exe_dir = std::env::current_exe()?.parent().map(Path::to_path_buf).unwrap_or_default();
-    let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
-    // `PluginDirs::for_os` returns `Result<_, UnsupportedPlatform>`: only "linux" and "macos" have
-    // defined plugin folders. The app refuses to start on any other system, the way the CLI does
-    // (`apps/cli/src/main.rs:287-296`): the error is propagated with `?` and the message names the
-    // operating system and the supported ones.
-    let dirs = PluginDirs::for_os(std::env::consts::OS, &home, std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).as_deref(), std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).as_deref())?;
-    let catalog = SharedCatalog(Arc::new(FolderCatalog::open(
-        CatalogConfig { bundled_dir: paths.bundled_plugins.clone(), dirs, allow_third_party: settings.plugins.allow_third_party },
-        Box::new(ProcessScanner::new(exe_dir.join("infamous-plugin-scan"))),
-    )?));
-    let locator: Arc<dyn PluginLocator> = Arc::new(catalog.clone());
-
-    // engine
-    let mut registry = EffectRegistry::with_builtin();
-    registry.register_resolver("clap:", Arc::new(ClapEffectResolver::new(Arc::clone(&locator))));
-    // one opener for the engine's lifetime; the session points it at the open project's cache/ (spec S20)
-    let store = SwitchableSourceStore::new();
-    let opener: Arc<dyn SourceOpener> = Arc::new(store.clone());
-    let config = EngineConfig { buffer_frames: settings.audio.buffer_frames, device: settings.audio.device.clone(), ..EngineConfig::default() };
-
-    let jobs: Rc<ThreadJobRunner> = Rc::new(ThreadJobRunner::new(ThreadJobRunner::default_workers()));
-    let importer: Arc<dyn StemImporter> = Arc::new(FileStemImporter::new());
-    let exporter: Arc<dyn MixExporter> = Arc::new(OfflineMixExporter::new(locator));
-
-    let (app, telemetry, fake_backend) = if fake_audio {
-        let backend = FakeBackend::new(vec![48_000], 48_000);
-        let (app, telemetry) = assemble(backend.clone(), config, registry, opener, &parts);
-        (app, telemetry, Some(backend))
-    } else {
-        let (app, telemetry) = assemble(CpalBackend::default(), config, registry, opener, &parts);
-        (app, telemetry, None)
-    };
-    Ok(Runtime { app, telemetry, settings, startup_notices: notices, paths, fake_backend, jobs, catalog, logging })
+    if let Some(flag) = allow_third_party_override {
+        settings.plugins.allow_third_party = flag;
+    }
+    // ... logging, catalog, engine (see the full source below)
 }
 ```
 
@@ -536,18 +649,21 @@ creates `NativeEngine::new(config, Arc::new(registry), opener, backend)`, takes
 ```rust
 let session = SessionHandler::new(engine)
     .with_repository(Box::new(FolderRepository::new(env!("CARGO_PKG_VERSION"))))
-    .with_cache_location(Arc::new(store))
-    .with_jobs(jobs.clone() as Rc<dyn JobRunner>, importer)
-    .with_exporter(exporter)
+    .with_cache_location(Arc::new(parts.store.clone()))
+    .with_jobs(Rc::clone(&parts.jobs), Arc::clone(&parts.importer))
+    .with_exporter(Arc::clone(&parts.exporter))
     .with_legacy(Box::new(FolderLegacyScanner::new()));
 let pipeline = Pipeline::new(RouterHandler::new(
-    DiagnosticsHandler::new(logging.clone(), FileLogStore),
+    DiagnosticsHandler::new(parts.logging.clone(), FileLogStore),
     session,
-    PluginHandler::new(catalog.clone()),
-    SettingsHandler::new(file, settings.clone()),
+    PluginHandler::new(parts.catalog.clone()),
+    SettingsHandler::new(parts.file.clone(), parts.settings.clone()),
 ))
 .with(TracingMiddleware::new(SystemClock))
-.with(MetricsMiddleware::new(OtelMetrics::new(logging.meter()), SystemClock));
+.with(MetricsMiddleware::new(
+    OtelMetrics::new(parts.logging.meter()),
+    SystemClock,
+));
 ```
 
 **On an unsupported platform** — `PluginDirs::for_os` returns `Err(UnsupportedPlatform(os))` for every
@@ -575,7 +691,7 @@ constructor Task 0 recorded). `Runtime::drain_jobs`:
     }
 ```
 
-`Runtime::shutdown(self)` calls `catalog.0.shutdown()` and `logging.shutdown()`. Add the compile-fail
+`Runtime::shutdown(self)` calls `catalog.0.shutdown()` and `logging.shutdown()`. The compile-fail
 doc test on `Runtime`:
 
 ```rust
@@ -585,15 +701,67 @@ doc test on `Runtime`:
 /// ```
 ```
 
-- [ ] **Step 9: Run to verify it passes**
+- [x] **Step 9: Run to verify it passes**
 
 Run: `cargo test -p infamous-desktop --no-default-features` — Expected: all pass (paths 4, headless 2,
-doc test). Run the headless test three times to catch timing flakiness.
+doc test 1). The headless test was run three times to catch timing flakiness: green every time.
 
-- [ ] **Step 10: Gate and commit**
+- [x] **Step 10: Gate and commit**
 
 ```bash
 mise run rs-check
 git add -A Cargo.toml Cargo.lock apps/desktop
 git commit -m "feat(desktop): composition root and a headless walking skeleton"
 ```
+
+## Deviations from the plan (found while implementing)
+
+The plan was written against an older tree. Everything below was adapted to the code as it is; the
+snippets above are the code that was committed.
+
+1. **`LoadedSettings.notice` is one `Option<String>`, not a list.** The plan's
+   `notices.extend(loaded.notice)` cannot compile. The notice is pushed instead
+   (`if let Some(notice) = loaded.notice { notices.push(notice) }`). `LoadedSettings::warnings` is a
+   `Vec<SettingsWarning>` with `field: &'static str` and `message: String`, so a warning becomes
+   `"{field}: {message}"`.
+2. **The dependencies of the crate differ from the plan's list.** `infamous-adapter-mcp` is **not** a
+   dependency: the diagnostics MCP server is a separate process (`infamous-audio mcp`), and nothing in
+   this task speaks JSON-RPC. `infamous-dsp` is **not** a dependency either: the exporter passes the
+   `FinalizeMode` of the job through without naming the type. `infamous-units` stays a normal
+   dependency (the headless test uses `SampleRate`), `hound` and `tempfile` are dev-dependencies, and
+   `infamous-application` is a dev-dependency with the `fakes` feature, as the plan says.
+   The root `Cargo.toml` gained exactly one thing: the member `apps/desktop` (in `members` and in
+   `default-members`).
+3. **`default_settings_path` is not called.** The settings adapter's helper returns a `Result` and
+   refuses an unknown platform; the desktop app does not need it, because `Paths` already holds the
+   settings file's path and `FileSettings::new(paths.settings_file)` takes it directly. The rule
+   "an unknown platform is refused, never guessed" is kept — but it is `PluginDirs::for_os` that
+   enforces it in `build` (the app refuses to start), exactly as the CLI does. `Paths::for_os` stays
+   a pure function (no file system access), so it does not refuse an unknown platform by itself.
+4. **`Paths` and `Options` keep the plan's shape exactly** (4 and 3 fields), because Tasks 27 and 28
+   build `Options { paths: Paths::under(root), .. }` and `Paths::for_os(..)`. The plugin folders are
+   therefore *not* part of `Paths`: they come from `PluginDirs::for_os`, so the headless test writes
+   the catalog's state file into the user's own `~/.config/infamous-audio/` — the same place the CLI
+   writes it. The test does not depend on it.
+5. **The CLI's "the executable's own folder holds the manifest" rule lives in `bootstrap.rs`.**
+   `Paths::for_os` computes `exe_dir/plugins` without touching the file system, so the fallback
+   `cargo xtask dist` needs (the bundles and `manifest.json` next to the binaries) is applied by the
+   private `bootstrap::bundled_dir(&paths)`.
+6. **`tests/headless.rs` needs the repo's inner `#![allow(...)]`.** `clippy.toml` exempts `#[test]`
+   functions, not the helpers of a `tests/*.rs` file, so the file starts with
+   `#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]` — the idiom of
+   `apps/cli/tests/mcp.rs`.
+7. **The stray `Peak` import of the plan's test is gone** (it was never used), and
+   `EngineTelemetry` is imported instead: `rt.telemetry.snapshot()` is a trait method.
+8. **The headless test drives 16 more blocks before it reads the telemetry.** The first audible block
+   is still in the voice's fade-in ramp, so the peak of that block alone is far below the steady
+   level; the meters report the maximum since the last read, and the extra blocks make the
+   assertion (`master.left > 0.1`) read the steady level (measured: > 0.45 for a 0.5-amplitude tone).
+9. **The compile-fail test is a doc test.** The workspace has no `trybuild`; the repo's idiom for a
+   compile-fail check is a `compile_fail` doc test, and the plan's snippet is used as it is. The
+   `Runtime` is `!Send` because it holds an `Rc<dyn JobRunner>` (and the `Application`, whose
+   pipeline is not `Send` either).
+10. **`Runtime::shutdown` closes the log files, which switches the log writer to stderr.** With more
+    than one runtime in one process (the two headless tests) the later one logs to stderr, because
+    the global subscriber belongs to the first runtime. This is the logging adapter's behaviour (the
+    CLI has the same one at exit) and it does not affect the test's result.

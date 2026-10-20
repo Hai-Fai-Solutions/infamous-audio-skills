@@ -2155,6 +2155,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "infamous-desktop"
+version = "0.11.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "hound",
+ "infamous-adapter-audio-files",
+ "infamous-adapter-engine",
+ "infamous-adapter-jobs",
+ "infamous-adapter-legacy-import",
+ "infamous-adapter-logging",
+ "infamous-adapter-plugins",
+ "infamous-adapter-settings",
+ "infamous-adapter-storage",
+ "infamous-application",
+ "infamous-domain",
+ "infamous-units",
+ "tempfile",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "infamous-domain"
 version = "0.11.0"
 dependencies = [
