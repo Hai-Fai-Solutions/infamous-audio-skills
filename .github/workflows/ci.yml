@@ -45,13 +45,14 @@ jobs:
 
       # The mapping from the gallery's linked libraries to these -dev packages is in
       # docs/superpowers/plans/2026-10-16-ui-kit/CI-NOTES.md; xvfb/imagemagick/libgl1-mesa-dri
-      # are for the Xvfb smoke test only.
+      # are for the Xvfb smoke test only; weston is for the desktop app's headless
+      # Wayland smoke test (Task 36).
       - name: System packages (Linux)
         if: runner.os == 'Linux'
         run: >
           sudo apt-get update && sudo apt-get install -y
           libasound2-dev libfontconfig1-dev libgl1-mesa-dev libx11-dev libxkbcommon-dev
-          libwayland-dev xvfb imagemagick libgl1-mesa-dri
+          libwayland-dev xvfb imagemagick libgl1-mesa-dri weston
 
       - uses: jdx/mise-action@v2
         with:
@@ -121,6 +122,68 @@ jobs:
         timeout-minutes: 5
         continue-on-error: true
         run: cargo run -p infamous-gallery -- --smoke-test
+
+      # --- The desktop app (Task 36) ---
+      #
+      # The desktop crate's own headless core: its tests without the GUI feature and a
+      # guard that no GUI-only crate (Vizia, Skia, AccessKit, rfd) sneaks into the
+      # headless dependency tree. Gating, and fast (no Skia download).
+      - name: Desktop headless tests and guard (Linux)
+        if: runner.os == 'Linux'
+        run: mise run desktop-headless
+
+      # The startup smoke test under Xvfb: the real binary, a fake audio device and a
+      # throw-away data folder. It must close itself after two seconds and exit with an
+      # empty stderr. Gating.
+      - name: Desktop smoke test (Linux, X11 under Xvfb, software GL)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build -p infamous-desktop
+          scripts/desktop-smoke.sh x11
+
+      # The same test under headless weston. Non-gating until it has been seen green
+      # once on a real runner: winit's Wayland path is the least-trodden of the two.
+      # REVIEW BY 2026-11-19: remove continue-on-error once this step has passed.
+      - name: Desktop smoke test (Linux, headless weston)
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          cargo build -p infamous-desktop
+          scripts/desktop-smoke.sh wayland
+
+      # A picture of the running app, uploaded as a non-gating artifact. There is no
+      # screenshot code in the app itself (ui-kit U17): the runner takes it with
+      # imagemagick's `import`, exactly as the gallery screenshot does.
+      - name: Desktop screenshot (Linux, non-gating)
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        run: |
+          cargo build -p infamous-desktop
+          # `timeout 60` is the wall-clock guard; `--seconds 6` closes the window.
+          xvfb-run -a -s "-screen 0 1280x800x24" sh -c '
+            LIBGL_ALWAYS_SOFTWARE=1 timeout 60 target/debug/infamous-audio-desktop --seconds 6 --fake-audio --data-dir "$(mktemp -d)" &
+            pid=$!
+            sleep 4
+            import -window root desktop.png
+            wait $pid'
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && always()
+        continue-on-error: true
+        with:
+          name: desktop-screenshot
+          path: desktop.png
+          if-no-files-found: ignore
+
+      # On macOS there is no Xvfb and no headless weston: the binary is simply started
+      # and has to close itself again.
+      - name: Desktop smoke test (macOS, non-gating)
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        continue-on-error: true
+        run: |
+          cargo build -p infamous-desktop
+          target/debug/infamous-audio-desktop --smoke-test --fake-audio --data-dir "$(mktemp -d)"
 
   plugin-validate:
     if: github.event_name == 'pull_request'
