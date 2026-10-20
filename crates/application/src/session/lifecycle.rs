@@ -120,15 +120,23 @@ impl<E: AudioEngine> SessionHandler<E> {
             tracing::warn!(%error, "the engine did not accept the stored loop region");
         }
         self.history.clear();
+        // A new project starts a new epoch: a job that is still running belongs to the
+        // project that was open before.
+        self.epoch += 1;
+        self.in_flight.clear();
         self.project = Some(project.clone());
         self.path = Some(path.clone());
         self.saved = saved;
         self.read_only = read_only;
-        Ok(vec![Event::ProjectOpened {
+        let mut events = vec![Event::ProjectOpened {
             project: Box::new(project),
             path,
             read_only,
-        }])
+        }];
+        // The stems whose audio is not decoded yet are prepared in the background, the same
+        // way an import is.
+        events.extend(self.prepare_missing_stems());
+        Ok(events)
     }
 
     /// Points the source store at `directory`; `None` when no project is open.
@@ -147,6 +155,10 @@ impl<E: AudioEngine> SessionHandler<E> {
         self.saved = None;
         self.read_only = false;
         self.history.clear();
+        // The jobs that are running belong to the project that is closed now; their results
+        // are dropped.
+        self.epoch += 1;
+        self.in_flight.clear();
     }
 
     /// Releases the open folder, if there is one; the project that replaces it has no folder.

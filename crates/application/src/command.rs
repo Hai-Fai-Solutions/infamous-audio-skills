@@ -9,6 +9,7 @@ use infamous_domain::{
 use infamous_units::{Db, FrameCount, SampleRate};
 
 use crate::diagnostics::{LogQuery, LogSettings};
+use crate::job_ports::{JobEvent, JobId};
 
 /// Identifies one command execution; appears in logs as `command.id`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -180,6 +181,21 @@ pub enum Command {
     SetSettings(Box<AppSettings>),
     /// Remember a project folder in the recent list.
     NoteRecentProject(PathBuf),
+    /// Import files into the open project; one job per file.
+    ImportStems(Vec<PathBuf>),
+    /// Take a stem out of the project.
+    RemoveStem(StemId),
+    /// Give a stem another name.
+    RenameStem {
+        /// The stem to rename.
+        stem: StemId,
+        /// Its new name.
+        name: String,
+    },
+    /// Hand a job's report to the session.
+    JobUpdate(JobEvent),
+    /// Ask a job to stop.
+    CancelJob(JobId),
 }
 
 impl Command {
@@ -225,6 +241,11 @@ impl Command {
             Self::GetSettings => "GetSettings",
             Self::SetSettings(_) => "SetSettings",
             Self::NoteRecentProject(_) => "NoteRecentProject",
+            Self::ImportStems(_) => "ImportStems",
+            Self::RemoveStem(_) => "RemoveStem",
+            Self::RenameStem { .. } => "RenameStem",
+            Self::JobUpdate(_) => "JobUpdate",
+            Self::CancelJob(_) => "CancelJob",
         }
     }
 

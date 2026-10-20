@@ -10,7 +10,9 @@ use infamous_units::FrameCount;
 
 use crate::diagnostics::{LogQueryResult, LogSettings};
 use crate::engine_ports::{EffectParam, EngineHealth};
+use crate::job_ports::{JobId, JobKind};
 use crate::plugin_ports::PluginInfo;
+use crate::render_mix::RenderOutcome;
 
 /// Outcome notifications emitted by command handlers.
 #[derive(Debug, Clone, PartialEq)]
@@ -141,5 +143,67 @@ pub enum Event {
         settings: Box<AppSettings>,
         /// The values that were replaced by their default.
         warnings: Vec<SettingsWarning>,
+    },
+    /// A job was handed to the runner.
+    JobStarted {
+        /// The job.
+        id: JobId,
+        /// What kind of job it is.
+        kind: JobKind,
+        /// What the user sees while it runs.
+        label: String,
+    },
+    /// A job made progress.
+    JobProgress {
+        /// The job.
+        id: JobId,
+        /// How far it is, 0…1.
+        fraction: f32,
+    },
+    /// A job finished successfully.
+    JobFinished(JobId),
+    /// A job failed.
+    JobFailed {
+        /// The job.
+        id: JobId,
+        /// What the user saw while it ran.
+        label: String,
+        /// Why it failed.
+        message: String,
+    },
+    /// A job was cancelled.
+    JobCancelled(JobId),
+    /// A stem was added to the project.
+    StemAdded {
+        /// The fresh stem.
+        stem: StemId,
+    },
+    /// A stem's audio is decoded and ready.
+    StemReady {
+        /// The stem.
+        stem: StemId,
+    },
+    /// A stem was taken out of the project.
+    StemRemoved(StemId),
+    /// A stem was renamed.
+    StemRenamed {
+        /// The stem.
+        stem: StemId,
+        /// Its new name.
+        name: String,
+    },
+    /// A stem's audio cannot be used.
+    StemUnavailable {
+        /// The stem.
+        stem: StemId,
+        /// Why it cannot be used.
+        reason: String,
+    },
+    /// The mix was written to a file.
+    ExportFinished {
+        /// The file that was written.
+        path: PathBuf,
+        /// What the render measured.
+        outcome: RenderOutcome,
     },
 }

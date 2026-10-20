@@ -14,10 +14,15 @@ use crate::engine_ports::{
     AudioEngine, EffectParam, EngineHealth, LoadedEffect, OfflineRenderer, RenderRequest,
     RenderSink,
 };
+use crate::job_ports::{
+    ImportRequest, ImportedStem, JobContext, JobEvent, JobFailure, JobId, JobKind, JobRunner,
+    JobSpec, StemImporter,
+};
 use crate::plugin_ports::{
     LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PluginStatus,
 };
 use crate::ports::{Clock, LogControl, LogStore, Metrics, Outcome, PortError};
+use crate::prepare_source::{PrepareError, PreparedSource};
 use crate::render_mix::{OutputFile, OutputFileFactory, OutputFormat};
 use crate::settings_ports::SettingsRepository;
 use crate::source_ports::{
@@ -1167,5 +1172,167 @@ impl SettingsRepository for FakeSettingsRepository {
         }
         self.saved.borrow_mut().push(settings.clone());
         Ok(())
+    }
+}
+
+/// `JobRunner` that runs nothing until a test says so; clones share state.
+#[derive(Clone, Default)]
+pub struct FakeJobRunner {
+    next: Rc<RefCell<u64>>,
+    pending: Rc<RefCell<Vec<(JobId, JobSpec)>>>,
+    events: Rc<RefCell<Vec<JobEvent>>>,
+    cancelled: Rc<RefCell<Vec<JobId>>>,
+}
+
+impl FakeJobRunner {
+    /// A runner with nothing queued.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Labels of the jobs waiting to run, oldest first.
+    pub fn pending_labels(&self) -> Vec<String> {
+        self.pending
+            .borrow()
+            .iter()
+            .map(|(_, s)| s.label.clone())
+            .collect()
+    }
+
+    /// Kinds of the jobs waiting to run.
+    pub fn pending_kinds(&self) -> Vec<JobKind> {
+        self.pending.borrow().iter().map(|(_, s)| s.kind).collect()
+    }
+
+    /// Jobs `cancel` was called for.
+    pub fn cancelled(&self) -> Vec<JobId> {
+        self.cancelled.borrow().clone()
+    }
+
+    /// Runs the oldest waiting job on this thread and returns its terminal event
+    /// (`Finished` or `Failed`); `None` when nothing waits.
+    pub fn run_next(&self) -> Option<JobEvent> {
+        let (id, spec) = {
+            let mut pending = self.pending.borrow_mut();
+            if pending.is_empty() {
+                return None;
+            }
+            pending.remove(0)
+        };
+        let ctx = JobContext::new(CancelToken::new(), |_| {});
+        Some(match (spec.run)(&ctx) {
+            Ok(output) => JobEvent::Finished { id, output },
+            Err(JobFailure(message)) => JobEvent::Failed { id, message },
+        })
+    }
+
+    /// Queues an event for the next `poll`.
+    pub fn emit(&self, event: JobEvent) {
+        self.events.borrow_mut().push(event);
+    }
+}
+
+impl JobRunner for FakeJobRunner {
+    fn submit(&self, spec: JobSpec) -> JobId {
+        let mut next = self.next.borrow_mut();
+        *next += 1;
+        let id = JobId(*next);
+        self.pending.borrow_mut().push((id, spec));
+        id
+    }
+
+    fn cancel(&self, id: JobId) {
+        self.cancelled.borrow_mut().push(id);
+    }
+
+    fn poll(&self) -> Vec<JobEvent> {
+        std::mem::take(&mut *self.events.borrow_mut())
+    }
+}
+
+/// `StemImporter` over canned results; clones share state.
+#[derive(Clone, Default)]
+pub struct FakeStemImporter {
+    imported: Arc<Mutex<Vec<PathBuf>>>,
+    failing: Arc<Mutex<Option<String>>>,
+}
+
+impl FakeStemImporter {
+    /// An importer that succeeds, naming the stem after the file.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Every import and prepare fails with `message`.
+    pub fn fail_with(&self, message: &str) {
+        *locked(&self.failing) = Some(message.to_owned());
+    }
+
+    /// Stops failing.
+    pub fn clear_failure(&self) {
+        *locked(&self.failing) = None;
+    }
+
+    /// Source paths imported so far.
+    pub fn imported(&self) -> Vec<PathBuf> {
+        locked(&self.imported).clone()
+    }
+
+    /// The prepared source the fake produces for any file: 1000 stereo frames.
+    pub fn prepared(name: &str) -> PreparedSource {
+        PreparedSource {
+            key: CacheKey(format!("key-{name}")),
+            info: SourceInfo {
+                frames: FrameCount(1_000),
+                channels: Channels::Stereo,
+                sample_rate: SampleRate(48_000),
+            },
+            from_cache: false,
+        }
+    }
+}
+
+impl StemImporter for FakeStemImporter {
+    fn import(
+        &self,
+        request: &ImportRequest,
+        _cancel: &CancelToken,
+        progress: &mut dyn FnMut(f32),
+    ) -> Result<ImportedStem, PrepareError> {
+        if let Some(message) = locked(&self.failing).clone() {
+            return Err(PrepareError::Port(PortError(message)));
+        }
+        progress(0.5);
+        locked(&self.imported).push(request.source.clone());
+        let name = request
+            .source
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("stem")
+            .to_owned();
+        Ok(ImportedStem {
+            audio_file: format!("audio/{name}.wav"),
+            content_hash: format!("hash-{name}"),
+            prepared: Self::prepared(&name),
+            display_name: name,
+        })
+    }
+
+    fn prepare(
+        &self,
+        audio_file: &Path,
+        _cache_dir: &Path,
+        _rate: SampleRate,
+        _cancel: &CancelToken,
+        _progress: &mut dyn FnMut(f32),
+    ) -> Result<PreparedSource, PrepareError> {
+        if let Some(message) = locked(&self.failing).clone() {
+            return Err(PrepareError::Port(PortError(message)));
+        }
+        let name = audio_file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("stem");
+        Ok(Self::prepared(name))
     }
 }

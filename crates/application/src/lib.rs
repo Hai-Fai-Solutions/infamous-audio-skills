@@ -12,6 +12,7 @@ mod error;
 mod event;
 mod health;
 mod history;
+mod job_ports;
 mod middleware;
 mod pipeline;
 mod plugin_handler;
@@ -42,6 +43,10 @@ pub use engine_ports::{
 pub use error::AppError;
 pub use event::Event;
 pub use health::report_engine_health;
+pub use job_ports::{
+    ImportRequest, ImportedStem, JobContext, JobEvent, JobFailure, JobId, JobKind, JobOutput,
+    JobRun, JobRunner, JobSpec, StemImporter,
+};
 pub use middleware::{MetricsMiddleware, TracingMiddleware};
 pub use pipeline::{CommandHandler, Middleware, Next, Pipeline};
 pub use plugin_handler::PluginHandler;
