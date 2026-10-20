@@ -967,6 +967,15 @@ CLAP **normalized** (0…1), and the plain value with its unit is in the text ("
 values the application sends are therefore the normalized ones — the engine is the source of
 truth, and the app's parameter panel converts them for the display.
 
+The normalization happens in nice_plug's CLAP wrapper, not in the plugin SDK. The SDK's
+`db_param`/`ratio_param`/… build the parameters with **plain** values and plain ranges
+(`FloatRange::Linear { min, max }` in dB), which fixes how a plain value maps onto the normalized
+one, but nice_plug reports every parameter to the host as `[0, 1]` (its own words: it does not use
+the plugin's real minimum and maximum, because those would not scale with skewed ranges). The
+engine copies the CLAP values as they are (`ClapControl::describe`), so `EffectParam` carries the
+normalized numbers and the plain value in `text` — the threshold is `0.6` with the text
+"-24.0 dB", and the value the project stores is the normalized one.
+
 ## Deviations from the plan (found while implementing)
 
 The plan was written against an older tree. Everything below was adapted to the code as it is; the

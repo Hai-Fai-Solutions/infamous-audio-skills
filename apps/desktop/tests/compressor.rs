@@ -180,8 +180,17 @@ fn the_bundled_compressor_can_be_hosted_and_tuned() {
         .expect("the project was reported");
     assert!(project.slot(slot).is_some(), "the project holds the slot");
 
-    // The plugin's real parameters come back. nice_plug hands them to CLAP normalized
-    // (0…1); the plain value and its unit are in the text.
+    // The plugin's real parameters come back, and they are NORMALIZED (0…1): the plain
+    // value and its unit are in the text.
+    //
+    // The normalization happens in nice_plug's CLAP wrapper, not in the plugin SDK: the
+    // SDK's `db_param`/`ratio_param`/… build the parameters with PLAIN values and plain
+    // ranges (`FloatRange::Linear { min, max }` in dB), but that only fixes how a plain
+    // value maps onto the normalized one. nice_plug hands the host `[0, 1]` for every
+    // parameter (it does not use the plugin's real minimum and maximum, because they
+    // would not scale with skewed ranges), and the engine copies the CLAP values as they
+    // are (`ClapControl::describe`). So what the application sends, and what the project
+    // stores, are the normalized ones.
     let params = params_of(&mut rt, slot);
     let threshold = named(&params, "Threshold");
     let ratio = named(&params, "Ratio");
@@ -197,6 +206,12 @@ fn the_bundled_compressor_can_be_hosted_and_tuned() {
             "the parameter still stands at its default: {param:?}"
         );
     }
+    // The threshold's plain default of -24.0 dB on the plugin's -60…0 dB range is the
+    // normalized 0.6; the plain value itself is in the text.
+    assert!(
+        (threshold.default - 0.6).abs() < 1e-6,
+        "the threshold's default is the normalized 0.6: {threshold:?}"
+    );
     assert_eq!(threshold.text, "-24.0 dB", "the threshold's default");
     assert_eq!(ratio.text, "2.0:1", "the ratio's default");
     assert_eq!(attack.text, "10.0 ms", "the attack's default");
@@ -229,7 +244,8 @@ fn the_bundled_compressor_can_be_hosted_and_tuned() {
         "the plugin itself holds the new threshold (-45 dB): {changed:?}"
     );
 
-    // The project records the value under the parameter's slot key.
+    // The project records the value under the parameter's slot key: the normalized one,
+    // like every other value the application handles.
     rt.execute(Command::SaveProject)
         .expect("the project is saved");
     let project_file = parent.join("Mix.infamous/project.json");
