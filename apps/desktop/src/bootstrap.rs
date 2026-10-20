@@ -10,7 +10,8 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use anyhow::Context as _;
@@ -71,6 +72,12 @@ pub struct Runtime {
     pub startup_notices: Vec<String>,
     /// Where the app keeps its files.
     pub paths: Paths,
+    /// The plugin catalogue's crash ledger: the file the catalogue leases and writes.
+    ///
+    /// It is the app's own state (see [`Paths::plugin_state_file`]) and lies inside the app's
+    /// data directory: never a file the app borrows from elsewhere, and never one a test
+    /// would write into the user's home.
+    pub plugin_state_file: PathBuf,
     /// The fake audio device, when the app was built with one.
     pub fake_backend: Option<FakeBackend>,
     /// The pool the session's jobs run in.
@@ -79,6 +86,42 @@ pub struct Runtime {
     catalog: SharedCatalog,
     /// The logging system.
     logging: LoggingRuntime,
+    /// The guard that keeps this runtime's own subscriber installed for its thread, when
+    /// the process-wide one was already taken. It is never read: it is held for its drop.
+    _subscriber: Option<tracing::dispatcher::DefaultGuard>,
+}
+
+/// How many runtimes of this process are alive.
+///
+/// The process-wide logging belongs to the process, not to one runtime: it is closed when
+/// the last runtime goes away. A runtime that only borrowed the global subscriber (a test
+/// builds several) must not tear the logging down under the others.
+static LIVE_RUNTIMES: AtomicUsize = AtomicUsize::new(0);
+
+/// Serialises the decision "do I own the process-wide subscriber?".
+static SUBSCRIBER: Mutex<()> = Mutex::new(());
+
+/// Installs the subscriber: process-wide when this is the first runtime of the process,
+/// for this runtime's own thread otherwise.
+///
+/// The first runtime of the process installs its subscriber process-wide, so the engine,
+/// the jobs and the adapters log into the same files. A runtime that finds the global
+/// subscriber already taken — another runtime of the process owns it, and that one may
+/// already have closed its files — keeps its own subscriber for its own thread, so its
+/// log lines land in its own log directory instead of on stderr.
+///
+/// The returned guard keeps that thread-local subscriber installed for as long as the
+/// runtime lives; it is `None` when the subscriber went in process-wide.
+fn install(dispatch: tracing::Dispatch) -> Option<tracing::dispatcher::DefaultGuard> {
+    // The decision and the installation are one step, so two runtimes that start at the
+    // same time cannot both believe they own the process-wide subscriber.
+    let _guard = SUBSCRIBER.lock().unwrap_or_else(PoisonError::into_inner);
+    if tracing::dispatcher::has_been_set() {
+        Some(tracing::dispatcher::set_default(&dispatch))
+    } else {
+        let _ = tracing::dispatcher::set_global_default(dispatch);
+        None
+    }
 }
 
 /// The handles the engine and the session share.
@@ -166,9 +209,7 @@ pub fn build(options: Options) -> anyhow::Result<Runtime> {
         LogSettings::with_directory(paths.log_dir.clone()),
         StaticFields::new(uuid::Uuid::new_v4().to_string(), env!("CARGO_PKG_VERSION")),
     ))?;
-    // The first runtime of the process owns the global subscriber; the others (the tests
-    // build several) only keep their handle, so their "already set" is not an error.
-    let _ = tracing::dispatcher::set_global_default(dispatch);
+    let subscriber = install(dispatch);
 
     // One catalog for the plugin handler and for the engine's plugin resolver.
     let exe_dir = std::env::current_exe()
@@ -182,7 +223,7 @@ pub fn build(options: Options) -> anyhow::Result<Runtime> {
         .context("cannot determine the home directory (HOME is not set)")?;
     // `PluginDirs::for_os` refuses an operating system it has no folders for: the app does
     // not start there, the way the CLI does.
-    let dirs = PluginDirs::for_os(
+    let mut dirs = PluginDirs::for_os(
         std::env::consts::OS,
         &home,
         std::env::var_os("XDG_DATA_HOME")
@@ -192,6 +233,10 @@ pub fn build(options: Options) -> anyhow::Result<Runtime> {
             .map(PathBuf::from)
             .as_deref(),
     )?;
+    // The crash ledger is the app's own state: it belongs in the app's data directory, not
+    // in the user's config folder. The managed and the third-party folders stay where the
+    // platform says: they hold code, not state.
+    dirs.state_file = paths.plugin_state_file.clone();
     let catalog = SharedCatalog(Arc::new(FolderCatalog::open(
         CatalogConfig {
             bundled_dir: bundled_dir(&paths),
@@ -242,17 +287,21 @@ pub fn build(options: Options) -> anyhow::Result<Runtime> {
         (app, telemetry, None)
     };
 
-    Ok(Runtime {
+    let runtime = Runtime {
         app,
         telemetry,
         settings,
         startup_notices: notices,
+        plugin_state_file: paths.plugin_state_file.clone(),
         paths,
         fake_backend,
         jobs,
         catalog,
         logging,
-    })
+        _subscriber: subscriber,
+    }; // The runtime is alive: the last one out closes the process-wide logging.
+    LIVE_RUNTIMES.fetch_add(1, Ordering::SeqCst);
+    Ok(runtime)
 }
 
 /// Builds the application around an engine with the given backend.
@@ -308,9 +357,24 @@ impl Runtime {
         events
     }
 
-    /// Releases the catalog's claim on the plugin state and closes the log files.
+    /// Releases the catalog's claim on the plugin state.
+    ///
+    /// The log files are closed when the last runtime of the process goes away (see
+    /// [`Drop`]), so a runtime that only borrowed the process-wide logging never tears it
+    /// down under the others.
     pub fn shutdown(self) {
         self.catalog.0.shutdown();
-        self.logging.shutdown();
+    }
+}
+
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        // The process-wide logging belongs to the process, not to one runtime: the last
+        // runtime to go away closes it. The logging adapter's `close` sends the output to
+        // stderr afterwards, so a runtime that closed it while another one was still
+        // running would send that one's log lines to stderr.
+        if LIVE_RUNTIMES.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.logging.shutdown();
+        }
     }
 }
