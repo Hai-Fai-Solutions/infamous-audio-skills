@@ -128,10 +128,12 @@ generated `param_panel`. Design: `docs/superpowers/specs/2026-10-16-ui-kit-desig
   pin to one immutable Vizia git revision plus one `allow-git` entry; it is left to the
   "Plugin GUIs" follow-up and is gated on a real compile and a live-host test.
 - **Vizia comes from our fork, on a branch.** `vizia` and `vizia_core` are git dependencies on
-  `Hai-Fai-Solutions/vizia`, branch `fix/arc-track-centre-sweep`. The branch is the commit the
-  crates.io `0.4.0` release was cut from plus one patch: `ArcTrack`'s centred mode passed the
+  `Hai-Fai-Solutions/vizia`, branch `fix/arc-track-rendering`. The branch is the commit the
+  crates.io `0.4.0` release was cut from plus two patches: `ArcTrack`'s centred mode passed the
   value's own absolute angle to `arc_to` where a *sweep* is expected, so the lower half of a
-  bipolar dial drew a wildly wrong arc. The patch and its six tests live in the fork's branch.
+  bipolar dial drew a wildly wrong arc; and the background track was stroked with `useCenter`
+  set, so its two radial edges showed as a wedge across the knob. The first patch and its six
+  tests live in the fork's branch.
   Rules for touching it:
   - The branch is based on the **release** commit, not on upstream `main`, so `skia-bindings`
     stays at `0.93.1` and its prebuilt Skia still downloads. Upstream `main` pulls

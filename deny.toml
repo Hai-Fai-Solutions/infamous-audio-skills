@@ -49,9 +49,10 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# Vizia comes from our fork, pinned by branch. The branch carries one patch that is not in any
-# release yet: `ArcTrack`'s centred mode drew its lower half with an absolute angle where a
-# sweep is expected, so a bipolar dial rendered a wildly wrong arc (fix/arc-track-centre-sweep).
-# Cargo.lock records the exact commit, so a build is reproducible until someone runs
-# `cargo update`.
+# Vizia comes from our fork, pinned by branch. The branch carries two patches that are not in
+# any release yet: `ArcTrack`'s centred mode drew its lower half with an absolute angle where a
+# sweep is expected, so a bipolar dial rendered a wildly wrong arc, and the background track
+# was stroked with `useCenter`, so its two radial edges showed as a wedge across the knob
+# (fix/arc-track-rendering). Cargo.lock records the exact commit, so a build is reproducible
+# until someone runs `cargo update`.
 allow-git = ["https://github.com/Hai-Fai-Solutions/vizia"]
