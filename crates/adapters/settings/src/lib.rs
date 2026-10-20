@@ -7,4 +7,4 @@
 mod file;
 mod mapping;
 
-pub use file::{FileSettings, LoadedSettings, default_settings_path};
+pub use file::{FileSettings, LoadedSettings, UnsupportedPlatform, default_settings_path};

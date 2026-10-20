@@ -12,6 +12,7 @@ infamous-application.workspace = true
 infamous-domain.workspace = true
 toml.workspace = true
 tracing.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
