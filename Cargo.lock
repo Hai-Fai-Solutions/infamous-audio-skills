@@ -2022,6 +2022,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "infamous-adapter-jobs"
+version = "0.11.0"
+dependencies = [
+ "infamous-application",
+ "infamous-domain",
+ "tracing",
+]
+
+[[package]]
 name = "infamous-adapter-logging"
 version = "0.11.0"
 dependencies = [
