@@ -153,3 +153,94 @@ generated `param_panel`. Design: `docs/superpowers/specs/2026-10-16-ui-kit-desig
   - The fork carries **only** the arc patch. The `modify_timer` busy-loop is *not* patched
     there: decision D3 chose a guard and a scheduler over a vendored fix, and the upstream
     report is still an unfiled draft.
+
+## App shell
+
+The desktop app is `apps/desktop` (binary `infamous-audio-desktop`), the command line is
+`apps/cli` (binary `infamous-audio`). Design:
+`docs/superpowers/specs/2026-10-18-app-shell-design.md`.
+
+| Crate | Content |
+|---|---|
+| `adapters/storage` | the `.infamous` folders (incl. `cache/`), the `project.json` format, the atomic save, the lock and the autosave -> `ProjectRepository` |
+| `adapters/settings` | `settings.toml` -> `SettingsRepository` |
+| `adapters/jobs` | the worker pool -> `JobRunner` |
+| `adapters/legacy-import` | the old Python projects -> `LegacyImporter` |
+| `adapters/mcp` | the tool mapping, the stdio server and the status snapshot |
+| `apps/desktop` | the Vizia app and the composition root (the view-model modules build and test without the `gui` feature) |
+
+### The main thread
+
+**The process main thread owns the `Application`, the `NativeEngine` (and with it every hosted
+CLAP plugin instance) and the Vizia event loop.** Only job closures run on other threads: they
+receive owned data and `Send` handles and return owned results through `JobRunner::poll`, which
+the 30 Hz pump drains. The `Runtime` of the composition root is `!Send` on purpose (it holds an
+`Rc`) and a compile-fail doc test pins that.
+
+**No test can catch a violation** of this rule, so it is a hard rule: read
+`apps/desktop/src/bootstrap.rs`, `apps/desktop/src/pump.rs` and
+`crates/adapters/engine/src/clap/control.rs` before moving anything off the main thread.
+
+### The data flow
+
+```
+UI event ─▶ Command ─▶ SessionHandler ─┬─ edits Project (domain, validated)
+                                       ├─ pushes a History snapshot (state-changing commands)
+                                       ├─ AudioEngine.load / set_mix / set_effect_param
+                                       ├─ ProjectRepository (open, save, autosave)
+                                       └─ JobRunner (import, export)
+pump (30 Hz, main thread): JobRunner.poll ─▶ Command::JobUpdate ; EngineTelemetry ─▶ AppModel ;
+                           NativeEngine.poll ─▶ events ; autosave timer ─▶ Command::Autosave ;
+                           status.json writer
+```
+
+A command that fails changes nothing: the edit is applied to a clone and committed after the
+engine accepted it. The dirty flag is set by every state-changing command and cleared by
+`SaveProject`, `OpenProject` and `NewProject`.
+
+### The project folder
+
+A project is a folder `Name.infamous/`:
+
+```
+Song.infamous/
+  project.json      the project itself: format_version 1
+  project.lock      held while the project is open for writing
+  audio/            the imported originals, copied in
+  cache/            the decoded audio at the project rate (derived)
+  plugin-state/     the state of every effect, one file per slot
+  exports/          the exported mixes
+  autosave/         the layout above, only while unsaved work exists
+```
+
+`project.json` carries `format_version: 1`. A file of a **newer** format is refused before any
+other field of it is read, with a typed error that names the version; a missing optional field
+takes its default. Every path a project file names is resolved inside the folder: a `..`, an
+absolute path or a symlink that leaves the folder is a typed error, and nothing outside is read
+or written.
+
+`cache/` is derived data: it may be deleted (the stems are decoded again in the background) and
+left out of a backup. Everything else belongs to the project, so **copying a project folder
+carries its decoded audio along** — the copy opens instantly and is complete on its own.
+
+The autosave is a folder and not a file, because the state of an effect lives in its own blob:
+the autosave must carry the live state too, or a recovery would restore the mix of an older
+project. On open, an autosave that is newer than `project.json` is offered for recovery; a save
+replaces the project and deletes the autosave.
+
+### Where files live
+
+| What | Linux | macOS |
+|---|---|---|
+| settings | `~/.config/infamous-audio/settings.toml` | `~/Library/Application Support/infamous-audio/settings.toml` |
+| logs | `~/.local/state/infamous-audio/logs` | `~/Library/Logs/infamous-audio` |
+| status snapshot | `~/.local/state/infamous-audio/status.json` | `~/Library/Application Support/infamous-audio/status.json` |
+| plugin crash ledger | `~/.config/infamous-audio/plugins-state.json` | `~/Library/Application Support/infamous-audio/plugins-state.json` |
+| installed plugins | `~/.local/share/infamous-audio/plugins` | `~/Library/Application Support/infamous-audio/plugins` |
+
+On Linux `XDG_CONFIG_HOME` and `XDG_STATE_HOME` override the config and the state folders and
+`XDG_DATA_HOME` the folder of the installed plugins (only when they are absolute); macOS ignores
+them and uses its own library folders. The app and the CLI share the plugin ledger and the
+installed plugins, so a plugin the CLI installed is visible in the app.
+The desktop app's `--data-dir` puts every file below one folder instead (what the tests and the
+CI smoke test use); the bundled first-party plugins live next to the executable, in `plugins/`.
