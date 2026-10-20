@@ -16,9 +16,17 @@ use std::path::{Path, PathBuf};
 use infamous_application::{ImportReport, LegacyPlan, LegacyScanner, PortError, SkippedItem};
 use infamous_domain::{MAX_STEMS, ProjectName};
 
-/// The audio extensions an old project may hold.
-const AUDIO_EXTENSIONS: [&str; 12] = [
-    "wav", "flac", "mp3", "ogg", "oga", "m4a", "mp4", "aac", "aif", "aiff", "caf", "opus",
+/// The suffixes the Python version accepted as input, without the dot.
+///
+/// This is `INPUT_SUFFIXES` in `src/infamous_audio/domain/audio_formats.py` at tag `v0.11.0`,
+/// verbatim and in the order of that source. The old app rejected every other suffix when a
+/// file was uploaded ("unsupported suffix"), and it listed the stems of a project with the very
+/// same set, so these are exactly the files an old project can hold. The list includes the
+/// formats the old app could open but the new one may not be able to decode (`.wma`, `.ra`,
+/// `.webm`, `.amr`): the import job reports such a file by name instead of losing it silently.
+const AUDIO_EXTENSIONS: [&str; 20] = [
+    "wav", "mp3", "flac", "aiff", "aif", "ogg", "m4a", "mpeg", "mpg", "mpga", "mp2", "wave",
+    "aifc", "mp4", "aac", "wma", "ra", "opus", "webm", "amr",
 ];
 
 /// The folder the Python version kept the uploaded audio in.
@@ -30,13 +38,35 @@ const SYMLINK_REASON: &str = "symbolic link; links are never followed";
 /// Why a file that is not part of a project is left behind.
 const NOT_A_PROJECT_FILE: &str = "not a project file";
 
-/// Why the tempo data is left behind.
+/// Why the tempo data is left behind: `beats.json` holds the analysed tempo.
 const TEMPO_REASON: &str = "tempo data is recreated by the tempo sub-project";
 
-/// Why the regions and the markers are left behind.
+/// Why the region definitions are left behind: `regions.json` holds the beat-positioned
+/// regions (the markers) of the waveform editor.
 const REGIONS_REASON: &str = "regions and markers arrive with the waveform editor";
 
-/// Why the separation records are left behind.
+/// Why the play locator is left behind: `locator.json` holds the position of the playhead.
+const LOCATOR_REASON: &str = "the play locator arrives with the waveform editor";
+
+/// Why the tempo-warped renders are left behind.
+const WARPED_REASON: &str = "tempo-warped renders are derived from the originals and are recreated by the tempo sub-project";
+
+/// Why the MIDI transcriptions are left behind: `midi/` holds the drums and the bass
+/// transcriptions.
+const MIDI_REASON: &str =
+    "MIDI transcriptions of the drums and the bass arrive in a later sub-project";
+
+/// Why the exported mixes are left behind: `mixdowns/` holds the bounced mixes.
+const MIXDOWNS_REASON: &str =
+    "exported mixes are not part of a project; they stay in the old folder";
+
+/// Why the rendered region exports are left behind: `regions/` holds the audio rendered for
+/// each region, not the region definitions.
+const REGION_EXPORTS_REASON: &str =
+    "the region exports are rendered from the audio and are recreated with the waveform editor";
+
+/// Why the separation records are left behind: the old app wrote a `.separation.json`
+/// sidecar next to every separated file.
 const SEPARATION_REASON: &str = "separation records arrive with the separation sub-project";
 
 /// `<home>/.infamous-audio/projects`, where the Python version kept its projects.
@@ -193,19 +223,19 @@ fn scan_folder(path: &Path, name: &str, found: &mut Found) {
     let reason = match name {
         "warped" => {
             found.recognised = true;
-            "tempo-warped renders are derived from the originals and are recreated later"
+            WARPED_REASON
         }
         "midi" => {
             found.recognised = true;
-            "MIDI transcription arrives in a later sub-project"
+            MIDI_REASON
         }
         "mixdowns" => {
             found.recognised = true;
-            "exported mixes are not part of a project; they stay in the old folder"
+            MIXDOWNS_REASON
         }
         "regions" => {
             found.recognised = true;
-            REGIONS_REASON
+            REGION_EXPORTS_REASON
         }
         _ => "not a project folder of this version",
     };
@@ -277,7 +307,8 @@ fn classify(name: &str, path: PathBuf) -> FileVerdict {
 fn known_file_reason(name: &str) -> Option<&'static str> {
     match name {
         "beats.json" => Some(TEMPO_REASON),
-        "regions.json" | "locator.json" => Some(REGIONS_REASON),
+        "regions.json" => Some(REGIONS_REASON),
+        "locator.json" => Some(LOCATOR_REASON),
         _ if name.ends_with(".separation.json") => Some(SEPARATION_REASON),
         _ => None,
     }
@@ -442,6 +473,106 @@ mod tests {
             .collect()
     }
 
+    /// The names the scan carries for a folder that holds the given files.
+    fn carried_for(root: &Path, folder: &str, files: &[&str]) -> Vec<String> {
+        let p = root.join(folder);
+        for f in files {
+            touch(&p.join(f));
+        }
+        FolderLegacyScanner::new().scan(&p).unwrap().report.carried
+    }
+
+    #[test]
+    fn the_extension_list_is_the_one_the_old_app_accepted() {
+        // `INPUT_SUFFIXES` in `src/infamous_audio/domain/audio_formats.py` at tag v0.11.0.
+        let expected = [
+            "aac", "aif", "aifc", "aiff", "amr", "flac", "m4a", "mp2", "mp3", "mp4", "mpeg", "mpg",
+            "mpga", "ogg", "opus", "ra", "wav", "wave", "webm", "wma",
+        ];
+        let mut actual: Vec<&str> = AUDIO_EXTENSIONS.to_vec();
+        actual.sort_unstable();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn the_wave_family_is_carried() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            carried_for(root.path(), "W", &["a.wav", "b.wave"]),
+            ["a.wav", "b.wave"]
+        );
+    }
+
+    #[test]
+    fn the_mpeg_family_is_carried() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            carried_for(
+                root.path(),
+                "M",
+                &["a.mp3", "b.mpeg", "c.mpg", "d.mpga", "e.mp2"]
+            ),
+            ["a.mp3", "b.mpeg", "c.mpg", "d.mpga", "e.mp2"]
+        );
+    }
+
+    #[test]
+    fn the_aiff_family_is_carried() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            carried_for(root.path(), "A", &["a.aiff", "b.aif", "c.aifc"]),
+            ["a.aiff", "b.aif", "c.aifc"]
+        );
+    }
+
+    #[test]
+    fn the_ogg_family_is_carried() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            carried_for(root.path(), "O", &["a.ogg", "b.opus"]),
+            ["a.ogg", "b.opus"]
+        );
+    }
+
+    #[test]
+    fn the_mp4_family_is_carried() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(
+            carried_for(root.path(), "P", &["a.m4a", "b.mp4", "c.aac"]),
+            ["a.m4a", "b.mp4", "c.aac"]
+        );
+    }
+
+    #[test]
+    fn the_flac_file_is_carried() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(carried_for(root.path(), "F", &["a.flac"]), ["a.flac"]);
+    }
+
+    #[test]
+    fn the_windows_media_file_is_carried() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(carried_for(root.path(), "W", &["a.wma"]), ["a.wma"]);
+    }
+
+    #[test]
+    fn the_real_audio_file_is_carried() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(carried_for(root.path(), "R", &["a.ra"]), ["a.ra"]);
+    }
+
+    #[test]
+    fn the_webm_file_is_carried() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(carried_for(root.path(), "V", &["a.webm"]), ["a.webm"]);
+    }
+
+    #[test]
+    fn the_amr_file_is_carried() {
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(carried_for(root.path(), "M", &["a.amr"]), ["a.amr"]);
+    }
+
     #[test]
     fn the_root_audio_files_are_carried_sorted_by_name() {
         let root = tempfile::tempdir().unwrap();
@@ -507,6 +638,12 @@ mod tests {
         }
         assert!(skipped["beats.json"].contains("tempo"));
         assert!(skipped["midi/ (1 file)"].contains("MIDI"));
+        assert!(skipped["warped/ (2 files)"].contains("tempo-warped"));
+        assert!(skipped["regions.json"].contains("waveform editor"));
+        assert!(skipped["locator.json"].contains("locator"));
+        assert!(skipped["regions/ (1 file)"].contains("region exports"));
+        assert!(skipped["mixdowns/ (1 file)"].contains("mixes"));
+        assert!(skipped["drums.wav.separation.json"].contains("separation"));
         assert!(
             !skipped.contains_key(".DS_Store"),
             "hidden files are ignored silently"
