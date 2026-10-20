@@ -10,5 +10,10 @@
 //! locks a folder, writes it atomically and resolves the paths a file names) sits on top of
 //! them.
 
+mod atomic;
 pub mod convert;
 pub mod format;
+mod paths;
+mod repository;
+
+pub use repository::FolderRepository;
