@@ -4,6 +4,7 @@
 //! with it. Later tasks add the undo history, effects, the project lifecycle, jobs and export as
 //! sibling modules.
 
+mod effects;
 mod history;
 mod mix;
 
@@ -120,6 +121,12 @@ impl<E: AudioEngine> CommandHandler for SessionHandler<E> {
             Command::Undo => self.undo(),
             Command::Redo => self.redo(),
             Command::GetEngineHealth => Ok(vec![Event::EngineHealthReported(self.engine.health())]),
+            Command::AddEffect { .. }
+            | Command::RemoveEffect(_)
+            | Command::MoveEffect { .. }
+            | Command::SetEffectBypass { .. }
+            | Command::SetEffectParam { .. }
+            | Command::GetEffectParams(_) => self.handle_effect(command),
             other => Err(AppError::Port {
                 port: "SessionHandler",
                 message: format!("not a session command: {}", other.kind()),
@@ -131,10 +138,11 @@ impl<E: AudioEngine> CommandHandler for SessionHandler<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine_ports::EffectParam;
     use crate::fakes::{EngineCall, FakeEngine};
     use infamous_domain::{
-        BusId, CacheKey, Channels, GraphError, GraphSpec, ProjectError, StemId, StemMix, StemSpec,
-        TimeMap,
+        BusId, CacheKey, ChainSection, ChainTarget, Channels, EffectKind, EffectSlot, EffectState,
+        GraphError, GraphSpec, ProjectError, SlotId, StemId, StemMix, StemSpec, TimeMap,
     };
     use infamous_units::{Db, FrameCount, SampleRate};
 
@@ -611,5 +619,339 @@ mod tests {
         assert_eq!(h.project().unwrap().loop_region(), None);
         run(&mut h, Command::Undo).unwrap();
         assert!(h.project().unwrap().master().safety_limiter);
+    }
+
+    /// The insert chain of the only stem of `spec()`.
+    fn insert() -> ChainTarget {
+        ChainTarget::Stem(StemId(1), ChainSection::Insert)
+    }
+
+    /// Adds an effect of `kind` to the insert chain and reports the events.
+    fn add(h: &mut SessionHandler<FakeEngine>, kind: &str) -> Vec<Event> {
+        run(
+            h,
+            Command::AddEffect {
+                target: insert(),
+                kind: EffectKind(kind.into()),
+                index: None,
+            },
+        )
+        .unwrap()
+    }
+
+    /// The one parameter the fake compressor plugin has.
+    fn threshold() -> EffectParam {
+        EffectParam {
+            id: 7,
+            name: "Threshold".into(),
+            module: String::new(),
+            min: -60.0,
+            max: 0.0,
+            default: -18.0,
+            value: -18.0,
+            text: "-18 dB".into(),
+            stepped: false,
+        }
+    }
+
+    /// A handler with one plugin effect (slot 1) that the fake engine knows about.
+    fn with_compressor() -> (SessionHandler<FakeEngine>, FakeEngine) {
+        let engine = FakeEngine::new()
+            .with_effect_params(SlotId(1), vec![threshold()])
+            .with_effect_state(SlotId(1), b"live".to_vec());
+        let mut h = SessionHandler::new(engine.clone());
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        add(&mut h, "clap:com.hai-fai.infamous.compressor");
+        (h, engine)
+    }
+
+    /// The slot with `id` as the project holds it.
+    fn slot_of(h: &SessionHandler<FakeEngine>, id: u32) -> EffectSlot {
+        h.project().unwrap().slot(SlotId(id)).unwrap().clone()
+    }
+
+    #[test]
+    fn adding_an_effect_reloads_the_graph_and_reports_the_slot() {
+        let (mut h, engine) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        let events = add(&mut h, "gain");
+        assert_eq!(
+            events[0],
+            Event::EffectAdded {
+                slot: SlotId(1),
+                target: insert(),
+                index: 0
+            }
+        );
+        match engine.calls().into_iter().last().unwrap() {
+            EngineCall::Load(graph) => assert_eq!(graph.stems[0].insert_slots.len(), 1),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn structural_edits_report_the_whole_project_but_parameter_changes_do_not() {
+        let (mut h, _) = with_compressor();
+        let events = add(&mut h, "gain");
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::ProjectChanged(p) if **p == *h.project().unwrap()))
+        );
+        let events = run(
+            &mut h,
+            Command::SetEffectParam {
+                slot: SlotId(1),
+                param: 7,
+                value: -30.0,
+            },
+        )
+        .unwrap();
+        assert!(!events.iter().any(|e| matches!(e, Event::ProjectChanged(_))));
+    }
+
+    #[test]
+    fn adding_to_a_full_chain_fails_and_changes_nothing() {
+        let (mut h, engine) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        for _ in 0..8 {
+            add(&mut h, "gain");
+        }
+        let calls = engine.calls().len();
+        let err = run(
+            &mut h,
+            Command::AddEffect {
+                target: insert(),
+                kind: EffectKind("gain".into()),
+                index: None,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::Project(infamous_domain::ProjectError::TooManySlots { .. })
+        ));
+        assert_eq!(engine.calls().len(), calls);
+        assert_eq!(
+            h.project()
+                .unwrap()
+                .stem(StemId(1))
+                .unwrap()
+                .insert_slots
+                .len(),
+            8
+        );
+    }
+
+    #[test]
+    fn an_effect_can_be_moved_bypassed_and_removed() {
+        let (mut h, _) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        add(&mut h, "a");
+        add(&mut h, "b");
+        let moved = run(
+            &mut h,
+            Command::MoveEffect {
+                slot: SlotId(1),
+                index: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            moved[0],
+            Event::EffectMoved {
+                slot: SlotId(1),
+                index: 1
+            }
+        );
+        assert_eq!(h.project().unwrap().slot_index(SlotId(1)), Some(1));
+        let bypassed = run(
+            &mut h,
+            Command::SetEffectBypass {
+                slot: SlotId(2),
+                bypassed: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            bypassed[0],
+            Event::EffectBypassChanged {
+                slot: SlotId(2),
+                bypassed: true
+            }
+        );
+        assert!(slot_of(&h, 2).bypassed);
+        let removed = run(&mut h, Command::RemoveEffect(SlotId(1))).unwrap();
+        assert_eq!(removed[0], Event::EffectRemoved(SlotId(1)));
+        assert!(h.project().unwrap().slot(SlotId(1)).is_none());
+    }
+
+    #[test]
+    fn an_unknown_slot_is_an_error_and_changes_nothing() {
+        let (mut h, engine) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        let calls = engine.calls().len();
+        for command in [
+            Command::RemoveEffect(SlotId(99)),
+            Command::SetEffectBypass {
+                slot: SlotId(99),
+                bypassed: true,
+            },
+            Command::MoveEffect {
+                slot: SlotId(99),
+                index: 0,
+            },
+            Command::SetEffectParam {
+                slot: SlotId(99),
+                param: 1,
+                value: 0.0,
+            },
+        ] {
+            assert_eq!(
+                run(&mut h, command).unwrap_err(),
+                AppError::Project(infamous_domain::ProjectError::UnknownSlot(SlotId(99)))
+            );
+        }
+        assert_eq!(engine.calls().len(), calls);
+    }
+
+    #[test]
+    fn effects_need_a_project() {
+        let (mut h, _) = handler();
+        assert_eq!(
+            run(
+                &mut h,
+                Command::AddEffect {
+                    target: ChainTarget::Master,
+                    kind: EffectKind("g".into()),
+                    index: None,
+                }
+            )
+            .unwrap_err(),
+            AppError::NoProject
+        );
+    }
+
+    #[test]
+    fn undo_of_an_added_effect_removes_it_from_the_engine() {
+        let (mut h, engine) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        add(&mut h, "gain");
+        run(&mut h, Command::Undo).unwrap();
+        match engine.calls().into_iter().last().unwrap() {
+            EngineCall::Load(graph) => assert!(graph.stems[0].insert_slots.is_empty()),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_parameter_change_goes_to_the_engine_and_is_remembered_in_the_slot() {
+        let (mut h, engine) = with_compressor();
+        let events = run(
+            &mut h,
+            Command::SetEffectParam {
+                slot: SlotId(1),
+                param: 7,
+                value: -30.0,
+            },
+        )
+        .unwrap();
+        assert!(
+            matches!(&events[0], Event::EffectParamChanged { slot, param } if *slot == SlotId(1) && param.value == -30.0)
+        );
+        assert!(engine.calls().contains(&EngineCall::SetEffectParam {
+            slot: SlotId(1),
+            param: 7,
+            value: -30.0
+        }));
+        assert_eq!(slot_of(&h, 1).params.get("Threshold"), Some(&-30.0));
+    }
+
+    #[test]
+    fn a_parameter_drag_is_one_undo_step_and_undo_restores_the_plugin() {
+        let (mut h, engine) = with_compressor();
+        run(&mut h, Command::BeginGesture).unwrap();
+        for v in [-20.0, -30.0, -40.0] {
+            run(
+                &mut h,
+                Command::SetEffectParam {
+                    slot: SlotId(1),
+                    param: 7,
+                    value: v,
+                },
+            )
+            .unwrap();
+        }
+        run(&mut h, Command::EndGesture).unwrap();
+        assert_eq!(slot_of(&h, 1).params.get("Threshold"), Some(&-40.0));
+        run(&mut h, Command::Undo).unwrap();
+        assert_eq!(slot_of(&h, 1).params.get("Threshold"), None);
+        assert_eq!(
+            engine.calls().into_iter().last().unwrap(),
+            EngineCall::SetEffectParam {
+                slot: SlotId(1),
+                param: 7,
+                value: -18.0
+            } // the plugin's default
+        );
+    }
+
+    #[test]
+    fn live_state_is_captured_before_a_structural_reload() {
+        let (mut h, engine) = with_compressor();
+        add(&mut h, "gain");
+        match engine
+            .calls()
+            .into_iter()
+            .rfind(|c| matches!(c, EngineCall::Load(_)))
+            .unwrap()
+        {
+            EngineCall::Load(graph) => {
+                assert_eq!(
+                    graph.stems[0].insert_slots[0].state,
+                    Some(EffectState::new(b"live".to_vec()))
+                );
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        assert_eq!(
+            slot_of(&h, 1).state,
+            Some(EffectState::new(b"live".to_vec()))
+        );
+    }
+
+    #[test]
+    fn a_slot_the_engine_cannot_answer_for_keeps_its_stored_state() {
+        let (mut h, _) = handler(); // FakeEngine knows no effect states
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        add(&mut h, "clap:com.example.gone");
+        // pretend the project carried a state from its file
+        let mut project = h.project().unwrap().clone();
+        project
+            .set_slot_state(SlotId(1), Some(EffectState::new(vec![9, 9])))
+            .unwrap();
+        h.project = Some(project);
+        add(&mut h, "gain");
+        assert_eq!(slot_of(&h, 1).state, Some(EffectState::new(vec![9, 9])));
+    }
+
+    #[test]
+    fn get_effect_params_reports_what_the_engine_lists() {
+        let (mut h, _) = with_compressor();
+        let events = run(&mut h, Command::GetEffectParams(SlotId(1))).unwrap();
+        assert_eq!(
+            events,
+            vec![Event::EffectParamsReported {
+                slot: SlotId(1),
+                params: vec![threshold()],
+            }]
+        );
+        assert!(matches!(
+            run(&mut h, Command::GetEffectParams(SlotId(5))),
+            Err(AppError::Port {
+                port: "AudioEngine",
+                ..
+            })
+        ));
     }
 }

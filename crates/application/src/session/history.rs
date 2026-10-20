@@ -62,17 +62,16 @@ impl<E: AudioEngine> SessionHandler<E> {
     /// Makes `next` the project and brings the engine in step; returns the replaced project.
     ///
     /// The engine is asked first: when it refuses the new graph, the project, the history and
-    /// the dirty flag are all left as they were.
-    pub(super) fn apply_project(&mut self, next: Project) -> Result<Project, AppError> {
-        let Some(current) = self.project.take() else {
-            return Err(AppError::Port {
-                port: "SessionHandler",
-                message: "no project is open".into(),
-            });
+    /// the dirty flag are all left as they were. The live state of the plugin effects is
+    /// captured before the load, so a chain that is rebuilt starts from the state the plugin
+    /// really has, and the parameters of a plugin that stayed alive are restored afterwards.
+    pub(super) fn apply_project(&mut self, mut next: Project) -> Result<Project, AppError> {
+        let Some(current) = self.project.clone() else {
+            return Err(AppError::NoProject);
         };
+        self.capture_states(&mut next);
         if let Err(error) = self.engine.load(&next.graph()) {
             // The engine kept its old graph: the project goes back where it was.
-            self.project = Some(current);
             return Err(port(error));
         }
         if current.loop_region() != next.loop_region()
@@ -81,6 +80,7 @@ impl<E: AudioEngine> SessionHandler<E> {
             // The graph is already in; a loop that cannot be set is reported, not fatal.
             tracing::warn!(%error, "the engine did not accept the restored loop region");
         }
+        self.sync_params(&current, &next);
         self.project = Some(next);
         Ok(current)
     }

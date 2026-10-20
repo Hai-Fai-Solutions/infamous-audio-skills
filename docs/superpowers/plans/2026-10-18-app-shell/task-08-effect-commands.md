@@ -18,7 +18,7 @@ Everything that edits effect chains, as commands with undo. Three engine facts s
 
 Task 16 makes the engine ignore `params` and `state` when it decides whether a chain changed, so a
 live parameter edit (which this task records in the project) does not rebuild chains on the next load.
-Until Task 16 lands the app still works; it only rebuilds more than necessary.
+Task 16 is merged: a chain is rebuilt only when the chain really changed.
 
 **Files:**
 - Create: `crates/application/src/session/effects.rs`
@@ -69,27 +69,45 @@ Run again: PASS.
 
 - [ ] **Step 2: Write the failing session tests**
 
-Append to the test module of `crates/application/src/session/mod.rs`:
+Append to the test module of `crates/application/src/session/mod.rs` (the imports of the test
+module grow by `ChainSection`, `ChainTarget`, `EffectKind`, `EffectSlot`, `EffectState` and
+`SlotId` from `infamous_domain` and by `EffectParam` from `crate::engine_ports`):
 
 ```rust
-    use infamous_domain::{ChainSection, ChainTarget, EffectKind, EffectState, SlotId};
-    use crate::engine_ports::EffectParam;
-
+    /// The insert chain of the only stem of `spec()`.
     fn insert() -> ChainTarget {
         ChainTarget::Stem(StemId(1), ChainSection::Insert)
     }
 
+    /// Adds an effect of `kind` to the insert chain and reports the events.
     fn add(h: &mut SessionHandler<FakeEngine>, kind: &str) -> Vec<Event> {
-        run(h, Command::AddEffect { target: insert(), kind: EffectKind(kind.into()), index: None }).unwrap()
+        run(
+            h,
+            Command::AddEffect {
+                target: insert(),
+                kind: EffectKind(kind.into()),
+                index: None,
+            },
+        )
+        .unwrap()
     }
 
+    /// The one parameter the fake compressor plugin has.
     fn threshold() -> EffectParam {
         EffectParam {
-            id: 7, name: "Threshold".into(), module: String::new(), min: -60.0, max: 0.0,
-            default: -18.0, value: -18.0, text: "-18 dB".into(), stepped: false,
+            id: 7,
+            name: "Threshold".into(),
+            module: String::new(),
+            min: -60.0,
+            max: 0.0,
+            default: -18.0,
+            value: -18.0,
+            text: "-18 dB".into(),
+            stepped: false,
         }
     }
 
+    /// A handler with one plugin effect (slot 1) that the fake engine knows about.
     fn with_compressor() -> (SessionHandler<FakeEngine>, FakeEngine) {
         let engine = FakeEngine::new()
             .with_effect_params(SlotId(1), vec![threshold()])
@@ -100,7 +118,8 @@ Append to the test module of `crates/application/src/session/mod.rs`:
         (h, engine)
     }
 
-    fn slot_of(h: &SessionHandler<FakeEngine>, id: u32) -> infamous_domain::EffectSlot {
+    /// The slot with `id` as the project holds it.
+    fn slot_of(h: &SessionHandler<FakeEngine>, id: u32) -> EffectSlot {
         h.project().unwrap().slot(SlotId(id)).unwrap().clone()
     }
 
@@ -111,7 +130,11 @@ Append to the test module of `crates/application/src/session/mod.rs`:
         let events = add(&mut h, "gain");
         assert_eq!(
             events[0],
-            Event::EffectAdded { slot: SlotId(1), target: insert(), index: 0 }
+            Event::EffectAdded {
+                slot: SlotId(1),
+                target: insert(),
+                index: 0
+            }
         );
         match engine.calls().into_iter().last().unwrap() {
             EngineCall::Load(graph) => assert_eq!(graph.stems[0].insert_slots.len(), 1),
@@ -123,8 +146,20 @@ Append to the test module of `crates/application/src/session/mod.rs`:
     fn structural_edits_report_the_whole_project_but_parameter_changes_do_not() {
         let (mut h, _) = with_compressor();
         let events = add(&mut h, "gain");
-        assert!(events.iter().any(|e| matches!(e, Event::ProjectChanged(p) if **p == *h.project().unwrap())));
-        let events = run(&mut h, Command::SetEffectParam { slot: SlotId(1), param: 7, value: -30.0 }).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::ProjectChanged(p) if **p == *h.project().unwrap()))
+        );
+        let events = run(
+            &mut h,
+            Command::SetEffectParam {
+                slot: SlotId(1),
+                param: 7,
+                value: -30.0,
+            },
+        )
+        .unwrap();
         assert!(!events.iter().any(|e| matches!(e, Event::ProjectChanged(_))));
     }
 
@@ -136,10 +171,29 @@ Append to the test module of `crates/application/src/session/mod.rs`:
             add(&mut h, "gain");
         }
         let calls = engine.calls().len();
-        let err = run(&mut h, Command::AddEffect { target: insert(), kind: EffectKind("gain".into()), index: None }).unwrap_err();
-        assert!(matches!(err, AppError::Project(infamous_domain::ProjectError::TooManySlots { .. })));
+        let err = run(
+            &mut h,
+            Command::AddEffect {
+                target: insert(),
+                kind: EffectKind("gain".into()),
+                index: None,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::Project(infamous_domain::ProjectError::TooManySlots { .. })
+        ));
         assert_eq!(engine.calls().len(), calls);
-        assert_eq!(h.project().unwrap().stem(StemId(1)).unwrap().insert_slots.len(), 8);
+        assert_eq!(
+            h.project()
+                .unwrap()
+                .stem(StemId(1))
+                .unwrap()
+                .insert_slots
+                .len(),
+            8
+        );
     }
 
     #[test]
@@ -148,11 +202,37 @@ Append to the test module of `crates/application/src/session/mod.rs`:
         run(&mut h, Command::LoadGraph(spec())).unwrap();
         add(&mut h, "a");
         add(&mut h, "b");
-        let moved = run(&mut h, Command::MoveEffect { slot: SlotId(1), index: 1 }).unwrap();
-        assert_eq!(moved[0], Event::EffectMoved { slot: SlotId(1), index: 1 });
+        let moved = run(
+            &mut h,
+            Command::MoveEffect {
+                slot: SlotId(1),
+                index: 1,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            moved[0],
+            Event::EffectMoved {
+                slot: SlotId(1),
+                index: 1
+            }
+        );
         assert_eq!(h.project().unwrap().slot_index(SlotId(1)), Some(1));
-        let bypassed = run(&mut h, Command::SetEffectBypass { slot: SlotId(2), bypassed: true }).unwrap();
-        assert_eq!(bypassed[0], Event::EffectBypassChanged { slot: SlotId(2), bypassed: true });
+        let bypassed = run(
+            &mut h,
+            Command::SetEffectBypass {
+                slot: SlotId(2),
+                bypassed: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            bypassed[0],
+            Event::EffectBypassChanged {
+                slot: SlotId(2),
+                bypassed: true
+            }
+        );
         assert!(slot_of(&h, 2).bypassed);
         let removed = run(&mut h, Command::RemoveEffect(SlotId(1))).unwrap();
         assert_eq!(removed[0], Event::EffectRemoved(SlotId(1)));
@@ -166,9 +246,19 @@ Append to the test module of `crates/application/src/session/mod.rs`:
         let calls = engine.calls().len();
         for command in [
             Command::RemoveEffect(SlotId(99)),
-            Command::SetEffectBypass { slot: SlotId(99), bypassed: true },
-            Command::MoveEffect { slot: SlotId(99), index: 0 },
-            Command::SetEffectParam { slot: SlotId(99), param: 1, value: 0.0 },
+            Command::SetEffectBypass {
+                slot: SlotId(99),
+                bypassed: true,
+            },
+            Command::MoveEffect {
+                slot: SlotId(99),
+                index: 0,
+            },
+            Command::SetEffectParam {
+                slot: SlotId(99),
+                param: 1,
+                value: 0.0,
+            },
         ] {
             assert_eq!(
                 run(&mut h, command).unwrap_err(),
@@ -182,7 +272,15 @@ Append to the test module of `crates/application/src/session/mod.rs`:
     fn effects_need_a_project() {
         let (mut h, _) = handler();
         assert_eq!(
-            run(&mut h, Command::AddEffect { target: ChainTarget::Master, kind: EffectKind("g".into()), index: None }).unwrap_err(),
+            run(
+                &mut h,
+                Command::AddEffect {
+                    target: ChainTarget::Master,
+                    kind: EffectKind("g".into()),
+                    index: None,
+                }
+            )
+            .unwrap_err(),
             AppError::NoProject
         );
     }
@@ -202,9 +300,23 @@ Append to the test module of `crates/application/src/session/mod.rs`:
     #[test]
     fn a_parameter_change_goes_to_the_engine_and_is_remembered_in_the_slot() {
         let (mut h, engine) = with_compressor();
-        let events = run(&mut h, Command::SetEffectParam { slot: SlotId(1), param: 7, value: -30.0 }).unwrap();
-        assert!(matches!(&events[0], Event::EffectParamChanged { slot, param } if *slot == SlotId(1) && param.value == -30.0));
-        assert!(engine.calls().contains(&EngineCall::SetEffectParam { slot: SlotId(1), param: 7, value: -30.0 }));
+        let events = run(
+            &mut h,
+            Command::SetEffectParam {
+                slot: SlotId(1),
+                param: 7,
+                value: -30.0,
+            },
+        )
+        .unwrap();
+        assert!(
+            matches!(&events[0], Event::EffectParamChanged { slot, param } if *slot == SlotId(1) && param.value == -30.0)
+        );
+        assert!(engine.calls().contains(&EngineCall::SetEffectParam {
+            slot: SlotId(1),
+            param: 7,
+            value: -30.0
+        }));
         assert_eq!(slot_of(&h, 1).params.get("Threshold"), Some(&-30.0));
     }
 
@@ -213,7 +325,15 @@ Append to the test module of `crates/application/src/session/mod.rs`:
         let (mut h, engine) = with_compressor();
         run(&mut h, Command::BeginGesture).unwrap();
         for v in [-20.0, -30.0, -40.0] {
-            run(&mut h, Command::SetEffectParam { slot: SlotId(1), param: 7, value: v }).unwrap();
+            run(
+                &mut h,
+                Command::SetEffectParam {
+                    slot: SlotId(1),
+                    param: 7,
+                    value: v,
+                },
+            )
+            .unwrap();
         }
         run(&mut h, Command::EndGesture).unwrap();
         assert_eq!(slot_of(&h, 1).params.get("Threshold"), Some(&-40.0));
@@ -221,7 +341,11 @@ Append to the test module of `crates/application/src/session/mod.rs`:
         assert_eq!(slot_of(&h, 1).params.get("Threshold"), None);
         assert_eq!(
             engine.calls().into_iter().last().unwrap(),
-            EngineCall::SetEffectParam { slot: SlotId(1), param: 7, value: -18.0 } // the plugin's default
+            EngineCall::SetEffectParam {
+                slot: SlotId(1),
+                param: 7,
+                value: -18.0
+            } // the plugin's default
         );
     }
 
@@ -229,13 +353,24 @@ Append to the test module of `crates/application/src/session/mod.rs`:
     fn live_state_is_captured_before_a_structural_reload() {
         let (mut h, engine) = with_compressor();
         add(&mut h, "gain");
-        match engine.calls().into_iter().filter(|c| matches!(c, EngineCall::Load(_))).last().unwrap() {
+        match engine
+            .calls()
+            .into_iter()
+            .rfind(|c| matches!(c, EngineCall::Load(_)))
+            .unwrap()
+        {
             EngineCall::Load(graph) => {
-                assert_eq!(graph.stems[0].insert_slots[0].state, Some(EffectState::new(b"live".to_vec())));
+                assert_eq!(
+                    graph.stems[0].insert_slots[0].state,
+                    Some(EffectState::new(b"live".to_vec()))
+                );
             }
             other => panic!("unexpected {other:?}"),
         }
-        assert_eq!(slot_of(&h, 1).state, Some(EffectState::new(b"live".to_vec())));
+        assert_eq!(
+            slot_of(&h, 1).state,
+            Some(EffectState::new(b"live".to_vec()))
+        );
     }
 
     #[test]
@@ -245,7 +380,9 @@ Append to the test module of `crates/application/src/session/mod.rs`:
         add(&mut h, "clap:com.example.gone");
         // pretend the project carried a state from its file
         let mut project = h.project().unwrap().clone();
-        project.set_slot_state(SlotId(1), Some(EffectState::new(vec![9, 9]))).unwrap();
+        project
+            .set_slot_state(SlotId(1), Some(EffectState::new(vec![9, 9])))
+            .unwrap();
         h.project = Some(project);
         add(&mut h, "gain");
         assert_eq!(slot_of(&h, 1).state, Some(EffectState::new(vec![9, 9])));
@@ -255,10 +392,19 @@ Append to the test module of `crates/application/src/session/mod.rs`:
     fn get_effect_params_reports_what_the_engine_lists() {
         let (mut h, _) = with_compressor();
         let events = run(&mut h, Command::GetEffectParams(SlotId(1))).unwrap();
-        assert_eq!(events, vec![Event::EffectParamsReported { slot: SlotId(1), params: vec![threshold()] }]);
+        assert_eq!(
+            events,
+            vec![Event::EffectParamsReported {
+                slot: SlotId(1),
+                params: vec![threshold()],
+            }]
+        );
         assert!(matches!(
             run(&mut h, Command::GetEffectParams(SlotId(5))),
-            Err(AppError::Port { port: "AudioEngine", .. })
+            Err(AppError::Port {
+                port: "AudioEngine",
+                ..
+            })
         ));
     }
 ```
@@ -295,6 +441,9 @@ use crate::event::Event;
 
 impl<E: AudioEngine> SessionHandler<E> {
     /// Edits the chains on a copy, brings the engine along with `load`, then commits and records.
+    ///
+    /// The edit runs on a copy of the project: when it is refused, or when the engine refuses
+    /// the new graph, the project, the history and the dirty flag are all left as they were.
     fn edit_chains(
         &mut self,
         edit: impl FnOnce(&mut Project) -> Result<Vec<Event>, ProjectError>,
@@ -309,17 +458,28 @@ impl<E: AudioEngine> SessionHandler<E> {
 
     /// The whole project as an event, for the UI to rebuild from.
     pub(super) fn project_changed(&self) -> Option<Event> {
-        self.project.clone().map(|p| Event::ProjectChanged(Box::new(p)))
+        self.project
+            .clone()
+            .map(|p| Event::ProjectChanged(Box::new(p)))
     }
 
+    /// Handles the commands that edit an effect chain.
     pub(super) fn handle_effect(&mut self, command: &Command) -> Result<Vec<Event>, AppError> {
         match command {
-            Command::AddEffect { target, kind, index } => {
+            Command::AddEffect {
+                target,
+                kind,
+                index,
+            } => {
                 let (target, kind, index) = (*target, kind.clone(), *index);
                 self.edit_chains(|p| {
                     let slot = p.add_slot(target, kind, index)?;
                     let at = p.slot_index(slot).unwrap_or(0);
-                    Ok(vec![Event::EffectAdded { slot, target, index: at }])
+                    Ok(vec![Event::EffectAdded {
+                        slot,
+                        target,
+                        index: at,
+                    }])
                 })
             }
             Command::RemoveEffect(slot) => {
@@ -343,10 +503,15 @@ impl<E: AudioEngine> SessionHandler<E> {
                     Ok(vec![Event::EffectBypassChanged { slot, bypassed }])
                 })
             }
-            Command::SetEffectParam { slot, param, value } => self.set_effect_param(*slot, *param, *value),
+            Command::SetEffectParam { slot, param, value } => {
+                self.set_effect_param(*slot, *param, *value)
+            }
             Command::GetEffectParams(slot) => {
                 let params = self.engine.effect_params(*slot).map_err(port)?;
-                Ok(vec![Event::EffectParamsReported { slot: *slot, params }])
+                Ok(vec![Event::EffectParamsReported {
+                    slot: *slot,
+                    params,
+                }])
             }
             other => Err(AppError::Port {
                 port: "SessionHandler",
@@ -355,17 +520,32 @@ impl<E: AudioEngine> SessionHandler<E> {
         }
     }
 
-    fn set_effect_param(&mut self, slot: SlotId, param: u32, value: f64) -> Result<Vec<Event>, AppError> {
+    /// Changes one parameter of a plugin effect: the live plugin first, then the project.
+    fn set_effect_param(
+        &mut self,
+        slot: SlotId,
+        param: u32,
+        value: f64,
+    ) -> Result<Vec<Event>, AppError> {
         let before = self.snapshot();
         let project = self.project.as_ref().ok_or(AppError::NoProject)?;
         if project.slot(slot).is_none() {
             return Err(ProjectError::UnknownSlot(slot).into());
         }
-        let changed = self.engine.set_effect_param(slot, param, value).map_err(port)?;
+        let changed = self
+            .engine
+            .set_effect_param(slot, param, value)
+            .map_err(port)?;
         if let Some(project) = self.project.as_mut() {
             project.set_slot_param(slot, changed.slot_key(), changed.value as f32)?;
         }
-        Ok(self.commit_edit(before, vec![Event::EffectParamChanged { slot, param: changed }]))
+        Ok(self.commit_edit(
+            before,
+            vec![Event::EffectParamChanged {
+                slot,
+                param: changed,
+            }],
+        ))
     }
 
     /// Copies the live state of every plugin effect into `project`; a slot the engine cannot
@@ -386,10 +566,14 @@ impl<E: AudioEngine> SessionHandler<E> {
     }
 
     /// After a `load` that kept a plugin instance alive, makes its live parameters match `next`
-    /// wherever `old` and `next` differ (undo and redo of parameter edits). A key `next` does not
-    /// have goes back to the plugin's default. Failures are logged, not fatal.
+    /// wherever `old` and `next` differ (undo and redo of parameter edits). A key `next` does
+    /// not have goes back to the plugin's default. Failures are logged, not fatal.
     pub(super) fn sync_params(&mut self, old: &Project, next: &Project) {
-        for slot in next.graph().slots().filter(|s| s.kind.plugin_id().is_some()) {
+        for slot in next
+            .graph()
+            .slots()
+            .filter(|s| s.kind.plugin_id().is_some())
+        {
             let Some(before) = old.slot(slot.id).filter(|b| b.kind == slot.kind) else {
                 continue;
             };
@@ -422,13 +606,25 @@ before the `other =>` arm.
 Rewrite `apply_project` in `session/history.rs`:
 
 ```rust
+    /// Makes `next` the project and brings the engine in step; returns the replaced project.
+    ///
+    /// The engine is asked first: when it refuses the new graph, the project, the history and
+    /// the dirty flag are all left as they were. The live state of the plugin effects is
+    /// captured before the load, so a chain that is rebuilt starts from the state the plugin
+    /// really has, and the parameters of a plugin that stayed alive are restored afterwards.
     pub(super) fn apply_project(&mut self, mut next: Project) -> Result<Project, AppError> {
-        let current = self.project.clone().ok_or(AppError::NoProject)?;
+        let Some(current) = self.project.clone() else {
+            return Err(AppError::NoProject);
+        };
         self.capture_states(&mut next);
-        self.engine.load(&next.graph()).map_err(port)?;
+        if let Err(error) = self.engine.load(&next.graph()) {
+            // The engine kept its old graph: the project goes back where it was.
+            return Err(port(error));
+        }
         if current.loop_region() != next.loop_region()
             && let Err(error) = self.engine.set_loop(next.loop_region())
         {
+            // The graph is already in; a loop that cannot be set is reported, not fatal.
             tracing::warn!(%error, "the engine did not accept the restored loop region");
         }
         self.sync_params(&current, &next);
@@ -439,6 +635,10 @@ Rewrite `apply_project` in `session/history.rs`:
 
 (`Project::graph()` of `next` must not move out of it before `self.project = Some(next)`: it takes
 `&self`, fine.)
+
+The project is **cloned**, not taken out of `self`, so a refused load leaves the project exactly
+where it was — there is no put-back to get wrong. A command that fails changes nothing: the
+project, the history, the engine and the dirty flag all stay as they were.
 
 - [ ] **Step 6: Run to verify they pass**
 

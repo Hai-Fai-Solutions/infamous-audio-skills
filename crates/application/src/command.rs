@@ -1,6 +1,6 @@
 //! Commands: the single way to ask the application to do something (spec section 2).
 
-use infamous_domain::{GraphSpec, LoopRegion, PluginId, StemId};
+use infamous_domain::{ChainTarget, EffectKind, GraphSpec, LoopRegion, PluginId, SlotId, StemId};
 use infamous_units::{Db, FrameCount};
 
 use crate::diagnostics::{LogQuery, LogSettings};
@@ -101,6 +101,42 @@ pub enum Command {
     Undo,
     /// Redo the last undone step.
     Redo,
+    /// Add an effect to a chain; `index` `None` appends it.
+    AddEffect {
+        /// The chain to add it to.
+        target: ChainTarget,
+        /// The effect to instantiate.
+        kind: EffectKind,
+        /// Where in the chain it goes; `None` appends it.
+        index: Option<usize>,
+    },
+    /// Take an effect out of its chain.
+    RemoveEffect(SlotId),
+    /// Move an effect inside its own chain.
+    MoveEffect {
+        /// The effect to move.
+        slot: SlotId,
+        /// Its new position.
+        index: usize,
+    },
+    /// Bypass or engage an effect.
+    SetEffectBypass {
+        /// The effect.
+        slot: SlotId,
+        /// Whether it is skipped.
+        bypassed: bool,
+    },
+    /// Change one parameter of a plugin effect.
+    SetEffectParam {
+        /// The effect.
+        slot: SlotId,
+        /// The parameter id inside the plugin.
+        param: u32,
+        /// The new value, in the plugin's own units.
+        value: f64,
+    },
+    /// Report the parameters of a plugin effect.
+    GetEffectParams(SlotId),
 }
 
 impl Command {
@@ -131,6 +167,12 @@ impl Command {
             Self::EndGesture => "EndGesture",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
+            Self::AddEffect { .. } => "AddEffect",
+            Self::RemoveEffect(_) => "RemoveEffect",
+            Self::MoveEffect { .. } => "MoveEffect",
+            Self::SetEffectBypass { .. } => "SetEffectBypass",
+            Self::SetEffectParam { .. } => "SetEffectParam",
+            Self::GetEffectParams(_) => "GetEffectParams",
         }
     }
 

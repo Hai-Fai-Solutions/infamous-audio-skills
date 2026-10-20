@@ -30,6 +30,9 @@ pub enum AppError {
     /// An edit of the project was refused.
     #[error("{0}")]
     Project(ProjectError),
+    /// The command needs an open project.
+    #[error("no project is open")]
+    NoProject,
 }
 
 impl From<ProjectError> for AppError {
