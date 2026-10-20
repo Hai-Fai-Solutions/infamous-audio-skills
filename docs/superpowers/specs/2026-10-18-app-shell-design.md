@@ -1,6 +1,6 @@
 # App Shell — Vizia desktop app, projects, undo, jobs, diagnostics MCP (sub-project 4)
 
-**Date:** 2026-10-18 · **Branch:** `design/rust-rewrite` · **Status:** draft for review (plan written 2026-10-18)
+**Date:** 2026-10-18 · **Branch:** `design/rust-rewrite` · **Status:** implemented; see the review
 **Depends on:** sub-project 1 (engine, merged), 2 (plugin SDK and CLAP host, merged), 3 (`ui-kit`,
 planned in `plans/2026-10-16-ui-kit/`, **must be merged before this plan starts**)
 **Plan:** `plans/2026-10-18-app-shell/`
