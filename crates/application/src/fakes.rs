@@ -18,6 +18,7 @@ use crate::job_ports::{
     ExportJob, ImportRequest, ImportedStem, JobContext, JobEvent, JobFailure, JobId, JobKind,
     JobRunner, JobSpec, MixExporter, StemImporter,
 };
+use crate::legacy_ports::{LegacyPlan, LegacyScanner};
 use crate::plugin_ports::{
     LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PluginStatus,
 };
@@ -1379,5 +1380,44 @@ impl MixExporter for FakeMixExporter {
             true_peak_db: -1.0,
             gain_db: 0.0,
         })
+    }
+}
+
+/// `LegacyScanner` returning a canned plan; clones share state.
+#[derive(Clone)]
+pub struct FakeLegacyScanner {
+    plan: LegacyPlan,
+    failing: Rc<RefCell<Option<String>>>,
+    scanned: Rc<RefCell<Vec<PathBuf>>>,
+}
+
+impl FakeLegacyScanner {
+    /// A scanner that returns `plan` for any folder.
+    pub fn new(plan: LegacyPlan) -> Self {
+        Self {
+            plan,
+            failing: Rc::default(),
+            scanned: Rc::default(),
+        }
+    }
+
+    /// Later scans fail with `message`.
+    pub fn fail_with(&self, message: &str) {
+        *self.failing.borrow_mut() = Some(message.to_owned());
+    }
+
+    /// Folders scanned so far.
+    pub fn scanned(&self) -> Vec<PathBuf> {
+        self.scanned.borrow().clone()
+    }
+}
+
+impl LegacyScanner for FakeLegacyScanner {
+    fn scan(&self, source: &Path) -> Result<LegacyPlan, PortError> {
+        if let Some(message) = self.failing.borrow().clone() {
+            return Err(PortError(message));
+        }
+        self.scanned.borrow_mut().push(source.to_path_buf());
+        Ok(self.plan.clone())
     }
 }

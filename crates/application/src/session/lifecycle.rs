@@ -50,6 +50,20 @@ impl<E: AudioEngine> SessionHandler<E> {
         rate: SampleRate,
     ) -> Result<Vec<Event>, AppError> {
         self.refuse_unsaved()?;
+        self.create_and_install(name, parent, rate)
+    }
+
+    /// Creates a project folder and opens the new project, without asking about the
+    /// unsaved changes of the project that is open.
+    ///
+    /// The legacy import uses this: it has already refused the command when the open
+    /// project had unsaved changes, and it creates the new project the way a user would.
+    pub(super) fn create_and_install(
+        &mut self,
+        name: &ProjectName,
+        parent: &Path,
+        rate: SampleRate,
+    ) -> Result<Vec<Event>, AppError> {
         // The project that is open now is left behind: the files of the stems that were
         // removed from it are not needed any more.
         self.forget_removed_audio();

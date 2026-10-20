@@ -213,6 +213,15 @@ pub enum Command {
     CancelJob(JobId),
     /// Render the mix to a file; the render runs as a background job.
     ExportMix(Box<ExportRequest>),
+    /// Import an old Python project into a new project.
+    ImportLegacyProject {
+        /// The old project folder that is read.
+        source: PathBuf,
+        /// The folder the new project folder is created in.
+        parent: PathBuf,
+        /// The sample rate of the new project.
+        sample_rate: SampleRate,
+    },
 }
 
 impl Command {
@@ -264,6 +273,7 @@ impl Command {
             Self::JobUpdate(_) => "JobUpdate",
             Self::CancelJob(_) => "CancelJob",
             Self::ExportMix(_) => "ExportMix",
+            Self::ImportLegacyProject { .. } => "ImportLegacyProject",
         }
     }
 
