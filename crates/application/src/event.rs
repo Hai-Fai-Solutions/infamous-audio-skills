@@ -1,5 +1,7 @@
 //! Events: what happened as a result of a command. The UI updates only from events.
 
+use std::path::PathBuf;
+
 use infamous_domain::{ChainTarget, LoopRegion, PluginId, Project, SlotId, StemId, StemMix};
 use infamous_units::FrameCount;
 
@@ -103,4 +105,29 @@ pub enum Event {
         /// Its parameters, with their current values.
         params: Vec<EffectParam>,
     },
+    /// A project was opened.
+    ProjectOpened {
+        /// The open project.
+        project: Box<Project>,
+        /// The folder it lives in.
+        path: PathBuf,
+        /// Whether the folder may not be written.
+        read_only: bool,
+    },
+    /// An autosave is newer than the stored project: recovery is offered.
+    RecoveryAvailable {
+        /// The folder to recover.
+        path: PathBuf,
+    },
+    /// The project was written to its folder.
+    ProjectSaved {
+        /// The folder it was written to.
+        path: PathBuf,
+    },
+    /// The autosave copy of the project was written.
+    Autosaved,
+    /// The project was closed.
+    ProjectClosed,
+    /// The project gained or lost unsaved changes.
+    DirtyChanged(bool),
 }

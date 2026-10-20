@@ -23,8 +23,12 @@ use crate::source_ports::{
     AudioDecoder, CacheWriter, CancelToken, ContentHash, DecodeStream, DecodedInfo, Resampler,
     ResamplerFactory, SourceCache, SourceInfo,
 };
+use crate::storage_ports::{
+    CacheLocation, OpenMode, OpenedProject, ProjectRepository, StorageError,
+};
 use infamous_domain::{
-    CacheKey, Channels, EffectState, GraphSpec, LoopRegion, PluginId, SlotId, StemId, StemMix,
+    CacheKey, Channels, EffectState, GraphSpec, LoopRegion, PluginId, Project, SlotId, StemId,
+    StemMix,
 };
 use infamous_units::{FrameCount, SampleRate};
 
@@ -669,6 +673,172 @@ impl OutputFileFactory for FakeOutputFactory {
         Ok(Box::new(FakeOutputFile {
             captured: Arc::clone(&self.captured),
         }))
+    }
+}
+
+/// What a [`FakeProjectRepository`] was asked to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RepositoryCall {
+    /// `create` under this parent.
+    Create(PathBuf),
+    /// `open`.
+    Open {
+        /// The folder that was opened.
+        path: PathBuf,
+        /// How it was opened.
+        mode: OpenMode,
+        /// Whether the autosave copy was asked for.
+        recover: bool,
+    },
+    /// `save`.
+    Save,
+    /// `autosave`.
+    Autosave,
+    /// `close`.
+    Close,
+    /// `remove_audio`.
+    RemoveAudio(String),
+}
+
+/// `ProjectRepository` that remembers its calls; clones share state.
+#[derive(Debug, Clone, Default)]
+pub struct FakeProjectRepository {
+    calls: Rc<RefCell<Vec<RepositoryCall>>>,
+    saved: Rc<RefCell<Option<Project>>>,
+    autosaved: Rc<RefCell<Option<Project>>>,
+    to_open: Rc<RefCell<Option<OpenedProject>>>,
+    failure: Rc<RefCell<Option<StorageError>>>,
+}
+
+impl FakeProjectRepository {
+    /// A repository that accepts everything.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The next `open` returns this.
+    pub fn will_open(&self, opened: OpenedProject) {
+        *self.to_open.borrow_mut() = Some(opened);
+    }
+
+    /// Every later call fails with `error` until `clear_failure`.
+    pub fn fail_with(&self, error: StorageError) {
+        *self.failure.borrow_mut() = Some(error);
+    }
+
+    /// Stops failing.
+    pub fn clear_failure(&self) {
+        *self.failure.borrow_mut() = None;
+    }
+
+    /// Calls so far.
+    pub fn calls(&self) -> Vec<RepositoryCall> {
+        self.calls.borrow().clone()
+    }
+
+    /// The project of the last successful `save`.
+    pub fn last_saved(&self) -> Option<Project> {
+        self.saved.borrow().clone()
+    }
+
+    /// The project of the last successful `autosave`.
+    pub fn last_autosaved(&self) -> Option<Project> {
+        self.autosaved.borrow().clone()
+    }
+
+    fn record(&self, call: RepositoryCall) -> Result<(), StorageError> {
+        self.calls.borrow_mut().push(call);
+        match self.failure.borrow().clone() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+impl ProjectRepository for FakeProjectRepository {
+    fn create(&self, parent: &Path, project: &Project) -> Result<PathBuf, StorageError> {
+        self.record(RepositoryCall::Create(parent.to_path_buf()))?;
+        Ok(parent.join(project.name().folder_name()))
+    }
+
+    fn open(
+        &self,
+        path: &Path,
+        mode: OpenMode,
+        recover: bool,
+    ) -> Result<OpenedProject, StorageError> {
+        self.record(RepositoryCall::Open {
+            path: path.to_path_buf(),
+            mode,
+            recover,
+        })?;
+        self.to_open
+            .borrow()
+            .clone()
+            .ok_or_else(|| StorageError::NotFound {
+                path: path.to_path_buf(),
+            })
+    }
+
+    fn save(&self, project: &Project) -> Result<(), StorageError> {
+        self.record(RepositoryCall::Save)?;
+        *self.saved.borrow_mut() = Some(project.clone());
+        Ok(())
+    }
+
+    fn autosave(&self, project: &Project) -> Result<(), StorageError> {
+        self.record(RepositoryCall::Autosave)?;
+        *self.autosaved.borrow_mut() = Some(project.clone());
+        Ok(())
+    }
+
+    fn close(&self) {
+        self.calls.borrow_mut().push(RepositoryCall::Close);
+    }
+
+    fn audio_dir(&self) -> Result<PathBuf, StorageError> {
+        Ok(PathBuf::from("/fake/project/audio"))
+    }
+
+    fn cache_dir(&self) -> Result<PathBuf, StorageError> {
+        Ok(PathBuf::from("/fake/project/cache"))
+    }
+
+    fn resolve_audio(&self, relative: &str) -> Result<PathBuf, StorageError> {
+        Ok(PathBuf::from("/fake/project").join(relative))
+    }
+
+    fn remove_audio(&self, relative: &str) -> Result<(), StorageError> {
+        self.record(RepositoryCall::RemoveAudio(relative.to_owned()))
+    }
+}
+
+/// `CacheLocation` that remembers every directory it was pointed at; clones share state.
+#[derive(Debug, Clone, Default)]
+pub struct FakeCacheLocation {
+    history: Arc<Mutex<Vec<Option<PathBuf>>>>,
+}
+
+impl FakeCacheLocation {
+    /// A location that was never pointed anywhere.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The directory it points at now.
+    pub fn current(&self) -> Option<PathBuf> {
+        locked(&self.history).last().cloned().flatten()
+    }
+
+    /// Every directory it was pointed at, oldest first.
+    pub fn history(&self) -> Vec<Option<PathBuf>> {
+        locked(&self.history).clone()
+    }
+}
+
+impl CacheLocation for FakeCacheLocation {
+    fn use_directory(&self, directory: Option<PathBuf>) {
+        locked(&self.history).push(directory);
     }
 }
 
