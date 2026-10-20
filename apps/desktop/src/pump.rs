@@ -131,14 +131,24 @@ impl Pump {
     /// an error in the status line, so no view has to handle the error itself. The result
     /// is `true` when the command succeeded.
     pub fn run(&mut self, command: Command) -> bool {
+        self.run_with_events(command).is_some()
+    }
+
+    /// Runs a command, applies what it produced to the model and hands the events back.
+    ///
+    /// A view that has to know what a command did — the rack, which looks for the slot a
+    /// new effect got — uses this; everything else uses [`Pump::run`]. A command that
+    /// fails produces no events and becomes an error in the status line, exactly as
+    /// [`Pump::run`] does.
+    pub fn run_with_events(&mut self, command: Command) -> Option<Vec<Event>> {
         match self.runtime.execute(command) {
             Ok(events) => {
                 self.apply_all(&events);
-                true
+                Some(events)
             }
             Err(error) => {
                 self.model.set_status(Severity::Error, error.to_string());
-                false
+                None
             }
         }
     }
@@ -360,6 +370,32 @@ mod tests {
         assert_eq!(p.model().project.as_ref().unwrap().name, "Song");
         assert!(p.run(Command::SaveProject), "saving a fresh project works");
         assert!(!p.run(Command::RemoveStem(StemId(9))));
+        assert_eq!(
+            p.model().status.as_ref().unwrap().severity,
+            crate::model::Severity::Error
+        );
+    }
+
+    #[test]
+    fn a_command_that_succeeds_reports_what_it_produced() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = pump(root.path());
+        new_project(&mut p, root.path());
+        let events = p
+            .run_with_events(Command::SetSafetyLimiter(false))
+            .expect("the command succeeded");
+        assert!(
+            events.contains(&Event::SafetyLimiterChanged(false)),
+            "the events of the command come back: {events:?}"
+        );
+    }
+
+    #[test]
+    fn a_command_that_fails_reports_nothing_and_becomes_a_status_line() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = pump(root.path());
+        new_project(&mut p, root.path());
+        assert!(p.run_with_events(Command::RemoveStem(StemId(9))).is_none());
         assert_eq!(
             p.model().status.as_ref().unwrap().severity,
             crate::model::Severity::Error
