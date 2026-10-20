@@ -210,6 +210,27 @@ pub struct NativeEngine<B: AudioBackend> {
     running: Option<Running>,
     /// Where the running stream's shared values live; the telemetry handle reads them.
     telemetry: SharedCell,
+    /// The recovery of a lost device, waiting to be carried out.
+    ///
+    /// The recovery opens the device and builds the plugin instances again, which takes
+    /// as long as the device needs — and that is far too long for the heartbeat of the
+    /// app. The poll only *arms* the recovery; it is carried out by
+    /// [`NativeEngine::recover_device`], which the app calls at a lower rate.
+    pending_recovery: Option<Recovery>,
+}
+
+/// What the recovery of a lost device needs to start the engine again.
+struct Recovery {
+    /// Where the transport was.
+    position: u64,
+    /// Whether the transport was playing.
+    playing: bool,
+    /// The loop region of the transport.
+    region: Option<(u64, u64)>,
+    /// The caller's spec: the graph the engine was asked to run.
+    baseline: GraphSpec,
+    /// The spec with the values the plugin instances held.
+    snapshot: GraphSpec,
 }
 
 fn port(e: impl std::fmt::Display) -> PortError {
@@ -600,6 +621,7 @@ impl<B: AudioBackend> NativeEngine<B> {
             prefetcher,
             running: None,
             telemetry: SharedCell::default(),
+            pending_recovery: None,
         }
     }
 
@@ -967,10 +989,14 @@ impl<B: AudioBackend> NativeEngine<B> {
         Ok(())
     }
 
-    /// Housekeeping: drops retired objects, reports counters and recovers from a lost device.
+    /// Housekeeping: drops retired objects and reports counters.
+    ///
+    /// A lost device is only *reported* here: the recovery opens the device again and
+    /// builds the plugin instances again, which takes as long as the device needs. That
+    /// is far too long for the heartbeat of the app, so the poll arms the recovery
+    /// ([`NativeEngine::recover_device`] carries it out) and goes on.
     pub fn poll(&mut self) -> Vec<EngineEvent> {
         let mut events = Vec::new();
-        let mut recover = None;
         if let Some(running) = self.running.as_mut() {
             while running.retired.pop().is_ok() {}
             running.graveyard.retain(SlotControls::in_use);
@@ -1041,7 +1067,7 @@ impl<B: AudioBackend> NativeEngine<B> {
                 // left, and dropping it would leave a latency change silently wrong.
                 rebuild_restarted(running, &self.registry, &restarts, &mut events);
             }
-            if running.lost.load(Ordering::Relaxed) {
+            if running.lost.load(Ordering::Relaxed) && self.pending_recovery.is_none() {
                 events.push(EngineEvent::DeviceLost);
                 // The instances are about to be thrown away: take what they hold now (I1).
                 // `baseline` stays the caller's spec — see the `same_effects` doc.
@@ -1049,13 +1075,15 @@ impl<B: AudioBackend> NativeEngine<B> {
                 let mut snapshot = baseline.clone();
                 let slots: Vec<SlotId> = running.controls.keys().copied().collect();
                 carry_current_values(&mut snapshot, &mut running.controls, &slots);
-                recover = Some((
-                    running.shared.position.load(Ordering::Relaxed),
-                    running.shared.playing.load(Ordering::Relaxed),
-                    running.loop_region,
+                // The recovery waits for the app to ask for it: it must not run inside
+                // the heartbeat of the window.
+                self.pending_recovery = Some(Recovery {
+                    position: running.shared.position.load(Ordering::Relaxed),
+                    playing: running.shared.playing.load(Ordering::Relaxed),
+                    region: running.loop_region,
                     baseline,
                     snapshot,
-                ));
+                });
             }
         }
         // Spec §5: at most one underrun/xrun warning per second; the events are returned every poll.
@@ -1087,35 +1115,58 @@ impl<B: AudioBackend> NativeEngine<B> {
                 _ => {}
             }
         }
-        if let Some((position, playing, region, baseline, snapshot)) = recover {
-            // Recover into a temporary flag so the user's configured device name is not lost.
-            let recover_device = self.config.device.clone();
-            self.config.device = None;
-            self.running = None;
-            self.set_telemetry(None);
-            match self.start(&snapshot, Some((position, playing, region))) {
-                Ok(()) => {
-                    self.config.device = recover_device;
-                    // The instances were built from the snapshot; later `load`s diff against
-                    // the caller's spec, so put that back (see `same_effects`).
-                    if let Some(running) = self.running.as_mut() {
-                        running.spec = baseline;
-                    }
-                    let (sample_rate, resampling) = self
-                        .running
-                        .as_ref()
-                        .map_or((0, false), |r| (r.device.sample_rate, r.resampling));
-                    tracing::info!(sample_rate, resampling, "audio device recovered");
-                    events.push(EngineEvent::DeviceRecovered {
-                        sample_rate,
-                        resampling,
-                    });
+        events
+    }
+
+    /// Recovers from a lost device, if one is waiting.
+    ///
+    /// The recovery opens the device again and builds the plugin instances again. It
+    /// takes as long as the device needs, so it must not run inside the heartbeat of the
+    /// app: the poll only reports the loss, and the app asks for the recovery at a
+    /// lower rate.
+    ///
+    /// The plugin instances are built on the thread that asks for the recovery, which is
+    /// the thread that owns the engine: a CLAP instance belongs to one thread for its
+    /// whole life (spec S5).
+    pub fn recover_device(&mut self) -> Vec<EngineEvent> {
+        let Some(Recovery {
+            position,
+            playing,
+            region,
+            baseline,
+            snapshot,
+        }) = self.pending_recovery.take()
+        else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        // Recover into a temporary flag so the user's configured device name is not lost.
+        let recover_device = self.config.device.clone();
+        self.config.device = None;
+        self.running = None;
+        self.set_telemetry(None);
+        match self.start(&snapshot, Some((position, playing, region))) {
+            Ok(()) => {
+                self.config.device = recover_device;
+                // The instances were built from the snapshot; later `load`s diff against
+                // the caller's spec, so put that back (see `same_effects`).
+                if let Some(running) = self.running.as_mut() {
+                    running.spec = baseline;
                 }
-                Err(e) => {
-                    self.config.device = recover_device;
-                    tracing::error!(error = %e, "audio device recovery failed");
-                    events.push(EngineEvent::RecoveryFailed(e.0));
-                }
+                let (sample_rate, resampling) = self
+                    .running
+                    .as_ref()
+                    .map_or((0, false), |r| (r.device.sample_rate, r.resampling));
+                tracing::info!(sample_rate, resampling, "audio device recovered");
+                events.push(EngineEvent::DeviceRecovered {
+                    sample_rate,
+                    resampling,
+                });
+            }
+            Err(e) => {
+                self.config.device = recover_device;
+                tracing::error!(error = %e, "audio device recovery failed");
+                events.push(EngineEvent::RecoveryFailed(e.0));
             }
         }
         events
@@ -1388,6 +1439,10 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
 
     fn poll_notices(&mut self) -> Vec<EngineNotice> {
         self.poll().into_iter().map(notice).collect()
+    }
+
+    fn recover_device(&mut self) -> Vec<EngineNotice> {
+        self.recover_device().into_iter().map(notice).collect()
     }
 
     fn health(&self) -> EngineHealth {
@@ -2146,6 +2201,9 @@ mod tests {
         let (mut e, backend) = fake_engine_with_backend(plugin);
         backend.lose_device();
         let events = e.poll();
+        assert!(events.contains(&EngineEvent::DeviceLost), "{events:?}");
+        // The recovery is not part of the poll: the app asks for it separately.
+        let events = e.recover_device();
         assert!(
             events
                 .iter()
@@ -2174,6 +2232,7 @@ mod tests {
         let (mut e, backend) = fake_engine_with_backend(plugin);
         backend.lose_device();
         e.poll();
+        e.recover_device();
         let created = created.lock().unwrap();
         assert_eq!(created.len(), 2);
         assert!(created[1].state.is_none());
@@ -2198,6 +2257,7 @@ mod tests {
         let caller_spec = e.running.as_ref().unwrap().spec.clone();
         backend.lose_device();
         e.poll();
+        e.recover_device();
         assert_eq!(created.lock().unwrap().len(), 2);
         e.load(&caller_spec).unwrap();
         assert_eq!(
@@ -2288,8 +2348,22 @@ mod tests {
         backend.drive(2_560);
         let before = e.health().position.0;
         backend.lose_device();
+        // The poll only reports the loss: the recovery waits for the app to ask for it,
+        // because opening the device again takes as long as the device needs.
         let events = e.poll();
         assert!(events.contains(&EngineEvent::DeviceLost), "{events:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|ev| matches!(ev, EngineEvent::DeviceRecovered { .. })),
+            "the poll recovered the device: {events:?}"
+        );
+        assert_eq!(
+            backend.opened_requests().len(),
+            1,
+            "the device was opened again"
+        );
+        let events = e.recover_device();
         assert!(
             events
                 .iter()
@@ -2299,6 +2373,21 @@ mod tests {
         assert_eq!(backend.opened_requests().len(), 2);
         drive_until_sound(&backend, 256);
         assert!(e.health().position.0 >= before.saturating_sub(1_000));
+    }
+
+    /// The loss is reported once, not on every poll: the app would show the warning over
+    /// and over while it waits for the recovery.
+    #[test]
+    fn a_lost_device_is_reported_once_while_the_recovery_waits() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.2; 50_000])],
+            backend.clone(),
+        );
+        e.load(&one_stem(50_000)).unwrap();
+        backend.lose_device();
+        assert!(e.poll().contains(&EngineEvent::DeviceLost));
+        assert!(!e.poll().contains(&EngineEvent::DeviceLost));
     }
 
     #[test]
@@ -2313,6 +2402,7 @@ mod tests {
         backend.lose_device();
         let events = e.poll();
         assert!(events.contains(&EngineEvent::DeviceLost));
+        let events = e.recover_device();
         assert!(
             events
                 .iter()

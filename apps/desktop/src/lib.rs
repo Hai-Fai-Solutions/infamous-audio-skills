@@ -32,6 +32,7 @@ pub mod shortcuts;
 pub mod transport;
 #[cfg(feature = "gui")]
 pub mod ui;
+pub mod writer;
 
 pub use bootstrap::{Options, Runtime, build};
 pub use catalog::SharedCatalog;

@@ -8,12 +8,17 @@
 //! 3. read the telemetry (the meters, the playhead, the health) and apply it;
 //! 4. autosave the project when it has been dirty for five seconds;
 //! 5. write the status snapshot the diagnostics server reads;
-//! 6. apply every event the tick produced to the model.
+//! 6. report the writes that failed;
+//! 7. apply every event the tick produced to the model.
 //!
 //! **Nothing in a tick waits.** The pump never blocks on a job, on a channel, on a file or
 //! on the engine: the jobs run on worker threads and the pump only takes what has already
 //! arrived. The meters and the playhead keep moving while a job runs (spec S12, review
-//! focus 9).
+//! focus 9). The files are no exception: the tick only *arms* the autosave and the status
+//! write, and the writer thread carries them out — an `fsync` on a slow disk takes as long
+//! as it takes. The engine is asked what happened, but it is not asked to *do* anything
+//! that takes time: the recovery of a lost device belongs to [`Pump::maintenance`], which
+//! the window calls at a lower rate.
 //!
 //! The pump also owns the *user command path*: [`Pump::run`] executes a command, applies
 //! the events to the model and turns an error into a status line. It is the single place
@@ -21,11 +26,12 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use infamous_adapter_mcp::{AppStatus, EngineStatus, JobStatus, ProjectStatus, write_status};
+use infamous_adapter_mcp::{AppStatus, EngineStatus, JobStatus, ProjectStatus};
 use infamous_application::{AppError, Command, EngineTelemetry, Event};
 
 use crate::bootstrap::Runtime;
 use crate::model::{AppModel, Severity};
+use crate::writer::{STATUS_WRITE, StatusWrite};
 
 /// How often a dirty project is autosaved.
 pub const AUTOSAVE_EVERY: Duration = Duration::from_secs(5);
@@ -75,8 +81,6 @@ pub struct Pump {
     last_autosave: Option<Instant>,
     /// When the status file was last written.
     last_status: Option<Instant>,
-    /// Whether the last write of the status file failed.
-    status_failed: bool,
     /// The error of the last command that failed.
     last_error: Option<AppError>,
 }
@@ -91,7 +95,6 @@ impl Pump {
             dirty_since: None,
             last_autosave: None,
             last_status: None,
-            status_failed: false,
             last_error: None,
         }
     }
@@ -108,6 +111,8 @@ impl Pump {
         events.extend(self.runtime.drain_jobs());
 
         // 2. what happened inside the engine since the last tick.
+        //    A device that was lost is only reported here: the recovery of the device
+        //    belongs to `maintenance`, which runs at a lower rate.
         match self.runtime.execute(Command::PollEngine) {
             Ok(produced) => events.extend(produced),
             Err(error) => tracing::warn!(%error, "the engine could not be polled"),
@@ -124,7 +129,10 @@ impl Pump {
         // 5. the status snapshot the diagnostics server reads.
         self.publish_status(now);
 
-        // 6. everything the tick produced reaches the model.
+        // 6. the writes that failed since the last tick.
+        self.report_write_failures();
+
+        // 7. everything the tick produced reaches the model.
         self.apply_all(&events);
     }
 
@@ -135,6 +143,22 @@ impl Pump {
     /// is `true` when the command succeeded.
     pub fn run(&mut self, command: Command) -> bool {
         self.run_with_events(command).is_some()
+    }
+
+    /// The slow half of the heartbeat.
+    ///
+    /// Everything here may take as long as it needs, which is why it is **not** part of
+    /// the 30 Hz tick: the recovery of a lost device opens the device again and builds
+    /// the plugin instances again, and a device can take seconds to open. The window
+    /// calls this at a lower rate than it ticks.
+    ///
+    /// The recovery is built on the thread that owns the engine — the main thread — so
+    /// that the plugin instances belong to it for their whole life (spec S5).
+    pub fn maintenance(&mut self) {
+        match self.runtime.execute(Command::RecoverDevice) {
+            Ok(produced) => self.apply_all(&produced),
+            Err(error) => tracing::warn!(%error, "the device could not be recovered"),
+        }
     }
 
     /// Runs a command, applies what it produced to the model and hands the events back.
@@ -231,8 +255,13 @@ impl Pump {
 
     /// Writes the status snapshot, about once a second.
     ///
-    /// A failure is logged once per streak and never shown: the status file is for the
-    /// diagnostics server, not for the user.
+    /// The snapshot is only **armed** here: the write itself — the `fsync` and the
+    /// rename — is carried out by the writer thread. A slow disk must not stop the
+    /// window from repainting (spec S12).
+    ///
+    /// A failure is reported by the writer and shown the next time the tick runs; the
+    /// status file is for the diagnostics server, not for the user, so its failures are
+    /// only logged.
     fn publish_status(&mut self, now: Instant) {
         if self
             .last_status
@@ -243,18 +272,26 @@ impl Pump {
         self.last_status = Some(now);
         let status = self.status_snapshot();
         let path = self.runtime.paths.status_file.clone();
-        match write_status(&path, &status) {
-            Ok(()) => self.status_failed = false,
-            Err(error) => {
-                if !self.status_failed {
-                    tracing::warn!(
-                        %error,
-                        path = %path.display(),
-                        "the status file could not be written"
-                    );
-                }
-                self.status_failed = true;
+        self.runtime
+            .writer()
+            .enqueue(Box::new(StatusWrite::new(path, status)));
+    }
+
+    /// Reports the writes that failed.
+    ///
+    /// A write is carried out by the writer thread, so its failure is only known after
+    /// the tick that armed it. The autosave is worth a word in the status line; the
+    /// status file is not: it is for the diagnostics server.
+    fn report_write_failures(&mut self) {
+        for failure in self.runtime.writer().take_failures() {
+            if failure.label == STATUS_WRITE {
+                tracing::warn!(reason = %failure.reason, "the status file could not be written");
+                continue;
             }
+            self.model.set_status(
+                Severity::Warning,
+                format!("{} failed: {}", failure.label, failure.reason),
+            );
         }
     }
 
@@ -308,7 +345,7 @@ mod tests {
     use crate::bootstrap::{Options, build};
     use crate::paths::Paths;
     use infamous_adapter_mcp::{StatusReading, read_status};
-    use infamous_application::{JobFailure, JobKind, JobSpec};
+    use infamous_application::{JobFailure, JobKind, JobSpec, PreparedWrite, WriteQueue};
     use infamous_domain::{AppSettings, ProjectName, StemId};
     use infamous_units::SampleRate;
     use std::cell::Cell;
@@ -347,12 +384,57 @@ mod tests {
         }
     }
 
+    /// A writer whose disk is slow: a write takes `delay`.
+    ///
+    /// The write is carried out on a thread of its own, like the real writer does: the
+    /// point of the test is that the *caller* does not wait for it.
+    struct SlowWriter {
+        /// How long a write takes.
+        delay: Duration,
+        /// The labels of the writes that were handed over.
+        written: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl SlowWriter {
+        fn new(delay: Duration) -> Self {
+            Self {
+                delay,
+                written: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }
+        }
+
+        /// The labels of the writes that were handed over.
+        fn written(&self) -> Vec<String> {
+            self.written.lock().unwrap().clone()
+        }
+    }
+
+    impl WriteQueue for SlowWriter {
+        fn enqueue(&self, mut write: Box<dyn PreparedWrite>) {
+            self.written.lock().unwrap().push(write.label().to_owned());
+            let delay = self.delay;
+            std::thread::spawn(move || {
+                std::thread::sleep(delay);
+                let _ = write.carry_out();
+            });
+        }
+    }
+
     /// A pump over a fake audio device, with the clock the test moves.
     fn pump(root: &std::path::Path) -> (Pump, ManualClock) {
+        pump_with_writer(root, None)
+    }
+
+    /// A pump over a fake audio device that writes its files through `writer`.
+    fn pump_with_writer(
+        root: &std::path::Path,
+        writer: Option<Arc<dyn WriteQueue>>,
+    ) -> (Pump, ManualClock) {
         let rt = build(Options {
             paths: Paths::under(root),
             fake_audio: true,
             allow_third_party_override: None,
+            writer,
         })
         .unwrap();
         let clock = ManualClock::new();
@@ -462,7 +544,9 @@ mod tests {
         assert!(!autosave.exists());
         clock.advance(Duration::from_secs(2));
         p.tick();
-        assert!(autosave.join("project.json").exists());
+        // The write is carried out by the writer thread, so the file is a moment behind
+        // the tick that armed it.
+        wait_for_file(&autosave.join("project.json"));
     }
 
     #[test]
@@ -472,15 +556,14 @@ mod tests {
         new_project(&mut p, root.path());
         let path = p.runtime().paths.status_file.clone();
         p.tick();
-        let first = match read_status(&path, clock.unix_ms()) {
-            StatusReading::Seen {
-                status, running, ..
-            } => {
-                assert!(running);
-                status
-            }
-            other => panic!("unexpected {other:?}"),
+        // The write is carried out by the writer thread, so the file is a moment behind
+        // the tick that armed it.
+        let first = read_fresh_status(&path, i64::MIN, clock.unix_ms());
+        assert!(first.written_at_unix_ms > 0);
+        let StatusReading::Seen { running, .. } = read_status(&path, clock.unix_ms()) else {
+            panic!("the status file is missing")
         };
+        assert!(running, "the app does not look alive in the status file");
         assert_eq!(first.project.as_ref().unwrap().name, "Song");
         assert_eq!(first.pid, std::process::id());
         clock.advance(Duration::from_millis(300));
@@ -494,10 +577,41 @@ mod tests {
         );
         clock.advance(Duration::from_millis(800));
         p.tick();
-        let StatusReading::Seen { status: later, .. } = read_status(&path, clock.unix_ms()) else {
-            panic!("the status file is missing")
-        };
+        let later = read_fresh_status(&path, first.written_at_unix_ms, clock.unix_ms());
         assert!(later.written_at_unix_ms > first.written_at_unix_ms);
+    }
+
+    /// Waits until the file is there.
+    ///
+    /// The writes of the app are carried out by the writer thread, so a file is a
+    /// moment behind the tick that armed the write.
+    fn wait_for_file(path: &std::path::Path) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !path.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(path.exists(), "{} was not written", path.display());
+    }
+
+    /// Reads the status file once it holds a snapshot that is newer than `after`.
+    fn read_fresh_status(
+        path: &std::path::Path,
+        after: i64,
+        now: i64,
+    ) -> infamous_adapter_mcp::AppStatus {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let StatusReading::Seen { status, .. } = read_status(path, now)
+                && status.written_at_unix_ms > after
+            {
+                return status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the status file was not written: {path:?}"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]
@@ -567,6 +681,101 @@ mod tests {
         assert_eq!(
             p.model().status.as_ref().unwrap().severity,
             crate::model::Severity::Error
+        );
+    }
+
+    /// The heartbeat must not wait for the engine.
+    ///
+    /// A device that was lost is opened again by the recovery, and opening a device
+    /// takes as long as the device needs. The recovery belongs to the slow half of the
+    /// heartbeat, not to the tick: the tick keeps the meters and the playhead moving.
+    #[test]
+    fn a_lost_device_does_not_stall_the_tick() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = pump(root.path());
+        new_project(&mut p, root.path());
+        let backend = p
+            .runtime()
+            .fake_backend
+            .clone()
+            .expect("the app runs on a fake device");
+        // The device disappears, and opening it again takes two seconds.
+        backend.lose_device();
+        backend.slow_next_open(Duration::from_secs(2));
+
+        let start = Instant::now();
+        p.tick();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "the tick waited for the device: {elapsed:?}"
+        );
+
+        // The recovery still happens — in the slow half of the heartbeat.
+        let opened = backend.opened_requests().len();
+        p.maintenance();
+        assert_eq!(
+            backend.opened_requests().len(),
+            opened + 1,
+            "the device was not opened again"
+        );
+        assert!(
+            p.model()
+                .status
+                .as_ref()
+                .is_some_and(|status| status.text.contains("Audio is back")),
+            "the recovery did not reach the model: {:?}",
+            p.model().status
+        );
+    }
+
+    /// The heartbeat must not wait for a file.
+    ///
+    /// The status file and the autosave copy of the project end in an `fsync`, and an
+    /// `fsync` on a slow or network file system takes hundreds of milliseconds. A tick
+    /// that waits for it stops the window: the meters and the playhead freeze and no
+    /// input is processed.
+    ///
+    /// The writer of the test is slow: it takes two seconds for a write. The tick must
+    /// hand the write over and go on.
+    #[test]
+    fn a_slow_disk_does_not_stall_the_tick() {
+        let root = tempfile::tempdir().unwrap();
+        let writer = Arc::new(SlowWriter::new(Duration::from_secs(2)));
+        let (mut p, _) = pump_with_writer(root.path(), Some(writer.clone()));
+        new_project(&mut p, root.path());
+
+        let start = Instant::now();
+        p.tick();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "the tick waited for the disk: {elapsed:?}"
+        );
+        assert!(
+            writer.written().iter().any(|label| label == STATUS_WRITE),
+            "the tick did not hand the status write to the writer: {:?}",
+            writer.written()
+        );
+    }
+
+    /// The autosave is written every five seconds, and the write is handed to the
+    /// writer: the tick does not wait for the disk.
+    #[test]
+    fn the_autosave_is_handed_to_the_writer() {
+        let root = tempfile::tempdir().unwrap();
+        let writer = Arc::new(SlowWriter::new(Duration::from_millis(10)));
+        let (mut p, clock) = pump_with_writer(root.path(), Some(writer.clone()));
+        new_project(&mut p, root.path());
+        assert!(p.run(Command::SetSafetyLimiter(false)));
+        clock.advance(Duration::from_secs(6));
+        p.tick();
+        clock.advance(Duration::from_secs(6));
+        p.tick();
+        assert!(
+            writer.written().iter().any(|label| label == "Autosave"),
+            "the autosave was not handed to the writer: {:?}",
+            writer.written()
         );
     }
 }

@@ -142,7 +142,22 @@ pub trait AudioEngine {
     fn health(&self) -> EngineHealth;
     /// Things that happened inside the engine since the last call (device events, counters). The
     /// composition root's pump calls this through `Command::PollEngine`.
+    ///
+    /// It never waits: a device that was lost is only reported here, and the recovery
+    /// waits for [`AudioEngine::recover_device`].
     fn poll_notices(&mut self) -> Vec<EngineNotice> {
+        Vec::new()
+    }
+    /// Recovers from a lost device, if one is waiting.
+    ///
+    /// The recovery opens the device again and builds the plugin instances again, which
+    /// takes as long as the device needs. It must therefore not run inside the
+    /// heartbeat of the app: the app calls this at a lower rate, through
+    /// `Command::RecoverDevice`.
+    ///
+    /// The plugin instances are built on the calling thread, which is the thread that
+    /// owns the engine: a CLAP instance belongs to one thread for its whole life.
+    fn recover_device(&mut self) -> Vec<EngineNotice> {
         Vec::new()
     }
 }

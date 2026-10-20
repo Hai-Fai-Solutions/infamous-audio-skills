@@ -49,6 +49,12 @@ struct Shared {
     tokens: Mutex<HashMap<JobId, CancelToken>>,
     /// Set when the pool is dropped.
     shutdown: AtomicBool,
+    /// Called by a worker between its check of [`Shared::shutdown`] and its wait.
+    ///
+    /// Only the tests set it: it lets a test stop a worker in the window in which a
+    /// wake-up can be lost, which is otherwise a matter of luck. It is `None` in the
+    /// running app, and the branch it guards is never taken there.
+    before_wait: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// A mutex that ignores poisoning: a panicking job must not take the pool down with it.
@@ -75,11 +81,32 @@ pub struct ThreadJobRunner {
 impl ThreadJobRunner {
     /// A pool of `workers` threads (at least one).
     pub fn new(workers: usize) -> Self {
+        Self::build(workers, None)
+    }
+
+    /// The number of workers a pool gets by default: one per core, but one.
+    pub fn default_workers() -> usize {
+        std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1))
+    }
+
+    /// A pool of `workers` threads whose workers call `before_wait` before every wait.
+    ///
+    /// The hook exists for the tests: it lets a test stop a worker in the window
+    /// between its check of the shutdown flag and its wait — the window in which a
+    /// wake-up can be lost. It is `None` in the running app.
+    #[cfg(test)]
+    fn with_before_wait(workers: usize, before_wait: Arc<dyn Fn() + Send + Sync>) -> Self {
+        Self::build(workers, Some(before_wait))
+    }
+
+    /// Starts the pool and its workers.
+    fn build(workers: usize, before_wait: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         let shared = Arc::new(Shared {
             queue: Mutex::new(VecDeque::new()),
             wake: Condvar::new(),
             tokens: Mutex::new(HashMap::new()),
             shutdown: AtomicBool::new(false),
+            before_wait,
         });
         let (tx, rx) = mpsc::channel::<JobEvent>();
         let mut handles = Vec::new();
@@ -101,11 +128,6 @@ impl ThreadJobRunner {
             workers: handles,
         }
     }
-
-    /// The number of workers a pool gets by default: one per core, but one.
-    pub fn default_workers() -> usize {
-        std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1).max(1))
-    }
 }
 
 /// The worker loop: take the next job, run it, report what happened, until the pool shuts down.
@@ -119,6 +141,12 @@ fn worker(shared: &Shared, tx: &Sender<JobEvent>) {
                 }
                 if shared.shutdown.load(Ordering::Relaxed) {
                     break None;
+                }
+                // The tests can stop the worker here: this is the window in which a
+                // wake-up can be lost, because the flag has been checked and the wait
+                // has not started yet.
+                if let Some(before_wait) = &shared.before_wait {
+                    before_wait();
                 }
                 queue = shared
                     .wake
@@ -185,8 +213,13 @@ impl JobRunner for ThreadJobRunner {
     fn submit(&self, spec: JobSpec) -> JobId {
         let id = JobId(self.next_id.fetch_add(1, Ordering::Relaxed));
         let token = CancelToken::new();
-        locked(&self.shared.tokens).insert(id, token.clone());
-        locked(&self.shared.queue).push_back(Queued { id, spec, token });
+        // The queue is locked before the tokens, so the locks are always taken in the
+        // same order — the drop of the pool takes them in the same order too.
+        {
+            let mut queue = locked(&self.shared.queue);
+            locked(&self.shared.tokens).insert(id, token.clone());
+            queue.push_back(Queued { id, spec, token });
+        }
         self.shared.wake.notify_one();
         id
     }
@@ -208,11 +241,24 @@ impl JobRunner for ThreadJobRunner {
 impl Drop for ThreadJobRunner {
     /// Cancels every job, wakes the workers and joins them: no thread is left behind.
     fn drop(&mut self) {
-        self.shared.shutdown.store(true, Ordering::Relaxed);
+        // The queue lock is taken **before** the flag is set and the workers are woken.
+        //
+        // A worker checks the shutdown flag and only then waits for a job, and it holds
+        // the queue lock in between. A drop that sets the flag and wakes the workers
+        // without taking that lock can wake nobody: the worker is not waiting yet, the
+        // notification is gone by the time it starts to wait, and it waits for ever.
+        // The join below would then never return, and the app would hang on exit.
+        //
+        // With the lock taken first, the drop waits for the worker to reach its wait,
+        // and the wake-up it sends is heard.
+        {
+            let _queue = locked(&self.shared.queue);
+            self.shared.shutdown.store(true, Ordering::Relaxed);
+            self.shared.wake.notify_all();
+        }
         for token in locked(&self.shared.tokens).values() {
             token.cancel();
         }
-        self.shared.wake.notify_all();
         for handle in self.workers.drain(..) {
             let _ = handle.join();
         }
@@ -463,6 +509,81 @@ mod tests {
         let start = Instant::now();
         drop(runner); // must cancel and join, not hang
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    /// An idle worker must be woken when the pool is dropped.
+    ///
+    /// The worker waits for a job; the drop wakes it. If the wake-up is lost, the
+    /// worker waits for ever and the drop never returns: the app hangs on exit.
+    #[test]
+    fn dropping_a_runner_with_an_idle_worker_returns() {
+        for _ in 0..200 {
+            let runner = ThreadJobRunner::new(1);
+            // The worker needs a moment to reach its wait.
+            std::thread::sleep(Duration::from_millis(1));
+            let start = Instant::now();
+            drop(runner);
+            assert!(
+                start.elapsed() < Duration::from_secs(2),
+                "the drop of a pool with an idle worker took {:?}",
+                start.elapsed()
+            );
+        }
+    }
+
+    /// The wake-up of the drop must not be lost.
+    ///
+    /// The worker checks the shutdown flag and *then* waits; between the two it holds
+    /// the queue lock. A drop that sets the flag and wakes the workers without taking
+    /// that lock can wake nobody: the worker is not waiting yet, and the notification
+    /// is gone when it starts to wait. It then waits for ever, and the drop — which
+    /// joins the worker — never returns.
+    ///
+    /// The hook stops the worker in exactly that window, so the race is not a matter of
+    /// luck.
+    #[test]
+    fn dropping_the_runner_while_a_worker_is_about_to_wait_does_not_hang() {
+        let (reached_tx, reached_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release = Mutex::new(Some(release_rx));
+        let runner = ThreadJobRunner::with_before_wait(
+            1,
+            Arc::new(move || {
+                reached_tx.send(()).expect("the test is still waiting");
+                // The worker stays in the window until the test lets it go.
+                let guard = release.lock().unwrap_or_else(PoisonError::into_inner);
+                let receiver = guard.as_ref().expect("the worker is released once");
+                receiver.recv().expect("the test releases the worker");
+            }),
+        );
+        // The worker has checked the flag and has not started to wait yet.
+        reached_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the worker reached its wait");
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&dropped);
+        // The handle is not joined: when the wake-up is lost the drop never returns,
+        // and the test must not wait for it.
+        let _dropper = std::thread::spawn(move || {
+            drop(runner);
+            flag.store(true, Ordering::SeqCst);
+        });
+
+        // The drop has the time to set the flag and to wake the workers — while the
+        // worker is in the window and hears nothing.
+        std::thread::sleep(Duration::from_millis(200));
+        // Now the worker goes into its wait.
+        release_tx.send(()).expect("the worker is waiting");
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !dropped.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            dropped.load(Ordering::SeqCst),
+            "the drop never returned: the wake-up of the idle worker was lost"
+        );
     }
 
     #[test]

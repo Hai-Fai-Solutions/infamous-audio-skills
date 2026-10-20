@@ -312,6 +312,17 @@ impl<E: AudioEngine> SessionHandler<E> {
                     vec![Event::EngineNotices(notices)]
                 })
             }
+            // The recovery of a lost device opens the device again and builds the plugin
+            // instances again: it takes as long as the device needs, so the app sends
+            // this command at a lower rate than it polls the engine.
+            Command::RecoverDevice => {
+                let notices = self.engine.recover_device();
+                Ok(if notices.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Event::EngineNotices(notices)]
+                })
+            }
             Command::AddEffect { .. }
             | Command::RemoveEffect(_)
             | Command::MoveEffect { .. }

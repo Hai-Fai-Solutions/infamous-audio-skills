@@ -17,8 +17,12 @@
 use std::cell::RefCell;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use infamous_application::{OpenMode, OpenedProject, ProjectRepository, StorageError};
+use infamous_application::{
+    OpenMode, OpenedProject, PreparedWrite, ProjectRepository, StorageError, WriteQueue,
+};
 use infamous_domain::Project;
 
 use crate::atomic::{read_limited, write_atomic};
@@ -74,6 +78,65 @@ pub struct FolderRepository {
     app_version: String,
     /// The project that is open.
     open: RefCell<Option<Open>>,
+    /// The writer the autosave is handed to, when there is one.
+    ///
+    /// The autosave is written on a thread of its own: the `fsync` of a slow disk takes
+    /// as long as it takes, and the thread that owns the window must not wait for it.
+    writer: Option<Arc<dyn WriteQueue>>,
+    /// Counts the saves of the project.
+    ///
+    /// An autosave that was prepared before a save must not land after it: it would be
+    /// newer than the project that replaced it, and the app would offer to recover a
+    /// copy of work that is already saved.
+    generation: Arc<AtomicU64>,
+}
+
+/// The autosave copy of a project, prepared for writing.
+struct AutosaveWrite {
+    /// The folder of the project.
+    root: PathBuf,
+    /// The project as it is now.
+    project: Project,
+    /// The version of the app that is written into the file.
+    app_version: String,
+    /// The counter of the saves of the project.
+    generation: Arc<AtomicU64>,
+    /// The value the counter had when the autosave was prepared.
+    mine: u64,
+}
+
+impl AutosaveWrite {
+    /// Whether the project was saved after this autosave was prepared.
+    fn cancelled(&self) -> bool {
+        self.generation.load(Ordering::Relaxed) != self.mine
+    }
+}
+
+impl PreparedWrite for AutosaveWrite {
+    fn label(&self) -> &str {
+        "Autosave"
+    }
+
+    fn carry_out(&mut self) -> Result<(), StorageError> {
+        // The project was saved while the autosave was on its way: the copy would be
+        // newer than the project itself, so it is dropped.
+        if self.cancelled() {
+            return Ok(());
+        }
+        // The autosave folder is checked against the project folder: a folder that
+        // points out of the project is refused, and a folder that is not there yet is
+        // created inside the project.
+        let dir = ensure_dir(&self.root, AUTOSAVE_DIR)?;
+        let result = write_project_into(&self.root, &dir, &self.project, &self.app_version, || {
+            !self.cancelled()
+        });
+        match result {
+            // A write that was cancelled is not a failure: the project it belonged to
+            // was saved in the meantime.
+            Err(_) if self.cancelled() => Ok(()),
+            other => other,
+        }
+    }
 }
 
 /// The error of a file that cannot be read or written.
@@ -165,13 +228,71 @@ fn remove_autosave(root: &Path) -> Result<(), StorageError> {
     }
 }
 
+/// Writes `project` (its json and its state blobs) under `dir`, which must exist.
+///
+/// The state blobs are written first, so a failure leaves the old `project.json` and the
+/// project it describes untouched. `root` is the folder of the project: `dir` is the
+/// folder the files go into, and it must be inside `root` — that is what keeps the
+/// autosave copy inside the project as well.
+///
+/// `still_wanted` is asked before every file is put in place: a write that was cancelled
+/// in the meantime must not land.
+fn write_project_into(
+    root: &Path,
+    dir: &Path,
+    project: &Project,
+    app_version: &str,
+    still_wanted: impl Fn() -> bool,
+) -> Result<(), StorageError> {
+    // The folder the files go into must be inside the project folder.
+    let name = relative_name(root, dir);
+    contained(root, dir, &name)?;
+    let (file, blobs) = to_file(project, app_version);
+    let state_dir = dir.join(STATE_DIR);
+    // The state folder is inside the project folder, also for the autosave copy.
+    contained(root, &state_dir, &relative_name(root, &state_dir))?;
+    fs::create_dir_all(&state_dir).map_err(|e| io(&state_dir, &e))?;
+    for blob in &blobs {
+        let target = resolve_inside(dir, &blob.path)?;
+        write_atomic(&target, &blob.bytes, &still_wanted).map_err(|e| io(&target, &e))?;
+    }
+    let json = serde_json::to_vec_pretty(&file).map_err(|e| StorageError::Io {
+        path: dir.to_path_buf(),
+        reason: e.to_string(),
+    })?;
+    let target = dir.join(PROJECT_FILE);
+    write_atomic(&target, &json, &still_wanted).map_err(|e| io(&target, &e))?;
+    // The state of a slot that no longer exists is not kept.
+    if let Ok(entries) = fs::read_dir(&state_dir) {
+        for entry in entries.flatten() {
+            let name = format!("{STATE_DIR}/{}", entry.file_name().to_string_lossy());
+            if !blobs.iter().any(|b| b.path == name) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    Ok(())
+}
+
 impl FolderRepository {
     /// A repository that stamps every file it saves with `app_version`.
     pub fn new(app_version: impl Into<String>) -> Self {
         Self {
             app_version: app_version.into(),
             open: RefCell::new(None),
+            writer: None,
+            generation: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// A repository that hands its autosaves to `writer`.
+    ///
+    /// The write is carried out on a thread of its own: the `fsync` of a slow disk
+    /// takes as long as it takes, and the thread that owns the window must not wait for
+    /// it.
+    pub fn with_writer(mut self, writer: Arc<dyn WriteQueue>) -> Self {
+        self.writer = Some(writer);
+        self
     }
 
     /// Locks the folder of a project for writing.
@@ -223,34 +344,7 @@ impl FolderRepository {
         dir: &Path,
         project: &Project,
     ) -> Result<(), StorageError> {
-        // The folder the files go into must be inside the project folder.
-        let name = relative_name(root, dir);
-        contained(root, dir, &name)?;
-        let (file, blobs) = to_file(project, &self.app_version);
-        let state_dir = dir.join(STATE_DIR);
-        // The state folder is inside the project folder, also for the autosave copy.
-        contained(root, &state_dir, &relative_name(root, &state_dir))?;
-        fs::create_dir_all(&state_dir).map_err(|e| io(&state_dir, &e))?;
-        for blob in &blobs {
-            let target = resolve_inside(dir, &blob.path)?;
-            write_atomic(&target, &blob.bytes).map_err(|e| io(&target, &e))?;
-        }
-        let json = serde_json::to_vec_pretty(&file).map_err(|e| StorageError::Io {
-            path: dir.to_path_buf(),
-            reason: e.to_string(),
-        })?;
-        let target = dir.join(PROJECT_FILE);
-        write_atomic(&target, &json).map_err(|e| io(&target, &e))?;
-        // The state of a slot that no longer exists is not kept.
-        if let Ok(entries) = fs::read_dir(&state_dir) {
-            for entry in entries.flatten() {
-                let name = format!("{STATE_DIR}/{}", entry.file_name().to_string_lossy());
-                if !blobs.iter().any(|b| b.path == name) {
-                    let _ = fs::remove_file(entry.path());
-                }
-            }
-        }
-        Ok(())
+        write_project_into(root, dir, project, &self.app_version, || true)
     }
 
     /// Reads the project in `dir`, with its state blobs.
@@ -422,6 +516,9 @@ impl ProjectRepository for FolderRepository {
 
     fn save(&self, project: &Project) -> Result<(), StorageError> {
         let root = self.writable_root()?;
+        // A save replaces the autosave: an autosave that is on its way must not land
+        // after the save, or it would be newer than the project that replaced it.
+        self.generation.fetch_add(1, Ordering::Relaxed);
         self.write_project(&root, &root, project)?;
         // The autosave is the copy of unsaved work: a save replaces it. A folder that
         // cannot be removed is not a reason to fail the save: the project was written.
@@ -431,15 +528,31 @@ impl ProjectRepository for FolderRepository {
 
     fn autosave(&self, project: &Project) -> Result<(), StorageError> {
         let root = self.writable_root()?;
-        // The autosave folder is checked against the project folder: a folder that points out
-        // of the project is refused, and a folder that is not there yet is created inside
-        // the project.
-        let dir = ensure_dir(&root, AUTOSAVE_DIR)?;
-        // The autosave has the layout of the project: the json and the state blobs.
-        self.write_project(&root, &dir, project)
+        let Some(writer) = &self.writer else {
+            // The autosave folder is checked against the project folder: a folder that points out
+            // of the project is refused, and a folder that is not there yet is created inside
+            // the project.
+            let dir = ensure_dir(&root, AUTOSAVE_DIR)?;
+            // The autosave has the layout of the project: the json and the state blobs.
+            return self.write_project(&root, &dir, project);
+        };
+        // The write is handed to the writer and carried out on a thread of its own: the
+        // thread that owns the window must not wait for an `fsync`.
+        let generation = self.generation.load(Ordering::Relaxed);
+        writer.enqueue(Box::new(AutosaveWrite {
+            root,
+            project: project.clone(),
+            app_version: self.app_version.clone(),
+            generation: Arc::clone(&self.generation),
+            mine: generation,
+        }));
+        Ok(())
     }
 
     fn close(&self) {
+        // An autosave that is on its way is dropped: the project is closed, and another
+        // instance may open it — the copy must not land in a folder it owns.
+        self.generation.fetch_add(1, Ordering::Relaxed);
         // Dropping the lock file releases the lock.
         self.open.borrow_mut().take();
     }
@@ -475,12 +588,35 @@ impl ProjectRepository for FolderRepository {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use infamous_application::{OpenMode, StorageError};
+    use infamous_application::{OpenMode, PreparedWrite, StorageError, WriteFailure};
     use infamous_domain::{
         ChainSection, ChainTarget, EffectKind, EffectState, Project, ProjectName, SlotId,
         StemSource,
     };
     use infamous_units::SampleRate;
+
+    /// A writer that keeps the writes until the test carries them out.
+    #[derive(Default)]
+    struct TestWriter {
+        writes: std::sync::Mutex<Vec<Box<dyn PreparedWrite>>>,
+    }
+
+    impl TestWriter {
+        /// The writes that are waiting, and the queue is empty afterwards.
+        fn take_writes(&self) -> Vec<Box<dyn PreparedWrite>> {
+            std::mem::take(&mut *self.writes.lock().unwrap())
+        }
+    }
+
+    impl WriteQueue for TestWriter {
+        fn enqueue(&self, write: Box<dyn PreparedWrite>) {
+            self.writes.lock().unwrap().push(write);
+        }
+
+        fn take_failures(&self) -> Vec<WriteFailure> {
+            Vec::new()
+        }
+    }
 
     fn repo() -> FolderRepository {
         FolderRepository::new("0.11.0")
@@ -996,6 +1132,42 @@ mod tests {
         r.save(&with_stem_and_state()).unwrap();
         assert!(path.join("project.json").is_file());
         assert!(!path.join("autosave").exists());
+    }
+
+    /// The autosave is handed to the writer: the call does not wait for the disk.
+    #[test]
+    fn the_autosave_is_handed_to_the_writer() {
+        let parent = tempfile::tempdir().unwrap();
+        let writer = Arc::new(TestWriter::default());
+        let r = repo().with_writer(writer.clone());
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        r.autosave(&with_stem_and_state()).unwrap();
+        // Nothing was written yet: the write waits for the writer.
+        assert!(!path.join("autosave/project.json").exists());
+        let mut writes = writer.take_writes();
+        assert_eq!(writes.len(), 1, "the autosave was not handed over");
+        writes[0].carry_out().unwrap();
+        assert!(path.join("autosave/project.json").is_file());
+        assert!(path.join("autosave/plugin-state/1.bin").is_file());
+    }
+
+    /// A save replaces the autosave: an autosave that is on its way must not land
+    /// after the save, or it would be newer than the project that replaced it.
+    #[test]
+    fn a_save_cancels_an_autosave_that_is_on_its_way() {
+        let parent = tempfile::tempdir().unwrap();
+        let writer = Arc::new(TestWriter::default());
+        let r = repo().with_writer(writer.clone());
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        r.autosave(&with_stem_and_state()).unwrap();
+        r.save(&with_stem_and_state()).unwrap();
+        let mut writes = writer.take_writes();
+        assert_eq!(writes.len(), 1);
+        writes[0].carry_out().unwrap();
+        assert!(
+            !path.join("autosave/project.json").exists(),
+            "the cancelled autosave landed after the save"
+        );
     }
 
     #[test]

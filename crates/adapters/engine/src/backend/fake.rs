@@ -1,6 +1,7 @@
 //! A device that is driven by the test.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use super::{
     AudioBackend, AudioCallback, BackendError, DeviceRequest, ErrorCallback, OpenedDevice,
@@ -13,6 +14,8 @@ struct State {
     on_error: Option<ErrorCallback>,
     opened: Vec<DeviceRequest>,
     refuse_next: bool,
+    /// How long the next `open` takes; a device that is slow to open.
+    slow_open: Option<Duration>,
 }
 
 /// A fake output device; clones share state.
@@ -36,6 +39,7 @@ impl FakeBackend {
                 on_error: None,
                 opened: Vec::new(),
                 refuse_next: false,
+                slow_open: None,
             })),
         }
     }
@@ -69,6 +73,14 @@ impl FakeBackend {
         lock(&self.state).refuse_next = true;
     }
 
+    /// The next `open` takes `duration`.
+    ///
+    /// It models a device that is slow to open: the engine waits for it, and a caller
+    /// that waits for the engine waits just as long.
+    pub fn slow_next_open(&self, duration: Duration) {
+        lock(&self.state).slow_open = Some(duration);
+    }
+
     /// Every request the engine has opened the device with.
     pub fn opened_requests(&self) -> Vec<DeviceRequest> {
         lock(&self.state).opened.clone()
@@ -90,11 +102,20 @@ impl AudioBackend for FakeBackend {
         callback: AudioCallback,
         on_error: ErrorCallback,
     ) -> Result<OpenedDevice, BackendError> {
-        let mut state = lock(&self.state);
-        if state.refuse_next {
-            state.refuse_next = false;
-            return Err(BackendError::Failed("the device refused to open".into()));
+        // The slow part of the open happens outside the lock: the device is busy, but
+        // the state of the fake is not.
+        let slow = {
+            let mut state = lock(&self.state);
+            if state.refuse_next {
+                state.refuse_next = false;
+                return Err(BackendError::Failed("the device refused to open".into()));
+            }
+            state.slow_open.take()
+        };
+        if let Some(duration) = slow {
+            std::thread::sleep(duration);
         }
+        let mut state = lock(&self.state);
         state.opened.push(request.clone());
         state.callback = Some(callback);
         state.on_error = Some(on_error);

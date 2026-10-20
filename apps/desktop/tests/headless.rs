@@ -35,6 +35,7 @@ fn runtime(root: &Path) -> Runtime {
         paths: Paths::under(root),
         fake_audio: true,
         allow_third_party_override: None,
+        writer: None,
     })
     .unwrap()
 }
@@ -323,6 +324,7 @@ fn build_with_a_corrupt_settings_file_starts_with_defaults_and_a_notice() {
         paths,
         fake_audio: true,
         allow_third_party_override: None,
+        writer: None,
     })
     .unwrap();
     assert_eq!(rt.settings, infamous_domain::AppSettings::default());
@@ -370,6 +372,7 @@ fn a_test_run_keeps_the_plugin_ledger_out_of_the_user_s_home() {
         paths,
         fake_audio: true,
         allow_third_party_override: None,
+        writer: None,
     })
     .unwrap();
 

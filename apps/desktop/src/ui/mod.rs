@@ -60,6 +60,13 @@ const SHELL_CSS: &str = include_str!("../../assets/shell.css");
 /// A drop of twenty files is one command, not twenty (spec section 4).
 const DROP_IDLE: Duration = Duration::from_millis(100);
 
+/// How many ticks pass between two runs of the slow half of the heartbeat.
+///
+/// The heartbeat ticks thirty times a second, so the slow half runs about every two
+/// seconds. It is where the recovery of a lost device happens: opening a device takes
+/// as long as the device needs, and the 30 Hz tick must never wait for that (spec S12).
+const MAINTENANCE_EVERY: u32 = 60;
+
 /// The screen the window shows over the shell.
 ///
 /// The shell itself is [`Screen::None`]; the other screens are the **modal panels
@@ -228,6 +235,7 @@ fn build(
         pending_project: Rc::new(RefCell::new(project)),
         title: Rc::new(RefCell::new(String::new())),
         drops: Rc::clone(&drops),
+        ticks: Rc::new(Cell::new(0)),
     };
 
     // The root model: the keyboard shortcuts and the close request.
@@ -310,6 +318,8 @@ struct Shell {
     title: Rc<RefCell<String>>,
     /// The files that were dropped on the window.
     drops: Rc<RefCell<DropBatcher>>,
+    /// How many ticks the window has drawn; the slow half of the heartbeat runs on it.
+    ticks: Rc<Cell<u32>>,
 }
 
 impl Shell {
@@ -323,6 +333,14 @@ impl Shell {
             });
         }
         self.ui.tick();
+        // The slow half of the heartbeat: the recovery of a lost device opens the device
+        // again, which takes as long as the device needs. It must not run in the 30 Hz
+        // tick, so it runs every few seconds instead.
+        let ticks = self.ticks.get() + 1;
+        self.ticks.set(ticks);
+        if ticks.is_multiple_of(MAINTENANCE_EVERY) {
+            self.ui.maintenance();
+        }
         // The files that were dropped on the window are imported as one batch, when no
         // new file arrived for a moment.
         if let Some(files) = self.drops.borrow_mut().take_ready(Instant::now())

@@ -103,6 +103,12 @@ pub enum Command {
     GetEngineHealth,
     /// Ask the engine what happened since the last poll (device events, counters).
     PollEngine,
+    /// Recover from a lost audio device, if one is waiting.
+    ///
+    /// The recovery opens the device again and builds the plugin instances again: it
+    /// takes as long as the device needs, so it does not belong in the heartbeat of the
+    /// app. The app sends this command at a lower rate than it polls the engine.
+    RecoverDevice,
     /// List the known plugins with their status.
     ListPlugins,
     /// Look at the plugin folders again and report what they hold.
@@ -246,6 +252,7 @@ impl Command {
             Self::SetSafetyLimiter(_) => "SetSafetyLimiter",
             Self::GetEngineHealth => "GetEngineHealth",
             Self::PollEngine => "PollEngine",
+            Self::RecoverDevice => "RecoverDevice",
             Self::ListPlugins => "ListPlugins",
             Self::RescanPlugins => "RescanPlugins",
             Self::InstallPlugin(_) => "InstallPlugin",

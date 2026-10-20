@@ -177,6 +177,14 @@ impl Ui {
         self.pump.borrow_mut().tick();
     }
 
+    /// The slow half of the heartbeat.
+    ///
+    /// It may take as long as it needs — the recovery of a lost device opens the device
+    /// again — which is why it is not part of the 30 Hz tick.
+    pub fn maintenance(&self) {
+        self.pump.borrow_mut().maintenance();
+    }
+
     /// File dialogs.
     pub fn dialogs(&self) -> &dyn Dialogs {
         &*self.dialogs
