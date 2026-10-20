@@ -12,6 +12,7 @@
 pub mod bootstrap;
 pub mod catalog;
 pub mod export;
+pub mod model;
 pub mod paths;
 
 pub use bootstrap::{Options, Runtime, build};
