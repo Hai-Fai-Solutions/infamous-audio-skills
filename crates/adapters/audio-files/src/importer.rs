@@ -1,8 +1,10 @@
 //! The real stem importer: copy into the project, hash, decode, resample, cache.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use infamous_application::{
     CancelToken, ImportRequest, ImportedStem, PortError, PrepareError, PrepareSource,
@@ -14,6 +16,15 @@ use crate::{FileSourceCache, RubatoFactory, SymphoniaDecoder};
 
 /// The longest stem a file under `audio/` may have.
 const MAX_STEM_CHARS: usize = 60;
+
+/// How many names an import tries before it gives up looking for a free one.
+const MAX_NAME_ATTEMPTS: usize = 100;
+
+/// How many times a copy tries to create its temporary file.
+const MAX_TEMP_ATTEMPTS: usize = 8;
+
+/// A counter that makes every temporary file name unique.
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A file name for `source` that is safe inside `audio/` and not `taken`.
 ///
@@ -63,6 +74,93 @@ pub fn safe_audio_name(source: &Path, taken: &dyn Fn(&str) -> bool) -> String {
         n += 1;
     }
     name
+}
+
+/// The file that holds the claim on a name in `audio/`.
+///
+/// The name is `.{name}.claim`: it starts with a dot, so it can never be the name of a
+/// stem (`safe_audio_name` never makes a name that starts with a dot), and it lives next
+/// to the file it claims.
+fn claim_path(audio_dir: &Path, name: &str) -> PathBuf {
+    audio_dir.join(format!(".{name}.claim"))
+}
+
+/// A name in `audio/` that this import owns.
+///
+/// The claim is a file that is created with `create_new`, so the question "is this name
+/// free?" and the reservation of the name are one step: of two imports that want the
+/// same name, exactly one creates the claim file; the other one finds it there and
+/// takes the next name.
+struct NameClaim {
+    /// The file that holds the claim.
+    path: PathBuf,
+}
+
+impl NameClaim {
+    /// Reserves `name` in `audio_dir`.
+    ///
+    /// `Ok(None)` means another import holds the name; an error means the claim file
+    /// could not be written at all.
+    fn reserve(audio_dir: &Path, name: &str) -> Result<Option<Self>, PrepareError> {
+        let path = claim_path(audio_dir, name);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => Ok(Some(Self { path })),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
+            Err(e) => Err(PrepareError::Port(PortError(format!(
+                "{}: {e}",
+                path.display()
+            )))),
+        }
+    }
+}
+
+impl Drop for NameClaim {
+    /// Releases the name: the file that holds the claim goes away.
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Reserves a free name in `audio_dir` for `source`.
+///
+/// The name is reserved, not merely checked: the claim file is created with
+/// `create_new`, so two imports that want the same name can never both get it. The
+/// `-2`, `-3`, … suffixes are used as before, when a name is genuinely taken.
+fn reserve_audio_name(
+    audio_dir: &Path,
+    source: &Path,
+) -> Result<(String, NameClaim), PrepareError> {
+    let taken = |name: &str| audio_dir.join(name).exists() || claim_path(audio_dir, name).exists();
+    for _ in 0..MAX_NAME_ATTEMPTS {
+        let name = safe_audio_name(source, &taken);
+        if let Some(claim) = NameClaim::reserve(audio_dir, &name)? {
+            return Ok((name, claim));
+        }
+        // Another import took the name between the check and the claim: try the next one.
+    }
+    Err(PrepareError::Port(PortError(
+        "cannot reserve a free name in the audio folder".into(),
+    )))
+}
+
+/// The identity of a file on disk: the pair that tells two files apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileIdentity {
+    /// The device the file lives on.
+    device: u64,
+    /// The inode of the file.
+    inode: u64,
+}
+
+impl FileIdentity {
+    /// The identity of the file at `path`, if there is one.
+    fn of(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        Some(Self {
+            device: meta.dev(),
+            inode: meta.ino(),
+        })
+    }
 }
 
 /// Imports stems into a project folder and prepares them in that project's `cache/`.
@@ -165,29 +263,62 @@ fn named(error: PrepareError, file: &Path) -> PrepareError {
     }
 }
 
+/// A temporary name that no other copy can be using.
+///
+/// The name carries the process id and a counter, so two copies never share a file.
+fn temp_path(target: &Path) -> PathBuf {
+    let mut name = target
+        .file_name()
+        .map(std::ffi::OsString::from)
+        .unwrap_or_default();
+    name.push(std::ffi::OsStr::new(&format!(
+        ".importing-{}-{}",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    )));
+    target.with_file_name(name)
+}
+
+/// Creates the temporary file of a copy; the name is unique, so the file is always new.
+fn create_temp(target: &Path) -> Result<(PathBuf, File), PrepareError> {
+    for _ in 0..MAX_TEMP_ATTEMPTS {
+        let temp = temp_path(target);
+        match OpenOptions::new().write(true).create_new(true).open(&temp) {
+            Ok(file) => return Ok((temp, file)),
+            // The name is taken by something else: try the next one.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(PrepareError::Port(PortError(format!(
+                    "{}: {e}",
+                    temp.display()
+                ))));
+            }
+        }
+    }
+    Err(PrepareError::Port(PortError(
+        "cannot create a temporary file for the copy".into(),
+    )))
+}
+
 /// Copies `source` to `target` through a temporary name, checking `cancel` every megabyte.
 ///
 /// The copy is published with a rename, so `target` never holds half a file; a failure
-/// removes the temporary file again.
+/// removes the temporary file again. The temporary name is unique per copy, so two
+/// imports never write into the same file. The identity of the published file is
+/// returned: it is what proves that this import is the one that published it.
 fn copy_atomically(
     source: &Path,
     target: &Path,
     cancel: &CancelToken,
     progress: &mut dyn FnMut(f32),
-) -> Result<(), PrepareError> {
+) -> Result<FileIdentity, PrepareError> {
     let port = |e: std::io::Error, path: &Path| {
         PrepareError::Port(PortError(format!("{}: {e}", path.display())))
     };
     let mut input = File::open(source).map_err(|e| port(e, source))?;
     let total = input.metadata().map_or(0, |m| m.len()).max(1);
-    let mut temp_name = target
-        .file_name()
-        .map(std::ffi::OsString::from)
-        .unwrap_or_default();
-    temp_name.push(std::ffi::OsStr::new(".importing"));
-    let temp = target.with_file_name(temp_name);
+    let (temp, mut output) = create_temp(target)?;
     let result = (|| {
-        let mut output = File::create(&temp).map_err(|e| port(e, &temp))?;
         let mut buffer = vec![0_u8; 1 << 20];
         let mut done = 0_u64;
         loop {
@@ -203,7 +334,15 @@ fn copy_atomically(
             progress(0.3 * (done as f32 / total as f32).min(1.0));
         }
         output.sync_all().map_err(|e| port(e, &temp))?;
-        fs::rename(&temp, target).map_err(|e| port(e, target))
+        // The identity is taken before the rename: the file keeps it when it is published.
+        let identity = FileIdentity::of(&temp).ok_or_else(|| {
+            PrepareError::Port(PortError(format!(
+                "{}: cannot identify the copy",
+                temp.display()
+            )))
+        })?;
+        fs::rename(&temp, target).map_err(|e| port(e, target))?;
+        Ok(identity)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
@@ -221,12 +360,25 @@ impl StemImporter for FileStemImporter {
         if cancel.is_cancelled() {
             return Err(PrepareError::Cancelled);
         }
-        let name = safe_audio_name(&request.source, &|n| request.audio_dir.join(n).exists());
+        // The name is reserved, not merely checked: two imports of files with the same
+        // name never share a file.
+        let (name, claim) = reserve_audio_name(&request.audio_dir, &request.source)?;
         let target = request.audio_dir.join(&name);
-        copy_atomically(&request.source, &target, cancel, progress)?;
+        let published = match copy_atomically(&request.source, &target, cancel, progress) {
+            Ok(identity) => identity,
+            Err(error) => {
+                // The claim goes with the failed import: the name is free again.
+                drop(claim);
+                return Err(error);
+            }
+        };
+        // The file is published: the name is held by the file itself now, so the claim
+        // can go.
+        drop(claim);
         let outcome = self.finish_import(request, &name, &target, cancel, progress);
-        if outcome.is_err() {
-            // Whatever went wrong after the copy, the project folder is left as it was.
+        if outcome.is_err() && FileIdentity::of(&target) == Some(published) {
+            // Only the file this import published is removed; a file that another import
+            // published stays where it is.
             let _ = fs::remove_file(&target);
         }
         outcome
@@ -263,6 +415,52 @@ mod hash_tests {
         std::fs::write(&path, b"not audio, but bytes").unwrap();
         let hash = FileStemImporter::content_hash(dir.path(), &path).unwrap();
         assert!(hash.chars().all(|c| c.is_ascii_hexdigit()), "{hash}");
+    }
+}
+
+#[cfg(test)]
+mod claim_tests {
+    use super::*;
+
+    #[test]
+    fn only_one_import_can_hold_a_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = NameClaim::reserve(dir.path(), "kick.wav").unwrap();
+        assert!(first.is_some(), "the first import takes the name");
+        // The second import finds the claim there and does not get the name.
+        let second = NameClaim::reserve(dir.path(), "kick.wav").unwrap();
+        assert!(second.is_none(), "the name is already claimed");
+    }
+
+    #[test]
+    fn a_claimed_name_is_not_offered_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let (name, claim) = reserve_audio_name(dir.path(), Path::new("/in/kick.wav")).unwrap();
+        assert_eq!(name, "kick.wav");
+        // While the claim is held, the next import takes the next name.
+        let (other, other_claim) =
+            reserve_audio_name(dir.path(), Path::new("/in/kick.wav")).unwrap();
+        assert_eq!(other, "kick-2.wav");
+        // The claim goes with the import: the name is free again afterwards.
+        drop(other_claim);
+        drop(claim);
+        assert!(!claim_path(dir.path(), "kick.wav").exists());
+        let (again, _) = reserve_audio_name(dir.path(), Path::new("/in/kick.wav")).unwrap();
+        assert_eq!(again, "kick.wav");
+    }
+
+    #[test]
+    fn every_temporary_name_is_its_own() {
+        let target = Path::new("/project/audio/kick.wav");
+        let first = temp_path(target);
+        let second = temp_path(target);
+        assert_ne!(first, second, "two copies never share a file");
+        assert!(
+            first
+                .to_string_lossy()
+                .starts_with("/project/audio/kick.wav.importing-"),
+            "{first:?}"
+        );
     }
 }
 
