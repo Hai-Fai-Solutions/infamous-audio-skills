@@ -54,7 +54,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn info(id: &str, name: &str, origin: PluginOrigin, status: PluginStatus) -> PluginInfo {
-        PluginInfo { id: PluginId(id.into()), name: name.into(), vendor: "Hai-Fai".into(), version: "0.11.0".into(), description: None, features: vec![], origin, status }
+        PluginInfo { id: PluginId(id.into()), name: name.into(), vendor: "Hai-Fai".into(), version: "0.11.0".into(), description: None, features: vec![], origin, status, update_available: None }
     }
 
     fn model(plugins: Vec<PluginInfo>) -> AppModel {

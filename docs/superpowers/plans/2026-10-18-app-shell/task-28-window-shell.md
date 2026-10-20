@@ -424,10 +424,14 @@ impl Ui {
 ```
 
 `ui/mod.rs::launch` follows the gallery's `main` (Application::new closure; `gui::install(cx, theme,
-None)`; `gui::start_sync(cx)`; the close timer for `--smoke-test`): build `Ui`, add a 33 ms repeating
-timer (`cx.add_timer(Duration::from_millis(33), None, move |cx, action| { if let TimerAction::Tick(_) =
-action { ui.tick(); /* then push the model into the signals */ } })`) — use the timer API the gallery
-and Task 0 recorded — and register the keyboard handler: a root `View` whose `event` maps
+None)`; `gui::start_sync(cx)`; the close timer for `--smoke-test`): build `Ui` and schedule a 33 ms
+repeating heartbeat **through ui-kit's ticker, not a second Vizia timer** —
+`gui::start_sync(cx)` has already started the window's only timer, and a second started timer makes
+Vizia's `modify_timer` busy-loop the window at 100 % CPU. So use
+`Ticker::every` (`cx.with_current(Entity::root(), |cx| { let mut cx = EventContext::new(cx);
+Ticker::every(&mut cx, Duration::from_millis(33), move |cx| { ui.tick(); /* then push the model into
+the signals */ }) })`), as the gallery's `arm_close` does (`apps/gallery/src/lib.rs:118-135`) — the
+timer API Task 0 recorded — and register the keyboard handler: a root `View` whose `event` maps
 `WindowEvent::KeyDown(code, _)` plus `cx.modifiers()` to a `Chord`, calls `action_for`, and executes the
 `UiAction` (`Run(c)` → `ui.send(c)`; `NewProject`/`OpenProject`/`ImportStems`/`ExportMix` → Task 33's
 flows; `OpenPlugins`/`OpenSettings`/`OpenLegacyImport` → screens of Tasks 32/34/35). The window title

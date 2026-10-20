@@ -47,8 +47,11 @@ the code and note it in the ledger.
   sub-project 3. No GPL, no MPL-modified. `serde`/`serde_json` are already workspace dependencies.
 - **Tests.** Test-first, always: write the failing test, run it, watch it fail for the reason the task
   states, implement, run it green. Application behaviour is tested through commands and events with
-  the in-memory fakes in `crates/application/src/fakes.rs` (they use `Rc<RefCell<…>>`, so they are
-  single-threaded like the app). Adapters are tested on real files in `tempfile` directories. UI logic
+  the in-memory fakes in `crates/application/src/fakes.rs` (they use `Rc<RefCell<…>>` — except
+  `FakePluginCatalog` and `FakeSourceCache`, which use `Arc<Mutex<…>>` — so they are single-threaded
+  like the app). The fakes live behind the `fakes` Cargo feature of `infamous-application`, so a
+  downstream crate that uses them needs `infamous-application = { features = ["fakes"] }`.
+  Adapters are tested on real files in `tempfile` directories. UI logic
   is tested headless (`--no-default-features`).
 - **Commits.** Conventional Commits; one commit per task with the message the task gives; the
   commitizen hook runs; never `--no-verify`; never commit to `main` or `design/rust-rewrite`; work on

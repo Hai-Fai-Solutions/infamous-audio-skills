@@ -18,7 +18,10 @@ Design (all in `crates/adapters/engine/src`):
 - `Voice` tracks its own block peak (post-fader, pre-pan) while it mixes; `LiveCore::process` publishes
   each voice's peak into `Meters` after `process_block`, and the master peak from the output buffer.
 - `Shared` gains `meters: Meters` and the static facts `Running` knows (`sample_rate`, `buffer_frames`,
-  `resampling`) so a handle can build `EngineHealth` without touching `Running`.
+  `resampling`) so a handle can build `EngineHealth` without touching `Running`. `EngineHealth` also
+  carries `plugin_failures` (added by sub-project 2's follow-up Task 5), so `Shared` gains a
+  `plugin_failures: AtomicU64` as well: `poll()` stores `Running::plugin_failures` into it, so the
+  handle reports the same number `NativeEngine::health()` does.
 - `NativeEngine` keeps `telemetry: Arc<Mutex<Option<Arc<Shared>>>>`, replaced whenever a `Running`
   starts or stops (device change, project rate change). `NativeEngine::telemetry(&self) ->
   EngineTelemetryHandle` returns a clone-able handle over that cell; its `snapshot()` clones the
@@ -344,7 +347,7 @@ impl EngineTelemetry for EngineTelemetryHandle {
         let Some(shared) = shared else {
             return TelemetrySnapshot {
                 health: EngineHealth {
-                    dsp_load: 0.0, xruns: 0, underruns: 0, read_errors: 0,
+                    dsp_load: 0.0, xruns: 0, underruns: 0, read_errors: 0, plugin_failures: 0,
                     sample_rate: SampleRate(0), buffer_frames: self.idle_buffer_frames,
                     resampling: false, playing: false, position: FrameCount(0),
                 },
@@ -362,6 +365,7 @@ impl EngineTelemetry for EngineTelemetryHandle {
                 xruns: shared.xruns.load(Ordering::Relaxed),
                 underruns: shared.underruns.load(Ordering::Relaxed),
                 read_errors: shared.read_errors.load(Ordering::Relaxed),
+                plugin_failures: shared.plugin_failures.load(Ordering::Relaxed),
                 sample_rate: SampleRate(shared.sample_rate.load(Ordering::Relaxed)),
                 buffer_frames: buffer,
                 resampling: shared.resampling.load(Ordering::Relaxed),
