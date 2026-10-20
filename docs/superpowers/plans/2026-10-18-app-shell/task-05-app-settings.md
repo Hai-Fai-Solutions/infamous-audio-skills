@@ -30,7 +30,14 @@ already have `LogSettings` and `SetLogSettings`.
 
 Create `crates/domain/src/settings.rs` with this test module only; add `mod settings;` and
 `pub use settings::{AppSettings, AudioSettings, ExportFormat, ExportMode, ExportSettings, PluginSettings, SettingsWarning, UiSettings};`
-to `lib.rs`.
+to `lib.rs` (the `pub use` line is wrapped by `rustfmt`; the `mod` and `pub use` lines sit in
+alphabetical position among the existing ones).
+
+The snippet below is `rustfmt`-clean as written. One test differs from the first draft of this
+plan: `sanitizing_also_caps_and_dedupes_recent_projects` builds the settings with a struct update
+expression instead of `let mut s = AppSettings::default(); s.recent_projects = …;`, because
+`clippy::field_reassign_with_default` (denied by the workspace lints) fires on the assignment
+form. The behaviour under test is unchanged.
 
 ```rust
 #[cfg(test)]
@@ -72,7 +79,15 @@ mod tests {
         assert_eq!(fixed.export.ceiling_db, -1.0);
         assert_eq!(fixed.audio.device, None);
         let fields: Vec<_> = warnings.iter().map(|w| w.field).collect();
-        assert_eq!(fields, ["audio.buffer_frames", "export.target_lufs", "export.ceiling_db", "audio.device"]);
+        assert_eq!(
+            fields,
+            [
+                "audio.buffer_frames",
+                "export.target_lufs",
+                "export.ceiling_db",
+                "audio.device"
+            ]
+        );
     }
 
     #[test]
@@ -96,13 +111,23 @@ mod tests {
         s.note_recent(PathBuf::from("/p/5.infamous"));
         assert_eq!(s.recent_projects.len(), AppSettings::MAX_RECENT);
         assert_eq!(s.recent_projects[0], PathBuf::from("/p/5.infamous"));
-        assert_eq!(s.recent_projects.iter().filter(|p| p.ends_with("5.infamous")).count(), 1);
+        assert_eq!(
+            s.recent_projects
+                .iter()
+                .filter(|p| p.ends_with("5.infamous"))
+                .count(),
+            1
+        );
     }
 
     #[test]
     fn sanitizing_also_caps_and_dedupes_recent_projects() {
-        let mut s = AppSettings::default();
-        s.recent_projects = (0..20).map(|i| PathBuf::from(format!("/p/{}.infamous", i % 15))).collect();
+        let s = AppSettings {
+            recent_projects: (0..20)
+                .map(|i| PathBuf::from(format!("/p/{}.infamous", i % 15)))
+                .collect(),
+            ..AppSettings::default()
+        };
         let (fixed, _) = s.sanitized();
         assert_eq!(fixed.recent_projects.len(), AppSettings::MAX_RECENT);
         let mut seen = fixed.recent_projects.clone();
@@ -206,7 +231,10 @@ pub struct AppSettings {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
-            audio: AudioSettings { buffer_frames: 256, device: None },
+            audio: AudioSettings {
+                buffer_frames: 256,
+                device: None,
+            },
             export: ExportSettings {
                 mode: ExportMode::Loudness,
                 target_lufs: -23.0,
@@ -230,7 +258,7 @@ impl AppSettings {
     /// Replaces every invalid value by its default and says which ones it replaced.
     pub fn sanitized(mut self) -> (Self, Vec<SettingsWarning>) {
         let defaults = Self::default();
-        let mut warnings = Vec::new();
+        let mut warnings: Vec<SettingsWarning> = Vec::new();
         let mut warn = |field: &'static str, message: String| {
             warnings.push(SettingsWarning { field, message });
         };
@@ -242,7 +270,10 @@ impl AppSettings {
             self.audio.buffer_frames = defaults.audio.buffer_frames;
         }
         if !(-40.0..=-6.0).contains(&self.export.target_lufs) {
-            warn("export.target_lufs", "must be between -40 and -6 LUFS".into());
+            warn(
+                "export.target_lufs",
+                "must be between -40 and -6 LUFS".into(),
+            );
             self.export.target_lufs = defaults.export.target_lufs;
         }
         if !(-12.0..=0.0).contains(&self.export.ceiling_db) {
@@ -250,7 +281,10 @@ impl AppSettings {
             self.export.ceiling_db = defaults.export.ceiling_db;
         }
         if self.audio.device.as_deref() == Some("") {
-            warn("audio.device", "an empty device name means the system default".into());
+            warn(
+                "audio.device",
+                "an empty device name means the system default".into(),
+            );
             self.audio.device = None;
         }
         let mut seen: Vec<PathBuf> = Vec::new();
@@ -273,6 +307,13 @@ impl AppSettings {
 ```
 
 Note `(-40.0..=-6.0).contains(&NaN)` is false, so NaN falls back — the test relies on that.
+
+The ranges match v0.11.0's Python settings (`src/infamous_audio/ui/settings.py`:
+`NORMALIZE_TARGET_RANGE = (-40.0, -6.0)`, `PEAK_CEILING_RANGE = (-12.0, 0.0)`, defaults
+`−23.0 LUFS` / `−1.0 dBFS`); the app-shell spec does not restate them. The closure `warn` borrows
+`warnings` mutably while `self` is borrowed mutably, but the two borrows are disjoint, so the
+snippet compiles as written; the warnings come out in the order the test expects
+(`audio.buffer_frames`, `export.target_lufs`, `export.ceiling_db`, `audio.device`).
 
 - [ ] **Step 4: Run to verify it passes**
 

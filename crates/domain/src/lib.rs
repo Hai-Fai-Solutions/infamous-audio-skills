@@ -7,6 +7,7 @@ mod graph;
 mod plugin;
 mod project;
 mod project_name;
+mod settings;
 mod stem;
 mod transport;
 
@@ -17,5 +18,9 @@ pub use graph::{
 pub use plugin::{CLAP_KIND_PREFIX, EffectState, PluginId};
 pub use project::{PreparedStem, Project, ProjectError, ProjectParts, ProjectStem, StemSource};
 pub use project_name::{ProjectName, ProjectNameError};
+pub use settings::{
+    AppSettings, AudioSettings, ExportFormat, ExportMode, ExportSettings, PluginSettings,
+    SettingsWarning, UiSettings,
+};
 pub use stem::{BusId, CacheKey, Channels, EffectKind, EffectSlot, SlotId, StemId, StemMix};
 pub use transport::{LoopError, LoopRegion, TimeMap};
