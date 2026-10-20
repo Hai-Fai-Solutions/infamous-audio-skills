@@ -50,7 +50,11 @@ mod tests {
     }
 
     fn prepared(key: &str) -> PreparedStem {
-        PreparedStem { key: CacheKey(key.into()), channels: Channels::Stereo, frames: FrameCount(1_000) }
+        PreparedStem {
+            key: CacheKey(key.into()),
+            channels: Channels::Stereo,
+            frames: FrameCount(1_000),
+        }
     }
 
     #[test]
@@ -94,22 +98,47 @@ mod tests {
     #[test]
     fn unknown_stems_are_errors_not_panics() {
         let mut p = project();
-        assert_eq!(p.remove_stem(StemId(9)).unwrap_err(), ProjectError::UnknownStem(StemId(9)));
-        assert_eq!(p.set_prepared(StemId(9), prepared("k")), Err(ProjectError::UnknownStem(StemId(9))));
-        assert_eq!(p.rename_stem(StemId(9), "x".into()), Err(ProjectError::UnknownStem(StemId(9))));
-        assert_eq!(p.set_mix(StemId(9), Default::default()), Err(ProjectError::UnknownStem(StemId(9))));
+        assert_eq!(
+            p.remove_stem(StemId(9)).unwrap_err(),
+            ProjectError::UnknownStem(StemId(9))
+        );
+        assert_eq!(
+            p.set_prepared(StemId(9), prepared("k")),
+            Err(ProjectError::UnknownStem(StemId(9)))
+        );
+        assert_eq!(
+            p.rename_stem(StemId(9), "x".into()),
+            Err(ProjectError::UnknownStem(StemId(9)))
+        );
+        assert_eq!(
+            p.set_mix(StemId(9), Default::default()),
+            Err(ProjectError::UnknownStem(StemId(9)))
+        );
     }
 
     #[test]
     fn a_mix_with_a_bad_pan_is_rejected_and_leaves_the_stem_alone() {
         let mut p = project();
         let a = p.add_stem("a".into(), StemSource::default()).unwrap();
-        let bad = StemMix { pan: f32::NAN, ..StemMix::default() };
+        let bad = StemMix {
+            pan: f32::NAN,
+            ..StemMix::default()
+        };
         assert!(matches!(p.set_mix(a, bad), Err(ProjectError::Graph(_))));
-        let too_wide = StemMix { pan: 1.5, ..StemMix::default() };
-        assert!(matches!(p.set_mix(a, too_wide), Err(ProjectError::Graph(_))));
+        let too_wide = StemMix {
+            pan: 1.5,
+            ..StemMix::default()
+        };
+        assert!(matches!(
+            p.set_mix(a, too_wide),
+            Err(ProjectError::Graph(_))
+        ));
         assert_eq!(p.stem(a).unwrap().mix, StemMix::default());
-        let ok = StemMix { fader: Db(-6.0), pan: -0.5, ..StemMix::default() };
+        let ok = StemMix {
+            fader: Db(-6.0),
+            pan: -0.5,
+            ..StemMix::default()
+        };
         p.set_mix(a, ok).unwrap();
         assert_eq!(p.stem(a).unwrap().mix, ok);
     }
@@ -119,14 +148,24 @@ mod tests {
         let mut p = project();
         let a = p.add_stem("a".into(), StemSource::default()).unwrap();
         p.set_prepared(a, prepared("ka")).unwrap();
-        p.set_mix(a, StemMix { fader: Db(-3.0), ..StemMix::default() }).unwrap();
+        p.set_mix(
+            a,
+            StemMix {
+                fader: Db(-3.0),
+                ..StemMix::default()
+            },
+        )
+        .unwrap();
         let g = p.graph();
         let q = Project::from_graph(&g);
         assert_eq!(q.graph(), g);
         assert_eq!(q.name().as_str(), "Untitled");
         // counters sit above the highest id present
         let mut q = q;
-        assert_eq!(q.add_stem("n".into(), StemSource::default()).unwrap(), StemId(a.0 + 1));
+        assert_eq!(
+            q.add_stem("n".into(), StemSource::default()).unwrap(),
+            StemId(a.0 + 1)
+        );
     }
 
     #[test]
@@ -139,7 +178,10 @@ mod tests {
         assert!(matches!(Project::restore(dup), Err(ProjectError::Graph(_))));
         let mut low = p.parts();
         low.next_stem_id = 1;
-        assert_eq!(Project::restore(low).unwrap_err(), ProjectError::CountersTooLow);
+        assert_eq!(
+            Project::restore(low).unwrap_err(),
+            ProjectError::CountersTooLow
+        );
         assert_eq!(Project::restore(p.parts()).unwrap().stems().len(), 2);
     }
 
@@ -347,7 +389,12 @@ impl Project {
         };
         project.spec(false).validate()?;
         let max_stem = project.stems.iter().map(|s| s.id.0).max().unwrap_or(0);
-        let max_slot = project.spec(false).slots().map(|s| s.id.0).max().unwrap_or(0);
+        let max_slot = project
+            .spec(false)
+            .slots()
+            .map(|s| s.id.0)
+            .max()
+            .unwrap_or(0);
         if project.next_stem_id <= max_stem || project.next_slot_id <= max_slot {
             return Err(ProjectError::CountersTooLow);
         }
