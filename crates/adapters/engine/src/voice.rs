@@ -54,6 +54,8 @@ pub(crate) struct Voice {
     fade_in_pending: bool,
     /// The mix's level gain, kept current while the fade-in ramp is parked at silence.
     level_target: f32,
+    /// The peak of what this voice mixed since the last read (post-fader, pre-pan).
+    block_peak: (f32, f32),
 }
 
 fn trim_gain(mix: &StemMix) -> f32 {
@@ -95,6 +97,7 @@ impl Voice {
             ramp_frames,
             fade_in_pending: false,
             level_target: level_gain(&spec.mix, audible),
+            block_peak: (0.0, 0.0),
         }
     }
 
@@ -343,6 +346,11 @@ impl Voice {
         self.input.take_read_failure()
     }
 
+    /// The peak of what this voice mixed since the last call (post-fader, pre-pan).
+    pub fn take_block_peak(&mut self) -> (f32, f32) {
+        std::mem::take(&mut self.block_peak)
+    }
+
     /// Mixes `frames` frames into `bus` (which accumulates).
     pub fn process_block(&mut self, frames: usize, bus: &mut Planar, retire: &mut Retirer) {
         let ch = self.in_channels;
@@ -393,6 +401,9 @@ impl Voice {
         let (bl, br) = bus.pair(frames);
         let fixed_mono = mono_gains(self.pan.value(), self.compensate);
         let fixed_balance = balance_gains(self.pan.value());
+        // The peak is taken after the fader and before the pan, so it is the level of the
+        // stem itself and not of its place in the stereo image.
+        let mut peak = self.block_peak;
         for i in 0..frames {
             let level = self.level.next();
             let pan = self.pan.next();
@@ -403,6 +414,8 @@ impl Voice {
                     fixed_mono
                 };
                 let x = sl[i] * level;
+                peak.0 = peak.0.max(x.abs());
+                peak.1 = peak.0;
                 bl[i] += x * gl;
                 br[i] += x * gr;
             } else {
@@ -412,10 +425,13 @@ impl Voice {
                     fixed_balance
                 };
                 let (a, b) = (sl[i] * level, sr[i] * level);
+                peak.0 = peak.0.max(a.abs());
+                peak.1 = peak.1.max(b.abs());
                 bl[i] += a * g.l_from_l + b * g.l_from_r;
                 br[i] += b * g.r_from_r + a * g.r_from_l;
             }
         }
+        self.block_peak = peak;
     }
 }
 
@@ -463,6 +479,18 @@ mod tests {
 
     fn mix(voice: &mut Voice, retire: &mut Retirer) -> Vec<f32> {
         mix_frames(voice, BLOCK, retire)
+    }
+
+    #[test]
+    fn a_voice_reports_the_peak_of_what_it_mixed_and_resets_on_read() {
+        let registry = EffectRegistry::with_builtin();
+        let mut voice = mono_voice(&registry, 0.5);
+        let mut retire = Retirer::none();
+        mix(&mut voice, &mut retire);
+        let (l, r) = voice.take_block_peak();
+        assert!(l > 0.3 && l <= 0.6, "{l}");
+        assert!(r > 0.3 && r <= 0.6, "{r}");
+        assert_eq!(voice.take_block_peak(), (0.0, 0.0));
     }
 
     #[test]

@@ -1,12 +1,12 @@
 //! The engine facade: owns the device, the prefetcher and the running graph.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use infamous_application::{
-    AudioEngine, EffectParam, EngineHealth, LoadedEffect, PortError, SourceOpener,
+    AudioEngine, EffectParam, EngineHealth, EngineNotice, LoadedEffect, PortError, SourceOpener,
 };
 use infamous_domain::{
     EffectSlot, EffectState, GraphSpec, LoopRegion, SlotId, StemId, StemMix, StemSpec,
@@ -27,6 +27,7 @@ use crate::prefetch::{Prefetcher, open_stream};
 use crate::registry::EffectRegistry;
 use crate::retire::{Retired, Retirer};
 use crate::ring::queue;
+use crate::telemetry::{EngineTelemetryHandle, SharedCell};
 use crate::voice::Voice;
 
 const MAX_BLOCK: usize = 4_096;
@@ -207,6 +208,8 @@ pub struct NativeEngine<B: AudioBackend> {
     backend: B,
     prefetcher: Prefetcher,
     running: Option<Running>,
+    /// Where the running stream's shared values live; the telemetry handle reads them.
+    telemetry: SharedCell,
 }
 
 fn port(e: impl std::fmt::Display) -> PortError {
@@ -596,7 +599,22 @@ impl<B: AudioBackend> NativeEngine<B> {
             backend,
             prefetcher,
             running: None,
+            telemetry: SharedCell::default(),
         }
+    }
+
+    /// A handle for the user interface; stays valid across restarts of the stream.
+    pub fn telemetry(&self) -> EngineTelemetryHandle {
+        EngineTelemetryHandle::new(Arc::clone(&self.telemetry), self.config.buffer_frames)
+    }
+
+    /// Points the telemetry handle at the running stream (or at nothing, when idle).
+    fn set_telemetry(&mut self, shared: Option<Arc<Shared>>) {
+        let mut cell = self
+            .telemetry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *cell = shared;
     }
 
     fn ring_frames(&self, rate: SampleRate) -> usize {
@@ -667,6 +685,17 @@ impl<B: AudioBackend> NativeEngine<B> {
         let (messages, message_rx) = message_ring(256);
         let (retire_tx, retired) = queue::<Retired>(256);
         let shared = Arc::new(Shared::default());
+        // The facts of the run are published before the stream opens, so a telemetry handle
+        // never sees a half-filled run.
+        shared
+            .sample_rate
+            .store(spec.sample_rate.0, Ordering::Relaxed);
+        shared
+            .buffer_frames
+            .store(self.config.buffer_frames, Ordering::Relaxed);
+        shared
+            .resampling
+            .store(device_rate != spec.sample_rate.0, Ordering::Relaxed);
         let ring = self.ring_frames(spec.sample_rate);
         let (live, controls) = build_live_with_controls(
             spec,
@@ -701,6 +730,7 @@ impl<B: AudioBackend> NativeEngine<B> {
                 // would report a frozen `playing: true`, never recover and swallow later
                 // sends. `None` is the honest state; a retried `load` takes the full restart.
                 self.running = None;
+                self.set_telemetry(None);
                 return Err(port(e));
             }
         };
@@ -734,6 +764,8 @@ impl<B: AudioBackend> NativeEngine<B> {
             }
         }
         self.running = Some(running);
+        let shared = self.running.as_ref().map(|r| Arc::clone(&r.shared));
+        self.set_telemetry(shared);
         Ok(())
     }
 
@@ -997,6 +1029,12 @@ impl<B: AudioBackend> NativeEngine<B> {
                     }
                 }
             }
+            // The telemetry handle reports the same number as `health`: the count is mirrored
+            // into the shared values on every poll.
+            running
+                .shared
+                .plugin_failures
+                .store(running.plugin_failures, Ordering::Relaxed);
             if !restarts.is_empty() || running.restart_budget.values().any(|b| b.pending) {
                 // Deferred requests are retried here even when no control reports anything
                 // new: the refusal (or a delivery bail) is the only trace the request has
@@ -1054,6 +1092,7 @@ impl<B: AudioBackend> NativeEngine<B> {
             let recover_device = self.config.device.clone();
             self.config.device = None;
             self.running = None;
+            self.set_telemetry(None);
             match self.start(&snapshot, Some((position, playing, region))) {
                 Ok(()) => {
                     self.config.device = recover_device;
@@ -1080,6 +1119,35 @@ impl<B: AudioBackend> NativeEngine<B> {
             }
         }
         events
+    }
+}
+
+/// One engine event as the application layer sees it.
+///
+/// The match is exhaustive on purpose: a new [`EngineEvent`] variant must be translated
+/// here too, or the compiler says so.
+fn notice(event: EngineEvent) -> EngineNotice {
+    match event {
+        EngineEvent::DeviceLost => EngineNotice::DeviceLost,
+        EngineEvent::DeviceRecovered {
+            sample_rate,
+            resampling,
+        } => EngineNotice::DeviceRecovered {
+            sample_rate,
+            resampling,
+        },
+        EngineEvent::RecoveryFailed(reason) => EngineNotice::RecoveryFailed(reason),
+        EngineEvent::UnderrunsIncreased(count) => EngineNotice::UnderrunsIncreased(count),
+        EngineEvent::SourceReadErrors(count) => EngineNotice::SourceReadErrors(count),
+        EngineEvent::XrunsIncreased(count) => EngineNotice::XrunsIncreased(count),
+        EngineEvent::PluginStateChanged { slot } => EngineNotice::PluginStateChanged { slot },
+        EngineEvent::PluginRestarted { slot } => EngineNotice::PluginRestarted { slot },
+        EngineEvent::PluginRestartFailed { slot, reason } => {
+            EngineNotice::PluginRestartFailed { slot, reason }
+        }
+        EngineEvent::PluginProcessFailures { slot, count } => {
+            EngineNotice::PluginProcessFailures { slot, count }
+        }
     }
 }
 
@@ -1267,6 +1335,10 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
         loaded
     }
 
+    fn poll_notices(&mut self) -> Vec<EngineNotice> {
+        self.poll().into_iter().map(notice).collect()
+    }
+
     fn health(&self) -> EngineHealth {
         match &self.running {
             Some(r) => {
@@ -1310,7 +1382,7 @@ mod tests {
     use crate::backend::FakeBackend;
     use crate::live::build_live;
     use crate::testing::*;
-    use infamous_application::{AudioEngine, SourceOpener};
+    use infamous_application::{AudioEngine, EngineNotice, EngineTelemetry, Peak, SourceOpener};
     use infamous_domain::{CLAP_KIND_PREFIX, Channels, EffectKind, EffectSlot, PluginId, SlotId};
     use infamous_units::FrameCount;
 
@@ -2195,6 +2267,92 @@ mod tests {
                 .iter()
                 .any(|ev| matches!(ev, EngineEvent::RecoveryFailed(_))),
             "{events:?}"
+        );
+    }
+
+    #[test]
+    fn telemetry_reports_playhead_and_peaks_and_resets_the_peaks() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Stereo, sine(440.0, 0.5, 96_000))],
+            backend.clone(),
+        );
+        let telemetry = e.telemetry();
+        let idle = telemetry.snapshot();
+        assert!(!idle.health.playing && idle.stems.is_empty());
+        e.load(&graph(vec![stem(1, "a", Channels::Stereo, 48_000)]))
+            .unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+        let snap = telemetry.snapshot();
+        assert!(snap.health.playing);
+        assert_eq!(snap.stems.len(), 1);
+        assert_eq!(snap.stems[0].0, StemId(1));
+        assert!(snap.stems[0].1.left > 0.2, "{:?}", snap.stems[0].1);
+        assert!(
+            snap.master.left > 0.2 && snap.master.left <= 1.0,
+            "{:?}",
+            snap.master
+        );
+        e.pause().unwrap();
+        backend.drive(256);
+        backend.drive(256);
+        let _ = telemetry.snapshot();
+        let quiet = telemetry.snapshot();
+        assert_eq!(quiet.master, Peak::default());
+    }
+
+    #[test]
+    fn the_telemetry_handle_survives_a_project_rate_change() {
+        let backend = FakeBackend::new(vec![48_000, 44_100], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.3; 100_000])],
+            backend.clone(),
+        );
+        let telemetry = e.telemetry();
+        e.load(&graph(vec![stem(1, "a", Channels::Mono, 40_000)]))
+            .unwrap();
+        let mut other = graph(vec![stem(1, "a", Channels::Mono, 40_000)]);
+        other.sample_rate = SampleRate(44_100);
+        e.load(&other).unwrap();
+        assert_eq!(telemetry.snapshot().health.sample_rate, SampleRate(44_100));
+    }
+
+    #[test]
+    fn the_telemetry_handle_agrees_with_the_engines_own_health() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.2; 100_000])],
+            backend.clone(),
+        );
+        let telemetry = e.telemetry();
+        e.load(&graph(vec![stem(1, "a", Channels::Mono, 50_000)]))
+            .unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+        // A poll is what mirrors the plugin failure count into the shared values.
+        let _ = e.poll();
+        assert_eq!(telemetry.snapshot().health, e.health());
+    }
+
+    #[test]
+    fn poll_notices_translates_every_engine_event() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.2; 100_000])],
+            backend.clone(),
+        );
+        e.load(&graph(vec![stem(1, "a", Channels::Mono, 50_000)]))
+            .unwrap();
+        e.play().unwrap();
+        backend.lose_device();
+        let notices = AudioEngine::poll_notices(&mut e);
+        assert!(notices.contains(&EngineNotice::DeviceLost), "{notices:?}");
+        assert!(
+            AudioEngine::poll_notices(&mut e)
+                .iter()
+                .all(|n| *n != EngineNotice::DeviceLost),
+            "each notice is delivered once"
         );
     }
 
