@@ -5,9 +5,13 @@
 #![allow(clippy::unwrap_used)]
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
 
-use infamous_adapter_audio_files::{FileStemImporter, SwitchableSourceStore};
-use infamous_application::{CancelToken, ImportRequest, PrepareError, StemImporter};
+use infamous_adapter_audio_files::{FileSourceCache, FileStemImporter, SwitchableSourceStore};
+use infamous_application::{CancelToken, ImportRequest, PrepareError, SourceCache, StemImporter};
 use infamous_units::{FrameCount, SampleRate};
 
 fn tone(path: &Path, rate: u32, frames: u32) {
@@ -379,6 +383,140 @@ fn the_store_can_be_pointed_at_another_project_from_another_thread() {
         reader.read(FrameCount(0), &mut out).unwrap()
     });
     assert_eq!(handle.join().unwrap(), 4_800);
+}
+
+// --- Two imports of the same name at the same time must not corrupt each other.
+
+/// A place where two threads meet: each one waits until the other has arrived.
+///
+/// The deadline keeps a broken test from hanging the whole suite.
+struct Rendezvous {
+    state: Mutex<(usize, bool)>,
+    changed: Condvar,
+}
+
+impl Rendezvous {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new((0, false)),
+            changed: Condvar::new(),
+        }
+    }
+
+    /// Waits for the other thread; gives up after a few seconds.
+    fn meet(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.0 += 1;
+        if state.0 >= 2 {
+            state.1 = true;
+            self.changed.notify_all();
+            return;
+        }
+        let start = Instant::now();
+        while !state.1 {
+            if start.elapsed() > Duration::from_secs(20) {
+                return;
+            }
+            let (next, _) = self
+                .changed
+                .wait_timeout(state, Duration::from_millis(20))
+                .unwrap();
+            state = next;
+        }
+    }
+}
+
+#[test]
+fn two_imports_of_the_same_name_at_the_same_time_keep_both_files() {
+    let s = setup();
+    // The same base name in two different folders: both imports want the same name.
+    let one = s.inputs.join("one");
+    let two = s.inputs.join("two");
+    std::fs::create_dir_all(&one).unwrap();
+    std::fs::create_dir_all(&two).unwrap();
+    tone(&one.join("kick.wav"), 48_000, 4_800);
+    tone(&two.join("kick.wav"), 48_000, 9_600);
+    let sources = [one.join("kick.wav"), two.join("kick.wav")];
+
+    // The two imports meet inside their copy: the copy is the last step before a file
+    // is published, so both imports have chosen their name by the time they meet.
+    let gate = Arc::new(Rendezvous::new());
+    let audio = s.audio.clone();
+    let cache = s.cache.clone();
+    let importer = FileStemImporter::new();
+    let spawn = |source: PathBuf| {
+        let gate = Arc::clone(&gate);
+        let audio = audio.clone();
+        let cache = cache.clone();
+        thread::spawn(move || {
+            let request = ImportRequest {
+                source,
+                audio_dir: audio,
+                cache_dir: cache,
+                rate: SampleRate(48_000),
+            };
+            // Each thread meets the other one once, at its first progress report.
+            let met = AtomicBool::new(false);
+            importer.import(&request, &CancelToken::new(), &mut |_| {
+                if !met.swap(true, Ordering::SeqCst) {
+                    gate.meet();
+                }
+            })
+        })
+    };
+    let first = spawn(sources[0].clone());
+    let second = spawn(sources[1].clone());
+    let first = first.join().unwrap();
+    let second = second.join().unwrap();
+
+    // Both imports succeed: neither one may take the other's name away.
+    let first = first.expect("the first import succeeds");
+    let second = second.expect("the second import succeeds");
+
+    // Both stems are recorded, under different names.
+    assert_ne!(
+        first.audio_file, second.audio_file,
+        "the two imports must not share a name"
+    );
+    assert!(first.audio_file.starts_with("audio/"), "{:?}", first);
+    assert!(second.audio_file.starts_with("audio/"), "{:?}", second);
+
+    // The audio folder holds exactly the two published files: no temporary file is
+    // left behind, and neither import deleted the other's file.
+    let mut files = files_in(&s.audio);
+    files.sort();
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert!(files.iter().all(|f| f.ends_with(".wav")), "{files:?}");
+
+    // Each stem's file holds the content of its own source: the prepared audio says
+    // which source a stem came from, and the file must match it.
+    let cache = FileSourceCache::new(&s.cache);
+    for (stem, source, frames) in [
+        (&first, &sources[0], FrameCount(4_800)),
+        (&second, &sources[1], FrameCount(9_600)),
+    ] {
+        let name = stem.audio_file.trim_start_matches("audio/");
+        let path = s.audio.join(name);
+        assert!(path.is_file(), "{} is missing", path.display());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            std::fs::read(source).unwrap(),
+            "{name} does not hold the content of its own source"
+        );
+        // The prepared audio is the one of that source: the stem did not get the
+        // other import's audio.
+        assert_eq!(stem.prepared.info.frames, frames, "{name}");
+        // The hash the project records is the hash of the file that is on disk.
+        let hash = cache.fingerprint(&path).unwrap().0;
+        assert_eq!(hash, stem.content_hash, "the hash of {name} is stale");
+    }
+    // The two files hold the two different sources: neither import published the
+    // other's bytes under its own name.
+    assert_ne!(
+        std::fs::read(s.audio.join(first.audio_file.trim_start_matches("audio/"))).unwrap(),
+        std::fs::read(s.audio.join(second.audio_file.trim_start_matches("audio/"))).unwrap(),
+        "both imports published the same content"
+    );
 }
 
 fn copy_dir(from: &Path, to: &Path) {
