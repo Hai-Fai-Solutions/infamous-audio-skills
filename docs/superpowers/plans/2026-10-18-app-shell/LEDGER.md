@@ -60,3 +60,6 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 
 - 2026-10-20 — Task 0 done at ecb413f (merged 760f548): API inventory written; 6 task files corrected (Vizia fork path, EffectParam f64, fakes/feature, SliderTrack names, Ticker, PluginRestartFailed/plugin_failures/update_available).
 - 2026-10-20 — Task 0 done at a9b2bef (merged b9a8277, round-1 review fixes): inventory corrected (Vizia registry copy exists, Popover is in-window, save_dialog example is a separate window, 6 line numbers, EventContext::modifiers); task-25/29/30 corrected (PluginDirs::for_os Result, ValueRange::UNIT/ValueFormat::Percent, Meter::new takes 4 args).
+- 2026-10-20 — Task 1 done at 7c5b322 (merged 27c2c47): workspace deps toml 0.9, rfd 0.15 (xdg-portal, no GTK), tokio 1, rmcp 3.6 — all licence-clean, 198-crate probe tree, cargo deny green; Cargo.lock/deny.toml unchanged.
+- 2026-10-20 — Task 2 done at 9e394c2 (merged d1695f9): the validated ProjectName in the domain crate.
+- 2026-10-20 — Task 16 done at ef9e597 (merged d1890c2): a graph load no longer rebuilds plugins whose only difference is their values; the master chain uses the same rule.
