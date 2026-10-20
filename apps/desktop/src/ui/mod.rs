@@ -15,6 +15,7 @@ pub mod mixer;
 pub mod plugins;
 pub mod projects;
 pub mod rack;
+pub mod settings;
 pub mod state;
 pub mod statusbar;
 pub mod toolbar;
@@ -146,6 +147,14 @@ pub enum ShellEvent {
     OpenLegacyReport,
     /// The report of the last import is dismissed.
     DismissLegacyReport,
+    /// The settings screen wants the settings that were edited.
+    ApplySettings,
+    /// The settings screen is closed without applying anything.
+    CancelSettings,
+    /// The name of the audio device changed.
+    DeviceName(String),
+    /// The settings screen wants the folder the projects are created in.
+    ChooseProjectsFolder,
 }
 
 /// Opens the window and runs the app until the window is closed.
@@ -153,10 +162,15 @@ pub enum ShellEvent {
 /// The runtime stays on the main thread: it owns the engine, whose plugin instances
 /// belong to that thread for their whole life (spec S5).
 pub fn launch(runtime: Runtime, cli: &Cli, home: &Path) -> anyhow::Result<()> {
-    let settings = runtime.settings.clone();
+    let mut settings = runtime.settings.clone();
     let notices = runtime.startup_notices.clone();
-    // The command line wins over the stored setting: the user asked for this theme now.
-    let theme = if cli.light || settings.ui.light_theme {
+    // The command line wins over the stored setting: the user asked for this theme
+    // now. The setting follows it, so that the settings screen shows the theme the
+    // window really uses.
+    if cli.light {
+        settings.ui.light_theme = true;
+    }
+    let theme = if settings.ui.light_theme {
         ThemeId::Light
     } else {
         ThemeId::Dark
@@ -252,6 +266,8 @@ fn build_tree(cx: &mut Context, signals: &Signals, ui: &Ui) -> (Entity, Entity) 
     let capture_transport = Rc::clone(&transport_entity);
     let signals = *signals;
     let ui = ui.clone();
+    // The settings screen is over the shell, so it needs its own handle.
+    let settings_ui = ui.clone();
 
     gui::column(cx, move |cx| {
         toolbar::build(cx, signals);
@@ -272,6 +288,7 @@ fn build_tree(cx: &mut Context, signals: &Signals, ui: &Ui) -> (Entity, Entity) 
     plugins::build(cx, signals);
     projects::build(cx, signals);
     legacy::build(cx, signals);
+    settings::build(cx, signals, settings_ui);
 
     (status_entity.get(), transport_entity.get())
 }
@@ -495,6 +512,14 @@ impl Shell {
         if self.signals.has_legacy_report.get() != has_report {
             self.signals.has_legacy_report.set(has_report);
         }
+        // What the settings screen shows about its draft: the note about the settings
+        // that need a restart and the folder the projects are created in. It is
+        // written only when it really changed, so the panel's texts are rewritten when
+        // the user edits something and not thirty times a second.
+        let settings = self.ui.settings_view();
+        if self.signals.settings.get() != settings {
+            self.signals.settings.set(settings);
+        }
         let name_error = NewProjectDraft {
             name: self.signals.draft_name.get(),
             parent: self.signals.draft_parent.get(),
@@ -710,6 +735,9 @@ impl Model for Root {
         // The window closes for real only when the user said so; the mapping closure
         // cannot emit the close request, so it says so here.
         let mut close_now = false;
+        // The theme the settings screen wants: the mapping closure cannot emit the
+        // theme event, so it says so here.
+        let mut theme: Option<ThemeId> = None;
 
         event.map(|shell_event: &ShellEvent, _| match shell_event {
             ShellEvent::Action(action) => run_action(&self.ui, &self.signals, action.clone()),
@@ -842,6 +870,52 @@ impl Model for Root {
                 self.ui.dismiss_legacy_report();
                 self.signals.screen.set(Screen::None);
             }
+            ShellEvent::ApplySettings => {
+                // The whole draft goes to the application: the settings handler writes
+                // it to the settings file and says which values it had to replace.
+                if let Some(draft) = self.ui.settings_draft() {
+                    let command = draft.borrow().command();
+                    self.ui.send(command);
+                }
+                self.ui.end_settings();
+                self.signals.screen.set(Screen::None);
+            }
+            ShellEvent::CancelSettings => {
+                // The light/dark switch takes effect at once, so cancelling has to put
+                // the theme back.
+                let light = self.ui.theme_at_open();
+                self.ui.set_theme_light(light);
+                theme = Some(if light { ThemeId::Light } else { ThemeId::Dark });
+                self.ui.end_settings();
+                self.signals.screen.set(Screen::None);
+            }
+            ShellEvent::DeviceName(name) => {
+                if let Some(draft) = self.ui.settings_draft() {
+                    draft.borrow_mut().set_device(name);
+                }
+            }
+            ShellEvent::ChooseProjectsFolder => {
+                // The chooser starts in the folder the settings name, or in the home
+                // folder of the user.
+                let start = self
+                    .ui
+                    .with_model(|model| model.settings.projects_dir.clone());
+                if let Some(folder) = self
+                    .ui
+                    .dialogs()
+                    .pick_folder("Projects folder", start.as_deref())
+                    && let Some(draft) = self.ui.settings_draft()
+                {
+                    draft.borrow_mut().set_projects_dir(Some(folder));
+                }
+            }
+        });
+
+        // The theme the window shows is the one the settings screen switched to.
+        event.map(|theme_event: &gui::ThemeEvent, _| {
+            if let gui::ThemeEvent::Select(theme) = theme_event {
+                self.ui.set_theme_light(*theme == ThemeId::Light);
+            }
         });
 
         event.map(|window_event: &WindowEvent, meta| {
@@ -881,6 +955,12 @@ impl Model for Root {
             // The window closes for real: the project is saved or closed already, so the
             // close policy lets it go this time.
             cx.emit(WindowEvent::WindowClose);
+        }
+
+        if let Some(theme) = theme {
+            // The theme is a class on the window's root: the kit's theme manager puts
+            // it there as soon as it hears the event.
+            cx.emit(gui::ThemeEvent::Select(theme));
         }
     }
 }
@@ -933,7 +1013,9 @@ pub(crate) fn run_action(ui: &Ui, signals: &Signals, action: UiAction) {
             ui.send(Command::ListPlugins);
         }
         UiAction::OpenSettings => {
-            ui.set_status(Severity::Info, "The settings are not available yet.");
+            // The panel edits a draft of the settings and applies it when the user
+            // says so.
+            signals.screen.set(Screen::Settings);
         }
         UiAction::OpenLegacyImport => {
             // The panel holds the old project, the destination and the sample rate.
@@ -988,6 +1070,7 @@ fn key_name(code: Code) -> Option<KeyName> {
         Code::KeyI => Some(KeyName::I),
         Code::KeyN => Some(KeyName::N),
         Code::KeyE => Some(KeyName::E),
+        Code::Comma => Some(KeyName::Comma),
         _ => None,
     }
 }
@@ -1068,6 +1151,7 @@ mod tests {
             (Code::KeyI, KeyName::I),
             (Code::KeyN, KeyName::N),
             (Code::KeyE, KeyName::E),
+            (Code::Comma, KeyName::Comma),
         ];
         for (code, name) in bound {
             assert_eq!(key_name(code), Some(name), "{code:?}");

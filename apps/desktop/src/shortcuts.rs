@@ -26,6 +26,8 @@ pub enum KeyName {
     N,
     /// E.
     E,
+    /// The comma.
+    Comma,
 }
 
 /// A key with its modifiers. `ctrl_or_cmd` is Ctrl on Linux and Cmd on macOS.
@@ -79,6 +81,7 @@ pub fn action_for(chord: Chord, model: &AppModel) -> Option<UiAction> {
         (KeyName::I, true, false) => Some(UiAction::ImportStems),
         (KeyName::N, true, false) => Some(UiAction::NewProject),
         (KeyName::E, true, false) => Some(UiAction::ExportMix),
+        (KeyName::Comma, true, false) => Some(UiAction::OpenSettings),
         _ => None,
     }
 }
@@ -174,6 +177,18 @@ mod tests {
         assert_eq!(action_for(ctrl(KeyName::N), &m), Some(UiAction::NewProject));
     }
 
+    /// The settings screen has a shortcut of its own, so that it can be opened
+    /// without the mouse.
+    #[test]
+    fn the_settings_screen_has_a_shortcut() {
+        let m = AppModel::new(Default::default());
+        assert_eq!(
+            action_for(ctrl(KeyName::Comma), &m),
+            Some(UiAction::OpenSettings)
+        );
+        assert_eq!(action_for(plain(KeyName::Comma), &m), None);
+    }
+
     #[test]
     fn letters_without_the_modifier_and_unknown_chords_do_nothing() {
         let m = AppModel::new(Default::default());
@@ -205,6 +220,7 @@ mod tests {
             (KeyName::I, true, false),
             (KeyName::N, true, false),
             (KeyName::E, true, false),
+            (KeyName::Comma, true, false),
         ];
         for code in [
             KeyName::Space,
@@ -215,6 +231,7 @@ mod tests {
             KeyName::I,
             KeyName::N,
             KeyName::E,
+            KeyName::Comma,
         ] {
             for ctrl_or_cmd in [false, true] {
                 for shift in [false, true] {
