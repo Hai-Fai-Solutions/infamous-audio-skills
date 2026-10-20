@@ -2530,6 +2530,32 @@ mod tests {
         );
     }
 
+    /// A reader writes nothing: a read-only open does not ask for the cache folder of the
+    /// project, and the engine is told that there is no cache.
+    #[test]
+    fn a_read_only_open_asks_for_no_cache() {
+        let engine = FakeEngine::new();
+        let repo = FakeProjectRepository::new();
+        let cache = FakeCacheLocation::new();
+        let mut h = SessionHandler::new(engine)
+            .with_repository(Box::new(repo.clone()))
+            .with_cache_location(Arc::new(cache.clone()));
+        repo.will_open(opened(false, true));
+        run(
+            &mut h,
+            Command::OpenProject {
+                path: PathBuf::from("/music/Old.infamous"),
+                read_only: true,
+            },
+        )
+        .unwrap();
+        assert!(
+            repo.cache_dir_calls().is_empty(),
+            "a reader writes nothing into the project folder"
+        );
+        assert_eq!(cache.current(), None);
+    }
+
     /// A reader writes nothing: a project that is open read-only can still be closed with
     /// a discard, and the autosave of an earlier session is left alone.
     #[test]

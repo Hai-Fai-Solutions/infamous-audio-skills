@@ -159,6 +159,11 @@ impl<E: AudioEngine> SessionHandler<E> {
 
     /// Submits a prepare job for every stem that has an audio file but no decoded audio.
     pub(super) fn prepare_missing_stems(&mut self) -> Vec<Event> {
+        // A reader writes nothing: the decoded audio is not written anywhere, so the stems
+        // of a project that is open read-only stay unprepared.
+        if self.read_only {
+            return Vec::new();
+        }
         let Some(project) = self.project.as_ref() else {
             return Vec::new();
         };

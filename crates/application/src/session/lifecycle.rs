@@ -128,12 +128,19 @@ impl<E: AudioEngine> SessionHandler<E> {
         saved: Option<Project>,
         read_only: bool,
     ) -> Result<Vec<Event>, AppError> {
-        let cache = match self.repository.cache_dir() {
-            Ok(directory) => Some(directory),
-            Err(error) => {
-                // The storage already opened the new project; leave nothing half-attached.
-                self.detach();
-                return Err(error.into());
+        // A reader writes nothing: the cache folder of the project is not created, and the
+        // engine is told that there is no cache. A read-only open never fails because a
+        // cache folder cannot be created.
+        let cache = if read_only {
+            None
+        } else {
+            match self.repository.cache_dir() {
+                Ok(directory) => Some(directory),
+                Err(error) => {
+                    // The storage already opened the new project; leave nothing half-attached.
+                    self.detach();
+                    return Err(error.into());
+                }
             }
         };
         self.point_cache(cache);

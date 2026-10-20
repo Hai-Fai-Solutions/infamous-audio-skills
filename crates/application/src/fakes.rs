@@ -828,6 +828,7 @@ pub struct FakeProjectRepository {
     autosaved: Rc<RefCell<Option<Project>>>,
     to_open: Rc<RefCell<Option<OpenedProject>>>,
     failure: Rc<RefCell<Option<StorageError>>>,
+    cache_dirs: Rc<RefCell<Vec<PathBuf>>>,
     /// Whether the open project may be written.
     read_only: Rc<Cell<bool>>,
 }
@@ -856,6 +857,13 @@ impl FakeProjectRepository {
     /// Calls so far.
     pub fn calls(&self) -> Vec<RepositoryCall> {
         self.calls.borrow().clone()
+    }
+
+    /// The cache folders the repository was asked for.
+    ///
+    /// A reader writes nothing: it must not ask for the cache folder of the project.
+    pub fn cache_dir_calls(&self) -> Vec<PathBuf> {
+        self.cache_dirs.borrow().clone()
     }
 
     /// The project of the last successful `save`.
@@ -938,9 +946,11 @@ impl ProjectRepository for FakeProjectRepository {
     }
 
     fn cache_dir(&self) -> Result<PathBuf, StorageError> {
+        let directory = PathBuf::from("/fake/project/cache");
+        self.cache_dirs.borrow_mut().push(directory.clone());
         match self.failure.borrow().clone() {
             Some(error) => Err(error),
-            None => Ok(PathBuf::from("/fake/project/cache")),
+            None => Ok(directory),
         }
     }
 

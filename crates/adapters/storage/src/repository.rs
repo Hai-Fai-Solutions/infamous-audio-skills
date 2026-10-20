@@ -452,14 +452,18 @@ impl ProjectRepository for FolderRepository {
     }
 
     fn audio_dir(&self) -> Result<PathBuf, StorageError> {
-        let root = self.open_root()?;
+        // A reader writes nothing: the audio folder of a project that is open read-only is
+        // not created.
+        let root = self.writable_root()?;
         // The audio folder is a real folder of the project: a symlink is refused, and a
         // folder that is not there yet is created inside the project.
         ensure_dir(&root, AUDIO_DIR)
     }
 
     fn cache_dir(&self) -> Result<PathBuf, StorageError> {
-        let root = self.open_root()?;
+        // A reader writes nothing: the cache of a project that is open read-only is not
+        // created, and the reader is not given one.
+        let root = self.writable_root()?;
         // The cache is derived data: a project copied without it, or one whose cache was
         // deleted, still opens. The folder is a real folder of the project, though.
         ensure_dir(&root, CACHE_DIR)
@@ -1098,6 +1102,31 @@ mod tests {
         r.open(&path, OpenMode::ReadOnly, false).unwrap();
         assert!(matches!(r.discard_autosave(), Err(StorageError::Io { .. })));
         assert!(path.join("autosave/project.json").is_file());
+    }
+
+    /// A reader writes nothing: the cache of a project that is open read-only is not
+    /// created, and the reader is not asked for one.
+    #[test]
+    fn a_read_only_project_has_no_cache_folder() {
+        let parent = tempfile::tempdir().unwrap();
+        let path = {
+            let r = repo();
+            let p = r.create(parent.path(), &project("Song")).unwrap();
+            r.close();
+            p
+        };
+        // The cache folder is gone: a read-only open must not bring it back.
+        std::fs::remove_dir_all(path.join("cache")).unwrap();
+        let r = repo();
+        r.open(&path, OpenMode::ReadOnly, false).unwrap();
+        assert!(
+            matches!(r.cache_dir(), Err(StorageError::Io { .. })),
+            "a reader is not given a cache folder"
+        );
+        assert!(
+            !path.join("cache").exists(),
+            "a reader writes nothing into the project folder"
+        );
     }
 
     #[test]

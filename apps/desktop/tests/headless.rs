@@ -420,6 +420,54 @@ fn a_discard_throws_the_autosave_away_and_the_recovery_is_not_offered_again() {
     rt.shutdown();
 }
 
+/// A reader is welcome and writes nothing: a read-only open must not create anything in
+/// the project folder, and it must not fail because the folder cannot be written.
+#[cfg(unix)]
+#[test]
+fn a_read_only_open_of_a_project_that_cannot_be_written_opens_and_writes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let mut rt = runtime(root.path());
+    let parent = root.path().join("projects");
+    std::fs::create_dir_all(&parent).unwrap();
+    rt.execute(Command::NewProject {
+        name: ProjectName::new("Song").unwrap(),
+        parent: parent.clone(),
+        sample_rate: SampleRate(48_000),
+    })
+    .unwrap();
+    let project_dir = parent.join("Song.infamous");
+    rt.execute(Command::CloseProject {
+        discard_changes: false,
+    })
+    .unwrap();
+
+    // The cache folder is gone and the folder of the project cannot be written.
+    std::fs::remove_dir_all(project_dir.join("cache")).unwrap();
+    std::fs::set_permissions(&project_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let opened = rt.execute(Command::OpenProject {
+        path: project_dir.clone(),
+        read_only: true,
+    });
+    std::fs::set_permissions(&project_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let events = opened.expect("a reader is welcome, even when the folder cannot be written");
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            Event::ProjectOpened {
+                read_only: true,
+                ..
+            }
+        )),
+        "{events:?}"
+    );
+    assert!(
+        !project_dir.join("cache").exists(),
+        "a reader writes nothing into the project folder"
+    );
+    rt.shutdown();
+}
+
 #[test]
 fn build_with_a_corrupt_settings_file_starts_with_defaults_and_a_notice() {
     let root = tempfile::tempdir().unwrap();
