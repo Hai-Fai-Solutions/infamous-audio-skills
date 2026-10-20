@@ -226,6 +226,11 @@ impl Project {
     pub fn slot_target(&self, slot: SlotId) -> Option<ChainTarget> {
         self.locate(slot).map(|(target, _)| target)
     }
+
+    /// The position of a slot inside its chain.
+    pub fn slot_index(&self, slot: SlotId) -> Option<usize> {
+        self.locate(slot).map(|(_, at)| at)
+    }
 }
 
 #[cfg(test)]
@@ -392,6 +397,16 @@ mod tests {
         assert_eq!(id, SlotId(9));
         assert_eq!(p.master().slots.len(), 1);
         assert_eq!(p.stem(s).unwrap().insert_slots.len(), 8);
+    }
+
+    #[test]
+    fn slot_index_is_the_position_inside_the_chain() {
+        let (mut p, s) = project_with_stem();
+        let t = ChainTarget::Stem(s, ChainSection::Insert);
+        p.add_slot(t, kind("a"), None).unwrap();
+        let b = p.add_slot(t, kind("b"), None).unwrap();
+        assert_eq!(p.slot_index(b), Some(1));
+        assert_eq!(p.slot_index(SlotId(99)), None);
     }
 
     #[test]

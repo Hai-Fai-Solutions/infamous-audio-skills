@@ -1,10 +1,10 @@
 //! Events: what happened as a result of a command. The UI updates only from events.
 
-use infamous_domain::{LoopRegion, PluginId, Project, StemId, StemMix};
+use infamous_domain::{ChainTarget, LoopRegion, PluginId, Project, SlotId, StemId, StemMix};
 use infamous_units::FrameCount;
 
 use crate::diagnostics::{LogQueryResult, LogSettings};
-use crate::engine_ports::EngineHealth;
+use crate::engine_ports::{EffectParam, EngineHealth};
 use crate::plugin_ports::PluginInfo;
 
 /// Outcome notifications emitted by command handlers.
@@ -64,4 +64,43 @@ pub enum Event {
     },
     /// The whole project was replaced (undo, redo); rebuild everything shown from it.
     ProjectChanged(Box<Project>),
+    /// An effect was added to a chain.
+    EffectAdded {
+        /// The fresh slot.
+        slot: SlotId,
+        /// The chain it went into.
+        target: ChainTarget,
+        /// Its position in that chain.
+        index: usize,
+    },
+    /// An effect was taken out of its chain.
+    EffectRemoved(SlotId),
+    /// An effect moved inside its chain.
+    EffectMoved {
+        /// The effect that moved.
+        slot: SlotId,
+        /// Its new position.
+        index: usize,
+    },
+    /// An effect was bypassed or engaged.
+    EffectBypassChanged {
+        /// The effect.
+        slot: SlotId,
+        /// Whether it is skipped.
+        bypassed: bool,
+    },
+    /// One parameter of a plugin effect changed.
+    EffectParamChanged {
+        /// The effect.
+        slot: SlotId,
+        /// The parameter as it now stands.
+        param: EffectParam,
+    },
+    /// Answer to `GetEffectParams`.
+    EffectParamsReported {
+        /// The effect.
+        slot: SlotId,
+        /// Its parameters, with their current values.
+        params: Vec<EffectParam>,
+    },
 }
