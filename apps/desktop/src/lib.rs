@@ -22,6 +22,7 @@ pub mod options;
 pub mod paths;
 pub mod pump;
 pub mod shortcuts;
+pub mod transport;
 #[cfg(feature = "gui")]
 pub mod ui;
 

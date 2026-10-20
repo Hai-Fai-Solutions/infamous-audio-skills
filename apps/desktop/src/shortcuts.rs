@@ -44,6 +44,11 @@ pub struct Chord {
 pub enum UiAction {
     /// Send the command to the application.
     Run(Command),
+    /// Play what is stopped, pause what is playing.
+    ///
+    /// The transport's play button sends this: the button does not know the state, so
+    /// the window decides, exactly as the space bar does.
+    TogglePlay,
     /// Create a project.
     NewProject,
     /// Open a project folder.
@@ -66,11 +71,7 @@ pub enum UiAction {
 /// and pauses what is playing. Everything else is a fixed table.
 pub fn action_for(chord: Chord, model: &AppModel) -> Option<UiAction> {
     match (chord.code, chord.ctrl_or_cmd, chord.shift) {
-        (KeyName::Space, false, false) => Some(UiAction::Run(if model.transport.playing {
-            Command::Pause
-        } else {
-            Command::Play
-        })),
+        (KeyName::Space, false, false) => Some(UiAction::Run(toggle_play(model))),
         (KeyName::Z, true, false) => Some(UiAction::Run(Command::Undo)),
         (KeyName::Z, true, true) | (KeyName::Y, true, false) => Some(UiAction::Run(Command::Redo)),
         (KeyName::S, true, false) => Some(UiAction::Run(Command::SaveProject)),
@@ -79,6 +80,17 @@ pub fn action_for(chord: Chord, model: &AppModel) -> Option<UiAction> {
         (KeyName::N, true, false) => Some(UiAction::NewProject),
         (KeyName::E, true, false) => Some(UiAction::ExportMix),
         _ => None,
+    }
+}
+
+/// The command the play/pause control sends: play what is stopped, pause what is playing.
+///
+/// The transport's button and the space bar do the same thing, so they share this.
+pub fn toggle_play(model: &AppModel) -> Command {
+    if model.transport.playing {
+        Command::Pause
+    } else {
+        Command::Play
     }
 }
 
@@ -114,6 +126,16 @@ mod tests {
             action_for(plain(KeyName::Space), &m),
             Some(UiAction::Run(Command::Pause))
         );
+    }
+
+    #[test]
+    fn the_play_button_plays_what_is_stopped_and_pauses_what_is_playing() {
+        let mut m = AppModel::new(Default::default());
+        assert_eq!(toggle_play(&m), Command::Play);
+        m.apply(&Event::Played);
+        assert_eq!(toggle_play(&m), Command::Pause);
+        m.apply(&Event::Paused);
+        assert_eq!(toggle_play(&m), Command::Play);
     }
 
     #[test]

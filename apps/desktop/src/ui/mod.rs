@@ -13,6 +13,7 @@
 pub mod state;
 pub mod statusbar;
 pub mod toolbar;
+pub mod transport;
 
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -104,11 +105,12 @@ fn build(
     gui::start_sync(cx);
 
     let signals = Signals::new();
-    let status_entity = build_tree(cx, &signals);
+    let (status_entity, transport_entity) = build_tree(cx, &signals, ui);
     let shell = Shell {
         ui: ui.clone(),
         signals,
         status_entity,
+        transport_entity,
         pending_project: Rc::new(RefCell::new(project)),
         title: Rc::new(RefCell::new(String::new())),
     };
@@ -135,20 +137,20 @@ fn build(
 
 /// The window's tree: the toolbar, the three regions and the status bar.
 ///
-/// The three regions are the places where the transport (Task 29), the mixer (Task 30)
-/// and the rack (Task 31) come; for now each holds a placeholder.
-fn build_tree(cx: &mut Context, signals: &Signals) -> Entity {
+/// The transport is one of the three regions (the mixer and the rack are still
+/// placeholders); the transport's own view lives in [`transport`].
+fn build_tree(cx: &mut Context, signals: &Signals, ui: &Ui) -> (Entity, Entity) {
     let status_entity = Rc::new(Cell::new(Entity::null()));
     let capture = Rc::clone(&status_entity);
+    let transport_entity = Rc::new(Cell::new(Entity::null()));
+    let capture_transport = Rc::clone(&transport_entity);
     let signals = *signals;
+    let ui = ui.clone();
 
     gui::column(cx, move |cx| {
         toolbar::build(cx, signals);
         gui::row(cx, move |cx| {
-            gui::panel(cx, "Transport", |cx| {
-                Label::new(cx, "The transport comes here.").class("shell-region-placeholder");
-            })
-            .class("shell-region");
+            capture_transport.set(transport::build(cx, signals, ui.clone()).entity());
             gui::panel(cx, "Mixer", |cx| {
                 Label::new(cx, "The mixer comes here.").class("shell-region-placeholder");
             })
@@ -165,7 +167,7 @@ fn build_tree(cx: &mut Context, signals: &Signals) -> Entity {
     .width(Stretch(1.0))
     .height(Stretch(1.0));
 
-    status_entity.get()
+    (status_entity.get(), transport_entity.get())
 }
 
 /// Everything the window's views share.
@@ -177,6 +179,8 @@ struct Shell {
     signals: Signals,
     /// The element that carries the status line's severity class.
     status_entity: Entity,
+    /// The element that carries the transport's idle class.
+    transport_entity: Entity,
     /// The project the command line asked for; it is opened after the first tick.
     pending_project: Rc<RefCell<Option<PathBuf>>>,
     /// The title the window had last, so it is only set when it changes.
@@ -199,57 +203,73 @@ impl Shell {
 
     /// Writes the model into the signals the views read.
     fn refresh(&self, cx: &mut EventContext) {
-        let (status, has_status, severity, jobs, dsp, project, can_undo, can_redo, can_save, title) =
-            self.ui.with_model(|model| {
-                let status = model.status.clone();
-                let severity = match status.as_ref().map(|line| line.severity) {
-                    Some(Severity::Info) => "info",
-                    Some(Severity::Warning) => "warning",
-                    Some(Severity::Error) => "error",
-                    None => "info",
-                };
-                let has_status = status.is_some();
-                let status = status.map_or_else(String::new, |line| line.text);
-                let jobs = model
-                    .jobs
-                    .iter()
-                    .map(|job| format!("{} {} %", job.label, (job.fraction * 100.0).round() as i32))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let dsp = match model.health.as_ref() {
-                    Some(health) => format!("dsp {} %", (health.dsp_load * 100.0).round() as i32),
-                    None => "dsp —".to_owned(),
-                };
-                let project = model.project.as_ref().map_or_else(String::new, |project| {
-                    if project.dirty {
-                        format!("{} •", project.name)
-                    } else {
-                        project.name.clone()
-                    }
-                });
-                let title = match model.project.as_ref() {
-                    Some(project) => {
-                        if project.dirty {
-                            format!("{} * — infamous-audio", project.name)
-                        } else {
-                            format!("{} — infamous-audio", project.name)
-                        }
-                    }
-                    None => "infamous-audio".to_owned(),
-                };
-                (
-                    status,
-                    has_status,
-                    severity,
-                    jobs,
-                    dsp,
-                    project,
-                    model.history.can_undo,
-                    model.history.can_redo,
-                    model.project.as_ref().is_some_and(|project| project.dirty),
-                    title,
-                )
+        let (
+            status,
+            has_status,
+            severity,
+            jobs,
+            dsp,
+            project,
+            can_undo,
+            can_redo,
+            can_save,
+            title,
+            transport_time,
+            transport_playing,
+            has_project,
+        ) = self.ui.with_model(|model| {
+            let status = model.status.clone();
+            let severity = match status.as_ref().map(|line| line.severity) {
+                Some(Severity::Info) => "info",
+                Some(Severity::Warning) => "warning",
+                Some(Severity::Error) => "error",
+                None => "info",
+            };
+            let has_status = status.is_some();
+            let status = status.map_or_else(String::new, |line| line.text);
+            let jobs = model
+                .jobs
+                .iter()
+                .map(|job| format!("{} {} %", job.label, (job.fraction * 100.0).round() as i32))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let dsp = match model.health.as_ref() {
+                Some(health) => format!("dsp {} %", (health.dsp_load * 100.0).round() as i32),
+                None => "dsp —".to_owned(),
+            };
+            let project = model.project.as_ref().map_or_else(String::new, |project| {
+                if project.dirty {
+                    format!("{} •", project.name)
+                } else {
+                    project.name.clone()
+                }
             });
+            let title = match model.project.as_ref() {
+                Some(project) => {
+                    if project.dirty {
+                        format!("{} * — infamous-audio", project.name)
+                    } else {
+                        format!("{} — infamous-audio", project.name)
+                    }
+                }
+                None => "infamous-audio".to_owned(),
+            };
+            (
+                status,
+                has_status,
+                severity,
+                jobs,
+                dsp,
+                project,
+                model.history.can_undo,
+                model.history.can_redo,
+                model.project.as_ref().is_some_and(|project| project.dirty),
+                title,
+                crate::transport::transport_label(model),
+                model.transport.playing,
+                model.project.is_some(),
+            )
+        });
 
         self.signals.status.set(status);
         self.signals.has_status.set(has_status);
@@ -260,12 +280,20 @@ impl Shell {
         self.signals.can_undo.set(can_undo);
         self.signals.can_redo.set(can_redo);
         self.signals.can_save.set(can_save);
+        self.signals.transport_time.set(transport_time);
+        self.signals.transport_playing.set(transport_playing);
+        self.signals.has_project.set(has_project);
 
         // The colour of the status line follows the severity.
         cx.with_current(self.status_entity, |cx| {
             cx.toggle_class("info", severity == "info");
             cx.toggle_class("warning", severity == "warning");
             cx.toggle_class("error", severity == "error");
+        });
+
+        // The transport is idle without a project: it has nothing to play.
+        cx.with_current(self.transport_entity, |cx| {
+            cx.toggle_class("transport-idle", !has_project);
         });
 
         // The title of the window follows the project.
@@ -330,6 +358,12 @@ impl Model for Root {
 pub(crate) fn run_action(ui: &Ui, action: UiAction) {
     match action {
         UiAction::Run(command) => {
+            ui.send(command);
+        }
+        UiAction::TogglePlay => {
+            // The transport's button does not know the state; the window does, exactly
+            // as the space bar's shortcut does.
+            let command = ui.with_model(shortcuts::toggle_play);
             ui.send(command);
         }
         UiAction::OpenProject => open_project(ui),

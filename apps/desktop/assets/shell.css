@@ -50,6 +50,44 @@
     font-size: 12px;
 }
 
+/* The transport bar: the buttons, the position, the seek slider and the loop toggle. */
+.transport {
+    layout-type: column;
+    gap: 8px;
+    /* The transport is a region like the mixer and the rack, so it fills its column,
+       and it needs more room than they do: it is a bar of controls, and the other
+       two regions grow with their content. */
+    height: 1s;
+    width: 2s;
+}
+/* Without a project the transport has nothing to play, so it looks asleep. */
+.transport-idle {
+    opacity: 0.5;
+}
+.transport-button {
+    layout-type: row;
+    alignment: center;
+    height: 28px;
+    width: auto;
+    padding-left: 12px;
+    padding-right: 12px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 13px;
+}
+.transport-button:disabled {
+    opacity: 0.4;
+}
+.transport-time {
+    color: var(--ui-text);
+    font-size: 13px;
+}
+/* The seek slider is narrower than the ui-kit's own, so that the whole bar fits. */
+.transport-seek {
+    width: 160px;
+}
+
 /* The status bar */
 .shell-status {
     layout-type: row;

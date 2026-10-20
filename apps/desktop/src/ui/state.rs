@@ -91,6 +91,12 @@ pub struct Signals {
     pub can_redo: Signal<bool>,
     /// Whether there is anything to save.
     pub can_save: Signal<bool>,
+    /// The transport's position and length, as `"0:05.000 / 1:05.000"`.
+    pub transport_time: Signal<String>,
+    /// Whether the transport is playing.
+    pub transport_playing: Signal<bool>,
+    /// Whether a project is open; the transport is idle without one.
+    pub has_project: Signal<bool>,
 }
 
 impl Signals {
@@ -106,6 +112,9 @@ impl Signals {
             can_undo: Signal::new(false),
             can_redo: Signal::new(false),
             can_save: Signal::new(false),
+            transport_time: Signal::new("0:00.000 / 0:00.000".to_owned()),
+            transport_playing: Signal::new(false),
+            has_project: Signal::new(false),
         }
     }
 }
