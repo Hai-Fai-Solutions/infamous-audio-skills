@@ -2018,6 +2018,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "infamous-adapter-mcp"
+version = "0.11.0"
+dependencies = [
+ "infamous-application",
+ "infamous-domain",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "infamous-adapter-plugins"
 version = "0.11.0"
 dependencies = [
