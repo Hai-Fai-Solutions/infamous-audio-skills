@@ -48,10 +48,51 @@ recent = ["/home/me/Music/Song.infamous"]
 
 - [ ] **Step 1: Crate skeleton**
 
-`Cargo.toml` mirrors the storage crate's (name `infamous-adapter-settings`, description "settings.toml
-for infamous-audio."), dependencies `infamous-application`, `infamous-domain`, `toml`, `tracing`,
-`thiserror`? (not needed), dev-dependency `tempfile`. Register the member and workspace dependency. The
-file modules are `mapping` (pure `Table` ⇄ `AppSettings`) and `file` (I/O).
+`Cargo.toml` (the storage adapter of Task 18 lives in the same round, so this mirrors the other
+adapters — the audio-files one is the model):
+
+```toml
+[package]
+name = "infamous-adapter-settings"
+description = "settings.toml for infamous-audio."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+infamous-application.workspace = true
+infamous-domain.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
+```
+
+`thiserror` is not needed: the adapter reports failures as `PortError`, which the application owns.
+Register the member and the workspace dependency (`infamous-adapter-settings = { path =
+"crates/adapters/settings" }`) in the root `Cargo.toml`. The file modules are `mapping` (pure
+`Table` ⇄ `AppSettings`) and `file` (I/O).
+
+`src/lib.rs`:
+
+```rust
+//! Settings adapter: the `settings.toml` file the app reads at startup and writes on change.
+//!
+//! A hand-edited or damaged file never stops the app from starting: a missing file gives the
+//! defaults, a file that cannot be parsed is moved aside (never deleted) and a value of the wrong
+//! type falls back to its default with a warning that names it.
+
+mod file;
+mod mapping;
+
+pub use file::{FileSettings, LoadedSettings, default_settings_path};
+```
 
 - [ ] **Step 2: Write the failing mapping tests**
 
@@ -61,7 +102,6 @@ file modules are `mapping` (pure `Table` ⇄ `AppSettings`) and `file` (I/O).
 #[cfg(test)]
 mod tests {
     use super::*;
-    use infamous_domain::{ExportFormat, ExportMode};
     use std::path::PathBuf;
 
     fn parse(text: &str) -> toml::Table {
@@ -128,7 +168,15 @@ mod tests {
             "#,
         ));
         let fields: Vec<_> = w.iter().map(|x| x.field).collect();
-        assert_eq!(fields, ["audio.buffer_frames", "export.mode", "export.format", "ui.light_theme"]);
+        assert_eq!(
+            fields,
+            [
+                "audio.buffer_frames",
+                "export.mode",
+                "export.format",
+                "ui.light_theme"
+            ]
+        );
         assert_eq!(s, AppSettings::default());
     }
 
@@ -170,12 +218,17 @@ mod tests {
 
 ```rust
 //! Pure mapping between a TOML table and [`AppSettings`].
+//!
+//! The mapping never fails: a key of the wrong type falls back to its default and produces a
+//! warning that names it, and the values the domain rejects are sanitized by
+//! [`AppSettings::sanitized`]. Keys the file has and this version does not know are ignored.
 
 use std::path::PathBuf;
 
 use infamous_domain::{AppSettings, ExportFormat, ExportMode, SettingsWarning};
 use toml::{Table, Value};
 
+/// The named section of the file, if it is one.
 fn section<'a>(table: &'a Table, name: &str) -> Option<&'a Table> {
     table.get(name).and_then(Value::as_table)
 }
@@ -192,109 +245,224 @@ fn pick<T>(
     match convert(value) {
         Some(v) => Some(v),
         None => {
-            warnings.push(SettingsWarning { field, message: format!("{value} is not valid here; using the default") });
+            warnings.push(SettingsWarning {
+                field,
+                message: format!("{value} is not valid here; using the default"),
+            });
             None
         }
     }
 }
 
-fn float(v: &Value) -> Option<f64> {
-    v.as_float().or_else(|| v.as_integer().map(|i| i as f64))
+/// A number, written as a float or as an integer.
+fn float(value: &Value) -> Option<f64> {
+    value
+        .as_float()
+        .or_else(|| value.as_integer().map(|i| i as f64))
 }
 
 /// Reads the settings and sanitizes them. Returns every warning, in field order.
 pub(crate) fn read(table: &Table) -> (AppSettings, Vec<SettingsWarning>) {
-    let mut w = Vec::new();
-    let mut s = AppSettings::default();
+    let mut warnings: Vec<SettingsWarning> = Vec::new();
+    let mut settings = AppSettings::default();
+
     let audio = section(table, "audio");
-    if let Some(v) = pick(audio, "audio.buffer_frames", "buffer_frames", &mut w, |v| v.as_integer().and_then(|i| u32::try_from(i).ok())) {
-        s.audio.buffer_frames = v;
+    if let Some(value) = pick(
+        audio,
+        "audio.buffer_frames",
+        "buffer_frames",
+        &mut warnings,
+        |v| v.as_integer().and_then(|i| u32::try_from(i).ok()),
+    ) {
+        settings.audio.buffer_frames = value;
     }
-    if let Some(v) = pick(audio, "audio.device", "device", &mut w, |v| v.as_str().map(str::to_owned)) {
-        s.audio.device = Some(v);
+    if let Some(value) = pick(audio, "audio.device", "device", &mut warnings, |v| {
+        v.as_str().map(str::to_owned)
+    }) {
+        settings.audio.device = Some(value);
     }
+
     let export = section(table, "export");
-    if let Some(v) = pick(export, "export.mode", "mode", &mut w, |v| match v.as_str()? {
-        "loudness" => Some(ExportMode::Loudness),
-        "peak" => Some(ExportMode::Peak),
-        _ => None,
+    if let Some(value) = pick(export, "export.mode", "mode", &mut warnings, |v| {
+        match v.as_str()? {
+            "loudness" => Some(ExportMode::Loudness),
+            "peak" => Some(ExportMode::Peak),
+            _ => None,
+        }
     }) {
-        s.export.mode = v;
+        settings.export.mode = value;
     }
-    if let Some(v) = pick(export, "export.target_lufs", "target_lufs", &mut w, float) {
-        s.export.target_lufs = v;
+    if let Some(value) = pick(
+        export,
+        "export.target_lufs",
+        "target_lufs",
+        &mut warnings,
+        float,
+    ) {
+        settings.export.target_lufs = value;
     }
-    if let Some(v) = pick(export, "export.ceiling_db", "ceiling_db", &mut w, float) {
-        s.export.ceiling_db = v;
+    if let Some(value) = pick(
+        export,
+        "export.ceiling_db",
+        "ceiling_db",
+        &mut warnings,
+        float,
+    ) {
+        settings.export.ceiling_db = value;
     }
-    if let Some(v) = pick(export, "export.format", "format", &mut w, |v| match v.as_str()? {
-        "float32" => Some(ExportFormat::Float32),
-        "pcm24" => Some(ExportFormat::Pcm24),
-        _ => None,
-    }) {
-        s.export.format = v;
+    if let Some(value) = pick(
+        export,
+        "export.format",
+        "format",
+        &mut warnings,
+        |v| match v.as_str()? {
+            "float32" => Some(ExportFormat::Float32),
+            "pcm24" => Some(ExportFormat::Pcm24),
+            _ => None,
+        },
+    ) {
+        settings.export.format = value;
     }
-    if let Some(v) = pick(section(table, "plugins"), "plugins.allow_third_party", "allow_third_party", &mut w, Value::as_bool) {
-        s.plugins.allow_third_party = v;
+
+    if let Some(value) = pick(
+        section(table, "plugins"),
+        "plugins.allow_third_party",
+        "allow_third_party",
+        &mut warnings,
+        Value::as_bool,
+    ) {
+        settings.plugins.allow_third_party = value;
     }
-    if let Some(v) = pick(section(table, "ui"), "ui.light_theme", "light_theme", &mut w, Value::as_bool) {
-        s.ui.light_theme = v;
+    if let Some(value) = pick(
+        section(table, "ui"),
+        "ui.light_theme",
+        "light_theme",
+        &mut warnings,
+        Value::as_bool,
+    ) {
+        settings.ui.light_theme = value;
     }
+
     let projects = section(table, "projects");
-    if let Some(v) = pick(projects, "projects.dir", "dir", &mut w, |v| v.as_str().map(PathBuf::from)) {
-        s.projects_dir = Some(v);
-    }
-    if let Some(v) = pick(projects, "projects.recent", "recent", &mut w, |v| {
-        v.as_array()?.iter().map(|x| x.as_str().map(PathBuf::from)).collect::<Option<Vec<_>>>()
+    if let Some(value) = pick(projects, "projects_dir", "dir", &mut warnings, |v| {
+        v.as_str().map(PathBuf::from)
     }) {
-        s.recent_projects = v;
+        settings.projects_dir = Some(value);
     }
-    let (s, mut domain_warnings) = s.sanitized();
-    w.append(&mut domain_warnings);
-    (s, w)
+    if let Some(value) = pick(projects, "recent_projects", "recent", &mut warnings, |v| {
+        v.as_array()?
+            .iter()
+            .map(|x| x.as_str().map(PathBuf::from))
+            .collect::<Option<Vec<_>>>()
+    }) {
+        settings.recent_projects = value;
+    }
+
+    let (settings, mut domain_warnings) = settings.sanitized();
+    warnings.append(&mut domain_warnings);
+    (settings, warnings)
 }
 
-fn entry<'a>(table: &'a mut Table, name: &str) -> &'a mut Table {
-    let value = table.entry(name.to_owned()).or_insert_with(|| Value::Table(Table::new()));
-    if !value.is_table() {
-        *value = Value::Table(Table::new());
-    }
-    match value {
-        Value::Table(t) => t,
-        _ => unreachable!("the entry was just made a table"),
-    }
+/// Applies `change` to the `name` section of the table, keeping the keys it does not know.
+fn merge(table: &mut Table, name: &str, change: impl FnOnce(&mut Table)) {
+    let mut section = match table.get(name) {
+        Some(Value::Table(existing)) => existing.clone(),
+        _ => Table::new(),
+    };
+    change(&mut section);
+    table.insert(name.to_owned(), Value::Table(section));
 }
 
 /// Merges `settings` into `table`, leaving every key it does not know untouched.
-pub(crate) fn write(table: &mut Table, s: &AppSettings) {
-    let audio = entry(table, "audio");
-    audio.insert("buffer_frames".into(), Value::Integer(i64::from(s.audio.buffer_frames)));
-    match &s.audio.device {
-        Some(d) => audio.insert("device".into(), Value::String(d.clone())),
-        None => audio.remove("device"),
-    };
-    let export = entry(table, "export");
-    export.insert("mode".into(), Value::String(match s.export.mode { ExportMode::Loudness => "loudness", ExportMode::Peak => "peak" }.into()));
-    export.insert("target_lufs".into(), Value::Float(s.export.target_lufs));
-    export.insert("ceiling_db".into(), Value::Float(s.export.ceiling_db));
-    export.insert("format".into(), Value::String(match s.export.format { ExportFormat::Float32 => "float32", ExportFormat::Pcm24 => "pcm24" }.into()));
-    entry(table, "plugins").insert("allow_third_party".into(), Value::Boolean(s.plugins.allow_third_party));
-    entry(table, "ui").insert("light_theme".into(), Value::Boolean(s.ui.light_theme));
-    let projects = entry(table, "projects");
-    match &s.projects_dir {
-        Some(d) => projects.insert("dir".into(), Value::String(d.to_string_lossy().into_owned())),
-        None => projects.remove("dir"),
-    };
-    projects.insert(
-        "recent".into(),
-        Value::Array(s.recent_projects.iter().map(|p| Value::String(p.to_string_lossy().into_owned())).collect()),
-    );
+pub(crate) fn write(table: &mut Table, settings: &AppSettings) {
+    merge(table, "audio", |audio| {
+        audio.insert(
+            "buffer_frames".into(),
+            Value::Integer(i64::from(settings.audio.buffer_frames)),
+        );
+        match &settings.audio.device {
+            Some(device) => {
+                audio.insert("device".into(), Value::String(device.clone()));
+            }
+            None => {
+                audio.remove("device");
+            }
+        }
+    });
+    merge(table, "export", |export| {
+        export.insert(
+            "mode".into(),
+            Value::String(match settings.export.mode {
+                ExportMode::Loudness => "loudness".into(),
+                ExportMode::Peak => "peak".into(),
+            }),
+        );
+        export.insert(
+            "target_lufs".into(),
+            Value::Float(settings.export.target_lufs),
+        );
+        export.insert(
+            "ceiling_db".into(),
+            Value::Float(settings.export.ceiling_db),
+        );
+        export.insert(
+            "format".into(),
+            Value::String(match settings.export.format {
+                ExportFormat::Float32 => "float32".into(),
+                ExportFormat::Pcm24 => "pcm24".into(),
+            }),
+        );
+    });
+    merge(table, "plugins", |plugins| {
+        plugins.insert(
+            "allow_third_party".into(),
+            Value::Boolean(settings.plugins.allow_third_party),
+        );
+    });
+    merge(table, "ui", |ui| {
+        ui.insert(
+            "light_theme".into(),
+            Value::Boolean(settings.ui.light_theme),
+        );
+    });
+    merge(table, "projects", |projects| {
+        match &settings.projects_dir {
+            Some(dir) => {
+                projects.insert(
+                    "dir".into(),
+                    Value::String(dir.to_string_lossy().into_owned()),
+                );
+            }
+            None => {
+                projects.remove("dir");
+            }
+        }
+        projects.insert(
+            "recent".into(),
+            Value::Array(
+                settings
+                    .recent_projects
+                    .iter()
+                    .map(|path| Value::String(path.to_string_lossy().into_owned()))
+                    .collect(),
+            ),
+        );
+    });
 }
 ```
 
-(`unreachable!` is allowed? The workspace denies `panic`, `todo`, `unwrap`, `expect`, not `unreachable`;
-if clippy objects, restructure `entry` to return `&mut Table` via `if let Value::Table(t) = value`
-with a fallback `Table` leaked into a local — keep it simple.)
+(The `#[cfg(test)] mod tests` block of Step 2 lives at the end of the same file.)
+
+The domain does the range checks: `read` hands the values it found to `AppSettings::sanitized`, which
+replaces an invalid one by its default and names it. A wrong *type* is found here, before the domain
+sees the value. The warning names are the domain's: `audio.buffer_frames`, `audio.device`,
+`export.mode`, `export.target_lufs`, `export.ceiling_db`, `export.format`,
+`plugins.allow_third_party`, `ui.light_theme`, `projects_dir` and `recent_projects` — the path of the
+`AppSettings` field, so one setting always warns under the same name.
+
+`write` merges into the table that is on disk, so a key this version does not know survives the save.
+It copies the section it changes and puts it back, which keeps the unknown keys of that section and
+needs no `unreachable!`.
 
 Run: `cargo test -p infamous-adapter-settings mapping` — Expected: 7 passed.
 
@@ -340,7 +508,10 @@ mod tests {
         std::fs::write(f.path(), "[experimental]\nflag = true\n").unwrap();
         f.save(&AppSettings::default()).unwrap();
         let text = std::fs::read_to_string(f.path()).unwrap();
-        assert!(text.contains("[experimental]") && text.contains("flag = true"), "{text}");
+        assert!(
+            text.contains("[experimental]") && text.contains("flag = true"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -354,10 +525,39 @@ mod tests {
         let notice = loaded.notice.expect("a notice names the moved file");
         assert!(notice.contains("settings.toml.corrupt-"), "{notice}");
         assert!(!f.path().exists());
-        let moved: Vec<_> = std::fs::read_dir(dir.path().join("infamous-audio")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
-        assert!(moved.iter().any(|n| n.starts_with("settings.toml.corrupt-")), "{moved:?}");
+        let moved: Vec<_> = std::fs::read_dir(dir.path().join("infamous-audio"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            moved
+                .iter()
+                .any(|n| n.starts_with("settings.toml.corrupt-")),
+            "{moved:?}"
+        );
         // and saving works again afterwards
         f.save(&AppSettings::default()).unwrap();
+    }
+
+    #[test]
+    fn a_save_never_overwrites_a_file_it_could_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = settings_in(dir.path());
+        std::fs::create_dir_all(dir.path().join("infamous-audio")).unwrap();
+        std::fs::write(f.path(), "this is [not toml").unwrap();
+        f.save(&AppSettings::default()).unwrap();
+        // The damaged file was moved aside, not overwritten.
+        let moved: Vec<_> = std::fs::read_dir(dir.path().join("infamous-audio"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            moved
+                .iter()
+                .any(|n| n.starts_with("settings.toml.corrupt-")),
+            "{moved:?}"
+        );
+        assert_eq!(f.load().settings, AppSettings::default());
     }
 
     #[test]
@@ -365,7 +565,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let f = settings_in(dir.path());
         std::fs::create_dir_all(dir.path().join("infamous-audio")).unwrap();
-        std::fs::write(f.path(), "[audio]\nbuffer_frames = 7\n[ui]\nlight_theme = true\n").unwrap();
+        std::fs::write(
+            f.path(),
+            "[audio]\nbuffer_frames = 7\n[ui]\nlight_theme = true\n",
+        )
+        .unwrap();
         let loaded = f.load();
         assert_eq!(loaded.warnings.len(), 1);
         assert!(loaded.settings.ui.light_theme);
@@ -375,15 +579,27 @@ mod tests {
     #[test]
     fn the_default_path_follows_the_platform_conventions() {
         let home = Path::new("/home/me");
-        assert_eq!(default_settings_path("linux", home, None), Path::new("/home/me/.config/infamous-audio/settings.toml"));
-        assert_eq!(default_settings_path("linux", home, Some(Path::new("/cfg"))), Path::new("/cfg/infamous-audio/settings.toml"));
-        assert_eq!(default_settings_path("macos", home, Some(Path::new("/cfg"))), Path::new("/home/me/Library/Application Support/infamous-audio/settings.toml"));
+        assert_eq!(
+            default_settings_path("linux", home, None),
+            Path::new("/home/me/.config/infamous-audio/settings.toml")
+        );
+        assert_eq!(
+            default_settings_path("linux", home, Some(Path::new("/cfg"))),
+            Path::new("/cfg/infamous-audio/settings.toml")
+        );
+        assert_eq!(
+            default_settings_path("macos", home, Some(Path::new("/cfg"))),
+            Path::new("/home/me/Library/Application Support/infamous-audio/settings.toml")
+        );
     }
 
     #[test]
     fn a_relative_xdg_config_home_is_ignored() {
         let home = Path::new("/home/me");
-        assert_eq!(default_settings_path("linux", home, Some(Path::new("relative"))), Path::new("/home/me/.config/infamous-audio/settings.toml"));
+        assert_eq!(
+            default_settings_path("linux", home, Some(Path::new("relative"))),
+            Path::new("/home/me/.config/infamous-audio/settings.toml")
+        );
     }
 }
 ```
@@ -394,6 +610,10 @@ mod tests {
 
 ```rust
 //! Reading and writing `settings.toml`.
+//!
+//! The file is written atomically (a temporary file in the same directory, then a rename) and is
+//! never lost: a file that cannot be parsed is moved aside under a `settings.toml.corrupt-<time>`
+//! name, so the user can still read what was in it.
 
 use std::fs;
 use std::io::Write;
@@ -424,6 +644,9 @@ pub struct FileSettings {
 }
 
 /// `<config dir>/infamous-audio/settings.toml` for the platform.
+///
+/// `os` is the value of [`std::env::consts::OS`]; `xdg_config_home` is `$XDG_CONFIG_HOME` on
+/// Linux and is ignored when it is not an absolute path.
 pub fn default_settings_path(os: &str, home: &Path, xdg_config_home: Option<&Path>) -> PathBuf {
     if os == "macos" {
         return home.join("Library/Application Support/infamous-audio/settings.toml");
@@ -435,14 +658,20 @@ pub fn default_settings_path(os: &str, home: &Path, xdg_config_home: Option<&Pat
     base.join("infamous-audio/settings.toml")
 }
 
+/// Writes `bytes` to `path` through a temporary file in the same directory.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let mut name = path.file_name().map(std::ffi::OsString::from).unwrap_or_default();
+    let mut name = path
+        .file_name()
+        .map(std::ffi::OsString::from)
+        .unwrap_or_default();
     name.push(format!(".tmp-{}", std::process::id()));
     let temp = path.with_file_name(name);
     let result = (|| {
-        let mut file = fs::File::create(&temp)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
+        {
+            let mut file = fs::File::create(&temp)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+        }
         fs::rename(&temp, path)
     })();
     if result.is_err() {
@@ -462,12 +691,45 @@ impl FileSettings {
         &self.path
     }
 
+    /// The file's content as a table, or `None` when the file does not exist.
     fn read_table(&self) -> Result<Option<Table>, String> {
         match fs::read_to_string(&self.path) {
-            Ok(text) => toml::from_str(&text).map(Some).map_err(|e| e.to_string()),
+            Ok(text) => toml::from_str::<Table>(&text)
+                .map(Some)
+                .map_err(|e| e.to_string()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.to_string()),
         }
+    }
+
+    /// Moves the file aside so that it is never lost, and says where it went.
+    fn move_aside(&self) -> Result<PathBuf, String> {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let mut aside = self.corrupt_name(stamp, 0);
+        let mut counter = 1;
+        while aside.exists() {
+            aside = self.corrupt_name(stamp, counter);
+            counter += 1;
+        }
+        fs::rename(&self.path, &aside).map_err(|e| e.to_string())?;
+        Ok(aside)
+    }
+
+    /// The name a damaged file is moved to; `counter` keeps it apart from an older one.
+    fn corrupt_name(&self, stamp: u64, counter: u32) -> PathBuf {
+        let mut name = self
+            .path
+            .file_name()
+            .map(std::ffi::OsString::from)
+            .unwrap_or_default();
+        if counter == 0 {
+            name.push(format!(".corrupt-{stamp}"));
+        } else {
+            name.push(format!(".corrupt-{stamp}-{counter}"));
+        }
+        self.path.with_file_name(name)
     }
 
     /// Loads the settings; never fails (see the task description).
@@ -475,20 +737,33 @@ impl FileSettings {
         match self.read_table() {
             Ok(Some(table)) => {
                 let (settings, warnings) = read(&table);
-                LoadedSettings { settings, warnings, notice: None }
+                LoadedSettings {
+                    settings,
+                    warnings,
+                    notice: None,
+                }
             }
-            Ok(None) => LoadedSettings { settings: AppSettings::default(), warnings: Vec::new(), notice: None },
+            Ok(None) => LoadedSettings {
+                settings: AppSettings::default(),
+                warnings: Vec::new(),
+                notice: None,
+            },
             Err(reason) => {
-                let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-                let mut name = self.path.file_name().map(std::ffi::OsString::from).unwrap_or_default();
-                name.push(format!(".corrupt-{stamp}"));
-                let aside = self.path.with_file_name(name);
-                let moved = fs::rename(&self.path, &aside);
-                let notice = match moved {
-                    Ok(()) => format!("settings.toml could not be read ({reason}); it was moved to {} and the defaults are used", aside.display()),
-                    Err(e) => format!("settings.toml could not be read ({reason}) and could not be moved aside ({e}); the defaults are used"),
+                let notice = match self.move_aside() {
+                    Ok(aside) => format!(
+                        "settings.toml could not be read ({reason}); it was moved to {} and the defaults are used",
+                        aside.display()
+                    ),
+                    Err(e) => format!(
+                        "settings.toml could not be read ({reason}) and could not be moved aside ({e}); the defaults are used"
+                    ),
                 };
-                LoadedSettings { settings: AppSettings::default(), warnings: Vec::new(), notice: Some(notice) }
+                tracing::warn!(notice = %notice, "the settings file could not be read");
+                LoadedSettings {
+                    settings: AppSettings::default(),
+                    warnings: Vec::new(),
+                    notice: Some(notice),
+                }
             }
         }
     }
@@ -496,18 +771,39 @@ impl FileSettings {
 
 impl SettingsRepository for FileSettings {
     fn save(&self, settings: &AppSettings) -> Result<(), PortError> {
-        let mut table = self.read_table().ok().flatten().unwrap_or_default();
+        let mut table = match self.read_table() {
+            Ok(Some(table)) => table,
+            Ok(None) => Table::new(),
+            Err(reason) => {
+                // A file that cannot be read is never overwritten: it is moved aside first.
+                match self.move_aside() {
+                    Ok(aside) => tracing::warn!(
+                        reason = %reason,
+                        aside = %aside.display(),
+                        "the settings file could not be read and was moved aside"
+                    ),
+                    Err(e) => tracing::warn!(
+                        reason = %reason,
+                        error = %e,
+                        "the settings file could not be read and could not be moved aside"
+                    ),
+                }
+                Table::new()
+            }
+        };
         write(&mut table, settings);
         let text = toml::to_string(&table).map_err(|e| PortError(e.to_string()))?;
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir).map_err(|e| PortError(format!("{}: {e}", dir.display())))?;
         }
-        write_atomic(&self.path, text.as_bytes()).map_err(|e| PortError(format!("{}: {e}", self.path.display())))
+        write_atomic(&self.path, text.as_bytes())
+            .map_err(|e| PortError(format!("{}: {e}", self.path.display())))
     }
 }
 ```
 
-- [ ] **Step 8: Run to verify they pass** — `cargo test -p infamous-adapter-settings` — Expected: 14 passed.
+- [ ] **Step 8: Run to verify they pass** — `cargo test -p infamous-adapter-settings` — Expected: 15 passed
+(7 mapping tests and 8 file tests).
 
 - [ ] **Step 9: Gate and commit**
 
@@ -516,3 +812,22 @@ mise run rs-check
 git add -A Cargo.toml Cargo.lock crates/adapters/settings
 git commit -m "feat(settings): settings.toml that survives hand edits and damage"
 ```
+
+## What changed while the task was implemented
+
+1. **The warning names follow the domain.** The plan's snippet used `projects.dir` and
+   `projects.recent`; the domain warns about the same settings as `projects_dir` (and has no name at
+   all for the recent list). The adapter now uses the path of the `AppSettings` field
+   (`projects_dir`, `recent_projects`), so one setting always warns under one name.
+2. **`write` copies a section instead of borrowing into it.** The plan's `entry` helper needed an
+   `unreachable!` (the plan flagged it). `merge` copies the section, changes it and puts it back:
+   the unknown keys of the section survive and there is no `unreachable!`.
+3. **A damaged file is never overwritten by a save.** The plan's `save` swallowed a parse error and
+   wrote over the file. `save` now moves a file it cannot read aside first, exactly like `load`, so
+   the rule "a corrupt file is moved aside, never deleted" holds for both paths. The extra test
+   `a_save_never_overwrites_a_file_it_could_not_read` covers it.
+4. **The name of a file that is moved aside is unique.** `settings.toml.corrupt-<seconds>` is
+   followed by `-1`, `-2`, … when a file with that name already exists, so an older damaged file is
+   not overwritten.
+5. **`section` needs an explicit lifetime** (`fn section<'a>(table: &'a Table, name: &str) ->
+   Option<&'a Table>`); without it the borrow of `name` is ambiguous.
