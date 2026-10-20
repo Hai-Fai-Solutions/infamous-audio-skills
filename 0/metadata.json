@@ -1,0 +1,60 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5DKPQAAE95FJ73S56VD4C3F",
+  "session_id": "e2c92312-46f7-48aa-9dca-0f8c0f96fbee",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-20T21:33:02.094734581Z",
+  "branch": "design/waveform-editor",
+  "checkpoints_count": 18,
+  "files_touched": [
+    "docs/superpowers/specs/2026-10-20-waveform-editor-design.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "49e10f873f24",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 84,
+    "cache_creation_tokens": 179932,
+    "cache_read_tokens": 3857002,
+    "output_tokens": 27477,
+    "api_call_count": 42
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_01PdcH6MQR9BYCk9b5uqFNeR",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:brainstorming"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "49e10f873f24",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 173,
+        "end": 174,
+        "entry_ids": [
+          "735c6874-d35a-4657-989c-faac400b96a8"
+        ],
+        "tool_use_id": "toolu_01PdcH6MQR9BYCk9b5uqFNeR"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01PdcH6MQR9BYCk9b5uqFNeR"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:brainstorming",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 18
+  }
+}
