@@ -4839,8 +4839,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vizia"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba8266f29a2f0513e426e719cd3858067a7cfdcb05d25c0730e36d2dab433601"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
 dependencies = [
  "skia-safe",
  "vizia_core",
@@ -4850,8 +4849,7 @@ dependencies = [
 [[package]]
 name = "vizia_core"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e73c532f5891094f3cd2041d0d4f758cfe91157260fffbc1d8f2a72808d4eef7"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
 dependencies = [
  "accesskit",
  "bitflags 2.13.2",
@@ -4884,14 +4882,12 @@ dependencies = [
 [[package]]
 name = "vizia_id"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f37ca95f7c5ac58feb7ddbd9c7b94d57526e8368993d0e3a96902f853fda4373"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
 
 [[package]]
 name = "vizia_input"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be463000838215fbce2068cd50cec4426b3ba7c672ec97c7f0c30d0bcf6530ea"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
 dependencies = [
  "bitflags 2.13.2",
  "keyboard-types",
@@ -4901,8 +4897,7 @@ dependencies = [
 [[package]]
 name = "vizia_reactive"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad254beac93aff324db3865b9b216e870f0c1bd928ddceca337bc70a0589ad0e"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
 dependencies = [
  "parking_lot",
  "smallvec",
@@ -4911,8 +4906,7 @@ dependencies = [
 [[package]]
 name = "vizia_storage"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "194cecb70e1c9314cf3b5e16089a34c980b792f43c60af472268211581af84f4"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
 dependencies = [
  "vizia_id",
 ]
@@ -4920,8 +4914,7 @@ dependencies = [
 [[package]]
 name = "vizia_style"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aabded0c630edd40d866717b55ce5e4101368a7d70769112a4ea22d6c73322d8"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
 dependencies = [
  "bitflags 2.13.2",
  "cssparser",
@@ -4936,8 +4929,7 @@ dependencies = [
 [[package]]
 name = "vizia_window"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "af82ffb6a79ec081bbf38453ac930dbf98ecfc5d6da2a243d5dc454359348fd0"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
 dependencies = [
  "bitflags 2.13.2",
  "vizia_input",
@@ -4946,8 +4938,7 @@ dependencies = [
 [[package]]
 name = "vizia_winit"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "84914477916f0b845e417928817ea10ffa208be7758af117d50a3f562724b50f"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
 dependencies = [
  "accesskit",
  "accesskit_winit",

@@ -339,9 +339,10 @@ Every finding of this review, the follow-up task that closed it, the commit that
 outcome. The plan is [`../plans/2026-10-19-ui-kit-followups/`](../plans/2026-10-19-ui-kit-followups/);
 its [ledger](../plans/2026-10-19-ui-kit-followups/LEDGER.md) records the per-round merges (round 2
 `977b535`, round 3 `622f101`, round 4 `d59963b`, round 5 `2afbca6`, round 6 `964efc2`, round 7
-`db6c003`) and the decisions D1-D10 taken with the user on 2026-10-19. Status: **fixed** (the
-change is in the tree and pinned by a test), **accepted** (a deliberate decision to keep the
-behaviour), **deferred** (moved to a later sub-project).
+`db6c003`) and the decisions D1-D10 taken with the user on 2026-10-19, plus D11 (the Vizia fork)
+taken on 2026-10-20. Status: **fixed** (the change is in the tree and pinned by a test),
+**accepted** (a deliberate decision to keep the behaviour), **deferred** (moved to a later
+sub-project).
 
 | Finding | Task | Commit | Status | What closed it |
 |---|---|---|---|---|
@@ -352,7 +353,7 @@ behaviour), **deferred** (moved to a later sub-project).
 | **I5** the binding contract is silent on read-your-writes, mid-gesture failure and parameter-info change | 6 | `f3e76a4` | fixed | the trait states the contract, `binding::conformance::check` verifies it, the models ignore host values for 250 ms after `End`; `meta()` is documented as static, `normalized()` as unmodulated |
 | **I6** gestures can be left open (disabled mid-drag, lost release, no sync timer) | 9, 10 | `3293815`, `6f270ca` | fixed | the enabled state is reconciled on every window event *and* on every sync tick, a pointer that is no longer down ends the gesture, and the wheel gesture ends on an idle deadline that is checked on every event, not only on a tick |
 | **I7** `start_sync` is a loaded gun | 7 | `a2aa453` | fixed | `start_sync` is idempotent and the kit ships `gui::Ticker`, so no consumer needs a second timer; the upstream defect itself is **deferred** (drafted, not filed) |
-| **I8** spec section 5 items neither delivered nor amended | 13, 14, 17 | `9c05536`, `5d00d43`, `9581af5` | fixed | the meter range, the bipolar arc, `show_value(false)` and `spacer` are delivered and the spec amended; the **vertical meter is deferred** to sub-project 5 |
+| **I8** spec section 5 items neither delivered nor amended | 13, 14, 17 | `9c05536`, `5d00d43`, `9581af5` | fixed | the meter range, the bipolar arc, `show_value(false)` and `spacer` are delivered and the spec amended; the **vertical meter is deferred** to sub-project 5. The bipolar arc needed a fix in Vizia itself: `ArcTrack`'s centred mode passed an absolute angle where a sweep is expected, so the lower half of a bipolar dial drew a wildly wrong arc. That is patched in our fork (`Hai-Fai-Solutions/vizia`, branch `fix/arc-track-centre-sweep`, commit `d41f465`), with six tests of its own, four of which fail against the old behaviour |
 | **M1** public numeric constructors accept values that panic or produce garbage | 2, 13 | `abca8e2`, `9c05536` | fixed | `MeterBallistics::new` and `ValueRange::new` return `Result` and validate finite bounds, log ratios and exponents |
 | **M2** NaN/inf pointer and scroll input slam values | 9, 10 | `3293815`, `6f270ca` | fixed | non-finite input is dropped at the model boundary; a poisoned drag or step accumulator cannot happen |
 | **M3** error reporting cannot satisfy spec section 10 and has no per-gesture discipline | 5 | `9dd3cd7` | fixed | the handler receives `BindingFailure { param_id, widget, phase, error }` and a failing `Set` is reported once per gesture |

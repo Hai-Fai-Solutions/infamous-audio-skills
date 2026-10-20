@@ -45,7 +45,7 @@ Success criteria:
 
 | # | Decision | Rationale |
 |---|---|---|
-| U5 | **Vizia `0.4.0`** (crates.io, MIT, `rust-version 1.85`), pinned exactly (`=0.4.0`). It is the signals-based API (`Signal`, `Memo`, `Res`), not the lens API older articles and the wiki describe | Verified in the registry source (plan Task 0). A pin protects against API churn; there are no stable releases promised |
+| U5 | **Vizia `0.4.0`** (MIT, `rust-version 1.85`). It is the signals-based API (`Signal`, `Memo`, `Res`), not the lens API older articles and the wiki describe. **Amended 2026-10-20 (D11):** taken from our fork's branch `fix/arc-track-centre-sweep` rather than from crates.io — the same `0.4.0` code plus the centred-arc fix; `Cargo.lock` pins the exact commit | Verified in the registry source (plan Task 0). A pin protects against API churn; there are no stable releases promised |
 | U6 | **`ui-kit` depends on `vizia_core`, not on `vizia`.** `vizia_core` is backend-free (no winit, no window); the app and the gallery depend on `vizia` (winit backend) themselves; plugin editors on a baseview backend. Features of `vizia_core` used: none of `clipboard`, `markdown`, `serde`, `rayon` | One widget library, any windowing backend. Also drops the `markdown` -> `comrak` -> `Unicode-DFS-2016` and `clipboard` -> `clipboard-win` (BSL-1.0) subtrees |
 | U7 | **One crate, two layers inside**: a headless core (`value`, `binding`, `input`, `model`, `theme` modules, no Vizia) and a `gui` Cargo feature (default on) holding the Vizia views. `cargo test -p infamous-ui-kit --no-default-features` runs without Vizia or Skia | Fast, window-free tests; matches the overview's single `crates/ui-kit` and the existing `Layer::UiKit` rule. Splitting into two crates is a mechanical change later if needed |
 | U8 | **Clean architecture inside the crate**: view-models (`DialModel`, `SliderModel`, ...) turn input events into `Effect`s (`Begin`, `Set`, `End`); a `Controller` applies effects to a `ParamBinding`; the Vizia view only translates window events to model input and draws from model output | Logic testable without a window; the view is thin; a different toolkit could reuse the core |
@@ -80,6 +80,7 @@ showed the layer rule had to change) and are recorded, one line each, in the fol
 | D8 | The test harness is exported behind the `test-support` feature (README, D8) | section 9: a downstream crate can test its own panels with `gui::testing::Harness` |
 | D9 | The toggle activates on Vizia's `Press` event, like the selector (README, D9) | section 5: a second click within `double_click_interval` is not swallowed |
 | D10 | `ui-kit` may depend on `accesskit` (gui-gated, the version `vizia_core` pins): AccessKit is the accessibility data model `vizia_core` itself depends on, not a rendering toolkit (README, D10) | section 5: `ActionRequest` handling is nameable and testable; the layer rule in `xtask` allows AccessKit for the ui-kit layer only |
+| D11 | **Vizia is consumed from our fork** (`Hai-Fai-Solutions/vizia`), branch `fix/arc-track-centre-sweep`, which is the commit the crates.io `0.4.0` release was cut from plus one patch: `ArcTrack`'s centred mode passed an absolute angle where a sweep is expected, so a bipolar dial's lower half drew a wildly wrong arc. The branch, not upstream `main`, because `main` pulls `skia-bindings 0.99.0` whose feature set has no prebuilt release — Skia would be compiled from source and the 45 minute CI budget would not survive (2026-10-20) | section 13: `vizia` and `vizia_core` are git dependencies on one branch; `Cargo.lock` records the exact commit, so a build is reproducible until `cargo update` |
 
 ## Non-goals
 
@@ -128,10 +129,11 @@ that with tests.
 
 ## 2. Vizia version and embedding
 
-- **Standalone window (app, gallery):** `vizia = { version = "=0.4.0" }` with the default `winit`
-  backend. winit 0.30 has native Wayland and X11 (`wayland`, `x11` features); macOS uses Cocoa.
-  The app crate calls `Application::new(|cx| ...)` and installs the ui-kit theme and fonts in the
-  closure (`ui_kit::gui::install(cx, ThemeId::Dark, user_css)` then `gui::start_sync(cx)`).
+- **Standalone window (app, gallery):** `vizia = { git = "https://github.com/Hai-Fai-Solutions/vizia.git", branch = "fix/arc-track-centre-sweep" }`
+  with the default `winit` backend (D11). winit 0.30 has native Wayland and X11 (`wayland`, `x11`
+  features); macOS uses Cocoa. The app crate calls `Application::new(|cx| ...)` and installs the
+  ui-kit theme and fonts in the closure (`ui_kit::gui::install(cx, ThemeId::Dark, user_css)` then
+  `gui::start_sync(cx)`).
 - **Plugin editor:** a baseview-based Vizia backend creates a child window inside the DAW's parent
   window handle and calls the same view-building closure. The widgets are identical because they only
   use `vizia_core` (U6). The backend crate is the open point U2: Vizia ships `vizia_baseview`

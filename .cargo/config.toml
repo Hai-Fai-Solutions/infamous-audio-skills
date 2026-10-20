@@ -1,2 +1,10 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+[net]
+# Fetch git dependencies with the git CLI rather than cargo's built-in git client. The CLI
+# honours the user's own git configuration — credential helpers and `url.*.insteadOf`
+# rewrites — so a fork of ours that the user reaches over SSH resolves the same way the
+# user would resolve it by hand. In CI, where the URL is plain HTTPS and anonymous, the
+# two behave identically.
+git-fetch-with-cli = true
