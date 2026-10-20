@@ -1,0 +1,20 @@
+[package]
+name = "infamous-adapter-jobs"
+description = "Worker pool for background jobs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+infamous-application.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# The fakes (a canned `PreparedSource`) live behind a feature of the application crate.
+infamous-application = { workspace = true, features = ["fakes"] }
+infamous-domain.workspace = true
+
+[lints]
+workspace = true
