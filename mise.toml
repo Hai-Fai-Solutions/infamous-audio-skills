@@ -47,6 +47,24 @@ run = [
     "sh -c 'out=$(cargo tree -p infamous-ui-kit --no-default-features -e normal,dev,build) || exit 1; if printf \"%s\\n\" \"$out\" | grep -i -E \"vizia|skia|accesskit\"; then echo \"ui-kit-headless: a GUI-only crate leaked into the headless tree\" >&2; exit 1; fi'",
 ]
 
+[tasks.desktop-headless]
+description = "Desktop crate without the GUI: tests, and a guard that no Vizia/Skia sneaks into the headless build"
+run = [
+    "cargo test -p infamous-desktop --no-default-features",
+    # The same guard as ui-kit-headless above, for the desktop crate: the headless tree
+    # must not contain a GUI-only crate. `rfd` (the file chooser) belongs to the list:
+    # it is only ever pulled in by the `gui` feature.
+    "sh -c 'out=$(cargo tree -p infamous-desktop --no-default-features -e normal,dev,build) || exit 1; if printf \"%s\\n\" \"$out\" | grep -i -E \"vizia|skia|accesskit|rfd\"; then echo \"desktop-headless: a GUI-only crate leaked into the headless tree\" >&2; exit 1; fi'",
+]
+
+[tasks.desktop-smoke-x11]
+description = "Start the desktop app under Xvfb for two seconds (needs xvfb, a debug build)"
+run = ["cargo build -p infamous-desktop", "scripts/desktop-smoke.sh x11"]
+
+[tasks.desktop-smoke-wayland]
+description = "Start the desktop app under headless weston for two seconds (needs weston, a debug build)"
+run = ["cargo build -p infamous-desktop", "scripts/desktop-smoke.sh wayland"]
+
 [tasks.gallery]
 description = "Run the ui-kit widget gallery"
 # The trailing `--` is required: mise appends user arguments raw to an inline command
