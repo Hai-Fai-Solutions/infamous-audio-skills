@@ -5,15 +5,17 @@
 //! model into the signals, so a view never has to know that a pump exists.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
-use infamous_application::{Command, Event, Peak};
+use infamous_application::{AppError, Command, Event, Peak};
 use infamous_domain::{SlotId, StemId, StemMix};
 use vizia::prelude::Signal;
 
 use crate::bindings::{SessionIo, StripKey};
 use crate::controls::Controls;
 use crate::dialogs::Dialogs;
+use crate::flows::PendingAction;
 use crate::model::{AppModel, Severity};
 use crate::plugin_rows::{PluginConfirm, PluginRow};
 use crate::pump::Pump;
@@ -41,8 +43,38 @@ impl Ui {
     }
 
     /// Sends a command; errors become the status line. Returns whether it succeeded.
+    ///
+    /// A project that was opened or created is **remembered in the recent list** here and
+    /// nowhere else: the events of the command say which project it was, so no panel has
+    /// to repeat itself.
     pub fn send(&self, command: Command) -> bool {
-        self.pump.borrow_mut().run(command)
+        let events = {
+            let mut pump = self.pump.borrow_mut();
+            pump.run_with_events(command)
+        };
+        let Some(events) = events else {
+            return false;
+        };
+        for event in &events {
+            if let Event::ProjectOpened { path, .. } = event {
+                let mut pump = self.pump.borrow_mut();
+                pump.run(Command::NoteRecentProject(path.clone()));
+            }
+        }
+        true
+    }
+
+    /// The error of the last command that failed.
+    pub fn last_error(&self) -> Option<AppError> {
+        self.pump.borrow().last_error().cloned()
+    }
+
+    /// Takes the recovery offer out of the model, if there is one.
+    ///
+    /// The offer is taken exactly once: the panel that shows it keeps it in a signal, and
+    /// the model does not offer it again.
+    pub fn take_recovery_offer(&self) -> Option<PathBuf> {
+        self.pump.borrow_mut().model_mut().take_recovery_offer()
     }
 
     /// Reads the model.
@@ -259,6 +291,24 @@ pub struct Signals {
     pub plugin_confirm: Signal<Option<PluginConfirm>>,
     /// Whether third-party plugins may be listed at all.
     pub allow_third_party: Signal<bool>,
+    /// The name the user typed in the New-project panel.
+    pub draft_name: Signal<String>,
+    /// The folder the new project is created in.
+    pub draft_parent: Signal<Option<PathBuf>>,
+    /// Which of the sample rates the New-project panel offers is chosen.
+    pub draft_rate: Signal<usize>,
+    /// The live message under the name field: empty when the name is fine.
+    pub name_error: Signal<String>,
+    /// The message of the last refusal of the New-project panel.
+    pub form_error: Signal<String>,
+    /// The action that waits for an answer about the unsaved changes.
+    pub pending: Signal<Option<PendingAction>>,
+    /// The recently opened projects, newest first.
+    pub recents: Signal<Vec<PathBuf>>,
+    /// The autosave that may be recovered, if the app found one.
+    pub recovery: Signal<Option<PathBuf>>,
+    /// The project that is locked by another instance and may be opened read-only.
+    pub locked: Signal<Option<PathBuf>>,
 }
 
 impl Signals {
@@ -288,6 +338,15 @@ impl Signals {
             plugin_rows: Signal::new(Vec::new()),
             plugin_confirm: Signal::new(None),
             allow_third_party: Signal::new(false),
+            draft_name: Signal::new(String::new()),
+            draft_parent: Signal::new(None),
+            draft_rate: Signal::new(1),
+            name_error: Signal::new(String::new()),
+            form_error: Signal::new(String::new()),
+            pending: Signal::new(None),
+            recents: Signal::new(Vec::new()),
+            recovery: Signal::new(None),
+            locked: Signal::new(None),
         }
     }
 }

@@ -36,6 +36,7 @@ infamous-application.workspace = true
 infamous-domain.workspace = true
 infamous-ui-kit = { workspace = true, default-features = false }
 infamous-units.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 # The window itself and the platform's file chooser. Both are behind the `gui` feature,

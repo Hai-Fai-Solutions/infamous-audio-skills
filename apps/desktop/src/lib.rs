@@ -19,6 +19,7 @@ pub mod close_policy;
 pub mod controls;
 pub mod dialogs;
 pub mod export;
+pub mod flows;
 pub mod model;
 pub mod options;
 pub mod paths;
