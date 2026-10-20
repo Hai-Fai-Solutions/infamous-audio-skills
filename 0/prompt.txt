@@ -1,0 +1,25 @@
+what is subproject 7?
+
+---
+
+what is subproject 6
+
+---
+
+Sub-project 6: Tempo and live warp - lets plan it . is subproject 5 pülanned out?
+
+---
+
+as
+
+---
+
+A
+
+---
+
+when subrpect5 plan is done, please commit to main branch and push
+
+---
+
+we merge out work on the specs/plan please to  design/rust-rewrite - the part that is only planned
