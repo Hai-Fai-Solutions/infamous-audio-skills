@@ -42,8 +42,8 @@ Out (named so nobody builds them by accident):
 | W3 | **Region export: mixdown or stems, with repetitions 1–16.** Markers and the warped source are not in v1 | Chosen by the user; `RenderMix` already takes a frame range |
 | W4 | **A region's stem set selects stems for export only.** Playback always follows the mixer | Chosen by the user; same as the old app; no engine change |
 | W5 | **Bottom area with two tabs: Editor and Rack.** The editor zooms and scrolls on its own, independent of the mixer | Chosen by the user (layout option C). Opening a stem's effects (M ▾) switches to the Rack tab |
-| W6 | **One transport loop.** A region's loop button sets the existing `LoopRegion` to its span and turns looping on; a free loop can still be dragged on the ruler | Chosen by the user; no engine change |
-| W7 | **Peaks are a persisted multi-resolution file per cache entry** (`cache/<key>.peaks`), written by the prepare job, backfilled by a job when missing | Opening a project shows waveforms at once without reading the decoded audio (≈115 MB per 5-minute stereo stem) |
+| W6 | **One transport loop.** A region's loop button sends the existing `SetLoop(Some(span))` (saved and undoable since sub-project 4); a free loop can still be dragged on the ruler | Chosen by the user; no engine change, no new command |
+| W7 | **Peaks are a persisted multi-resolution file per cache entry** (`cache/<key>.peaks`). **One peaks job per cache entry** is started whenever a stem becomes ready (after an import, a prepare, an open); it loads the file, or builds it from the cache entry when it is missing or damaged | Opening a project shows waveforms at once without reading the decoded audio (≈115 MB per 5-minute stereo stem) |
 | W8 | **Generic timeline views live in ui-kit** (`Viewport`, `Waveform`, `Ruler`, `RegionBar`, `Playhead`); they know frames and slices, never domain types | ui-kit's role (reuse in plugin editors); headless testable; ui-kit spec deferred waveform display to here |
 | W9 | **Regions may overlap.** Sorted by start, then id | Old app allowed it ("verse" and "first line of the verse") |
 | W10 | **An empty stem set means all stems** | A new region exports everything without ticking boxes |
@@ -58,7 +58,9 @@ Out (named so nobody builds them by accident):
 |---|---|
 | `domain` | `RegionId`, `Region`, `RegionColour`, region rules on `Project`, `next_region_id` |
 | `dsp` | `PeakPyramid::build(interleaved, channels)` — pure, no allocation beyond the result |
-| `application` | region commands, `RenameStem`, `PeakStore` port, peak building in the prepare flow, peak backfill job, `ExportRegion` job, `Event::PeaksReady`, `Event::RegionsChanged` |
+| `application` | region commands, `CancelGesture`, `PeakStore` port and the peaks job, `ExportRegion` job, offline render with a loop, `ProjectRepository::export_path`, `Event::PeaksReady`/`PeaksFailed`, `Event::RegionsChanged`; legacy plan carries regions |
+| `dsp` (also) | `FinalizeMode::Unity` (gain 1, for stem exports) |
+| `adapters/engine` | the offline render honours a loop region (the voices already take one) |
 | `adapters/audio-files` | peak file writer and reader (implements `PeakStore`) |
 | `adapters/storage` | DTO v2 (`regions`, `next_region_id`), v1 read |
 | `adapters/legacy-import` | old `regions.json` → regions or report lines |
@@ -107,14 +109,16 @@ Rules, checked in the domain (a failed rule changes nothing):
 | `MoveRegion { id, start }` | keeps the length | yes, gesture |
 | `ResizeRegion { id, start, end }` | | yes, gesture |
 | `RemoveRegion { id }` | | yes |
-| `ActivateRegionLoop { id }` | sets `LoopRegion` to the span, loop on | as the existing loop command |
-| `RenameStem { id, name }` | | yes |
+| `SetLoop(Some(span))` (exists) | the region's ⟲ button | yes (sub-project 4) |
+| `RenameStem { stem, name }` (exists) | now also checks the name rule | yes |
+| `CancelGesture` | restores the project from before the open gesture | no step |
 | `ExportRegion { id, kind: Mixdown \| Stems, repetitions: 1..=16 }` | starts a job | no |
 
-Drags use the existing `BeginGesture … EndGesture`; Esc during a drag restores the values from before the gesture and ends it without an undo step.
+Drags use the existing `BeginGesture … EndGesture`; Esc during a drag sends `CancelGesture`: the project from before the gesture is restored and no undo step is recorded.
 
-Events: `RegionsChanged` (the model rebuilds the region bar), `PeaksReady { stem }`,
-`PeaksFailed { stem, reason }`, and the existing job events for the export.
+Events: `RegionsChanged(Vec<Region>)` (the model rebuilds the region bar), `PeaksReady { key, peaks }`,
+`PeaksFailed { key, reason }` — keyed by `CacheKey`, so an undo that brings a stem back finds its
+peaks again, and the existing job events for the export.
 
 The region selection and the viewport are UI state in the desktop `AppModel`, not in the session.
 
@@ -139,8 +143,8 @@ file, wrong magic, unknown version, or a length that does not match the header i
 **Flow:**
 
 ```
-prepare job ── decode → cache/<key> ── PeakPyramid::build ──→ cache/<key>.peaks ── Event::PeaksReady
-open project ── PeakStore::load(key) per prepared stem ── missing? → backfill job (reads cache/<key>)
+stem ready (import / prepare / open) ── peaks job: PeakStore::peaks(cache_dir, key)
+      └─ file valid? load it : read cache/<key> → PeakBuilder → write cache/<key>.peaks ── Event::PeaksReady
 pump (30 Hz) ── events → AppModel ── Editor redraws that lane
 ```
 
@@ -185,7 +189,7 @@ All generic: frame numbers, slices of `(i16, i16)`, colours from theme tokens; n
 | region bar | drag on empty space | `AddRegion` |
 | region bar | drag body / edge | `MoveRegion` / `ResizeRegion` (gesture); Esc cancels |
 | region bar | click | select and seek to start |
-| region bar | ⟲ on a region | `ActivateRegionLoop` |
+| region bar | ⟲ on a region | `SetLoop(Some(span))` |
 | waveform | click | seek |
 | anywhere | wheel / Shift+wheel | horizontal / vertical scroll |
 | anywhere | Ctrl/Cmd+wheel | zoom around the pointer |
@@ -203,11 +207,14 @@ on a worker thread):
 
 - **Mixdown**: master chain with limiter, frames `start..end`, repeated N times.
 - **Stems**: one file per stem in the set (empty = all), each through its own chain and fader, no
-  master section, so the files line up when stacked.
+  master section and no finalise gain (`FinalizeMode::Unity`), so the files line up when stacked.
 - **Repetitions**: the range is rendered N times in one continuous render, so effect tails carry
   across the joins like a played loop.
 - Names: `exports/<project>-<region-slug>.wav` or `…-<region-slug>-<stem-slug>.wav`; an existing file
-  gets `-2`, `-3`, … instead of being overwritten. Format = the export settings (WAV/FLAC).
+  gets `-2`, `-3`, … instead of being overwritten (`ProjectRepository::export_path`). Format and,
+  for the mixdown, finalise mode = the export settings (32-bit float or 24-bit PCM WAV).
+- The repetitions use the offline engine's loop: the render runs from `start` for N × length frames
+  with the loop set to the region.
 - The part of a region beyond the current project length renders as silence.
 
 ## 8. Storage and legacy import
@@ -222,11 +229,15 @@ sub-project 4 did): old `regions.json` entries carry `start_beat`, `end_beat`, o
 `anchor_start_seconds`/`anchor_end_seconds` and `beats_fingerprint`; `beats.json` carries the beat
 times. In order:
 
-1. anchor seconds present and `beats_fingerprint` matches `beats.json` → use the seconds;
-2. else interpolate the beat positions in `beats.json` (as `beat_position_seconds` did);
+1. `beats.json` readable with at least 2 beats → interpolate the beat positions (as
+   `beat_position_seconds` did; the beats are what a region is defined on);
+2. else anchor seconds present → use them;
 3. else the region is left behind with the reason "no tempo data".
 
-Colours map to the nearest palette entry; stem names map to the imported stems; an unknown stem is
+A region's `stems` holds old **file names** (`drums.wav`); they are matched to the files the import
+carries over, and the stem ids are filled in as each import job lands.
+
+Colours map to the nearest palette entry; an unknown stem file is
 dropped from the set with a report line; `loop` → `looping`. `regions.json` leaves the "left behind"
 list; `beats.json` stays there with the reason "tempo arrives with sub-project 6; regions were
 converted to seconds".
@@ -250,7 +261,7 @@ Test-first everywhere.
 |---|---|
 | domain | region rules, overlap allowed, counter after undo, stem removal from sets, name rules |
 | dsp | pyramid against brute-force min/max on random input, stereo fold (out-of-phase input is not silent), empty and odd lengths, level count |
-| application | every command and its undo, a move gesture = one step, cancelled gesture = no step, region export through the fakes, backfill on open, `PeaksReady`/`PeaksFailed` |
+| application | every command and its undo, a move gesture = one step, cancelled gesture = no step, region export through the fakes, peaks job after import/prepare/open, `PeaksReady`/`PeaksFailed`, `CancelGesture` |
 | audio-files | peak file round trip, damaged/short/other-version files read as missing, atomic write |
 | storage | v1 read, v2 round trip, damaged region data refused |
 | legacy-import | the three conversion paths; a golden test from a real v0.11.0 project's `regions.json` and `beats.json` |
