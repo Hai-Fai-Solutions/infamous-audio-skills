@@ -15,15 +15,15 @@ use crate::engine_ports::{
     RenderSink,
 };
 use crate::job_ports::{
-    ImportRequest, ImportedStem, JobContext, JobEvent, JobFailure, JobId, JobKind, JobRunner,
-    JobSpec, StemImporter,
+    ExportJob, ImportRequest, ImportedStem, JobContext, JobEvent, JobFailure, JobId, JobKind,
+    JobRunner, JobSpec, MixExporter, StemImporter,
 };
 use crate::plugin_ports::{
     LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PluginStatus,
 };
 use crate::ports::{Clock, LogControl, LogStore, Metrics, Outcome, PortError};
 use crate::prepare_source::{PrepareError, PreparedSource};
-use crate::render_mix::{OutputFile, OutputFileFactory, OutputFormat};
+use crate::render_mix::{OutputFile, OutputFileFactory, OutputFormat, RenderError, RenderOutcome};
 use crate::settings_ports::SettingsRepository;
 use crate::source_ports::{
     AudioDecoder, CacheWriter, CancelToken, ContentHash, DecodeStream, DecodedInfo, Resampler,
@@ -1334,5 +1334,50 @@ impl StemImporter for FakeStemImporter {
             .and_then(|s| s.to_str())
             .unwrap_or("stem");
         Ok(Self::prepared(name))
+    }
+}
+
+/// `MixExporter` that records the jobs it was given; clones share state.
+#[derive(Clone, Default)]
+pub struct FakeMixExporter {
+    jobs: Arc<Mutex<Vec<ExportJob>>>,
+    failing: Arc<Mutex<Option<String>>>,
+}
+
+impl FakeMixExporter {
+    /// An exporter that succeeds.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Jobs exported so far.
+    pub fn jobs(&self) -> Vec<ExportJob> {
+        locked(&self.jobs).clone()
+    }
+
+    /// Every export fails with `message`.
+    pub fn fail_with(&self, message: &str) {
+        *locked(&self.failing) = Some(message.to_owned());
+    }
+}
+
+impl MixExporter for FakeMixExporter {
+    fn export(
+        &self,
+        job: &ExportJob,
+        _cancel: &CancelToken,
+        progress: &mut dyn FnMut(f32),
+    ) -> Result<RenderOutcome, RenderError> {
+        if let Some(message) = locked(&self.failing).clone() {
+            return Err(RenderError::Port(PortError(message)));
+        }
+        progress(1.0);
+        locked(&self.jobs).push(job.clone());
+        Ok(RenderOutcome {
+            frames: job.end,
+            integrated_lufs: Some(-23.0),
+            true_peak_db: -1.0,
+            gain_db: 0.0,
+        })
     }
 }

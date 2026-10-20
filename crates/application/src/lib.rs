@@ -31,7 +31,7 @@ mod storage_ports;
 pub mod fakes;
 
 pub use app::Application;
-pub use command::{Command, CommandId, CommandTarget};
+pub use command::{Command, CommandId, CommandTarget, ExportRequest};
 pub use diagnostics::{
     LogLevel, LogQuery, LogQueryResult, LogRecord, LogSettings, QueryError, SettingsError,
 };
@@ -44,8 +44,8 @@ pub use error::AppError;
 pub use event::Event;
 pub use health::report_engine_health;
 pub use job_ports::{
-    ImportRequest, ImportedStem, JobContext, JobEvent, JobFailure, JobId, JobKind, JobOutput,
-    JobRun, JobRunner, JobSpec, StemImporter,
+    ExportJob, ImportRequest, ImportedStem, JobContext, JobEvent, JobFailure, JobId, JobKind,
+    JobOutput, JobRun, JobRunner, JobSpec, MixExporter, StemImporter,
 };
 pub use middleware::{MetricsMiddleware, TracingMiddleware};
 pub use pipeline::{CommandHandler, Middleware, Next, Pipeline};

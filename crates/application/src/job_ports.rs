@@ -6,11 +6,12 @@
 
 use std::path::{Path, PathBuf};
 
-use infamous_domain::StemId;
-use infamous_units::SampleRate;
+use infamous_domain::{GraphSpec, StemId};
+use infamous_dsp::FinalizeMode;
+use infamous_units::{FrameCount, SampleRate};
 
 use crate::prepare_source::{PrepareError, PreparedSource};
-use crate::render_mix::RenderOutcome;
+use crate::render_mix::{OutputFormat, RenderError, RenderOutcome};
 use crate::source_ports::CancelToken;
 
 /// Identifies one job.
@@ -168,6 +169,50 @@ pub struct ImportedStem {
     pub display_name: String,
     /// The prepared audio.
     pub prepared: PreparedSource,
+}
+
+/// What an export job renders.
+///
+/// The job owns its data: the graph it renders, the folders it reads and writes and the
+/// numbers it finalises with. Nothing of the open project crosses into the worker thread,
+/// so the export can never see a project that changes while it runs.
+#[derive(Debug, Clone)]
+pub struct ExportJob {
+    /// The graph to render, as it stood when the export was asked for.
+    pub spec: GraphSpec,
+    /// The project's `cache/` folder; the prepared audio is read from here.
+    pub cache_dir: PathBuf,
+    /// First frame (inclusive).
+    pub start: FrameCount,
+    /// End frame (exclusive).
+    pub end: FrameCount,
+    /// The file to write.
+    pub path: PathBuf,
+    /// The file format.
+    pub format: OutputFormat,
+    /// How the mix is finalised.
+    pub mode: FinalizeMode,
+    /// The loudness target in LUFS (loudness mode).
+    pub target_lufs: f64,
+    /// The true-peak ceiling in dBFS.
+    pub ceiling_db: f64,
+    /// The processing block size.
+    pub block_frames: u32,
+}
+
+/// Renders the mix to a file.
+///
+/// The exporter runs on a worker thread, so it is `Send + Sync`. It builds its own offline
+/// engine inside the job: the plugin instances of the export live and die on the worker
+/// thread and are never shared with the live engine.
+pub trait MixExporter: Send + Sync {
+    /// Renders `job` to its file and says what the render measured.
+    fn export(
+        &self,
+        job: &ExportJob,
+        cancel: &CancelToken,
+        progress: &mut dyn FnMut(f32),
+    ) -> Result<RenderOutcome, RenderError>;
 }
 
 /// Imports a file into a project folder and prepares its audio.

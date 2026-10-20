@@ -65,7 +65,10 @@ the handler plus `runner` and `exporter`):
     fn exporting_an_empty_project_is_refused() {
         let (mut h, runner, _) = with_export();
         new_project(&mut h);
-        assert_eq!(run(&mut h, Command::ExportMix(request())), Err(AppError::NothingToExport));
+        assert_eq!(
+            run(&mut h, Command::ExportMix(request())),
+            Err(AppError::NothingToExport)
+        );
         assert!(runner.pending_labels().is_empty());
     }
 
@@ -74,7 +77,9 @@ the handler plus `runner` and `exporter`):
         let (mut h, runner, exporter) = with_export();
         project_with_a_stem(&mut h, &runner);
         let events = run(&mut h, Command::ExportMix(request())).unwrap();
-        assert!(matches!(&events[0], Event::JobStarted { kind, label, .. } if *kind == JobKind::EXPORT_MIX && label == "Export mix.wav"));
+        assert!(
+            matches!(&events[0], Event::JobStarted { kind, label, .. } if *kind == JobKind::EXPORT_MIX && label == "Export mix.wav")
+        );
         let done = runner.run_next().unwrap(); // runs the closure on this thread
         let job = exporter.jobs().pop().unwrap();
         assert_eq!(job.spec, h.project().unwrap().graph());
@@ -93,7 +98,9 @@ the handler plus `runner` and `exporter`):
         exporter.fail_with("disk full");
         run(&mut h, Command::ExportMix(request())).unwrap();
         let events = finish_next(&mut h, &runner);
-        assert!(matches!(&events[0], Event::JobFailed { label, message, .. } if label == "Export mix.wav" && message.contains("disk full")));
+        assert!(
+            matches!(&events[0], Event::JobFailed { label, message, .. } if label == "Export mix.wav" && message.contains("disk full"))
+        );
     }
 
     #[test]
@@ -101,7 +108,14 @@ the handler plus `runner` and `exporter`):
         let (mut h, runner, exporter) = with_export();
         project_with_a_stem(&mut h, &runner);
         run(&mut h, Command::ExportMix(request())).unwrap();
-        run(&mut h, Command::SetGain { stem: StemId(1), fader: Db(-12.0) }).unwrap();
+        run(
+            &mut h,
+            Command::SetGain {
+                stem: StemId(1),
+                fader: Db(-12.0),
+            },
+        )
+        .unwrap();
         runner.run_next().unwrap();
         assert_eq!(exporter.jobs()[0].spec.stems[0].mix.fader, Db(0.0));
     }
@@ -135,13 +149,23 @@ impl FakeMixExporter {
 }
 
 impl MixExporter for FakeMixExporter {
-    fn export(&self, job: &ExportJob, _c: &CancelToken, progress: &mut dyn FnMut(f32)) -> Result<RenderOutcome, RenderError> {
+    fn export(
+        &self,
+        job: &ExportJob,
+        _cancel: &CancelToken,
+        progress: &mut dyn FnMut(f32),
+    ) -> Result<RenderOutcome, RenderError> {
         if let Some(message) = locked(&self.failing).clone() {
             return Err(RenderError::Port(PortError(message)));
         }
         progress(1.0);
         locked(&self.jobs).push(job.clone());
-        Ok(RenderOutcome { frames: job.end, integrated_lufs: Some(-23.0), true_peak_db: -1.0, gain_db: 0.0 })
+        Ok(RenderOutcome {
+            frames: job.end,
+            integrated_lufs: Some(-23.0),
+            true_peak_db: -1.0,
+            gain_db: 0.0,
+        })
     }
 }
 ```
@@ -153,6 +177,14 @@ Add field `exporter: Option<Arc<dyn MixExporter>>`, builder `with_exporter`, `mo
 
 ```rust
 //! Exporting the mix.
+//!
+//! The export never blocks the session (spec S12): the command takes a snapshot of the
+//! graph and hands it to a job, and the result comes back later as a job event.
+//!
+//! The snapshot holds the live state of the plugins, so the file sounds like what is
+//! playing. The job owns its data — a graph, paths and numbers — and nothing of the open
+//! project crosses into the worker thread: the exporter builds its own offline engine
+//! there, and its plugin instances live and die on that thread.
 
 use infamous_domain::{ExportFormat, ExportMode};
 use infamous_dsp::FinalizeMode;
@@ -166,15 +198,21 @@ use crate::event::Event;
 use crate::job_ports::{ExportJob, JobFailure, JobKind, JobOutput, JobSpec};
 use crate::render_mix::OutputFormat;
 
+/// The block size the export renders in.
 const EXPORT_BLOCK_FRAMES: u32 = 1_024;
 
 impl<E: AudioEngine> SessionHandler<E> {
+    /// Renders the mix to a file in the background.
+    ///
+    /// The graph is snapshotted now, with the live state of the plugins, and the job renders
+    /// that snapshot: a project that changes while the export runs does not change the file.
     pub(super) fn export_mix(&mut self, request: &ExportRequest) -> Result<Vec<Event>, AppError> {
         let exporter = self.exporter.clone().ok_or(AppError::Port {
             port: "MixExporter",
             message: "no exporter is configured".into(),
         })?;
         let mut project = self.project.clone().ok_or(AppError::NoProject)?;
+        // The live state of the plugins is captured first: the file holds what is audible.
         self.capture_states(&mut project);
         let spec = project.graph();
         let end = spec.length();
@@ -200,7 +238,13 @@ impl<E: AudioEngine> SessionHandler<E> {
             block_frames: EXPORT_BLOCK_FRAMES,
         };
         let path = request.path.clone();
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("mix").to_owned();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("mix")
+            .to_owned();
+        // The job owns everything it needs: the session never crosses into the worker
+        // thread.
         let spec = JobSpec {
             kind: JobKind::EXPORT_MIX,
             label: format!("Export {name}"),
@@ -216,8 +260,9 @@ impl<E: AudioEngine> SessionHandler<E> {
 }
 ```
 
-(`start` is `pub(super)` in `import.rs` — change its visibility to `pub(super)`; `FinalizeMode` has
-`Loudness` and `Peak` variants in `infamous_dsp`.)
+(`start` is `pub(super)` in `import.rs` — it is visible in `session` and in every module
+below it, so `export.rs` may call it without changing it; `FinalizeMode` has `Loudness` and
+`Peak` variants in `infamous_dsp`.)
 
 - [ ] **Step 5: Run to verify they pass**
 
@@ -230,3 +275,31 @@ mise run rs-check
 git add -A crates
 git commit -m "feat(application): export the mix as a background job"
 ```
+
+## Deviations from the plan (2026-10-20)
+
+- **`start` needed no visibility change.** The plan says `start` is `pub(super)` in
+  `import.rs` and asks for its visibility to be changed to `pub(super)`; it already was.
+  `pub(super)` inside `session/import.rs` means *visible in `session`*, and `session/export.rs`
+  is below `session`, so the sibling module may call it as it is.
+- **`MixExporter` is not imported in `session/export.rs`.** The call goes through the trait
+  object (`Arc<dyn MixExporter>` → `dyn MixExporter`), whose own methods resolve without the
+  trait being in scope; the import is an unused-import warning, and the gate runs clippy with
+  `-D warnings`.
+- **`ExportRequest` and `ExportJob`/`MixExporter` are re-exported from `lib.rs`.** The
+  "Produces (`infamous_application`)" list names them as public API, and the composition root
+  (Task 25) builds the exporter from outside the crate.
+- **`JobOutput::Exported` and `Event::ExportFinished` already existed** (Task 11 wrote them),
+  so `session/import.rs` was not touched: a finished export already reports
+  `Event::JobFinished` followed by `Event::ExportFinished`.
+- **The domain's names are the plan's names.** `ExportMode`, `ExportFormat` and
+  `ExportSettings` are in `crates/domain/src/settings.rs` under exactly those names, and
+  `OutputFormat`, `RenderOutcome`, `RenderError` are in `crates/application/src/render_mix.rs`
+  as the plan says. `FinalizeMode` is in `infamous_dsp` with `Loudness` and `Peak`.
+- **"Nothing to export" is decided by the graph's length.** `Project::graph()` holds the
+  prepared stems only, so `spec.length() == 0` covers both an empty project and a project
+  whose stems have no decoded audio yet — the case the error message names.
+- **`self.repository.cache_dir()?` keeps its `StorageError`** and becomes
+  `AppError::Storage` through the existing `#[from]`, as the other storage calls do.
+- The plan's snippets were not rustfmt-clean; the code and the snippets above are the
+  rustfmt-clean form (`cargo fmt --all --check` is part of the gate).

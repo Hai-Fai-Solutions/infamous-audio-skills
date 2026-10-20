@@ -34,6 +34,9 @@ pub enum AppError {
     /// The command needs an open project.
     #[error("no project is open")]
     NoProject,
+    /// There is nothing to export: no stem has audio yet.
+    #[error("there is nothing to export: no stem has audio yet")]
+    NothingToExport,
     /// The project has unsaved changes; save them or discard them first.
     #[error("the project has unsaved changes")]
     UnsavedChanges,
