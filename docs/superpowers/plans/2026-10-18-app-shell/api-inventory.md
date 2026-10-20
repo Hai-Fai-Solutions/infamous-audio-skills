@@ -26,6 +26,10 @@ The code as found on `feat/app-shell` at `ef1480f` (sub-projects 0–3 merged). 
 | `GraphSpec` / `StemSpec` / `MasterSpec` | `{sample_rate, mono_pan_compensation, stems: Vec<StemSpec>, master}`; stem: `{id, name, source: CacheKey, channels, frames, output: BusId, mix: StemMix, input_slots, insert_slots, time_map}`; master: `{slots, safety_limiter, ceiling: Db}` | `crates/domain/src/graph.rs:67`, `:21`, `:46` |
 | `EffectSlot` / `StemMix` | slot: `{id: SlotId, kind: EffectKind, bypassed: bool, params: BTreeMap<String, f32>, state: Option<EffectState>}`; mix: `{trim: Db, fader: Db, pan: f32, mute, solo, polarity_inverted}` | `crates/domain/src/stem.rs:62`, `:81` |
 | `Db` / `FrameCount` / `SampleRate` | `Db(pub f32)`, `FrameCount(pub u64)`, `SampleRate(pub u32)` | `crates/units/src/lib.rs:8`, `:51`, `:72` |
+| `Project` | `new(ProjectName, SampleRate)`, `from_graph(&GraphSpec) -> Result<Self, ProjectError>` (**fallible**), `restore(ProjectParts) -> Result<Self, ProjectError>`, `parts() -> ProjectParts`, `graph() -> GraphSpec`, `add_stem/remove_stem/rename_stem/set_prepared/set_mix`, `check_mix(StemId, &StemMix) -> Result<(), ProjectError>` | `crates/domain/src/project.rs:141`, `:198`, `:239`, `:404` |
+| `ProjectError` / `IdCounter` | `ProjectError {TooManyStems, UnknownStem(StemId), UnknownSlot(SlotId), TooManySlots{section, max}, IndexOutOfRange{index, len}, CountersTooLow{counter: IdCounter}, IdsExhausted{counter: IdCounter}, StemsOutOfOrder, Graph(GraphError)}`; `IdCounter {Stem, Slot}` | `crates/domain/src/project.rs:93`, `:75` |
+
+**DEVIATION** — `Project::from_graph` is **fallible**: it validates the spec and refuses one whose stems are not in ascending id order, so a project never holds a state whose derived graph is invalid. Task 6 must propagate the error (`?`) and build the project **before** it loads the engine.
 
 **DEVIATION** — `EffectParam`'s numeric fields are `f64` (the plan implies `f32`); the fakes are not all `Rc<RefCell<_>>`: `FakeEngine`, `FakeLogControl`,
 `FakeLogStore` use it (`src/fakes.rs:33`, `:77`, `:214`), `FakePluginCatalog` (`:732`) and `FakeSourceCache` (`:487`) use `Arc<Mutex<_>>`. **Not in the plan**
@@ -171,27 +175,19 @@ Notes:
    timer, and a second one busy-loops the window.
 4. `shared-constraints.md` — the fakes are not all `Rc<RefCell<_>>`, and the `fakes` Cargo feature exists (`infamous-application = { features = ["fakes"] }`).
 5. `task-13` — `EngineNotice` gains `PluginRestartFailed { slot: SlotId, reason: String }`.
-6. `task-15`, `task-26` — `EngineHealth` gained `plugin_failures: u64`, so every `EngineHealth { … }` literal sets it; `Shared` gains a
-   `plugin_failures: AtomicU64` that `poll()` keeps in step.
+6. `task-15`, `task-26` — `EngineHealth` gained `plugin_failures: u64` (every `EngineHealth { … }` literal sets it); `Shared` gains a `plugin_failures: AtomicU64` that `poll()` keeps in step.
 7. `task-23`, `task-26`, `task-31`, `task-32` — the `PluginInfo { … }` literals now set `update_available: None` (`PluginInfo` gained that field in
    sub-project 2's follow-ups).
 8. `task-30` — `Meter::new` takes **four** arguments (`cx`, `source`, `kind`, `name`); the stem's display name is the fourth one
    (`crates/ui-kit/src/gui/meter.rs:46`).
-9. `task-25` — `PluginDirs::for_os` returns `Result<_, UnsupportedPlatform>` (`crates/adapters/plugins/src/layout.rs:31`); the snippet now propagates the
-   error with `?` the way the CLI does (`apps/cli/src/main.rs:287-296`), and the task says what the app does on an unsupported platform (only `linux` and
-   `macos` are defined).
+9. `task-25` — `PluginDirs::for_os` returns `Result<_, UnsupportedPlatform>` (`crates/adapters/plugins/src/layout.rs:31`); the snippet propagates the error with `?` the way the CLI does (`apps/cli/src/main.rs:287-296`), and the task says what the app does on an unsupported platform (only `linux` and `macos` are defined).
 10. `task-29` — `ValueRange::UNIT` (`crates/ui-kit/src/value/range.rs:43`) and `ValueFormat::Percent { precision: u8 }`
     (`crates/ui-kit/src/value/format.rs:27`) are now recorded in this file, which the task defers to.
-11. `task-01` Step 1 — `cargo add` applies one `--features` set to every package it adds, so the plan's single command would have given `rfd` tokio's feature
-    names (it has none) and `toml` tokio's features instead of its own. The four candidates are now added one at a time with their own feature sets. The
-    scratch crate also needs `license = "MIT"`: cargo-deny's privacy test exempts only crates with `publish = false`, and `cargo init` leaves `publish` unset,
-    so the probe counts as publishable and is licence-checked.
+11. `task-01` Step 1 — `cargo add` applies one `--features` set to every package it adds, so the plan's single command would have given `rfd` tokio's feature names (it has none) and `toml` tokio's features instead of its own. The four candidates are now added one at a time with their own feature sets. The scratch crate also needs `license = "MIT"`: cargo-deny's privacy test exempts only crates with `publish = false`, and `cargo init` leaves `publish` unset, so the probe counts as publishable and is licence-checked.
 12. `task-01` Steps 1 and 3 — `rmcp` is 3.6.0 now (3.5.x when the plan was written) and `rfd` is 0.15.4; the workspace entries carry those probed versions, in
     alphabetical order (`rfd`, `rmcp`, `tokio`, `toml`). The probe's tree count (198) and the per-crate licences are recorded above.
-13. `task-16` — the plan's bypass assertion expected the plugin to be **created** again (`created.len() == 2`); that was wrong.
-    `ChainRuntime::build_collecting` filters bypassed slots out (`!s.bypassed`, `crates/adapters/engine/src/chain.rs:81`), so a bypassed plugin is **removed**
-    from the compiled chain and its creation count stays. The test now counts creations **per slot id** and carries a second "witness" plugin slot that is
-    created again on every chain compile; the master-chain comparison is routed through the same witness rule.
+13. `task-16` — the plan's bypass assertion expected the plugin to be **created** again (`created.len() == 2`); that was wrong. `ChainRuntime::build_collecting` filters bypassed slots out (`!s.bypassed`, `crates/adapters/engine/src/chain.rs:81`), so a bypassed plugin is **removed** from the compiled chain and its creation count stays. The test now counts creations **per slot id** and carries a second "witness" plugin slot that is created again on every chain compile; the master-chain comparison is routed through the same witness rule.
 14. `task-01` Step 5 — `Cargo.lock` and `deny.toml` needed no change: unused workspace dependency entries are not resolved into the lock file, and no probed
     licence needed allowing (every licence in the probe tree was already on `deny.toml`'s allow list).
+15. `task-03` (round 3) — `Project::from_graph` returns `Result<Project, ProjectError>` (it validates the spec); the id counters use checked arithmetic and fail with `ProjectError::IdsExhausted { counter }` instead of overflowing; `CountersTooLow` names the counter; `restore` refuses stems that are not in ascending id order (`StemsOutOfOrder`); `Project::check_mix` was extracted. `task-04` and `task-06` were updated with it.
 

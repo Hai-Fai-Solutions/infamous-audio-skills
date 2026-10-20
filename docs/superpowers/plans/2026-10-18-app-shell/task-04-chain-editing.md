@@ -277,7 +277,9 @@ impl Project {
         index: Option<usize>,
     ) -> Result<SlotId, ProjectError> {
         let (section, max) = section_name(target);
-        let id = SlotId(self.next_slot_id);
+        // The id is taken first, so a failed add skips one slot id. That is harmless: ids
+        // are never reused.
+        let id = self.take_slot_id()?;
         let chain = self.chain_mut(target)?;
         if chain.len() >= max {
             return Err(ProjectError::TooManySlots { section, max });
@@ -296,7 +298,6 @@ impl Project {
                 state: None,
             },
         );
-        self.next_slot_id += 1;
         Ok(id)
     }
 

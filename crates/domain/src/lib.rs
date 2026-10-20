@@ -16,7 +16,9 @@ pub use graph::{
     MasterSpec, StemSpec,
 };
 pub use plugin::{CLAP_KIND_PREFIX, EffectState, PluginId};
-pub use project::{PreparedStem, Project, ProjectError, ProjectParts, ProjectStem, StemSource};
+pub use project::{
+    IdCounter, PreparedStem, Project, ProjectError, ProjectParts, ProjectStem, StemSource,
+};
 pub use project_name::{ProjectName, ProjectNameError};
 pub use settings::{
     AppSettings, AudioSettings, ExportFormat, ExportMode, ExportSettings, PluginSettings,
