@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use infamous_domain::{
-    ChainTarget, EffectKind, GraphSpec, LoopRegion, PluginId, ProjectName, SlotId, StemId,
+    AppSettings, ChainTarget, EffectKind, GraphSpec, LoopRegion, PluginId, ProjectName, SlotId,
+    StemId,
 };
 use infamous_units::{Db, FrameCount, SampleRate};
 
@@ -22,6 +23,8 @@ pub enum CommandTarget {
     Session,
     /// The plugin catalog.
     Plugins,
+    /// The user settings.
+    Settings,
 }
 
 /// Every action the application accepts. Later sub-projects add variants.
@@ -171,6 +174,12 @@ pub enum Command {
     },
     /// Write the autosave copy of the open project.
     Autosave,
+    /// Report the current user settings.
+    GetSettings,
+    /// Replace the user settings; invalid values are replaced and reported.
+    SetSettings(Box<AppSettings>),
+    /// Remember a project folder in the recent list.
+    NoteRecentProject(PathBuf),
 }
 
 impl Command {
@@ -213,6 +222,9 @@ impl Command {
             Self::SaveProject => "SaveProject",
             Self::CloseProject { .. } => "CloseProject",
             Self::Autosave => "Autosave",
+            Self::GetSettings => "GetSettings",
+            Self::SetSettings(_) => "SetSettings",
+            Self::NoteRecentProject(_) => "NoteRecentProject",
         }
     }
 
@@ -227,6 +239,9 @@ impl Command {
             | Self::InstallPlugin(_)
             | Self::UninstallPlugin(_)
             | Self::SetPluginEnabled { .. } => CommandTarget::Plugins,
+            Self::GetSettings | Self::SetSettings(_) | Self::NoteRecentProject(_) => {
+                CommandTarget::Settings
+            }
             _ => CommandTarget::Session,
         }
     }

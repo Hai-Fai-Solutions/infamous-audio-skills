@@ -21,6 +21,8 @@ mod prepare_source;
 mod render_mix;
 mod router;
 mod session;
+mod settings_handler;
+mod settings_ports;
 mod source_ports;
 mod storage_ports;
 
@@ -55,6 +57,8 @@ pub use render_mix::{
 };
 pub use router::RouterHandler;
 pub use session::SessionHandler;
+pub use settings_handler::SettingsHandler;
+pub use settings_ports::SettingsRepository;
 pub use source_ports::{
     AudioDecoder, CacheWriter, CancelToken, ContentHash, DecodeStream, DecodedInfo, Resampler,
     ResamplerFactory, SourceCache, SourceInfo, SourceOpener, SourceReader,

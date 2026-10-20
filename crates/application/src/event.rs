@@ -2,7 +2,10 @@
 
 use std::path::PathBuf;
 
-use infamous_domain::{ChainTarget, LoopRegion, PluginId, Project, SlotId, StemId, StemMix};
+use infamous_domain::{
+    AppSettings, ChainTarget, LoopRegion, PluginId, Project, SettingsWarning, SlotId, StemId,
+    StemMix,
+};
 use infamous_units::FrameCount;
 
 use crate::diagnostics::{LogQueryResult, LogSettings};
@@ -130,4 +133,13 @@ pub enum Event {
     ProjectClosed,
     /// The project gained or lost unsaved changes.
     DirtyChanged(bool),
+    /// Answer to `GetSettings`.
+    SettingsReported(Box<AppSettings>),
+    /// The settings were changed; the warnings name the values that were replaced.
+    SettingsChanged {
+        /// The settings as they are now.
+        settings: Box<AppSettings>,
+        /// The values that were replaced by their default.
+        warnings: Vec<SettingsWarning>,
+    },
 }

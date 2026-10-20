@@ -186,6 +186,19 @@ impl CommandHandler for NoEngine {
     }
 }
 
+/// The CLI has no settings storage yet (the `settings.toml` adapter arrives with the desktop
+/// app); a settings command fails here with a typed error.
+struct NoSettings;
+
+impl CommandHandler for NoSettings {
+    fn handle(&mut self, _id: CommandId, command: &Command) -> Result<Vec<Event>, AppError> {
+        Err(AppError::Port {
+            port: "SettingsRepository",
+            message: format!("this binary has no settings storage: {}", command.kind()),
+        })
+    }
+}
+
 /// Platform log directory from the spec (section 3), computed from environment values.
 fn log_dir_from(
     os: &str,
@@ -370,6 +383,7 @@ fn run(mut cli: Cli) -> anyhow::Result<()> {
         DiagnosticsHandler::new(runtime.clone(), FileLogStore),
         NoEngine,
         PluginHandler::new(catalog),
+        NoSettings,
     ))
     .with(TracingMiddleware::new(SystemClock))
     .with(MetricsMiddleware::new(
