@@ -3,10 +3,14 @@
 
 mod cache;
 mod decode;
+mod importer;
 mod resample;
+mod switchable;
 mod wav;
 
 pub use cache::FileSourceCache;
 pub use decode::SymphoniaDecoder;
+pub use importer::{FileStemImporter, safe_audio_name};
 pub use resample::RubatoFactory;
+pub use switchable::SwitchableSourceStore;
 pub use wav::WavFileFactory;
