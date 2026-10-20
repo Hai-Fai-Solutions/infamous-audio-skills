@@ -59,7 +59,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn info(id: &str, name: &str, status: PluginStatus) -> PluginInfo {
-        PluginInfo { id: PluginId(id.into()), name: name.into(), vendor: "v".into(), version: "1".into(), description: None, features: vec![], origin: PluginOrigin::FirstParty, status }
+        PluginInfo { id: PluginId(id.into()), name: name.into(), vendor: "v".into(), version: "1".into(), description: None, features: vec![], origin: PluginOrigin::FirstParty, status, update_available: None }
     }
 
     fn model() -> AppModel {

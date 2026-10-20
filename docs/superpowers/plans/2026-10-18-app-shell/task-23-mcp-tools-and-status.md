@@ -320,6 +320,7 @@ mod tests {
                     id: PluginId("com.hai-fai.infamous.compressor".into()), name: "Compressor".into(), vendor: "Hai-Fai".into(),
                     version: "0.11.0".into(), description: None, features: vec![], origin: PluginOrigin::FirstParty,
                     status: PluginStatus::Broken { reason: "hash mismatch".into() },
+                    update_available: None,
                 }])]),
                 other => panic!("a read-only tool executed {other:?}"),
             }

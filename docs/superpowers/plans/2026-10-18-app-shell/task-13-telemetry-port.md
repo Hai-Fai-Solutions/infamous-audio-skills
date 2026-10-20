@@ -31,6 +31,7 @@ engine.
   - `EngineNotice` (`Debug, Clone, PartialEq, Eq`): `DeviceLost`, `DeviceRecovered { sample_rate: u32, resampling: bool }`,
     `RecoveryFailed(String)`, `UnderrunsIncreased(u64)`, `SourceReadErrors(u64)`, `XrunsIncreased(u64)`,
     `PluginStateChanged { slot: SlotId }`, `PluginRestarted { slot: SlotId }`,
+    `PluginRestartFailed { slot: SlotId, reason: String }`,
     `PluginProcessFailures { slot: SlotId, count: u64 }` — one per `EngineEvent` variant, same meaning.
   - `AudioEngine::poll_notices(&mut self) -> Vec<EngineNotice>` with the default body `Vec::new()`
     (so every existing implementer keeps compiling).
