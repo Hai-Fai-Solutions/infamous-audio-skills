@@ -14,8 +14,8 @@ pub struct CommandId(pub u64);
 pub enum CommandTarget {
     /// Logging and diagnostics.
     Diagnostics,
-    /// The audio engine.
-    Engine,
+    /// The open project and the audio engine.
+    Session,
     /// The plugin catalog.
     Plugins,
 }
@@ -133,7 +133,7 @@ impl Command {
             | Self::InstallPlugin(_)
             | Self::UninstallPlugin(_)
             | Self::SetPluginEnabled { .. } => CommandTarget::Plugins,
-            _ => CommandTarget::Engine,
+            _ => CommandTarget::Session,
         }
     }
 }

@@ -43,9 +43,18 @@ signature as below), so this step only adds the test that pins it. In
     #[test]
     fn check_mix_validates_without_a_project() {
         assert!(Project::check_mix(StemId(1), &StemMix::default()).is_ok());
-        let nan = StemMix { pan: f32::NAN, ..StemMix::default() };
-        assert!(matches!(Project::check_mix(StemId(1), &nan), Err(ProjectError::Graph(_))));
-        let huge = StemMix { fader: Db(800.0), ..StemMix::default() };
+        let nan = StemMix {
+            pan: f32::NAN,
+            ..StemMix::default()
+        };
+        assert!(matches!(
+            Project::check_mix(StemId(1), &nan),
+            Err(ProjectError::Graph(_))
+        ));
+        let huge = StemMix {
+            fader: Db(800.0),
+            ..StemMix::default()
+        };
         assert!(matches!(
             Project::check_mix(StemId(1), &huge),
             Err(ProjectError::Graph(GraphError::NonFiniteMix(_)))
@@ -108,7 +117,9 @@ Run it (FAIL: no `AppError::Project`), then add:
     #[error("{0}")]
     Project(ProjectError),
 ```
-to the enum (import `ProjectError` from `infamous_domain`), and
+to the enum (import `ProjectError` from `infamous_domain`: the file's import becomes
+`use infamous_domain::{GraphError, ProjectError, StemId};` — `AppError::InvalidGraph` and
+`AppError::UnknownStem` already exist, so only the new variant is added), and
 
 ```rust
 impl From<ProjectError> for AppError {
@@ -121,6 +132,9 @@ impl From<ProjectError> for AppError {
     }
 }
 ```
+
+The `Project` variant carries **no** `#[from]`: thiserror would then generate a second
+`From<ProjectError> for AppError` and the two would collide.
 
 - [ ] **Step 4: Create the session module**
 
@@ -218,6 +232,16 @@ impl<E: AudioEngine> CommandHandler for SessionHandler<E> {
 
 and change the test module's `use`/helper lines: `EngineHandler` → `SessionHandler` (type names in
 `handler()` only). Keep every test body as it is.
+
+The test module's `use` line also grows: the new head of the file imports only `Project` from
+`infamous_domain`, so the names the tests use (`GraphError`, `GraphSpec`, `StemId`) move into the
+test module's own import:
+
+```rust
+    use infamous_domain::{
+        BusId, CacheKey, Channels, GraphError, GraphSpec, StemId, StemMix, StemSpec, TimeMap,
+    };
+```
 
 Create `session/mix.rs`:
 

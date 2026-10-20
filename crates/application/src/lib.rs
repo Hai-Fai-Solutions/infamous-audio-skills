@@ -7,7 +7,6 @@ mod app;
 mod command;
 mod diagnostics;
 mod diagnostics_handler;
-mod engine_handler;
 mod engine_ports;
 mod error;
 mod event;
@@ -20,6 +19,7 @@ mod ports;
 mod prepare_source;
 mod render_mix;
 mod router;
+mod session;
 mod source_ports;
 
 #[cfg(any(test, feature = "fakes"))]
@@ -31,7 +31,6 @@ pub use diagnostics::{
     LogLevel, LogQuery, LogQueryResult, LogRecord, LogSettings, QueryError, SettingsError,
 };
 pub use diagnostics_handler::DiagnosticsHandler;
-pub use engine_handler::EngineHandler;
 pub use engine_ports::{
     AudioEngine, EffectParam, EngineHealth, LoadedEffect, OfflineRenderer, RenderRequest,
     RenderSink,
@@ -53,6 +52,7 @@ pub use render_mix::{
     RenderOutcome, RenderPhase,
 };
 pub use router::RouterHandler;
+pub use session::SessionHandler;
 pub use source_ports::{
     AudioDecoder, CacheWriter, CancelToken, ContentHash, DecodeStream, DecodedInfo, Resampler,
     ResamplerFactory, SourceCache, SourceInfo, SourceOpener, SourceReader,

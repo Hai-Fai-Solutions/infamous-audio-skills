@@ -615,6 +615,27 @@ mod tests {
     }
 
     #[test]
+    fn check_mix_validates_without_a_project() {
+        assert!(Project::check_mix(StemId(1), &StemMix::default()).is_ok());
+        let nan = StemMix {
+            pan: f32::NAN,
+            ..StemMix::default()
+        };
+        assert!(matches!(
+            Project::check_mix(StemId(1), &nan),
+            Err(ProjectError::Graph(_))
+        ));
+        let huge = StemMix {
+            fader: Db(800.0),
+            ..StemMix::default()
+        };
+        assert!(matches!(
+            Project::check_mix(StemId(1), &huge),
+            Err(ProjectError::Graph(GraphError::NonFiniteMix(_)))
+        ));
+    }
+
+    #[test]
     fn an_invalid_graph_is_refused() {
         let bad = spec_with(StemMix {
             pan: 1.5,

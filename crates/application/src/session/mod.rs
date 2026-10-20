@@ -1,6 +1,12 @@
-//! Executes the engine commands against the `AudioEngine` port.
+//! The session: the open project, the engine and everything that edits them.
+//!
+//! One handler owns the [`Project`] (the source of truth, spec S1) and keeps the engine in step
+//! with it. Later tasks add the undo history, effects, the project lifecycle, jobs and export as
+//! sibling modules.
 
-use infamous_domain::{GraphError, GraphSpec, StemId, StemMix};
+mod mix;
+
+use infamous_domain::Project;
 
 use crate::command::{Command, CommandId};
 use crate::engine_ports::AudioEngine;
@@ -9,64 +15,39 @@ use crate::event::Event;
 use crate::pipeline::CommandHandler;
 use crate::ports::PortError;
 
-/// Holds the loaded graph (the session's mix state) and drives the engine.
-pub struct EngineHandler<E> {
+/// Holds the open project and drives the engine.
+pub struct SessionHandler<E> {
     engine: E,
-    graph: Option<GraphSpec>,
+    project: Option<Project>,
 }
 
-fn port(error: PortError) -> AppError {
+/// Maps an engine failure to the error a command returns.
+pub(super) fn port(error: PortError) -> AppError {
     AppError::Port {
         port: "AudioEngine",
         message: error.0,
     }
 }
 
-impl<E: AudioEngine> EngineHandler<E> {
-    /// A handler driving `engine`.
+impl<E: AudioEngine> SessionHandler<E> {
+    /// A handler driving `engine`, with no project open.
     pub fn new(engine: E) -> Self {
         Self {
             engine,
-            graph: None,
+            project: None,
         }
     }
 
-    fn update_mix(
-        &mut self,
-        stem: StemId,
-        change: impl FnOnce(&mut StemMix),
-    ) -> Result<Vec<Event>, AppError> {
-        let graph = self.graph.as_mut().ok_or(AppError::UnknownStem(stem))?;
-        let spec = graph
-            .stems
-            .iter_mut()
-            .find(|s| s.id == stem)
-            .ok_or(AppError::UnknownStem(stem))?;
-        let mut mix = spec.mix;
-        change(&mut mix);
-        if !mix.pan.is_finite() || mix.pan.abs() > 1.0 {
-            return Err(AppError::InvalidGraph(GraphError::PanOutOfRange(stem)));
-        }
-        if !mix.trim.to_linear().is_finite() || !mix.fader.to_linear().is_finite() {
-            return Err(AppError::InvalidGraph(GraphError::NonFiniteMix(stem)));
-        }
-        self.engine.set_mix(stem, &mix).map_err(port)?;
-        spec.mix = mix;
-        Ok(vec![Event::MixChanged { stem, mix }])
+    /// The open project, if any.
+    pub fn project(&self) -> Option<&Project> {
+        self.project.as_ref()
     }
 }
 
-impl<E: AudioEngine> CommandHandler for EngineHandler<E> {
+impl<E: AudioEngine> CommandHandler for SessionHandler<E> {
     fn handle(&mut self, _id: CommandId, command: &Command) -> Result<Vec<Event>, AppError> {
         match command {
-            Command::LoadGraph(spec) => {
-                spec.validate()?;
-                self.engine.load(spec).map_err(port)?;
-                self.graph = Some(spec.clone());
-                Ok(vec![Event::GraphLoaded {
-                    stems: spec.stems.len(),
-                }])
-            }
+            Command::LoadGraph(spec) => self.load_graph(spec),
             Command::SetTrim { stem, trim } => self.update_mix(*stem, |m| m.trim = *trim),
             Command::SetGain { stem, fader } => self.update_mix(*stem, |m| m.fader = *fader),
             Command::SetPan { stem, pan } => self.update_mix(*stem, |m| m.pan = *pan),
@@ -90,15 +71,15 @@ impl<E: AudioEngine> CommandHandler for EngineHandler<E> {
             }
             Command::SetSafetyLimiter(enabled) => {
                 self.engine.set_safety_limiter(*enabled).map_err(port)?;
-                if let Some(graph) = self.graph.as_mut() {
-                    graph.master.safety_limiter = *enabled;
+                if let Some(project) = self.project.as_mut() {
+                    project.set_safety_limiter(*enabled);
                 }
                 Ok(vec![Event::SafetyLimiterChanged(*enabled)])
             }
             Command::GetEngineHealth => Ok(vec![Event::EngineHealthReported(self.engine.health())]),
             other => Err(AppError::Port {
-                port: "EngineHandler",
-                message: format!("not an engine command: {}", other.kind()),
+                port: "SessionHandler",
+                message: format!("not a session command: {}", other.kind()),
             }),
         }
     }
@@ -108,7 +89,9 @@ impl<E: AudioEngine> CommandHandler for EngineHandler<E> {
 mod tests {
     use super::*;
     use crate::fakes::{EngineCall, FakeEngine};
-    use infamous_domain::{BusId, CacheKey, Channels, StemMix, StemSpec, TimeMap};
+    use infamous_domain::{
+        BusId, CacheKey, Channels, GraphError, GraphSpec, StemId, StemMix, StemSpec, TimeMap,
+    };
     use infamous_units::{Db, FrameCount, SampleRate};
 
     fn spec() -> GraphSpec {
@@ -128,12 +111,12 @@ mod tests {
         g
     }
 
-    fn handler() -> (EngineHandler<FakeEngine>, FakeEngine) {
+    fn handler() -> (SessionHandler<FakeEngine>, FakeEngine) {
         let engine = FakeEngine::new();
-        (EngineHandler::new(engine.clone()), engine)
+        (SessionHandler::new(engine.clone()), engine)
     }
 
-    fn run(h: &mut EngineHandler<FakeEngine>, c: Command) -> Result<Vec<Event>, AppError> {
+    fn run(h: &mut SessionHandler<FakeEngine>, c: Command) -> Result<Vec<Event>, AppError> {
         h.handle(CommandId(1), &c)
     }
 
