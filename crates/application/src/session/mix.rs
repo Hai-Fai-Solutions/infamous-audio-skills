@@ -38,7 +38,7 @@ impl<E: AudioEngine> SessionHandler<E> {
         change: impl FnOnce(&mut StemMix),
     ) -> Result<Vec<Event>, AppError> {
         let before = self.snapshot();
-        let project = self.project.as_mut().ok_or(AppError::UnknownStem(stem))?;
+        let project = self.project.as_mut().ok_or(AppError::NoProject)?;
         let mut mix = project.stem(stem).ok_or(AppError::UnknownStem(stem))?.mix;
         change(&mut mix);
         Project::check_mix(stem, &mix)?;

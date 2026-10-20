@@ -30,12 +30,14 @@ impl<E: AudioEngine> SessionHandler<E> {
         let Some(target) = self.history.undo_target().cloned() else {
             return Ok(vec![self.history_event()]);
         };
-        let replaced = self.apply_project(target.clone())?;
+        let replaced = self.apply_project(target)?;
         self.history.commit_undo(replaced);
-        Ok(vec![
-            Event::ProjectChanged(Box::new(target)),
-            self.history_event(),
-        ])
+        // The event carries the project as it stands, not the snapshot the undo took: the
+        // state of a plugin is the live one.
+        let mut events = Vec::new();
+        events.extend(self.project_changed());
+        events.push(self.history_event());
+        Ok(events)
     }
 
     /// Restores the project of the last undone step.
@@ -44,12 +46,12 @@ impl<E: AudioEngine> SessionHandler<E> {
         let Some(target) = self.history.redo_target().cloned() else {
             return Ok(vec![self.history_event()]);
         };
-        let replaced = self.apply_project(target.clone())?;
+        let replaced = self.apply_project(target)?;
         self.history.commit_redo(replaced);
-        Ok(vec![
-            Event::ProjectChanged(Box::new(target)),
-            self.history_event(),
-        ])
+        let mut events = Vec::new();
+        events.extend(self.project_changed());
+        events.push(self.history_event());
+        Ok(events)
     }
 
     /// Closes a gesture that is still open, so it cannot swallow the step an undo makes.
@@ -65,10 +67,13 @@ impl<E: AudioEngine> SessionHandler<E> {
     /// the dirty flag are all left as they were. The live state of the plugin effects is
     /// captured before the load, so a chain that is rebuilt starts from the state the plugin
     /// really has, and the parameters of a plugin that stayed alive are restored afterwards.
+    /// The id counters only ever grow: an undo installs an older snapshot, and its ids must
+    /// not be handed out again.
     pub(super) fn apply_project(&mut self, mut next: Project) -> Result<Project, AppError> {
         let Some(current) = self.project.clone() else {
             return Err(AppError::NoProject);
         };
+        next.keep_ids_above(&current);
         self.capture_states(&mut next);
         if let Err(error) = self.engine.load(&next.graph()) {
             // The engine kept its old graph: the project goes back where it was.
