@@ -16,17 +16,26 @@ use std::path::{Path, PathBuf};
 use infamous_application::{ImportReport, LegacyPlan, LegacyScanner, PortError, SkippedItem};
 use infamous_domain::{MAX_STEMS, ProjectName};
 
-/// The suffixes the Python version accepted as input, without the dot.
+/// The suffixes an old project may hold, without the dot.
 ///
-/// This is `INPUT_SUFFIXES` in `src/infamous_audio/domain/audio_formats.py` at tag `v0.11.0`,
-/// verbatim and in the order of that source. The old app rejected every other suffix when a
-/// file was uploaded ("unsupported suffix"), and it listed the stems of a project with the very
-/// same set, so these are exactly the files an old project can hold. The list includes the
-/// formats the old app could open but the new one may not be able to decode (`.wma`, `.ra`,
-/// `.webm`, `.amr`): the import job reports such a file by name instead of losing it silently.
-const AUDIO_EXTENSIONS: [&str; 20] = [
+/// The first twenty are `INPUT_SUFFIXES` in `src/infamous_audio/domain/audio_formats.py` at tag
+/// `v0.11.0`, verbatim and in the order of that source: the old app rejected every other suffix
+/// when a file was uploaded ("unsupported suffix"), and it listed the stems of a project with the
+/// very same set, so these are the suffixes a stem of an old project has.
+///
+/// `.caf` and `.oga` are **additions**: the old app rejected them on upload as well, so a stem
+/// never had those two suffixes — but a user may have copied such a file into the folder by hand,
+/// and symphonia decodes both. Carrying a decodable audio file is better than reporting it as
+/// "not a project file"; the cost of carrying one is a line in the import report at worst.
+///
+/// The list also holds the formats the old app could open but the new one cannot decode (`.wma`,
+/// `.ra`, `.webm`, `.amr`, and MPEG layer 1 and 2): they are carried, and the import job names
+/// such a file as undecodable — a visible failure, not a silent loss.
+const AUDIO_EXTENSIONS: [&str; 22] = [
     "wav", "mp3", "flac", "aiff", "aif", "ogg", "m4a", "mpeg", "mpg", "mpga", "mp2", "wave",
     "aifc", "mp4", "aac", "wma", "ra", "opus", "webm", "amr",
+    // Additions: the old app did not accept them on upload, but symphonia decodes both.
+    "caf", "oga",
 ];
 
 /// The folder the Python version kept the uploaded audio in.
@@ -483,11 +492,12 @@ mod tests {
     }
 
     #[test]
-    fn the_extension_list_is_the_one_the_old_app_accepted() {
-        // `INPUT_SUFFIXES` in `src/infamous_audio/domain/audio_formats.py` at tag v0.11.0.
+    fn the_extension_list_is_the_old_app_s_list_plus_caf_and_oga() {
+        // `INPUT_SUFFIXES` in `src/infamous_audio/domain/audio_formats.py` at tag v0.11.0, plus
+        // the two additions.
         let expected = [
-            "aac", "aif", "aifc", "aiff", "amr", "flac", "m4a", "mp2", "mp3", "mp4", "mpeg", "mpg",
-            "mpga", "ogg", "opus", "ra", "wav", "wave", "webm", "wma",
+            "aac", "aif", "aifc", "aiff", "amr", "caf", "flac", "m4a", "mp2", "mp3", "mp4", "mpeg",
+            "mpg", "mpga", "oga", "ogg", "opus", "ra", "wav", "wave", "webm", "wma",
         ];
         let mut actual: Vec<&str> = AUDIO_EXTENSIONS.to_vec();
         actual.sort_unstable();
@@ -571,6 +581,20 @@ mod tests {
     fn the_amr_file_is_carried() {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(carried_for(root.path(), "M", &["a.amr"]), ["a.amr"]);
+    }
+
+    #[test]
+    fn the_caf_file_is_carried() {
+        // An addition: the old app rejected `.caf` on upload, but symphonia decodes it.
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(carried_for(root.path(), "C", &["a.caf"]), ["a.caf"]);
+    }
+
+    #[test]
+    fn the_oga_file_is_carried() {
+        // An addition: the old app rejected `.oga` on upload, but symphonia decodes it.
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(carried_for(root.path(), "G", &["a.oga"]), ["a.oga"]);
     }
 
     #[test]

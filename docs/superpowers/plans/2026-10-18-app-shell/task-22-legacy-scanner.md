@@ -13,7 +13,7 @@ What an old project contains and what happens to it (spec S16):
 
 | Old item | Result |
 |---|---|
-| audio files in the project root **or in `stems/`** (`wav mp3 flac aiff aif ogg m4a mpeg mpg mpga mp2 wave aifc mp4 aac wma ra opus webm amr` — the old app's `INPUT_SUFFIXES`) | **carried** as stems, sorted by name, at most `MAX_STEMS` (64) |
+| audio files in the project root **or in `stems/`** (`wav mp3 flac aiff aif ogg m4a mpeg mpg mpga mp2 wave aifc mp4 aac wma ra opus webm amr` — the old app's `INPUT_SUFFIXES` — plus `caf` and `oga`) | **carried** as stems, sorted by name, at most `MAX_STEMS` (64) |
 | `beats.json` (the analysed tempo) | skipped — "tempo data is recreated by the tempo sub-project" |
 | `warped/` (n files; the tempo-warped renders) | skipped — "tempo-warped renders are derived from the originals and are recreated by the tempo sub-project" |
 | `midi/` (n files; the drums and the bass transcriptions) | skipped — "MIDI transcriptions of the drums and the bass arrive in a later sub-project" |
@@ -39,9 +39,11 @@ What an old project contains and what happens to it (spec S16):
 > `src/infamous_audio/domain/audio_formats.py` at tag `v0.11.0`: twenty suffixes, used both by the
 > upload path (`is_accepted_suffix`) and by the listing of a project's stems (`Project.stems` in
 > `src/infamous_audio/ui/projects.py`) — `wav mp3 flac aiff aif ogg m4a mpeg mpg mpga mp2 wave aifc
-> mp4 aac wma ra opus webm amr`. The scanner now uses that list verbatim. Two suffixes the first
-> version carried (`.oga`, `.caf`) are **not** in it: the old app rejected them on upload
-> ("unsupported suffix"), so no old project holds them as a stem.
+> mp4 aac wma ra opus webm amr`. The scanner now uses that list **plus `caf` and `oga`**. The old
+> app rejected those two on upload as well, so a stem never had those suffixes — but a user may
+> have copied such a file into the folder by hand, symphonia decodes both, and carrying a decodable
+> audio file is better than reporting it as "not a project file". The cost of carrying one is a
+> line in the import report at worst.
 >
 > The reasons were checked against the old app as well: `locator.json` holds the *play locator*
 > (the position of the playhead — `src/infamous_audio/ui/locator.py`) and not a marker, and
@@ -49,6 +51,13 @@ What an old project contains and what happens to it (spec S16):
 > `regions.json` — `src/infamous_audio/ui/regions.py`). `midi/` holds the drums and the bass
 > transcriptions, and `warped/` holds the tempo-warped renders, which the tempo sub-project
 > recreates (spec S16).
+
+> **Note (Task 22, follow-up, 2026-10-20).** The new app decodes with symphonia, which does **not**
+> support WMA, RealAudio, WebM, AMR or MPEG layer 1 and 2. The formats the old app could open and
+> the new one cannot (`.wma`, `.ra`, `.webm`, `.amr`, `.mpeg`, `.mpg`, `.mpga`, `.mp2`) are still
+> carried, and the import job (Task 21) names such a file as undecodable — a visible failure, not
+> a silent loss. That failure belongs to the import job; the scanner only says what the old
+> project held.
 
 The name of the new project is the name of the old folder. A folder name that is not a valid project
 name (a dot in it, a space at its edge) is **sanitised** into one that is — `my.song.v2` becomes
@@ -187,11 +196,12 @@ mod tests {
     }
 
     #[test]
-    fn the_extension_list_is_the_one_the_old_app_accepted() {
-        // `INPUT_SUFFIXES` in `src/infamous_audio/domain/audio_formats.py` at tag v0.11.0.
+    fn the_extension_list_is_the_old_app_s_list_plus_caf_and_oga() {
+        // `INPUT_SUFFIXES` in `src/infamous_audio/domain/audio_formats.py` at tag v0.11.0, plus
+        // the two additions.
         let expected = [
-            "aac", "aif", "aifc", "aiff", "amr", "flac", "m4a", "mp2", "mp3", "mp4", "mpeg", "mpg",
-            "mpga", "ogg", "opus", "ra", "wav", "wave", "webm", "wma",
+            "aac", "aif", "aifc", "aiff", "amr", "caf", "flac", "m4a", "mp2", "mp3", "mp4", "mpeg",
+            "mpg", "mpga", "oga", "ogg", "opus", "ra", "wav", "wave", "webm", "wma",
         ];
         let mut actual: Vec<&str> = AUDIO_EXTENSIONS.to_vec();
         actual.sort_unstable();
@@ -275,6 +285,20 @@ mod tests {
     fn the_amr_file_is_carried() {
         let root = tempfile::tempdir().unwrap();
         assert_eq!(carried_for(root.path(), "M", &["a.amr"]), ["a.amr"]);
+    }
+
+    #[test]
+    fn the_caf_file_is_carried() {
+        // An addition: the old app rejected `.caf` on upload, but symphonia decodes it.
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(carried_for(root.path(), "C", &["a.caf"]), ["a.caf"]);
+    }
+
+    #[test]
+    fn the_oga_file_is_carried() {
+        // An addition: the old app rejected `.oga` on upload, but symphonia decodes it.
+        let root = tempfile::tempdir().unwrap();
+        assert_eq!(carried_for(root.path(), "G", &["a.oga"]), ["a.oga"]);
     }
 
     #[test]
@@ -508,17 +532,26 @@ use std::path::{Path, PathBuf};
 use infamous_application::{ImportReport, LegacyPlan, LegacyScanner, PortError, SkippedItem};
 use infamous_domain::{MAX_STEMS, ProjectName};
 
-/// The suffixes the Python version accepted as input, without the dot.
+/// The suffixes an old project may hold, without the dot.
 ///
-/// This is `INPUT_SUFFIXES` in `src/infamous_audio/domain/audio_formats.py` at tag `v0.11.0`,
-/// verbatim and in the order of that source. The old app rejected every other suffix when a
-/// file was uploaded ("unsupported suffix"), and it listed the stems of a project with the very
-/// same set, so these are exactly the files an old project can hold. The list includes the
-/// formats the old app could open but the new one may not be able to decode (`.wma`, `.ra`,
-/// `.webm`, `.amr`): the import job reports such a file by name instead of losing it silently.
-const AUDIO_EXTENSIONS: [&str; 20] = [
+/// The first twenty are `INPUT_SUFFIXES` in `src/infamous_audio/domain/audio_formats.py` at tag
+/// `v0.11.0`, verbatim and in the order of that source: the old app rejected every other suffix
+/// when a file was uploaded ("unsupported suffix"), and it listed the stems of a project with the
+/// very same set, so these are the suffixes a stem of an old project has.
+///
+/// `.caf` and `.oga` are **additions**: the old app rejected them on upload as well, so a stem
+/// never had those two suffixes — but a user may have copied such a file into the folder by hand,
+/// and symphonia decodes both. Carrying a decodable audio file is better than reporting it as
+/// "not a project file"; the cost of carrying one is a line in the import report at worst.
+///
+/// The list also holds the formats the old app could open but the new one cannot decode (`.wma`,
+/// `.ra`, `.webm`, `.amr`, and MPEG layer 1 and 2): they are carried, and the import job names
+/// such a file as undecodable — a visible failure, not a silent loss.
+const AUDIO_EXTENSIONS: [&str; 22] = [
     "wav", "mp3", "flac", "aiff", "aif", "ogg", "m4a", "mpeg", "mpg", "mpga", "mp2", "wave",
     "aifc", "mp4", "aac", "wma", "ra", "opus", "webm", "amr",
+    // Additions: the old app did not accept them on upload, but symphonia decodes both.
+    "caf", "oga",
 ];
 
 /// The folder the Python version kept the uploaded audio in.
@@ -871,7 +904,7 @@ first) ✓; the folder `my.song.v2` has `.` which `ProjectName` rejects, so it b
 `warped/ (2 files)` formatting matches `plural` ✓. The `skip` closure of the first draft was
 replaced by a plain method on `Found`, so that the borrow checker is happy with `&mut skipped`.
 
-- [ ] **Step 5: Run to verify they pass** — `cargo test -p infamous-adapter-legacy-import` — Expected: 24 passed.
+- [ ] **Step 5: Run to verify they pass** — `cargo test -p infamous-adapter-legacy-import` — Expected: 26 passed.
 
 - [ ] **Step 6: Gate and commit**
 
