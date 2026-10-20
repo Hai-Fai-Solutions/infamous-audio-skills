@@ -36,6 +36,7 @@ Create `crates/domain/src/chain_edit.rs` with this test module only; add `mod ch
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::plugin::PluginId;
     use crate::project::StemSource;
     use crate::project_name::ProjectName;
     use infamous_units::SampleRate;
@@ -57,7 +58,13 @@ mod tests {
         let a = p.add_slot(t, kind("gain"), None).unwrap();
         let b = p.add_slot(t, kind("lowpass"), None).unwrap();
         assert_ne!(a, b);
-        let kinds: Vec<_> = p.stem(s).unwrap().insert_slots.iter().map(|x| x.kind.0.clone()).collect();
+        let kinds: Vec<_> = p
+            .stem(s)
+            .unwrap()
+            .insert_slots
+            .iter()
+            .map(|x| x.kind.0.clone())
+            .collect();
         assert_eq!(kinds, ["gain", "lowpass"]);
     }
 
@@ -68,7 +75,13 @@ mod tests {
         p.add_slot(t, kind("a"), None).unwrap();
         p.add_slot(t, kind("c"), None).unwrap();
         p.add_slot(t, kind("b"), Some(1)).unwrap();
-        let kinds: Vec<_> = p.stem(s).unwrap().insert_slots.iter().map(|x| x.kind.0.clone()).collect();
+        let kinds: Vec<_> = p
+            .stem(s)
+            .unwrap()
+            .insert_slots
+            .iter()
+            .map(|x| x.kind.0.clone())
+            .collect();
         assert_eq!(kinds, ["a", "b", "c"]);
         assert_eq!(
             p.add_slot(t, kind("x"), Some(9)),
@@ -80,18 +93,25 @@ mod tests {
     fn each_section_enforces_its_limit() {
         let (mut p, s) = project_with_stem();
         for _ in 0..3 {
-            p.add_slot(ChainTarget::Stem(s, ChainSection::Input), kind("g"), None).unwrap();
+            p.add_slot(ChainTarget::Stem(s, ChainSection::Input), kind("g"), None)
+                .unwrap();
         }
         assert_eq!(
             p.add_slot(ChainTarget::Stem(s, ChainSection::Input), kind("g"), None),
-            Err(ProjectError::TooManySlots { section: "input", max: 3 })
+            Err(ProjectError::TooManySlots {
+                section: "input",
+                max: 3
+            })
         );
         for _ in 0..8 {
             p.add_slot(ChainTarget::Master, kind("g"), None).unwrap();
         }
         assert_eq!(
             p.add_slot(ChainTarget::Master, kind("g"), None),
-            Err(ProjectError::TooManySlots { section: "master", max: 8 })
+            Err(ProjectError::TooManySlots {
+                section: "master",
+                max: 8
+            })
         );
     }
 
@@ -99,7 +119,11 @@ mod tests {
     fn adding_to_an_unknown_stem_fails() {
         let (mut p, _) = project_with_stem();
         assert_eq!(
-            p.add_slot(ChainTarget::Stem(StemId(77), ChainSection::Insert), kind("g"), None),
+            p.add_slot(
+                ChainTarget::Stem(StemId(77), ChainSection::Insert),
+                kind("g"),
+                None
+            ),
             Err(ProjectError::UnknownStem(StemId(77)))
         );
     }
@@ -134,34 +158,61 @@ mod tests {
         p.add_slot(t, kind("b"), None).unwrap();
         p.add_slot(t, kind("c"), None).unwrap();
         p.move_slot(a, 2).unwrap();
-        let kinds: Vec<_> = p.stem(s).unwrap().insert_slots.iter().map(|x| x.kind.0.clone()).collect();
+        let kinds: Vec<_> = p
+            .stem(s)
+            .unwrap()
+            .insert_slots
+            .iter()
+            .map(|x| x.kind.0.clone())
+            .collect();
         assert_eq!(kinds, ["b", "c", "a"]);
-        assert_eq!(p.move_slot(a, 3), Err(ProjectError::IndexOutOfRange { index: 3, len: 3 }));
+        assert_eq!(
+            p.move_slot(a, 3),
+            Err(ProjectError::IndexOutOfRange { index: 3, len: 3 })
+        );
     }
 
     #[test]
     fn bypass_params_and_state_are_recorded() {
         let (mut p, s) = project_with_stem();
-        let a = p.add_slot(ChainTarget::Stem(s, ChainSection::Insert), kind("clap:x"), None).unwrap();
+        let a = p
+            .add_slot(
+                ChainTarget::Stem(s, ChainSection::Insert),
+                EffectKind::clap(&PluginId("x".into())),
+                None,
+            )
+            .unwrap();
         p.set_slot_bypass(a, true).unwrap();
         p.set_slot_param(a, "Threshold".into(), -18.0).unwrap();
-        p.set_slot_state(a, Some(EffectState::new(vec![1, 2]))).unwrap();
+        p.set_slot_state(a, Some(EffectState::new(vec![1, 2])))
+            .unwrap();
         let slot = p.slot(a).unwrap();
         assert!(slot.bypassed);
         assert_eq!(slot.params.get("Threshold"), Some(&-18.0));
         assert_eq!(slot.state.as_ref().unwrap().as_bytes(), &[1, 2]);
-        assert_eq!(p.set_slot_param(a, "T".into(), f32::NAN), Err(ProjectError::NonFiniteValue));
-        assert_eq!(p.set_slot_param(a, "T".into(), f32::INFINITY), Err(ProjectError::NonFiniteValue));
-        assert!(p.slot(a).unwrap().params.get("T").is_none());
+        assert_eq!(
+            p.set_slot_param(a, "T".into(), f32::NAN),
+            Err(ProjectError::NonFiniteValue)
+        );
+        assert_eq!(
+            p.set_slot_param(a, "T".into(), f32::INFINITY),
+            Err(ProjectError::NonFiniteValue)
+        );
+        assert!(!p.slot(a).unwrap().params.contains_key("T"));
     }
 
     #[test]
     fn master_slots_are_found_and_the_graph_stays_valid() {
         let (mut p, s) = project_with_stem();
         let m = p.add_slot(ChainTarget::Master, kind("g"), None).unwrap();
-        let i = p.add_slot(ChainTarget::Stem(s, ChainSection::Input), kind("g"), None).unwrap();
+        let i = p
+            .add_slot(ChainTarget::Stem(s, ChainSection::Input), kind("g"), None)
+            .unwrap();
         assert_eq!(p.slot_target(m), Some(ChainTarget::Master));
-        assert_eq!(p.slot_target(i), Some(ChainTarget::Stem(s, ChainSection::Input)));
+        assert_eq!(
+            p.slot_target(i),
+            Some(ChainTarget::Stem(s, ChainSection::Input))
+        );
         p.graph().validate().unwrap();
     }
 }
@@ -173,7 +224,7 @@ Run: `cargo test -p infamous-domain chain_edit` — Expected: FAIL to compile (`
 
 - [ ] **Step 3: Implement**
 
-In `project.rs` add to `ProjectError` (after `CountersTooLow`):
+In `project.rs` add to `ProjectError` (after `StemsOutOfOrder`, before `Graph`):
 
 ```rust
     /// A parameter value is NaN or infinite.
@@ -220,6 +271,7 @@ pub struct RemovedSlot {
     pub slot: EffectSlot,
 }
 
+/// The name of a chain section and how many slots it may hold.
 fn section_name(target: ChainTarget) -> (&'static str, usize) {
     match target {
         ChainTarget::Stem(_, ChainSection::Input) => ("input", MAX_INPUT_SLOTS),
@@ -229,6 +281,7 @@ fn section_name(target: ChainTarget) -> (&'static str, usize) {
 }
 
 impl Project {
+    /// The chain of `target`, or an error when the stem is unknown.
     fn chain_mut(&mut self, target: ChainTarget) -> Result<&mut Vec<EffectSlot>, ProjectError> {
         match target {
             ChainTarget::Master => Ok(&mut self.master.slots),
@@ -246,30 +299,49 @@ impl Project {
         }
     }
 
-    fn chains(&self) -> impl Iterator<Item = (ChainTarget, &Vec<EffectSlot>)> {
+    /// Every chain of the project: the two chains of each stem, then the master chain.
+    fn chains(&self) -> impl Iterator<Item = (ChainTarget, &[EffectSlot])> {
         self.stems
             .iter()
             .flat_map(|s| {
                 [
-                    (ChainTarget::Stem(s.id, ChainSection::Input), &s.input_slots),
-                    (ChainTarget::Stem(s.id, ChainSection::Insert), &s.insert_slots),
+                    (
+                        ChainTarget::Stem(s.id, ChainSection::Input),
+                        s.input_slots.as_slice(),
+                    ),
+                    (
+                        ChainTarget::Stem(s.id, ChainSection::Insert),
+                        s.insert_slots.as_slice(),
+                    ),
                 ]
             })
-            .chain(std::iter::once((ChainTarget::Master, &self.master.slots)))
+            .chain(std::iter::once((
+                ChainTarget::Master,
+                self.master.slots.as_slice(),
+            )))
     }
 
+    /// The chain a slot is in and its position there.
     fn locate(&self, slot: SlotId) -> Option<(ChainTarget, usize)> {
         self.chains().find_map(|(target, chain)| {
-            chain.iter().position(|s| s.id == slot).map(|at| (target, at))
+            chain
+                .iter()
+                .position(|s| s.id == slot)
+                .map(|at| (target, at))
         })
     }
 
+    /// The slot with `slot`, or an error when no slot has that id.
     fn slot_mut(&mut self, slot: SlotId) -> Result<&mut EffectSlot, ProjectError> {
         let (target, at) = self.locate(slot).ok_or(ProjectError::UnknownSlot(slot))?;
         Ok(&mut self.chain_mut(target)?[at])
     }
 
     /// Adds an effect to a chain at `index` (`None` appends) and returns its fresh slot id.
+    ///
+    /// Fails with [`ProjectError::TooManySlots`] when the chain is full, with
+    /// [`ProjectError::IndexOutOfRange`] when `index` is past the end of the chain and with
+    /// [`ProjectError::UnknownStem`] when the target stem does not exist.
     pub fn add_slot(
         &mut self,
         target: ChainTarget,
@@ -286,7 +358,10 @@ impl Project {
         }
         let at = index.unwrap_or(chain.len());
         if at > chain.len() {
-            return Err(ProjectError::IndexOutOfRange { index: at, len: chain.len() });
+            return Err(ProjectError::IndexOutOfRange {
+                index: at,
+                len: chain.len(),
+            });
         }
         chain.insert(
             at,
@@ -305,7 +380,11 @@ impl Project {
     pub fn remove_slot(&mut self, slot: SlotId) -> Result<RemovedSlot, ProjectError> {
         let (target, index) = self.locate(slot).ok_or(ProjectError::UnknownSlot(slot))?;
         let removed = self.chain_mut(target)?.remove(index);
-        Ok(RemovedSlot { target, index, slot: removed })
+        Ok(RemovedSlot {
+            target,
+            index,
+            slot: removed,
+        })
     }
 
     /// Moves a slot to `index` within its own chain.
@@ -313,7 +392,10 @@ impl Project {
         let (target, at) = self.locate(slot).ok_or(ProjectError::UnknownSlot(slot))?;
         let chain = self.chain_mut(target)?;
         if index >= chain.len() {
-            return Err(ProjectError::IndexOutOfRange { index, len: chain.len() });
+            return Err(ProjectError::IndexOutOfRange {
+                index,
+                len: chain.len(),
+            });
         }
         let moved = chain.remove(at);
         chain.insert(index, moved);
@@ -326,8 +408,16 @@ impl Project {
         Ok(())
     }
 
-    /// Records a parameter value under its slot key (`EffectParam::slot_key`).
-    pub fn set_slot_param(&mut self, slot: SlotId, key: String, value: f32) -> Result<(), ProjectError> {
+    /// Records a parameter value under its key.
+    ///
+    /// A value that is not finite is refused with [`ProjectError::NonFiniteValue`] and the slot
+    /// is left alone.
+    pub fn set_slot_param(
+        &mut self,
+        slot: SlotId,
+        key: String,
+        value: f32,
+    ) -> Result<(), ProjectError> {
         if !value.is_finite() {
             return Err(ProjectError::NonFiniteValue);
         }
@@ -336,15 +426,19 @@ impl Project {
     }
 
     /// Records the saved state of a plugin effect.
-    pub fn set_slot_state(&mut self, slot: SlotId, state: Option<EffectState>) -> Result<(), ProjectError> {
+    pub fn set_slot_state(
+        &mut self,
+        slot: SlotId,
+        state: Option<EffectState>,
+    ) -> Result<(), ProjectError> {
         self.slot_mut(slot)?.state = state;
         Ok(())
     }
 
     /// The slot with `slot`.
     pub fn slot(&self, slot: SlotId) -> Option<&EffectSlot> {
-        let (target, at) = self.locate(slot)?;
-        self.chains().find(|(t, _)| *t == target).map(|(_, chain)| &chain[at])
+        self.chains()
+            .find_map(|(_, chain)| chain.iter().find(|s| s.id == slot))
     }
 
     /// The chain a slot is in.
@@ -354,6 +448,21 @@ impl Project {
 }
 ```
 
+Task 4 is the only user of `Project::take_slot_id`, so the `#[allow(dead_code)]` that Task 3 left on
+it is removed with this change.
+
+**Deviations from the first draft of this task (the code above is the one that was written):**
+
+- The plugin slot of the test is built with the domain's own constructor
+  (`EffectKind::clap(&PluginId("x"))`) instead of the literal `"clap:x"`, so the test uses the frozen
+  `CLAP_KIND_PREFIX` rather than repeating it.
+- `params.get("T").is_none()` became `!params.contains_key("T")`: clippy's
+  `unnecessary_get_then_check` fires on the former and the gate runs clippy with `-D warnings`.
+- `ProjectError::NonFiniteValue` sits after `StemsOutOfOrder`, the last of the plain variants
+  before `Graph`, because Task 3 added `CountersTooLow { counter }`, `IdsExhausted { counter }` and
+  `StemsOutOfOrder` after this task was first written.
+- `chains()` hands out `&[EffectSlot]` slices instead of `&Vec<EffectSlot>`.
+
 - [ ] **Step 4: Run to verify it passes**
 
 Run: `cargo test -p infamous-domain` — Expected: all pass (previous tests included).
@@ -362,6 +471,6 @@ Run: `cargo test -p infamous-domain` — Expected: all pass (previous tests incl
 
 ```bash
 mise run rs-check
-git add crates/domain
+git add crates/domain docs/superpowers/plans/2026-10-18-app-shell/task-04-chain-editing.md
 git commit -m "feat(domain): edit effect chains on a project"
 ```
