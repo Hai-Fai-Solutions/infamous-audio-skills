@@ -237,6 +237,51 @@ impl StemImporter for FakeStemImporter {
         Ok(Self::prepared(name))
     }
 }
+
+/// `MixExporter` that records the jobs it was given; clones share state.
+#[derive(Clone, Default)]
+pub struct FakeMixExporter {
+    jobs: Arc<Mutex<Vec<ExportJob>>>,
+    failing: Arc<Mutex<Option<String>>>,
+}
+
+impl FakeMixExporter {
+    /// An exporter that succeeds.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Jobs exported so far.
+    pub fn jobs(&self) -> Vec<ExportJob> {
+        locked(&self.jobs).clone()
+    }
+
+    /// Every export fails with `message`.
+    pub fn fail_with(&self, message: &str) {
+        *locked(&self.failing) = Some(message.to_owned());
+    }
+}
+
+impl MixExporter for FakeMixExporter {
+    fn export(
+        &self,
+        job: &ExportJob,
+        _cancel: &CancelToken,
+        progress: &mut dyn FnMut(f32),
+    ) -> Result<RenderOutcome, RenderError> {
+        if let Some(message) = locked(&self.failing).clone() {
+            return Err(RenderError::Port(PortError(message)));
+        }
+        progress(1.0);
+        locked(&self.jobs).push(job.clone());
+        Ok(RenderOutcome {
+            frames: job.end,
+            integrated_lufs: Some(-23.0),
+            true_peak_db: -1.0,
+            gain_db: 0.0,
+        })
+    }
+}
 ```
 
 Run `cargo build -p infamous-application --features fakes` — Expected: compiles.
@@ -245,6 +290,25 @@ Run `cargo build -p infamous-application --features fakes` — Expected: compile
 
 Append to the session test module (reuse `session()` from Task 9; add
 `use crate::fakes::{FakeJobRunner, FakeStemImporter}; use crate::job_ports::{JobEvent, JobId, JobKind}; use std::rc::Rc;`):
+
+The nine tests of the first round are
+`importing_submits_jobs_and_returns_at_once`,
+`a_finished_import_adds_a_prepared_stem_and_loads_it`, `adding_a_stem_is_undoable`,
+`a_failed_import_removes_the_copied_file_and_changes_nothing`,
+`a_result_from_a_closed_project_is_dropped`, `importing_needs_a_project`,
+`progress_failure_and_cancel_become_events`,
+`opening_a_project_prepares_the_stems_that_have_audio_but_no_cache` and
+`a_stem_can_be_renamed_and_removed_with_undo`.
+
+The review of wave A added six more:
+`a_failed_preparation_reports_the_stem_as_unavailable` (a failed preparation must flag the
+stem), `a_failed_preparation_is_reported_as_a_job_failure` (a preparation that cannot be
+applied is a failed job, not a command error),
+`a_failed_import_and_a_failed_preparation_are_reported_the_same_way`,
+`a_result_with_a_stale_epoch_is_dropped_even_while_the_job_is_in_flight` (the epoch
+comparison is the guard), `a_removed_stem_keeps_its_file_while_an_undo_can_bring_it_back`
+and `closing_a_project_deletes_the_audio_of_a_removed_stem` (the audio of a removed stem is
+removed when the project is closed).
 
 ```rust
     /// A handler that has a job runner and an importer.
@@ -443,6 +507,8 @@ Append to the session test module (reuse `session()` from Task 9; add
         );
     }
 
+    // … the export tests of Task 12 sit in between in the source file …
+
     #[test]
     fn a_stem_can_be_renamed_and_removed_with_undo() {
         let (mut h, _, _, runner, _) = with_jobs();
@@ -474,6 +540,173 @@ Append to the session test module (reuse `session()` from Task 9; add
             Err(AppError::UnknownStem(StemId(9)))
         );
     }
+
+    /// A project whose only stem has a stored audio file; it has to be prepared.
+    fn opened_with_audio(repo: &FakeProjectRepository) -> StemId {
+        let mut opened = opened(false, false);
+        let mut project = opened.project.clone();
+        let id = project.stems()[0].id;
+        project.rename_stem(id, "kick".into()).unwrap();
+        // give the stem a stored audio file
+        let mut parts = project.parts();
+        parts.stems[0].source.audio_file = Some("audio/kick.wav".into());
+        opened.project = Project::restore(parts).unwrap();
+        repo.will_open(opened);
+        id
+    }
+
+    /// Opens the project of [`opened_with_audio`]; its stem is prepared in the background.
+    fn open_with_audio(
+        h: &mut SessionHandler<FakeEngine>,
+        repo: &FakeProjectRepository,
+    ) -> (StemId, Vec<Event>) {
+        let id = opened_with_audio(repo);
+        let events = run(
+            h,
+            Command::OpenProject {
+                path: PathBuf::from("/music/Old.infamous"),
+                read_only: false,
+            },
+        )
+        .unwrap();
+        (id, events)
+    }
+
+    #[test]
+    fn a_failed_preparation_reports_the_stem_as_unavailable() {
+        let (mut h, _, repo, runner, importer) = with_jobs();
+        let (id, _) = open_with_audio(&mut h, &repo);
+        importer.fail_with("unsupported format");
+        let events = finish_next(&mut h, &runner);
+        // the job failed ...
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::JobFailed { message, .. } if message.contains("unsupported format")))
+        );
+        // ... and the stem is reported as unavailable, so it is not a silent row
+        assert!(events.contains(&Event::StemUnavailable {
+            stem: id,
+            reason: "unsupported format".into()
+        }));
+        // the stem stays in the project, but it is not in the graph: it is not playable
+        assert!(h.project().unwrap().stem(id).is_some());
+        assert!(h.project().unwrap().graph().stems.is_empty());
+    }
+
+    #[test]
+    fn a_failed_preparation_is_reported_as_a_job_failure() {
+        let (mut h, engine, repo, runner, _) = with_jobs();
+        let (id, _) = open_with_audio(&mut h, &repo);
+        // the engine refuses the graph the prepared stem would bring
+        engine.fail_with("device lost");
+        let events = finish_next(&mut h, &runner);
+        // the command does not fail: the job failed, and that is an event
+        assert!(events.iter().any(
+            |e| matches!(e, Event::JobFailed { message, .. } if message.contains("device lost"))
+        ));
+        // and the stem is reported as unavailable
+        assert!(events.contains(&Event::StemUnavailable {
+            stem: id,
+            reason: "AudioEngine failed: device lost".into()
+        }));
+    }
+
+    #[test]
+    fn a_failed_import_and_a_failed_preparation_are_reported_the_same_way() {
+        // the import fails
+        let (mut h, _, _, runner, importer) = with_jobs();
+        new_project(&mut h);
+        importer.fail_with("unsupported format");
+        import(&mut h, &["broken"]);
+        let imported = finish_next(&mut h, &runner);
+        // the preparation fails
+        let (mut h, _, repo, runner, importer) = with_jobs();
+        open_with_audio(&mut h, &repo);
+        importer.fail_with("unsupported format");
+        let prepared = finish_next(&mut h, &runner);
+        // the preparation cannot be applied
+        let (mut h, engine, repo, runner, _) = with_jobs();
+        open_with_audio(&mut h, &repo);
+        engine.fail_with("device lost");
+        let unapplied = finish_next(&mut h, &runner);
+        // all three are a failed job, and none of them fails the command: `finish_next`
+        // unwraps the result of the command, so a command error would panic here.
+        for events in [&imported, &prepared, &unapplied] {
+            assert!(events.iter().any(|e| matches!(e, Event::JobFailed { .. })));
+            assert!(!events.iter().any(|e| matches!(e, Event::JobFinished(_))));
+        }
+    }
+
+    #[test]
+    fn a_result_with_a_stale_epoch_is_dropped_even_while_the_job_is_in_flight() {
+        let (mut h, engine, _, runner, _) = with_jobs();
+        new_project(&mut h);
+        import(&mut h, &["kick"]);
+        let late = runner.run_next().unwrap();
+        // the epoch moves on while the job is still in the in-flight map: the epoch is the
+        // guard that drops the result, not the map.
+        h.epoch += 1;
+        assert!(h.in_flight.contains_key(&JobId(1)));
+        let calls = engine.calls().len();
+        let events = run(&mut h, Command::JobUpdate(late)).unwrap();
+        assert!(events.is_empty());
+        assert!(h.project().unwrap().stems().is_empty());
+        assert_eq!(engine.calls().len(), calls);
+    }
+
+    #[test]
+    fn a_removed_stem_keeps_its_file_while_an_undo_can_bring_it_back() {
+        let (mut h, _, repo, runner, _) = with_jobs();
+        new_project(&mut h);
+        import(&mut h, &["kick"]);
+        finish_next(&mut h, &runner);
+        run(&mut h, Command::RemoveStem(StemId(1))).unwrap();
+        // the file stays: an undo needs it
+        assert!(!removed_audio_calls(&repo).contains(&"audio/kick.wav".to_owned()));
+        run(&mut h, Command::Undo).unwrap();
+        assert!(h.project().unwrap().stem(StemId(1)).is_some());
+        run(
+            &mut h,
+            Command::CloseProject {
+                discard_changes: true,
+            },
+        )
+        .unwrap();
+        // the stem is part of the project again, so its file is not removed
+        assert!(!removed_audio_calls(&repo).contains(&"audio/kick.wav".to_owned()));
+    }
+
+    #[test]
+    fn closing_a_project_deletes_the_audio_of_a_removed_stem() {
+        let (mut h, _, repo, runner, _) = with_jobs();
+        new_project(&mut h);
+        import(&mut h, &["kick"]);
+        finish_next(&mut h, &runner);
+        run(&mut h, Command::RemoveStem(StemId(1))).unwrap();
+        // the file stays while the project is open: an undo could bring the stem back
+        assert!(!removed_audio_calls(&repo).contains(&"audio/kick.wav".to_owned()));
+        run(
+            &mut h,
+            Command::CloseProject {
+                discard_changes: true,
+            },
+        )
+        .unwrap();
+        // the history is gone now, so the file of the removed stem is removed
+        assert!(removed_audio_calls(&repo).contains(&"audio/kick.wav".to_owned()));
+    }
+
+    /// The audio files the repository was asked to remove.
+    fn removed_audio_calls(repo: &FakeProjectRepository) -> Vec<String> {
+        repo.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                RepositoryCall::RemoveAudio(relative) => Some(relative),
+                _ => None,
+            })
+            .collect()
+    }
 ```
 
 - [ ] **Step 3: Run to verify they fail**
@@ -488,10 +721,30 @@ Add the commands/events from Interfaces (documented; `kind()` = variant names; a
 
 In `session/mod.rs` add fields `jobs: Option<Rc<dyn JobRunner>>`, `importer: Option<Arc<dyn StemImporter>>`,
 `epoch: u64`, `in_flight: HashMap<JobId, InFlight>` where
-`struct InFlight { epoch: u64, label: String, kind: JobKind }`, the builder `with_jobs`, `mod import;`,
-`epoch += 1` in `install` and `detach` (Task 9) and `in_flight.clear()` there too, and dispatch arms
+`struct InFlight { epoch: u64, label: String, kind: JobKind, stem: Option<StemId> }`, and
+`removed_audio: BTreeSet<String>` (the audio files of the stems that were taken out of the
+open project). Add the builder `with_jobs`, `mod import;`, the dispatch arms
 for `ImportStems`, `RemoveStem`, `RenameStem`, `JobUpdate`, `CancelJob` → `self.handle_import(command)`.
 A missing runner/importer is an error `AppError::Port { port: "JobRunner", message: "no job runner is configured" }`.
+
+**Epochs (the review of wave A).** Every open, close and `LoadGraph` bumps `epoch` — and
+**nothing else**: the epoch comparison in `job_update` is the *only* guard that drops the
+result of a job that belongs to a project that is gone. The running jobs of an older epoch
+are forgotten when the next job starts (`in_flight.retain(..)` in `start_for`), not when the
+epoch moves on: a result that arrives with a stale epoch is dropped even while its job is
+still in the in-flight map.
+
+**Failures (the review of wave A).** A failed job is always an `Event::JobFailed`, whatever
+it was doing: the import path, the preparation that cannot be applied, and the job that
+failed by itself. A preparation that fails also reports `Event::StemUnavailable` for the
+stem it was preparing, so a stem without audio is never a silent row in the stem list.
+
+**The audio of a removed stem (the review of wave A).** `RemoveStem` keeps the copied file:
+an undo brings the stem back, and its audio has to be there. The file is removed when the
+project is left behind — closed, replaced by another project or by a graph — because the
+history that could undo the removal is gone then. `forget_removed_audio` removes the files
+that the open project does not use any more, and never a name that points outside the
+project folder.
 
 ```rust
 //! Importing stems, preparing them and applying job results.
@@ -501,7 +754,7 @@ A missing runner/importer is an error `AppError::Port { port: "JobRunner", messa
 //! older epoch — a project that was closed or replaced in the meantime — is dropped, so a
 //! late import can never add a stem to the wrong project.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
 use infamous_domain::{PreparedStem, StemId, StemSource};
@@ -530,6 +783,22 @@ fn prepared_stem(prepared: &PreparedSource) -> PreparedStem {
         channels: prepared.info.channels,
         frames: prepared.info.frames,
     }
+}
+
+/// Whether `relative` names a file inside the project folder.
+///
+/// A name that points outside the folder is never removed: the storage checks the
+/// containment as well (spec: `resolve_inside`), but the session does not hand such a name
+/// to it in the first place.
+fn inside_folder(relative: &str) -> bool {
+    let path = Path::new(relative);
+    !path.is_absolute()
+        && !path.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
 }
 
 impl<E: AudioEngine> SessionHandler<E> {
@@ -563,6 +832,14 @@ impl<E: AudioEngine> SessionHandler<E> {
 
     /// Hands a job to the runner and remembers it as running.
     pub(super) fn start(&mut self, spec: JobSpec) -> Result<Event, AppError> {
+        self.start_for(spec, None)
+    }
+
+    /// Hands a job to the runner and remembers it as running, and which stem it prepares.
+    ///
+    /// The jobs of an older epoch will never report: they are forgotten here.
+    fn start_for(&mut self, spec: JobSpec, stem: Option<StemId>) -> Result<Event, AppError> {
+        self.in_flight.retain(|_, info| info.epoch == self.epoch);
         let kind = spec.kind;
         let label = spec.label.clone();
         let id = self.runner()?.submit(spec);
@@ -572,6 +849,7 @@ impl<E: AudioEngine> SessionHandler<E> {
                 epoch: self.epoch,
                 label: label.clone(),
                 kind,
+                stem,
             },
         );
         Ok(Event::JobStarted { id, kind, label })
@@ -660,7 +938,7 @@ impl<E: AudioEngine> SessionHandler<E> {
                         .map_err(|e| JobFailure(e.to_string()))
                 }),
             };
-            match self.start(spec) {
+            match self.start_for(spec, Some(stem)) {
                 Ok(event) => events.push(event),
                 Err(error) => events.push(Event::StemUnavailable {
                     stem,
@@ -683,7 +961,7 @@ impl<E: AudioEngine> SessionHandler<E> {
             // A job the session does not know: it belongs to a project that is gone.
             return Ok(Vec::new());
         };
-        let (epoch, kind, label) = (info.epoch, info.kind, info.label.clone());
+        let (epoch, kind, label, stem) = (info.epoch, info.kind, info.label.clone(), info.stem);
         if epoch != self.epoch {
             // The project was closed or replaced while the job ran: its result belongs to a
             // project that is not open any more.
@@ -702,11 +980,20 @@ impl<E: AudioEngine> SessionHandler<E> {
             JobEvent::Failed { message, .. } => {
                 self.in_flight.remove(&id);
                 tracing::warn!(job = id.0, kind = kind.0, %message, "a job failed");
-                Ok(vec![Event::JobFailed {
+                let mut events = vec![Event::JobFailed {
                     id,
                     label,
                     message: message.clone(),
-                }])
+                }];
+                if let Some(stem) = stem {
+                    // The stem the job was preparing has no audio: the user must see that it
+                    // is not playable, and not an empty row in the stem list.
+                    events.push(Event::StemUnavailable {
+                        stem,
+                        reason: message.clone(),
+                    });
+                }
+                Ok(events)
             }
             JobEvent::Finished { output, .. } => {
                 self.in_flight.remove(&id);
@@ -739,13 +1026,44 @@ impl<E: AudioEngine> SessionHandler<E> {
                     // The stem is gone: there is nothing to prepare it for.
                     return Ok(vec![Event::JobFinished(id)]);
                 }
-                let mut next = self.project.clone().ok_or(AppError::NoProject)?;
-                next.set_prepared(*stem, prepared_stem(prepared))?;
-                self.apply_project(next)?;
-                // Preparing is not a user edit: it is not a step in the history.
-                let mut events = vec![Event::JobFinished(id), Event::StemReady { stem: *stem }];
-                events.extend(self.project_changed());
-                Ok(events)
+                let applied = match self.project.clone() {
+                    Some(mut next) => match next.set_prepared(*stem, prepared_stem(prepared)) {
+                        Ok(()) => self.apply_project(next),
+                        Err(error) => Err(AppError::from(error)),
+                    },
+                    None => Err(AppError::NoProject),
+                };
+                match applied {
+                    Ok(_) => {
+                        // Preparing is not a user edit: it is not a step in the history.
+                        let mut events =
+                            vec![Event::JobFinished(id), Event::StemReady { stem: *stem }];
+                        events.extend(self.project_changed());
+                        Ok(events)
+                    }
+                    Err(error) => {
+                        // The preparation could not be applied. The job failed, so it is
+                        // reported like every other failed job, and the stem is reported as
+                        // unavailable: it stays in the project, but it has no audio.
+                        tracing::warn!(
+                            job = id.0,
+                            stem = stem.0,
+                            %error,
+                            "could not apply a prepared stem"
+                        );
+                        Ok(vec![
+                            Event::JobFailed {
+                                id,
+                                label: label.to_owned(),
+                                message: error.to_string(),
+                            },
+                            Event::StemUnavailable {
+                                stem: *stem,
+                                reason: error.to_string(),
+                            },
+                        ])
+                    }
+                }
             }
             JobOutput::Exported { path, outcome } => Ok(vec![
                 Event::JobFinished(id),
@@ -778,11 +1096,16 @@ impl<E: AudioEngine> SessionHandler<E> {
     /// Takes a stem out of the project.
     ///
     /// The copied file stays in the project folder: an undo brings the stem back, and its
-    /// audio must still be there.
+    /// audio must still be there. The file is removed when the project is left behind and
+    /// the undo that could have brought the stem back is gone (see
+    /// [`SessionHandler::forget_removed_audio`]).
     fn remove_stem(&mut self, stem: StemId) -> Result<Vec<Event>, AppError> {
         let before = self.snapshot();
         let mut next = self.project.clone().ok_or(AppError::NoProject)?;
-        next.remove_stem(stem)?;
+        let removed = next.remove_stem(stem)?;
+        if let Some(relative) = &removed.source.audio_file {
+            self.removed_audio.insert(relative.clone());
+        }
         self.apply_project(next)?;
         let mut events = vec![Event::StemRemoved(stem)];
         events.extend(self.project_changed());
@@ -801,6 +1124,45 @@ impl<E: AudioEngine> SessionHandler<E> {
         }];
         events.extend(self.project_changed());
         Ok(self.commit_edit(before, events))
+    }
+
+    /// Removes the audio files of the stems that were taken out of the open project.
+    ///
+    /// The history that could undo a removal lives in memory only, and it is gone when the
+    /// project is closed or replaced: the files of the stems that were taken out are
+    /// removed then, so they do not stay in the project folder forever.
+    ///
+    /// The file of a stem that an undo brought back is kept: that stem is part of the
+    /// project again.
+    pub(super) fn forget_removed_audio(&mut self) {
+        let Some(project) = self.project.as_ref() else {
+            self.removed_audio.clear();
+            return;
+        };
+        let still_used: Vec<&str> = project
+            .stems()
+            .iter()
+            .filter_map(|stem| stem.source.audio_file.as_deref())
+            .collect();
+        let removed = std::mem::take(&mut self.removed_audio);
+        for relative in removed {
+            if still_used.contains(&relative.as_str()) {
+                // An undo brought the stem back: its audio is part of the project again.
+                continue;
+            }
+            if !inside_folder(&relative) {
+                // A name that points outside the project folder is never removed here. The
+                // storage checks the containment again, but such a name is not handed to it.
+                tracing::warn!(
+                    %relative,
+                    "the audio of a removed stem points outside the project folder"
+                );
+                continue;
+            }
+            if let Err(error) = self.repository.remove_audio(&relative) {
+                tracing::warn!(%relative, %error, "could not remove the audio of a removed stem");
+            }
+        }
     }
 }
 ```
@@ -862,19 +1224,46 @@ authority. Every difference is listed here.
 10. **`RemoveStem` does not remove the copied file.** The plan's snippet does not, and it
     should not: an undo brings the stem back, and its audio file has to be there. The
     importer removes what it copied when it fails (Task 21) — the session never removes a
-    file it does not know.
-11. **The epoch guard has two layers.** `install` and `detach` bump `epoch` *and* clear
-    `in_flight`, and `job_update` compares the epoch of the job with the current one. The
-    first layer alone drops a stale result; the second is the belt to its braces. Both were
-    verified: with the two of them removed, the late result of an import that ran while the
-    project was closed adds a stem to the *new* project, and
-    `a_result_from_a_closed_project_is_dropped` fails.
-    `load_graph` (Task 6) replaces the open project as well, so it bumps the epoch and clears
-    `in_flight` too — the plan only named `install` and `detach`.
+    file it does not know. (Wave A gave the file an owner: it is removed when the project
+    is left behind — see 14.)
+11. **The epoch guard is the epoch comparison alone.** `install`, `detach` and `load_graph`
+    bump `epoch` and nothing else; the comparison in `job_update` drops the result of a job
+    that belongs to a project that is gone. The running jobs of an older epoch are
+    forgotten when the next job starts (`in_flight.retain(..)`), not when the epoch moves
+    on. The first round had two layers (the epoch comparison *and* `in_flight.clear()` on
+    every epoch bump), which made the comparison unreachable; the review of wave A removed
+    the clear, and `a_result_from_a_closed_project_is_dropped` now exercises the comparison
+    itself.
 12. **The plan's snippets were not rustfmt-clean**; the task file now carries the code as it
     was written (spliced in from the sources).
 13. **`SessionHandler::runner` and `SessionHandler::start` are `pub(super)`** (inside
     `session`), not private to `session::import.rs`: the export job of Task 12 submits its
     job the same way, and `JobOutput::Exported` is already turned into
     `Event::ExportFinished` by the job result path of this task.
+
+## The review of wave A (what the fix changed)
+
+The review found four defects in the code above. The fix commit
+(`fix(application): a failed preparation must not leave a silent stem`) changes this:
+
+14. **A failed preparation flags the stem.** `InFlight` carries the stem the job prepares
+    (`stem: Option<StemId>`), and a failed prepare job reports
+    `Event::StemUnavailable { stem, reason }` next to the `Event::JobFailed`. A stem whose
+    preparation failed stays in the project (the user may want to try again) but it is not
+    in the graph, so it was never playable — now it is at least flagged.
+15. **A failed job is a `JobFailed` event, whatever it was doing.** The `StemPrepared` path
+    used to let the error of `apply_project` escape as a command error (`Err(AppError)`),
+    so the job list never learned that the job failed. It is now an `Event::JobFailed` (and
+    an `Event::StemUnavailable`), like the import path.
+16. **`start` grew a sibling.** `start(spec)` (used by the export job of Task 12) submits a
+    job; `start_for(spec, stem)` also remembers which stem the job prepares. The epoch
+    comparison is the only guard now, so the jobs of an older epoch are forgotten when the
+    next job starts.
+17. **`ProjectRepository::remove_audio` has a caller.** The session remembers the audio files
+    of the stems it removed (`removed_audio`) and removes the ones that are not needed any
+    more when the project is left behind: closed, replaced by another project, or replaced
+    by a graph. The history that could undo the removal is gone then, so the file is
+    garbage. The file of a stem that an undo brought back is kept, and a name that points
+    outside the project folder is never removed (the storage checks the containment as
+    well, but such a name is not handed to it).
 

@@ -50,6 +50,9 @@ impl<E: AudioEngine> SessionHandler<E> {
         rate: SampleRate,
     ) -> Result<Vec<Event>, AppError> {
         self.refuse_unsaved()?;
+        // The project that is open now is left behind: the files of the stems that were
+        // removed from it are not needed any more.
+        self.forget_removed_audio();
         let project = Project::new(name.clone(), rate);
         let path = self.repository.create(parent, &project)?;
         let saved = Some(project.clone());
@@ -64,6 +67,10 @@ impl<E: AudioEngine> SessionHandler<E> {
         recover: bool,
     ) -> Result<Vec<Event>, AppError> {
         self.refuse_unsaved()?;
+        // The project that is open now is left behind: the files of the stems that were
+        // removed from it are not needed any more. The storage still holds that project,
+        // so the files are removed from the right folder.
+        self.forget_removed_audio();
         let mode = if read_only {
             OpenMode::ReadOnly
         } else {
@@ -121,9 +128,10 @@ impl<E: AudioEngine> SessionHandler<E> {
         }
         self.history.clear();
         // A new project starts a new epoch: a job that is still running belongs to the
-        // project that was open before.
+        // project that was open before, and its result is dropped. The epoch is the only
+        // guard: the running jobs are forgotten when the next job starts.
         self.epoch += 1;
-        self.in_flight.clear();
+        self.removed_audio.clear();
         self.project = Some(project.clone());
         self.path = Some(path.clone());
         self.saved = saved;
@@ -156,9 +164,9 @@ impl<E: AudioEngine> SessionHandler<E> {
         self.read_only = false;
         self.history.clear();
         // The jobs that are running belong to the project that is closed now; their results
-        // are dropped.
+        // are dropped because their epoch is older than the current one.
         self.epoch += 1;
-        self.in_flight.clear();
+        self.removed_audio.clear();
     }
 
     /// Releases the open folder, if there is one; the project that replaces it has no folder.
@@ -209,6 +217,10 @@ impl<E: AudioEngine> SessionHandler<E> {
         if let Err(error) = self.engine.pause() {
             tracing::warn!(%error, "could not pause the engine while closing the project");
         }
+        // The history that could undo a removal of a stem is gone now, so the audio of the
+        // stems that were taken out is removed from the project folder. The storage still
+        // holds the project, so the files are removed from the right folder.
+        self.forget_removed_audio();
         self.detach();
         Ok(vec![Event::ProjectClosed])
     }
