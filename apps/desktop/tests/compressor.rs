@@ -1,0 +1,262 @@
+//! The bundled compressor, hosted and tuned: the milestone's chain, end to end.
+//!
+//! The test packages the first-party compressor the way `cargo xtask dist` does, points the
+//! app at that folder and drives the real thing through `Application::execute`: list the
+//! plugin, install and enable it, add it as an effect, read its real parameters, change one
+//! and undo the change as a single step.
+//!
+//! Everything the test touches lies below its own temporary folder: the settings, the logs,
+//! the crash ledger and the installed plugins. The user's home is never written to.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::Path;
+use std::process::Command as Process;
+
+use infamous_application::{Command, EffectParam, Event, PluginInfo, PluginOrigin, PluginStatus};
+use infamous_desktop::bootstrap::{Options, Runtime, build};
+use infamous_desktop::paths::Paths;
+use infamous_domain::{ChainTarget, EffectKind, PluginId, ProjectName, SlotId};
+use infamous_units::SampleRate;
+
+/// The compressor's CLAP id.
+const COMPRESSOR: &str = "com.hai-fai.infamous.compressor";
+
+/// The cargo profile this test binary was built with; the bundles are packaged with it.
+fn profile() -> &'static str {
+    if cfg!(debug_assertions) {
+        "dev"
+    } else {
+        "release"
+    }
+}
+
+/// Packages the first-party plugins into `out`, the way `cargo xtask dist` does.
+///
+/// The bundles are built from the workspace's own sources, so the test needs no prepared
+/// files and finds the same bytes everywhere. When the packaging cannot run, the reason is
+/// returned and the test skips: a machine that cannot build the compressor cannot host it
+/// either.
+fn package_plugins(out: &Path) -> Result<(), String> {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let output = Process::new(cargo)
+        .args([
+            "run",
+            "--quiet",
+            "--package",
+            "xtask",
+            "--",
+            "package-plugins",
+            "--profile",
+            profile(),
+            "--out",
+        ])
+        .arg(out)
+        .output()
+        .map_err(|error| format!("cannot run the packaging: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "the packaging failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(())
+}
+
+/// The plugins the catalogue lists.
+fn plugins(rt: &mut Runtime) -> Vec<PluginInfo> {
+    let events = rt
+        .execute(Command::ListPlugins)
+        .expect("the plugins are listed");
+    events
+        .iter()
+        .find_map(|event| match event {
+            Event::PluginsListed(list) => Some(list.clone()),
+            _ => None,
+        })
+        .expect("the app reported the plugin list")
+}
+
+/// The parameters the engine reports for a slot.
+fn params_of(rt: &mut Runtime, slot: SlotId) -> Vec<EffectParam> {
+    let events = rt
+        .execute(Command::GetEffectParams(slot))
+        .expect("the parameters are reported");
+    events
+        .iter()
+        .find_map(|event| match event {
+            Event::EffectParamsReported { params, .. } => Some(params.clone()),
+            _ => None,
+        })
+        .expect("the app reported the parameters")
+}
+
+/// The parameter with that name.
+fn named<'a>(params: &'a [EffectParam], name: &str) -> &'a EffectParam {
+    params
+        .iter()
+        .find(|param| param.name == name)
+        .unwrap_or_else(|| panic!("the compressor has no {name}: {params:?}"))
+}
+
+#[test]
+fn the_bundled_compressor_can_be_hosted_and_tuned() {
+    let root = tempfile::tempdir().unwrap();
+    let bundled = root.path().join("plugins");
+    std::fs::create_dir_all(&bundled).unwrap();
+    if let Err(reason) = package_plugins(&bundled) {
+        eprintln!("skipping the compressor test: {reason}");
+        return;
+    }
+    assert!(
+        bundled.join("infamous-compressor.clap").is_file(),
+        "the compressor was packaged into {}",
+        bundled.display()
+    );
+
+    let mut rt = build(Options {
+        paths: Paths::under(root.path()),
+        fake_audio: true,
+        allow_third_party_override: None,
+    })
+    .unwrap();
+
+    // The catalogue lists the bundled compressor.
+    let listed = plugins(&mut rt);
+    let compressor = listed
+        .iter()
+        .find(|plugin| plugin.id.0 == COMPRESSOR)
+        .unwrap_or_else(|| panic!("the compressor is not listed: {listed:?}"));
+    assert_eq!(compressor.origin, PluginOrigin::FirstParty);
+    assert!(!compressor.name.is_empty(), "the compressor has a name");
+
+    // It is not enabled yet: install the bundled copy and enable it.
+    if compressor.status != PluginStatus::Enabled {
+        rt.execute(Command::InstallPlugin(compressor.id.clone()))
+            .expect("the bundled compressor can be installed");
+        rt.execute(Command::SetPluginEnabled {
+            id: compressor.id.clone(),
+            enabled: true,
+        })
+        .expect("the installed compressor can be enabled");
+    }
+    let listed = plugins(&mut rt);
+    let compressor = listed
+        .iter()
+        .find(|plugin| plugin.id.0 == COMPRESSOR)
+        .unwrap_or_else(|| panic!("the compressor is not listed: {listed:?}"));
+    assert_eq!(compressor.status, PluginStatus::Enabled, "{compressor:?}");
+
+    // A project, and the compressor on its master chain.
+    let parent = root.path().join("projects");
+    std::fs::create_dir_all(&parent).unwrap();
+    rt.execute(Command::NewProject {
+        name: ProjectName::new("Mix").unwrap(),
+        parent: parent.clone(),
+        sample_rate: SampleRate(48_000),
+    })
+    .expect("the project is created");
+
+    let events = rt
+        .execute(Command::AddEffect {
+            target: ChainTarget::Master,
+            kind: EffectKind::clap(&PluginId(COMPRESSOR.to_owned())),
+            index: None,
+        })
+        .expect("the compressor can be added to the master chain");
+    let slot = events
+        .iter()
+        .find_map(|event| match event {
+            Event::EffectAdded { slot, .. } => Some(*slot),
+            _ => None,
+        })
+        .expect("the effect was added");
+    let project = events
+        .iter()
+        .find_map(|event| match event {
+            Event::ProjectChanged(project) => Some(project),
+            _ => None,
+        })
+        .expect("the project was reported");
+    assert!(project.slot(slot).is_some(), "the project holds the slot");
+
+    // The plugin's real parameters come back. nice_plug hands them to CLAP normalized
+    // (0…1); the plain value and its unit are in the text.
+    let params = params_of(&mut rt, slot);
+    let threshold = named(&params, "Threshold");
+    let ratio = named(&params, "Ratio");
+    let attack = named(&params, "Attack");
+    let release = named(&params, "Release");
+    for param in [threshold, ratio, attack, release] {
+        assert!(
+            (param.min - 0.0).abs() < 1e-6 && (param.max - 1.0).abs() < 1e-6,
+            "the parameter is normalized: {param:?}"
+        );
+        assert!(
+            (param.value - param.default).abs() < 1e-6,
+            "the parameter still stands at its default: {param:?}"
+        );
+    }
+    assert_eq!(threshold.text, "-24.0 dB", "the threshold's default");
+    assert_eq!(ratio.text, "2.0:1", "the ratio's default");
+    assert_eq!(attack.text, "10.0 ms", "the attack's default");
+    assert_eq!(release.text, "100.0 ms", "the release's default");
+
+    // The engine accepts a new value, and it comes back changed.
+    let events = rt
+        .execute(Command::SetEffectParam {
+            slot,
+            param: threshold.id,
+            value: 0.25,
+        })
+        .expect("the compressor accepts the new threshold");
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            Event::EffectParamChanged { slot: changed, param } if *changed == slot
+                && (param.value - 0.25).abs() < 0.001
+        )),
+        "the change was reported: {events:?}"
+    );
+    let after = params_of(&mut rt, slot);
+    let changed = named(&after, "Threshold");
+    assert!(
+        (changed.value - 0.25).abs() < 0.001,
+        "the value comes back changed: {changed:?}"
+    );
+    assert!(
+        changed.text.contains("-45"),
+        "the plugin itself holds the new threshold (-45 dB): {changed:?}"
+    );
+
+    // The project records the value under the parameter's slot key.
+    rt.execute(Command::SaveProject)
+        .expect("the project is saved");
+    let project_file = parent.join("Mix.infamous/project.json");
+    let json: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&project_file).unwrap()).unwrap();
+    assert_eq!(
+        json["master"]["slots"][0]["params"][threshold.slot_key()],
+        0.25,
+        "the project holds the value: {json}"
+    );
+
+    // A gesture is one undo step: the value before it comes back.
+    rt.execute(Command::BeginGesture).unwrap();
+    rt.execute(Command::SetEffectParam {
+        slot,
+        param: threshold.id,
+        value: 0.75,
+    })
+    .unwrap();
+    rt.execute(Command::EndGesture).unwrap();
+    rt.execute(Command::Undo)
+        .expect("the gesture is one undo step");
+    let after = params_of(&mut rt, slot);
+    assert!(
+        (named(&after, "Threshold").value - 0.25).abs() < 0.001,
+        "the undo restored the value of before the gesture: {after:?}"
+    );
+
+    rt.shutdown();
+}

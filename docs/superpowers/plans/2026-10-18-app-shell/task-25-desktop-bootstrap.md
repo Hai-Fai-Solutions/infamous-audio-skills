@@ -28,7 +28,7 @@ without the Skia download.
   `FileSettings`, `ThreadJobRunner`, `FileStemImporter`, `FolderLegacyScanner`, `EngineTelemetryHandle`,
   `NativeEngine`, `ClapEffectResolver`, `FolderCatalog`, `ProcessScanner`, logging adapter).
 - Produces (`infamous_desktop`):
-  - `Paths { pub settings_file, pub log_dir, pub status_file, pub plugin_state_file, pub bundled_plugins: PathBuf }`;
+  - `Paths { pub settings_file, pub log_dir, pub status_file, pub plugin_state_file, pub managed_plugins: Option<PathBuf>, pub bundled_plugins: PathBuf }`;
     `Paths::for_os(os: &str, home: &Path, xdg: &XdgDirs, exe_dir: &Path) -> Paths`;
     `Paths::under(root: &Path) -> Paths` (everything below `root`, for tests and `--data-dir`);
     `XdgDirs { pub config: Option<PathBuf>, pub state: Option<PathBuf> }` (the decoded audio lives in each project's `cache/`, so there is no user cache folder).
@@ -283,6 +283,12 @@ pub struct Paths {
     /// A test that builds a runtime with [`Paths::under`] puts it in the test's own folder,
     /// so the test never writes into the user's home.
     pub plugin_state_file: PathBuf,
+    /// Where the plugins the user installed live.
+    ///
+    /// `None` means the platform's own folder: the CLI installs there too, and the app
+    /// must see the plugins the CLI installed. [`Paths::under`] puts them in the app's own
+    /// folder instead, so a test — and `--data-dir` — never writes into the user's home.
+    pub managed_plugins: Option<PathBuf>,
     /// The first-party `.clap` bundles and their manifest.
     pub bundled_plugins: PathBuf,
 }
@@ -932,6 +938,34 @@ follow-up 2 (`fix/app-shell-task-25-ledger`) puts the ledger back:
 - `the_app_and_the_cli_share_one_plugin_ledger` pins the sharing property: `Paths::for_os` and
   `PluginDirs::for_os` must name the same file for the same environment (Linux with and without an
   absolute `XDG_CONFIG_HOME`, and macOS). It fails if the two rules ever drift apart.
+
+## Follow-up 3 — the bundled compressor can be hosted and tuned
+
+The sub-project's headline is "hosts the first-party compressor as an insert effect with live
+parameter changes", and nobody could verify it: a dev build has no plugin bundle next to the
+binary. `apps/desktop/tests/compressor.rs` closes that gap with a headless test that drives the
+real thing through `Application::execute`: it packages the compressor the way `cargo xtask dist`
+does (`cargo xtask package-plugins --out <temp>/plugins`, the pattern of
+`crates/adapters/plugins/tests/real_helper.rs`), points the app at that folder and then lists the
+plugin, installs and enables it, adds it to the master chain, reads its real parameters, changes
+one and undoes the change as a single step.
+
+Two small fixes in the composition root were needed for it, both in the crate that owns them:
+
+1. **The scan helper is looked for one folder above the executable, too.** The helper ships next
+   to the executable (`cargo xtask dist` puts it there), so that is the first place to look — but
+   a cargo *test* binary lives in `<profile>/deps/` while the helper is in `<profile>/`. Without
+   the second place the catalogue cannot scan a bundle and no plugin is ever listed.
+2. **`Paths` gained `managed_plugins`.** The plugins the user installed live in the platform's own
+   folder, because the CLI installs there too and the app must see them — so `Paths::for_os`
+   leaves it to the platform (`None`). `Paths::under` puts them in the app's own folder instead,
+   so that a test (and `--data-dir`) never writes into the user's home. Without it, installing the
+   compressor in a test would copy the bundle into `~/.local/share/infamous-audio/plugins/`.
+
+The test also records what the compressor's parameters really look like: nice_plug hands them to
+CLAP **normalized** (0…1), and the plain value with its unit is in the text ("-24.0 dB"). The
+values the application sends are therefore the normalized ones — the engine is the source of
+truth, and the app's parameter panel converts them for the display.
 
 ## Deviations from the plan (found while implementing)
 
