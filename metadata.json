@@ -1,0 +1,33 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5DM2SP0JRQF2ZYZM1BXE2SK",
+  "strategy": "manual-commit",
+  "branch": "feat/app-shell-gui",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "apps/desktop/assets/shell.css",
+    "apps/desktop/src/lib.rs",
+    "apps/desktop/src/settings_draft.rs",
+    "apps/desktop/src/shortcuts.rs",
+    "apps/desktop/src/ui/mod.rs",
+    "apps/desktop/src/ui/settings.rs",
+    "apps/desktop/src/ui/state.rs",
+    "docs/superpowers/plans/2026-10-18-app-shell/task-35-settings-screen.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 80,
+    "cache_creation_tokens": 135710,
+    "cache_read_tokens": 8147881,
+    "output_tokens": 25190,
+    "api_call_count": 40
+  }
+}
