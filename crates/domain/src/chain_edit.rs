@@ -45,6 +45,24 @@ fn section_name(target: ChainTarget) -> (&'static str, usize) {
 
 impl Project {
     /// The chain of `target`, or an error when the stem is unknown.
+    fn chain(&self, target: ChainTarget) -> Result<&[EffectSlot], ProjectError> {
+        match target {
+            ChainTarget::Master => Ok(&self.master.slots),
+            ChainTarget::Stem(id, section) => {
+                let stem = self
+                    .stems
+                    .iter()
+                    .find(|s| s.id == id)
+                    .ok_or(ProjectError::UnknownStem(id))?;
+                Ok(match section {
+                    ChainSection::Input => &stem.input_slots,
+                    ChainSection::Insert => &stem.insert_slots,
+                })
+            }
+        }
+    }
+
+    /// The chain of `target`, or an error when the stem is unknown.
     fn chain_mut(&mut self, target: ChainTarget) -> Result<&mut Vec<EffectSlot>, ProjectError> {
         match target {
             ChainTarget::Master => Ok(&mut self.master.slots),
@@ -104,7 +122,9 @@ impl Project {
     ///
     /// Fails with [`ProjectError::TooManySlots`] when the chain is full, with
     /// [`ProjectError::IndexOutOfRange`] when `index` is past the end of the chain and with
-    /// [`ProjectError::UnknownStem`] when the target stem does not exist.
+    /// [`ProjectError::UnknownStem`] when the target stem does not exist. The chain is checked
+    /// before a slot id is taken, so a refused add leaves the project untouched, the id counter
+    /// included.
     pub fn add_slot(
         &mut self,
         target: ChainTarget,
@@ -112,20 +132,16 @@ impl Project {
         index: Option<usize>,
     ) -> Result<SlotId, ProjectError> {
         let (section, max) = section_name(target);
-        // The id is taken first, so a failed add skips one slot id. That is harmless: ids
-        // are never reused.
-        let id = self.take_slot_id()?;
-        let chain = self.chain_mut(target)?;
-        if chain.len() >= max {
+        let len = self.chain(target)?.len();
+        if len >= max {
             return Err(ProjectError::TooManySlots { section, max });
         }
-        let at = index.unwrap_or(chain.len());
-        if at > chain.len() {
-            return Err(ProjectError::IndexOutOfRange {
-                index: at,
-                len: chain.len(),
-            });
+        let at = index.unwrap_or(len);
+        if at > len {
+            return Err(ProjectError::IndexOutOfRange { index: at, len });
         }
+        let id = self.take_slot_id()?;
+        let chain = self.chain_mut(target)?;
         chain.insert(
             at,
             EffectSlot {
@@ -173,18 +189,20 @@ impl Project {
 
     /// Records a parameter value under its key.
     ///
-    /// A value that is not finite is refused with [`ProjectError::NonFiniteValue`] and the slot
-    /// is left alone.
+    /// The slot is looked up first: an unknown slot is reported as such even when the value is
+    /// invalid too. A value that is not finite is refused with
+    /// [`ProjectError::NonFiniteValue`] and the slot is left alone.
     pub fn set_slot_param(
         &mut self,
         slot: SlotId,
         key: String,
         value: f32,
     ) -> Result<(), ProjectError> {
+        let entry = self.slot_mut(slot)?;
         if !value.is_finite() {
             return Err(ProjectError::NonFiniteValue);
         }
-        self.slot_mut(slot)?.params.insert(key, value);
+        entry.params.insert(key, value);
         Ok(())
     }
 
@@ -214,14 +232,23 @@ impl Project {
 mod tests {
     use super::*;
     use crate::plugin::PluginId;
-    use crate::project::StemSource;
+    use crate::project::{PreparedStem, StemSource};
     use crate::project_name::ProjectName;
-    use infamous_units::SampleRate;
+    use crate::stem::{CacheKey, Channels};
+    use infamous_units::{FrameCount, SampleRate};
 
     fn project_with_stem() -> (Project, StemId) {
         let mut p = Project::new(ProjectName::new("P").unwrap(), SampleRate(48_000));
         let s = p.add_stem("s".into(), StemSource::default()).unwrap();
         (p, s)
+    }
+
+    fn prepared(key: &str) -> PreparedStem {
+        PreparedStem {
+            key: CacheKey(key.into()),
+            channels: Channels::Stereo,
+            frames: FrameCount(1_000),
+        }
     }
 
     fn kind(name: &str) -> EffectKind {
@@ -281,6 +308,17 @@ mod tests {
             })
         );
         for _ in 0..8 {
+            p.add_slot(ChainTarget::Stem(s, ChainSection::Insert), kind("g"), None)
+                .unwrap();
+        }
+        assert_eq!(
+            p.add_slot(ChainTarget::Stem(s, ChainSection::Insert), kind("g"), None),
+            Err(ProjectError::TooManySlots {
+                section: "insert",
+                max: 8
+            })
+        );
+        for _ in 0..8 {
             p.add_slot(ChainTarget::Master, kind("g"), None).unwrap();
         }
         assert_eq!(
@@ -288,6 +326,31 @@ mod tests {
             Err(ProjectError::TooManySlots {
                 section: "master",
                 max: 8
+            })
+        );
+    }
+
+    #[test]
+    fn the_limit_is_per_chain_not_per_project() {
+        let (mut p, a) = project_with_stem();
+        let b = p.add_stem("t".into(), StemSource::default()).unwrap();
+        for _ in 0..3 {
+            p.add_slot(ChainTarget::Stem(a, ChainSection::Input), kind("g"), None)
+                .unwrap();
+        }
+        // The first stem's input chain is full, the second stem's is not: the limit counts
+        // the slots of one chain, not of the project.
+        for _ in 0..3 {
+            p.add_slot(ChainTarget::Stem(b, ChainSection::Input), kind("g"), None)
+                .unwrap();
+        }
+        assert_eq!(p.stem(a).unwrap().input_slots.len(), 3);
+        assert_eq!(p.stem(b).unwrap().input_slots.len(), 3);
+        assert_eq!(
+            p.add_slot(ChainTarget::Stem(b, ChainSection::Input), kind("g"), None),
+            Err(ProjectError::TooManySlots {
+                section: "input",
+                max: 3
             })
         );
     }
@@ -303,6 +366,32 @@ mod tests {
             ),
             Err(ProjectError::UnknownStem(StemId(77)))
         );
+    }
+
+    #[test]
+    fn a_refused_add_leaves_the_project_untouched() {
+        let (mut p, s) = project_with_stem();
+        let t = ChainTarget::Stem(s, ChainSection::Insert);
+        // Three refusals: an unknown stem, a position past the end of the chain and a full
+        // chain. None of them may take a slot id.
+        assert!(
+            p.add_slot(
+                ChainTarget::Stem(StemId(77), ChainSection::Insert),
+                kind("g"),
+                None
+            )
+            .is_err()
+        );
+        assert!(p.add_slot(t, kind("g"), Some(4)).is_err());
+        for _ in 0..8 {
+            p.add_slot(t, kind("g"), None).unwrap();
+        }
+        assert!(p.add_slot(t, kind("g"), None).is_err());
+        // The counter did not move: the next slot takes the id the first add would have.
+        let id = p.add_slot(ChainTarget::Master, kind("g"), None).unwrap();
+        assert_eq!(id, SlotId(9));
+        assert_eq!(p.master().slots.len(), 1);
+        assert_eq!(p.stem(s).unwrap().insert_slots.len(), 8);
     }
 
     #[test]
@@ -379,6 +468,15 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_slot_is_reported_before_the_value_is_checked() {
+        let (mut p, _) = project_with_stem();
+        assert_eq!(
+            p.set_slot_param(SlotId(77), "T".into(), f32::NAN),
+            Err(ProjectError::UnknownSlot(SlotId(77)))
+        );
+    }
+
+    #[test]
     fn master_slots_are_found_and_the_graph_stays_valid() {
         let (mut p, s) = project_with_stem();
         let m = p.add_slot(ChainTarget::Master, kind("g"), None).unwrap();
@@ -390,6 +488,13 @@ mod tests {
             p.slot_target(i),
             Some(ChainTarget::Stem(s, ChainSection::Input))
         );
-        p.graph().validate().unwrap();
+        // The stem is prepared, so the graph really holds it and its slots: an unprepared
+        // stem is left out of the graph and the check below would prove nothing.
+        p.set_prepared(s, prepared("k")).unwrap();
+        let g = p.graph();
+        assert_eq!(g.stems.len(), 1);
+        assert_eq!(g.stems[0].input_slots.len(), 1);
+        assert_eq!(g.master.slots.len(), 1);
+        g.validate().unwrap();
     }
 }
