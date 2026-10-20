@@ -1,0 +1,46 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5DQT76X8ZAH3FBAFCF8352F",
+  "strategy": "manual-commit",
+  "branch": "design/tempo-warp",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/LEDGER.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/README.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/shared-constraints.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-00-repo-and-inventory.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-01-golden-fixtures.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-02-stft-and-mel.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-03-onset-envelope.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-04-tempo-estimate.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-05-beat-tracker.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-06-tempo-domain.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-07-project-tempo.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-08-tempo-commands.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-09-analysis-job.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-10-storage-tempo.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-11-file-tempo-analyzer.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-12-grid-model.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-13-grid-views.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-14-desktop-tempo-model.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-15-desktop-tempo-ui.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-16-walk-docs-review.md",
+    "docs/superpowers/specs/2026-10-21-tempo-analysis-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 18,
+    "cache_creation_tokens": 39151,
+    "cache_read_tokens": 5713922,
+    "output_tokens": 37453,
+    "api_call_count": 9
+  }
+}
