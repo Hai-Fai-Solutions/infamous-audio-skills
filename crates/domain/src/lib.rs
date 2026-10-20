@@ -14,8 +14,8 @@ mod transport;
 
 pub use chain_edit::{ChainSection, ChainTarget, RemovedSlot};
 pub use graph::{
-    GraphError, GraphSpec, MAX_INPUT_SLOTS, MAX_INSERT_SLOTS, MAX_MASTER_SLOTS, MAX_STEMS,
-    MasterSpec, StemSpec,
+    GraphError, GraphSpec, MAX_INPUT_SLOTS, MAX_INSERT_SLOTS, MAX_MASTER_CEILING, MAX_MASTER_SLOTS,
+    MAX_STEMS, MIN_MASTER_CEILING, MasterSpec, StemSpec,
 };
 pub use plugin::{CLAP_KIND_PREFIX, EffectState, PluginId};
 pub use project::{

@@ -85,7 +85,7 @@ pub mod format;
 - [ ] **Step 2: Write the failing tests**
 
 `src/convert.rs` containing only the test module below (and `src/format.rs` with the DTOs of Step 4, so
-that the test fails on the missing functions and not on the missing types):
+that the file names them):
 
 ```rust
 #[cfg(test)]
@@ -320,7 +320,123 @@ mod tests {
         });
         assert!(matches!(result, Err(FormatError::State(_))));
     }
-}```
+
+    /// A parameter that is not a finite number never reaches the engine.
+    #[test]
+    fn a_non_finite_parameter_is_refused_and_names_its_slot_and_parameter() {
+        let mut file = to_file(&project(), "x").0;
+        file.stems[0].insert_slots[0]
+            .params
+            .insert("Threshold".into(), f32::INFINITY);
+        let result = from_file(file, &mut |_| Ok(Vec::new()));
+        match result {
+            Err(FormatError::Invalid(reason)) => {
+                assert!(reason.contains("Threshold"), "{reason}");
+                assert!(reason.contains("slot 1"), "{reason}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// A file may say `1e39`, which is a finite number in JSON and an infinity in `f32`.
+    #[test]
+    fn a_parameter_that_overflows_into_an_infinity_is_refused() {
+        let json = r#"{
+            "format_version": 1, "name": "Tiny", "sample_rate": 48000,
+            "next_stem_id": 1, "next_slot_id": 2,
+            "master": {"safety_limiter": true, "ceiling_db": -1.0, "slots": []},
+            "stems": [{
+                "id": 1, "name": "kick", "mix": {"trim_db": 0.0, "fader_db": 0.0, "pan": 0.0, "mute": false, "solo": false},
+                "insert_slots": [{"id": 1, "kind": "gain", "params": {"db": 1e39}}]
+            }]
+        }"#;
+        let file: ProjectFile = serde_json::from_str(json).unwrap();
+        let result = from_file(file, &mut |_| Ok(Vec::new()));
+        match result {
+            Err(FormatError::Invalid(reason)) => {
+                assert!(reason.contains("db"), "{reason}");
+                assert!(reason.contains("slot 1"), "{reason}");
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// A parameter that is not a number at all is not a project file.
+    #[test]
+    fn a_parameter_that_is_null_is_refused() {
+        let json = r#"{
+            "format_version": 1, "name": "Tiny", "sample_rate": 48000,
+            "next_stem_id": 1, "next_slot_id": 2,
+            "master": {"safety_limiter": true, "ceiling_db": -1.0, "slots": []},
+            "stems": [{
+                "id": 1, "name": "kick", "mix": {"trim_db": 0.0, "fader_db": 0.0, "pan": 0.0, "mute": false, "solo": false},
+                "insert_slots": [{"id": 1, "kind": "gain", "params": {"db": null}}]
+            }]
+        }"#;
+        assert!(
+            serde_json::from_str::<ProjectFile>(json).is_err(),
+            "a parameter that is not a number is not a project file"
+        );
+    }
+
+    /// A rate of zero would divide by zero when a frame count becomes a time.
+    #[test]
+    fn a_sample_rate_of_zero_is_refused() {
+        let mut file = to_file(&project(), "x").0;
+        file.sample_rate = 0;
+        let result = from_file(file, &mut |_| Ok(Vec::new()));
+        match result {
+            Err(FormatError::Invalid(reason)) => {
+                assert!(reason.contains("sample rate"), "{reason}")
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// A rate nobody records at is refused as well.
+    #[test]
+    fn an_implausible_sample_rate_is_refused() {
+        for rate in [1, 7_999, 768_001, 4_000_000_000] {
+            let mut file = to_file(&project(), "x").0;
+            file.sample_rate = rate;
+            let result = from_file(file, &mut |_| Ok(Vec::new()));
+            assert!(
+                matches!(result, Err(FormatError::Invalid(_))),
+                "rate {rate} was accepted"
+            );
+        }
+    }
+
+    /// A file of format zero predates this format and is not read.
+    #[test]
+    fn a_format_version_of_zero_is_refused() {
+        let err = check_supported(0, Some("0.10.0".into())).unwrap_err();
+        assert!(
+            matches!(err, FormatError::NewerFormat { found: 0, supported: 1, written_by: Some(ref v) } if v == "0.10.0"),
+            "{err:?}"
+        );
+        assert!(err.to_string().contains("1"), "{err}");
+        let mut file = to_file(&project(), "x").0;
+        file.format_version = 0;
+        assert!(matches!(
+            from_file(file, &mut |_| Ok(Vec::new())),
+            Err(FormatError::NewerFormat { found: 0, .. })
+        ));
+    }
+
+    /// A ceiling the limiter cannot work with is refused.
+    #[test]
+    fn a_master_ceiling_the_limiter_cannot_use_is_refused() {
+        let mut file = to_file(&project(), "x").0;
+        file.master.ceiling_db = 1e30;
+        let result = from_file(file, &mut |_| Ok(Vec::new()));
+        match result {
+            Err(FormatError::Invalid(reason)) => assert!(reason.contains("ceiling"), "{reason}"),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+```
 
 - [ ] **Step 3: Run to verify they fail** — `cargo test -p infamous-adapter-storage` (FAIL: compile errors, `to_file` unknown).
 
@@ -477,6 +593,8 @@ pub struct SlotDto {
 //! the only thing that touches the disk. The repository (Task 18) owns that closure and checks
 //! that the path it is given stays inside the project folder.
 
+use std::collections::BTreeMap;
+
 use infamous_application::StorageError;
 use infamous_domain::{
     EffectKind, EffectSlot, EffectState, LoopRegion, MasterSpec, Project, ProjectName,
@@ -498,9 +616,9 @@ pub struct StateBlob {
 /// Why a project file could not become a [`Project`].
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum FormatError {
-    /// The file was written by a newer build of the app.
+    /// The file carries a format version this build does not read: a newer one, or none at all.
     #[error(
-        "this build reads format {supported}, but the file is format {found} (written by {written_by:?})"
+        "this build reads format {supported}, but the file claims format {found} (written by {written_by:?})"
     )]
     NewerFormat {
         /// The format version the file carries.
@@ -555,8 +673,12 @@ pub fn peek_version(json: &str) -> Result<u32, FormatError> {
 }
 
 /// Refuses a format version this build does not read.
+///
+/// A version above [`FORMAT_VERSION`] was written by a newer build; a version of zero predates
+/// this format altogether. Both are refused with the same typed error, whose message names the
+/// version this build reads.
 pub fn check_supported(found: u32, written_by: Option<String>) -> Result<(), FormatError> {
-    if found > FORMAT_VERSION {
+    if found == 0 || found > FORMAT_VERSION {
         Err(FormatError::NewerFormat {
             found,
             supported: FORMAT_VERSION,
@@ -566,6 +688,12 @@ pub fn check_supported(found: u32, written_by: Option<String>) -> Result<(), For
         Ok(())
     }
 }
+
+/// The lowest sample rate a project file may claim, in hertz.
+const MIN_SAMPLE_RATE: u32 = 8_000;
+
+/// The highest sample rate a project file may claim, in hertz.
+const MAX_SAMPLE_RATE: u32 = 768_000;
 
 /// The path of the state file of the effect in `slot`.
 fn state_path(slot: &EffectSlot) -> String {
@@ -663,11 +791,23 @@ fn slot_from_dto(
         )),
         None => None,
     };
+    // A parameter is a number the engine puts into a plugin: the domain refuses a value that is
+    // not finite (`Project::set_slot_param`), and a file must not get around that rule.
+    let mut params = BTreeMap::new();
+    for (name, value) in dto.params {
+        if !value.is_finite() {
+            return Err(FormatError::Invalid(format!(
+                "the parameter {name:?} of the effect slot {} is not a finite number",
+                dto.id
+            )));
+        }
+        params.insert(name, value);
+    }
     Ok(EffectSlot {
         id: SlotId(dto.id),
         kind: EffectKind(dto.kind),
         bypassed: dto.bypassed,
-        params: dto.params,
+        params,
         state,
     })
 }
@@ -692,6 +832,12 @@ pub fn from_file(
     load_state: &mut dyn FnMut(&str) -> Result<Vec<u8>, StorageError>,
 ) -> Result<Project, FormatError> {
     check_supported(file.format_version, file.app_version.clone())?;
+    if file.sample_rate < MIN_SAMPLE_RATE || file.sample_rate > MAX_SAMPLE_RATE {
+        return Err(FormatError::Invalid(format!(
+            "the sample rate {} is not a rate a project can use ({MIN_SAMPLE_RATE}…{MAX_SAMPLE_RATE} Hz)",
+            file.sample_rate
+        )));
+    }
     let name = ProjectName::new(&file.name).map_err(|e| FormatError::Invalid(e.to_string()))?;
     let mut stems = Vec::with_capacity(file.stems.len());
     for stem in file.stems {
@@ -756,10 +902,8 @@ pub fn from_file(
 }
 ```
 
-(Keep the test module at the bottom of `convert.rs`.) The audio path strings in the file are checked
-for containment by the repository when it resolves them (Task 18), not here.
-
-- [ ] **Step 6: Run to verify they pass** — `cargo test -p infamous-adapter-storage` — Expected: 9 passed.
+- [ ] **Step 6: Run to verify they pass** — `cargo test -p infamous-adapter-storage` — Expected: 16 passed (the mapping tests; the
+repository of Task 18 adds its own).
 
 - [ ] **Step 7: Gate and commit**
 
@@ -818,3 +962,42 @@ was changed to keep the *intent*; the snippets above are the code that is in the
     `Invalid`/`State` into `StorageError::Unreadable { path, reason }`, which names the file.
     The same task owns the containment check (`resolve_inside`) that keeps a path a file names
     inside the project folder.
+
+## Review findings (wave A) and what they changed
+
+The review of the wave-A round found that a damaged project file could still carry a value the
+engine cannot use. The fixes:
+
+1. **A parameter that is not a finite number is refused.** `slot_from_dto` copied the parameters of
+   a slot as they were, so a file that says `1e39` (a finite number in JSON, an infinity in `f32`)
+   put an infinity into the project — while the domain's own rule (`Project::set_slot_param` →
+   `ProjectError::NonFiniteValue`) says that a parameter is always finite. Every parameter is now
+   checked, and the error names the slot and the parameter:
+   `the parameter "Threshold" of the effect slot 1 is not a finite number`. The tests are
+   `a_non_finite_parameter_is_refused_and_names_its_slot_and_parameter`,
+   `a_parameter_that_overflows_into_an_infinity_is_refused` (the `1e39` case) and
+   `a_parameter_that_is_null_is_refused` (a parameter that is not a number at all is not a project
+   file).
+2. **A sample rate of zero is refused.** `SampleRate` (`crates/units`) has no rule of its own, so
+   the mapping refuses a rate outside 8 000…768 000 Hz — zero included, since a frame count
+   becomes a time by dividing by it. The tests are `a_sample_rate_of_zero_is_refused` and
+   `an_implausible_sample_rate_is_refused`.
+3. **A format version of zero is refused.** `check_supported` only refused a version *above* the
+   one this build reads; a file of format zero predates the format and was read as version 1. It is
+   refused now with the same typed error (`FormatError::NewerFormat`, which the repository turns
+   into `StorageError::NewerFormat`); the message names the version this build reads. The test is
+   `a_format_version_of_zero_is_refused`.
+4. **The ceiling of the master limiter has a range, and the rule is in the domain.** `Db(1e30)`
+   has an infinite linear gain, so the limiter's ceiling was meaningless. The rule belongs to the
+   *project*, not to the file: the domain is the last gate before the engine, so the range is
+   checked in `GraphSpec::validate` (`crates/domain/src/graph.rs`), with the same −12…0 dBFS the
+   export ceiling uses (`crates/domain/src/settings.rs`). A file that carries a ceiling outside the
+   range is refused by `Project::restore` and comes back as a `FormatError::Invalid`. The domain
+   gained `GraphError::CeilingOutOfRange` and the constants `MIN_MASTER_CEILING` and
+   `MAX_MASTER_CEILING`.
+5. **The crate doc names what the crate holds.** It promised "two things" while the crate was
+   still the format and the mapping alone; the repository (Task 18) has landed since, so the doc
+   lists the three things the crate owns.
+6. **`tracing` is used.** The dependency was declared but never used, while the shared constraints
+   say that adapters log. The repository now logs a refused project file (with its path) and a
+   folder that is locked by another instance.
