@@ -131,6 +131,9 @@ pub enum ProjectError {
     /// The stems are not in ascending id order (a damaged file or a hand-made graph).
     #[error("the stems are not in ascending id order")]
     StemsOutOfOrder,
+    /// A parameter value is NaN or infinite.
+    #[error("a parameter value must be a finite number")]
+    NonFiniteValue,
     /// The stems or mix values break a graph rule.
     #[error("invalid project: {0}")]
     Graph(#[from] GraphError),
@@ -327,7 +330,6 @@ impl Project {
 
     /// Hands out the next effect slot id, or fails when the id space is exhausted.
     // Only the chain edits of Task 4 use this.
-    #[allow(dead_code)]
     pub(crate) fn take_slot_id(&mut self) -> Result<SlotId, ProjectError> {
         let id = SlotId(self.next_slot_id);
         advance(&mut self.next_slot_id, IdCounter::Slot)?;

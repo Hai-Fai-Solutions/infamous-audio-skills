@@ -3,6 +3,7 @@
 //! Rules (architecture spec, section 1): no I/O, no threads, no serialization, no logging.
 //! Errors are returned as values.
 
+mod chain_edit;
 mod graph;
 mod plugin;
 mod project;
@@ -11,6 +12,7 @@ mod settings;
 mod stem;
 mod transport;
 
+pub use chain_edit::{ChainSection, ChainTarget, RemovedSlot};
 pub use graph::{
     GraphError, GraphSpec, MAX_INPUT_SLOTS, MAX_INSERT_SLOTS, MAX_MASTER_SLOTS, MAX_STEMS,
     MasterSpec, StemSpec,
