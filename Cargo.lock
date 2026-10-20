@@ -2083,6 +2083,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "infamous-adapter-storage"
+version = "0.11.0"
+dependencies = [
+ "infamous-application",
+ "infamous-domain",
+ "infamous-units",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "infamous-application"
 version = "0.11.0"
 dependencies = [

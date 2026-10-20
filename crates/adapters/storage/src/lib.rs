@@ -1,0 +1,14 @@
+//! Project folders on disk: the `project.json` format and the folder repository.
+//!
+//! This crate owns two things:
+//!
+//! 1. the **format** of `project.json` (version 1, the shape of the project's file format) and
+//!    the pure mapping between that file and the domain's [`infamous_domain::Project`];
+//! 2. the **repository**: the folder that holds a project, its audio and its plugin state.
+//!
+//! The format and the mapping are pure: they read and write no file. The repository (which
+//! locks a folder, writes it atomically and resolves the paths a file names) sits on top of
+//! them.
+
+pub mod convert;
+pub mod format;

@@ -14,6 +14,7 @@ members = [
     "crates/adapters/plugins",
     "crates/adapters/mcp",
     "crates/adapters/settings",
+    "crates/adapters/storage",
     "apps/cli",
     "apps/gallery",
     "plugins/compressor",
@@ -34,6 +35,7 @@ default-members = [
     "crates/adapters/plugins",
     "crates/adapters/mcp",
     "crates/adapters/settings",
+    "crates/adapters/storage",
     "apps/cli",
     "plugins/compressor",
     "plugins/test-fixture",
@@ -64,6 +66,7 @@ infamous-adapter-engine = { path = "crates/adapters/engine" }
 infamous-adapter-plugins = { path = "crates/adapters/plugins" }
 infamous-adapter-mcp = { path = "crates/adapters/mcp" }
 infamous-adapter-settings = { path = "crates/adapters/settings" }
+infamous-adapter-storage = { path = "crates/adapters/storage" }
 accesskit = "0.24"
 anyhow = "1"
 clack-extensions = { version = "0.2", features = ["clack-host", "audio-ports", "audio-ports-config", "latency", "params", "state"] }
