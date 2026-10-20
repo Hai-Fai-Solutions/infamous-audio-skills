@@ -7,8 +7,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use infamous_application::{Command, Peak};
-use infamous_domain::{StemId, StemMix};
+use infamous_application::{Command, Event, Peak};
+use infamous_domain::{SlotId, StemId, StemMix};
 use vizia::prelude::Signal;
 
 use crate::bindings::{SessionIo, StripKey};
@@ -16,6 +16,7 @@ use crate::controls::Controls;
 use crate::dialogs::Dialogs;
 use crate::model::{AppModel, Severity};
 use crate::pump::Pump;
+use crate::rack::{EffectChoice, EffectIo, RackTarget, SlotRow};
 
 /// Cloneable handle to the running app.
 #[derive(Clone)]
@@ -70,8 +71,41 @@ impl Ui {
     }
 
     /// Picks the stem the user selected.
+    ///
+    /// The rack shows the chain of the selected stem, so the slot that was picked belongs
+    /// to another chain now: the selection of the slot is dropped with it.
     pub fn select_stem(&self, stem: StemId) {
-        self.pump.borrow_mut().model_mut().select_stem(Some(stem));
+        let mut pump = self.pump.borrow_mut();
+        let model = pump.model_mut();
+        model.select_stem(Some(stem));
+        model.select_slot(None);
+    }
+
+    /// Picks the effect slot the user selected and asks for its parameters.
+    ///
+    /// The answer lands in the model's `effect_params`; a slot the engine cannot answer
+    /// for leaves the panel empty and says so on the status line.
+    pub fn select_slot(&self, slot: SlotId) {
+        self.pump.borrow_mut().model_mut().select_slot(Some(slot));
+        self.send(Command::GetEffectParams(slot));
+    }
+
+    /// Adds an effect to the rack's chain, picks it and asks for its parameters.
+    ///
+    /// The command's events say which slot the new effect got; that slot is the one the
+    /// user wants to see, so it is picked and its parameters are asked for.
+    pub fn add_effect(&self, target: RackTarget, choice: &EffectChoice) {
+        let command = crate::rack::add_effect(target, choice);
+        let Some(events) = self.pump.borrow_mut().run_with_events(command) else {
+            return;
+        };
+        let Some(slot) = events.iter().find_map(|event| match event {
+            Event::EffectAdded { slot, .. } => Some(*slot),
+            _ => None,
+        }) else {
+            return;
+        };
+        self.select_slot(slot);
     }
 }
 
@@ -114,6 +148,58 @@ impl SessionIo for Ui {
     }
 }
 
+/// The rack's bindings talk to the running app through this handle.
+///
+/// The window's [`Ui`] is the one implementation: it reads the model and sends the
+/// commands, so a binding never touches a port.
+impl EffectIo for Ui {
+    fn send(&self, command: Command) -> bool {
+        Ui::send(self, command)
+    }
+
+    fn param_value(&self, slot: SlotId, id: u32) -> Option<f64> {
+        self.with_model(|model| {
+            model
+                .effect_params
+                .get(&slot)?
+                .iter()
+                .find(|param| param.id == id)
+                .map(|param| param.value)
+        })
+    }
+}
+
+/// What the rack's header shows.
+///
+/// The header is rebuilt when this changes: the chain it shows, the name of that chain
+/// and the effects that may be added to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RackHeader {
+    /// The chain the rack shows.
+    pub target: RackTarget,
+    /// What the chain is called.
+    pub title: String,
+    /// The effects that may be added to it.
+    pub effects: Vec<EffectChoice>,
+}
+
+/// What the rack's parameter panel shows.
+///
+/// The panel is rebuilt when this changes — when another slot is picked or when the
+/// plugin's list of parameters changes. A parameter that only *moves* does not rebuild
+/// it, so a drag never replaces the widget under the pointer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RackPanel {
+    /// The slot whose parameters are shown.
+    pub slot: SlotId,
+    /// What the slot is called.
+    pub title: String,
+    /// Whether the plugin is missing: not installed, not enabled or unknown.
+    pub missing: bool,
+    /// The ids of the parameters, in the plugin's order.
+    pub ids: Vec<u32>,
+}
+
 /// The parts of the model the views read through signals.
 ///
 /// Every signal is written by the heartbeat and read by the views, so a view never
@@ -148,6 +234,14 @@ pub struct Signals {
     pub strips: Signal<Vec<StripKey>>,
     /// The stem the user picked; the mixer marks that strip as selected.
     pub selected_stem: Signal<Option<StemId>>,
+    /// The rack's header: the chain it shows and the effects that may be added to it.
+    pub rack_header: Signal<RackHeader>,
+    /// The rack's rows: one per slot of the chain it shows.
+    pub rack_rows: Signal<Vec<SlotRow>>,
+    /// The slot the user picked; the rack marks that row as selected.
+    pub rack_selected: Signal<Option<SlotId>>,
+    /// What the rack's parameter panel shows.
+    pub rack_panel: Signal<Option<RackPanel>>,
 }
 
 impl Signals {
@@ -165,6 +259,14 @@ impl Signals {
             transport_playing: Signal::new(false),
             strips: Signal::new(Vec::new()),
             selected_stem: Signal::new(None),
+            rack_header: Signal::new(RackHeader {
+                target: RackTarget::Master,
+                title: "Master".to_owned(),
+                effects: Vec::new(),
+            }),
+            rack_rows: Signal::new(Vec::new()),
+            rack_selected: Signal::new(None),
+            rack_panel: Signal::new(None),
         }
     }
 }

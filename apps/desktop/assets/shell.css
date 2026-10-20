@@ -50,10 +50,6 @@
     width: 1s;
     height: 1s;
 }
-.shell-region-placeholder {
-    color: var(--ui-text-dim);
-    font-size: 12px;
-}
 
 /* The transport bar: the buttons, the position, the seek slider and the loop toggle. */
 .transport {
@@ -238,15 +234,123 @@
     width: 1s;
     text-align: center;
 }
-/* An effect whose plugin is missing is marked as such. */
-.missing {
-    color: var(--ui-warn);
-}
 /* The master strip is a little wider than the stems. */
 .strip-master {
     width: 110px;
 }
 .limiter {
     width: 90px;
+}
+
+/* The rack: the chain of the selected stem (or of the master), its rows and the
+   parameter panel of the selected slot. */
+.rack {
+    layout-type: column;
+    gap: 8px;
+    width: 1s;
+    height: 1s;
+}
+.rack-header {
+    layout-type: row;
+    gap: 6px;
+    width: 1s;
+    height: auto;
+}
+.rack-target {
+    color: var(--ui-text);
+    font-size: 13px;
+    width: auto;
+    text-align: left;
+}
+.rack-add {
+    layout-type: row;
+    alignment: center;
+    height: 26px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+.rack-rows {
+    layout-type: column;
+    gap: 4px;
+    width: 1s;
+    height: auto;
+}
+.rack-row {
+    layout-type: row;
+    gap: 6px;
+    width: 1s;
+    height: auto;
+    padding: 4px;
+    background-color: var(--ui-panel);
+    corner-radius: 6px;
+}
+/* The row the user picked. */
+.rack-row.selected {
+    background-color: var(--ui-track);
+}
+.rack-slot {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 8px;
+    padding-right: 8px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    font-size: 12px;
+    text-align: left;
+}
+.bypass {
+    layout-type: row;
+    alignment: center;
+    height: 22px;
+    width: auto;
+    padding-left: 8px;
+    padding-right: 8px;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 6px;
+    font-size: 11px;
+}
+.rack-move {
+    layout-type: row;
+    alignment: center;
+    height: 22px;
+    width: 22px;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 6px;
+    font-size: 11px;
+}
+.rack-remove {
+    layout-type: row;
+    alignment: center;
+    height: 22px;
+    width: 22px;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 11px;
+    font-size: 11px;
+}
+/* The parameter panel of the selected slot. */
+.rack-panel {
+    width: 1s;
+    height: auto;
+}
+/* The line that stands in for a panel there is none of. */
+.rack-empty {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+}
+
+/* An effect whose plugin is missing is marked as such. The rule comes last, so it
+   wins over the colour of the row and of the button it stands for. */
+.missing {
+    color: var(--ui-warn);
 }
 

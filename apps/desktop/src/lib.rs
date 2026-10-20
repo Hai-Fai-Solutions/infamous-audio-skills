@@ -23,6 +23,7 @@ pub mod model;
 pub mod options;
 pub mod paths;
 pub mod pump;
+pub mod rack;
 pub mod shortcuts;
 pub mod transport;
 #[cfg(feature = "gui")]

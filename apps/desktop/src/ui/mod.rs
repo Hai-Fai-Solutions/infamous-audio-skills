@@ -11,6 +11,7 @@
 //! `cx.add_timer`.
 
 pub mod mixer;
+pub mod rack;
 pub mod state;
 pub mod statusbar;
 pub mod toolbar;
@@ -22,7 +23,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use infamous_application::{Command, ExportRequest};
-use infamous_domain::{ExportFormat, ExportMode, StemId};
+use infamous_domain::{ExportFormat, ExportMode, SlotId, StemId};
 use infamous_ui_kit::gui;
 use infamous_ui_kit::theme::ThemeId;
 use vizia::prelude::*;
@@ -34,9 +35,10 @@ use crate::dialogs::{Dialogs, NativeDialogs};
 use crate::model::{AppModel, Severity};
 use crate::options::Cli;
 use crate::pump::{Pump, SystemClock};
+use crate::rack::{EffectChoice, RackTarget, SlotRow};
 use crate::shortcuts::{self, Chord, KeyName, UiAction};
 
-use state::{Signals, Ui};
+use state::{RackHeader, RackPanel, Signals, Ui};
 
 /// The stylesheet of the shell.
 ///
@@ -53,6 +55,21 @@ pub enum ShellEvent {
     DismissStatus,
     /// Pick the stem the user clicked.
     SelectStem(StemId),
+    /// Pick the effect slot the user clicked and ask for its parameters.
+    SelectSlot(SlotId),
+    /// Add an effect to the rack's chain.
+    AddEffect(RackTarget, EffectChoice),
+    /// Flip the bypass of a slot.
+    ToggleBypass(SlotRow),
+    /// Move a slot one place up or down in the rack's chain.
+    MoveEffect {
+        /// The slot that moves.
+        slot: SlotId,
+        /// Whether it moves up (or down).
+        up: bool,
+    },
+    /// Take a slot out of its chain.
+    RemoveEffect(SlotRow),
 }
 
 /// Opens the window and runs the app until the window is closed.
@@ -156,10 +173,7 @@ fn build_tree(cx: &mut Context, signals: &Signals, ui: &Ui) -> (Entity, Entity) 
         gui::row(cx, move |cx| {
             capture_transport.set(transport::build(cx, signals, ui.clone()).entity());
             mixer::build(cx, signals, ui.clone()).class("shell-region");
-            gui::panel(cx, "Rack", |cx| {
-                Label::new(cx, "The rack comes here.").class("shell-region-placeholder");
-            })
-            .class("shell-region");
+            rack::build(cx, signals, ui.clone()).class("shell-region");
         })
         .class("shell-regions");
         capture.set(statusbar::build(cx, signals));
@@ -217,6 +231,10 @@ impl Shell {
             transport_playing,
             strips,
             selected_stem,
+            rack_header,
+            rack_rows,
+            rack_selected,
+            rack_panel,
         ) = self.ui.with_model(|model| {
             let status = model.status.clone();
             let severity = match status.as_ref().map(|line| line.severity) {
@@ -254,6 +272,29 @@ impl Shell {
                 }
                 None => "infamous-audio".to_owned(),
             };
+            // The rack: the chain of the selected stem (or the master), its rows and the
+            // parameters of the slot the user picked.
+            let target = crate::rack::rack_target(model);
+            let rack_header = RackHeader {
+                target,
+                title: crate::rack::target_title(model, target),
+                effects: crate::rack::available_effects(model),
+            };
+            let rack_rows = crate::rack::rack_rows(model, target);
+            let rack_panel = model.selected_slot.and_then(|slot| {
+                let row = crate::rack::find_row(model, target, slot)?;
+                let ids = model
+                    .effect_params
+                    .get(&slot)
+                    .map(|params| params.iter().map(|param| param.id).collect())
+                    .unwrap_or_default();
+                Some(RackPanel {
+                    slot,
+                    title: row.title,
+                    missing: row.missing,
+                    ids,
+                })
+            });
             (
                 status,
                 has_status,
@@ -267,6 +308,10 @@ impl Shell {
                 model.transport.playing,
                 crate::bindings::strip_keys(model),
                 model.selected_stem,
+                rack_header,
+                rack_rows,
+                model.selected_slot,
+                rack_panel,
             )
         });
 
@@ -291,6 +336,21 @@ impl Shell {
         }
         if self.signals.selected_stem.get() != selected_stem {
             self.signals.selected_stem.set(selected_stem);
+        }
+        // The rack's own lists are written only when they really changed: the rack
+        // rebuilds its rows and its panel when they do, and a drag must not replace the
+        // widget under the pointer.
+        if self.signals.rack_header.get() != rack_header {
+            self.signals.rack_header.set(rack_header);
+        }
+        if self.signals.rack_rows.get() != rack_rows {
+            self.signals.rack_rows.set(rack_rows);
+        }
+        if self.signals.rack_selected.get() != rack_selected {
+            self.signals.rack_selected.set(rack_selected);
+        }
+        if self.signals.rack_panel.get() != rack_panel {
+            self.signals.rack_panel.set(rack_panel);
         }
 
         // The colour of the status line follows the severity.
@@ -341,6 +401,23 @@ impl Model for Root {
             ShellEvent::Action(action) => run_action(&self.ui, action.clone()),
             ShellEvent::DismissStatus => self.ui.dismiss_status(),
             ShellEvent::SelectStem(stem) => self.ui.select_stem(*stem),
+            ShellEvent::SelectSlot(slot) => self.ui.select_slot(*slot),
+            ShellEvent::AddEffect(target, choice) => self.ui.add_effect(*target, choice),
+            ShellEvent::ToggleBypass(row) => {
+                self.ui.send(crate::rack::toggle_bypass(row));
+            }
+            ShellEvent::MoveEffect { slot, up } => {
+                let target = self.ui.with_model(crate::rack::rack_target);
+                if let Some(command) = self
+                    .ui
+                    .with_model(|model| crate::rack::move_slot(model, target, *slot, *up))
+                {
+                    self.ui.send(command);
+                }
+            }
+            ShellEvent::RemoveEffect(row) => {
+                self.ui.send(crate::rack::remove_effect(row));
+            }
         });
 
         event.map(|window_event: &WindowEvent, _| {
