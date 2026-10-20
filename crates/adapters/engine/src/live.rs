@@ -15,6 +15,7 @@ use crate::compile::{CompileContext, build_master, build_voices};
 use crate::core::RealtimeCore;
 use crate::effect_control::{ControlSink, SlotControls};
 use crate::input::StemInput;
+use crate::meters::Meters;
 use crate::prefetch::{Prefetcher, open_stream};
 use crate::registry::EffectRegistry;
 use crate::retire::{Retired, Retirer};
@@ -71,7 +72,7 @@ pub(crate) fn message_ring(capacity: usize) -> (MessageProducer, MessageConsumer
 }
 
 /// Values the audio thread publishes for the rest of the program.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(crate) struct Shared {
     pub position: AtomicU64,
     pub playing: AtomicBool,
@@ -82,6 +83,39 @@ pub(crate) struct Shared {
     pub dsp_load_bits: AtomicU32,
     pub leaked: AtomicU64,
     pub latency: AtomicU64,
+    /// Failed plugin `process` calls; the engine's own count is mirrored here, so a
+    /// telemetry handle reports the same number as `NativeEngine::health`.
+    pub plugin_failures: AtomicU64,
+    /// The rate of the running project, in frames per second.
+    pub sample_rate: AtomicU32,
+    /// The device buffer size in frames.
+    pub buffer_frames: AtomicU32,
+    /// Whether the output resampler is in use.
+    pub resampling: AtomicBool,
+    /// The peak levels of the stems and of the master.
+    pub meters: Meters,
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            position: AtomicU64::new(0),
+            playing: AtomicBool::new(false),
+            underruns: AtomicU64::new(0),
+            read_errors: AtomicU64::new(0),
+            xruns: AtomicU64::new(0),
+            dsp_load_bits: AtomicU32::new(0),
+            leaked: AtomicU64::new(0),
+            latency: AtomicU64::new(0),
+            plugin_failures: AtomicU64::new(0),
+            sample_rate: AtomicU32::new(0),
+            buffer_frames: AtomicU32::new(0),
+            resampling: AtomicBool::new(false),
+            // The meters are preallocated here, on the main thread: the audio thread only
+            // writes into them.
+            meters: Meters::new(),
+        }
+    }
 }
 
 /// Mixing core plus transport; `process` is the device callback body.
@@ -482,6 +516,13 @@ impl LiveCore {
                     voice.begin_fade_in_when_ready(MIN_FILL_FRAMES);
                 }
                 self.core.process_block(out, frames, &mut self.retirer);
+                // The peaks are published into preallocated cells: relaxed atomic maxima, no
+                // allocation and no lock on the audio thread.
+                for (slot, voice) in self.core.voices.iter_mut().enumerate() {
+                    self.shared
+                        .meters
+                        .publish_stem(slot, voice.id, voice.take_block_peak());
+                }
                 let read_errors = self.core.take_read_errors();
                 if read_errors > 0 {
                     self.shared
@@ -506,6 +547,14 @@ impl LiveCore {
                     out[2 * i] *= g;
                     out[2 * i + 1] *= g;
                 }
+                // The master peak is the level that leaves the device, after the limiter and
+                // the fade.
+                let (mut l, mut r) = (0.0_f32, 0.0_f32);
+                for i in 0..frames {
+                    l = l.max(out[2 * i].abs());
+                    r = r.max(out[2 * i + 1].abs());
+                }
+                self.shared.meters.publish_master((l, r));
                 self.position =
                     advance(self.position, frames as u64, self.loop_region, self.length);
                 // The pending `After` action runs before the end-of-project check so a seek
