@@ -1,0 +1,523 @@
+//! The window: the tree of views, the heartbeat and the keyboard.
+//!
+//! The window is thin. Everything that decides *what happens* lives in the headless
+//! parts of the crate — the model, the options, the shortcut table, the close policy
+//! and the dialogs — and is tested without a window. This module only wires those
+//! parts to Vizia.
+//!
+//! **One timer per window.** [`gui::start_sync`] starts the window's only Vizia timer
+//! (a second one makes Vizia's `modify_timer` busy-loop the window at 100 % CPU), so
+//! the 30 Hz heartbeat is scheduled on the ui-kit's [`gui::Ticker`] and never on
+//! `cx.add_timer`.
+
+pub mod state;
+pub mod statusbar;
+pub mod toolbar;
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use infamous_application::{Command, ExportRequest};
+use infamous_domain::{ExportFormat, ExportMode};
+use infamous_ui_kit::gui;
+use infamous_ui_kit::theme::ThemeId;
+use vizia::prelude::*;
+
+use crate::bootstrap::Runtime;
+use crate::close_policy::{self, CloseDecision};
+use crate::dialogs::{Dialogs, NativeDialogs};
+use crate::model::{AppModel, Severity};
+use crate::options::Cli;
+use crate::pump::{Pump, SystemClock};
+use crate::shortcuts::{self, Chord, KeyName, UiAction};
+
+use state::{Signals, Ui};
+
+/// The stylesheet of the shell.
+///
+/// It is compiled into the binary, so the window looks the same wherever the app is
+/// started from. The colours are the ui-kit's tokens and nothing else (decision U13).
+const SHELL_CSS: &str = include_str!("../../assets/shell.css");
+
+/// The events the shell's own views send to the window.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShellEvent {
+    /// Carry out an action.
+    Action(UiAction),
+    /// Clear the status line.
+    DismissStatus,
+}
+
+/// Opens the window and runs the app until the window is closed.
+///
+/// The runtime stays on the main thread: it owns the engine, whose plugin instances
+/// belong to that thread for their whole life (spec S5).
+pub fn launch(runtime: Runtime, cli: &Cli) -> anyhow::Result<()> {
+    let settings = runtime.settings.clone();
+    let notices = runtime.startup_notices.clone();
+    // The command line wins over the stored setting: the user asked for this theme now.
+    let theme = if cli.light || settings.ui.light_theme {
+        ThemeId::Light
+    } else {
+        ThemeId::Dark
+    };
+    let dialogs: Rc<dyn Dialogs> = Rc::new(NativeDialogs::new());
+    let mut pump = Pump::new(runtime, AppModel::new(settings), Box::new(SystemClock));
+    if !notices.is_empty() {
+        // What the user must know about the start-up comes first.
+        pump.model_mut()
+            .set_status(Severity::Warning, notices.join("; "));
+    }
+    let ui = Ui::new(pump, dialogs);
+    let close_after = cli.close_after();
+    let project = cli.project.clone();
+
+    Application::new(move |cx| {
+        if let Err(error) = build(cx, &ui, theme, close_after, project.clone()) {
+            eprintln!("error: {error}");
+            std::process::exit(2);
+        }
+    })
+    .title("infamous-audio")
+    .inner_size((1200, 800))
+    .run()?;
+
+    Ok(())
+}
+
+/// Builds the window's tree and starts the heartbeat.
+fn build(
+    cx: &mut Context,
+    ui: &Ui,
+    theme: ThemeId,
+    close_after: Option<Duration>,
+    project: Option<PathBuf>,
+) -> Result<(), gui::ThemeError> {
+    // The theme first: it brings the tokens and the widget rules. The shell's own
+    // stylesheet comes after them, so it can restyle what the kit styles.
+    gui::install(cx, theme, None)?;
+    cx.add_stylesheet(SHELL_CSS)
+        .map_err(|error| gui::ThemeError::Css(format!("the shell stylesheet: {error}")))?;
+    // The one timer of this window.
+    gui::start_sync(cx);
+
+    let signals = Signals::new();
+    let status_entity = build_tree(cx, &signals);
+    let shell = Shell {
+        ui: ui.clone(),
+        signals,
+        status_entity,
+        pending_project: Rc::new(RefCell::new(project)),
+        title: Rc::new(RefCell::new(String::new())),
+    };
+
+    // The root model: the keyboard shortcuts and the close request.
+    cx.with_current(Entity::root(), |cx| {
+        Root { ui: ui.clone() }.build(cx);
+    });
+
+    // The heartbeat: 30 ticks a second, on the ui-kit's ticker.
+    let ticker = shell.clone();
+    cx.with_current(Entity::root(), |cx| {
+        let mut cx = EventContext::new(cx);
+        gui::Ticker::every(&mut cx, Duration::from_millis(33), move |cx| {
+            ticker.tick(cx);
+        });
+    });
+
+    if let Some(after) = close_after {
+        arm_close(cx, Instant::now() + after);
+    }
+    Ok(())
+}
+
+/// The window's tree: the toolbar, the three regions and the status bar.
+///
+/// The three regions are the places where the transport (Task 29), the mixer (Task 30)
+/// and the rack (Task 31) come; for now each holds a placeholder.
+fn build_tree(cx: &mut Context, signals: &Signals) -> Entity {
+    let status_entity = Rc::new(Cell::new(Entity::null()));
+    let capture = Rc::clone(&status_entity);
+    let signals = *signals;
+
+    gui::column(cx, move |cx| {
+        toolbar::build(cx, signals);
+        gui::row(cx, move |cx| {
+            gui::panel(cx, "Transport", |cx| {
+                Label::new(cx, "The transport comes here.").class("shell-region-placeholder");
+            })
+            .class("shell-region");
+            gui::panel(cx, "Mixer", |cx| {
+                Label::new(cx, "The mixer comes here.").class("shell-region-placeholder");
+            })
+            .class("shell-region");
+            gui::panel(cx, "Rack", |cx| {
+                Label::new(cx, "The rack comes here.").class("shell-region-placeholder");
+            })
+            .class("shell-region");
+        })
+        .class("shell-regions");
+        capture.set(statusbar::build(cx, signals));
+    })
+    .class("shell-window")
+    .width(Stretch(1.0))
+    .height(Stretch(1.0));
+
+    status_entity.get()
+}
+
+/// Everything the window's views share.
+#[derive(Clone)]
+struct Shell {
+    /// The pump, the model and the dialogs.
+    ui: Ui,
+    /// The signals the views read.
+    signals: Signals,
+    /// The element that carries the status line's severity class.
+    status_entity: Entity,
+    /// The project the command line asked for; it is opened after the first tick.
+    pending_project: Rc<RefCell<Option<PathBuf>>>,
+    /// The title the window had last, so it is only set when it changes.
+    title: Rc<RefCell<String>>,
+}
+
+impl Shell {
+    /// One heartbeat: the pump's tick, then the model into the signals.
+    fn tick(&self, cx: &mut EventContext) {
+        // The project of the command line is opened once the window is up.
+        if let Some(path) = self.pending_project.borrow_mut().take() {
+            self.ui.send(Command::OpenProject {
+                path,
+                read_only: false,
+            });
+        }
+        self.ui.tick();
+        self.refresh(cx);
+    }
+
+    /// Writes the model into the signals the views read.
+    fn refresh(&self, cx: &mut EventContext) {
+        let (status, has_status, severity, jobs, dsp, project, can_undo, can_redo, can_save, title) =
+            self.ui.with_model(|model| {
+                let status = model.status.clone();
+                let severity = match status.as_ref().map(|line| line.severity) {
+                    Some(Severity::Info) => "info",
+                    Some(Severity::Warning) => "warning",
+                    Some(Severity::Error) => "error",
+                    None => "info",
+                };
+                let has_status = status.is_some();
+                let status = status.map_or_else(String::new, |line| line.text);
+                let jobs = model
+                    .jobs
+                    .iter()
+                    .map(|job| format!("{} {} %", job.label, (job.fraction * 100.0).round() as i32))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let dsp = match model.health.as_ref() {
+                    Some(health) => format!("dsp {} %", (health.dsp_load * 100.0).round() as i32),
+                    None => "dsp —".to_owned(),
+                };
+                let project = model.project.as_ref().map_or_else(String::new, |project| {
+                    if project.dirty {
+                        format!("{} •", project.name)
+                    } else {
+                        project.name.clone()
+                    }
+                });
+                let title = match model.project.as_ref() {
+                    Some(project) => {
+                        if project.dirty {
+                            format!("{} * — infamous-audio", project.name)
+                        } else {
+                            format!("{} — infamous-audio", project.name)
+                        }
+                    }
+                    None => "infamous-audio".to_owned(),
+                };
+                (
+                    status,
+                    has_status,
+                    severity,
+                    jobs,
+                    dsp,
+                    project,
+                    model.history.can_undo,
+                    model.history.can_redo,
+                    model.project.as_ref().is_some_and(|project| project.dirty),
+                    title,
+                )
+            });
+
+        self.signals.status.set(status);
+        self.signals.has_status.set(has_status);
+        self.signals.severity.set(severity.to_owned());
+        self.signals.jobs.set(jobs);
+        self.signals.dsp.set(dsp);
+        self.signals.project.set(project);
+        self.signals.can_undo.set(can_undo);
+        self.signals.can_redo.set(can_redo);
+        self.signals.can_save.set(can_save);
+
+        // The colour of the status line follows the severity.
+        cx.with_current(self.status_entity, |cx| {
+            cx.toggle_class("info", severity == "info");
+            cx.toggle_class("warning", severity == "warning");
+            cx.toggle_class("error", severity == "error");
+        });
+
+        // The title of the window follows the project.
+        let mut last = self.title.borrow_mut();
+        if *last != title {
+            *last = title.clone();
+            cx.emit(WindowEvent::SetTitle(title));
+        }
+    }
+}
+
+/// The window's root model: the keyboard shortcuts, the close request and the actions
+/// the views send.
+struct Root {
+    /// The running app.
+    ui: Ui,
+}
+
+impl Root {
+    /// The action the key press means, if any.
+    fn action_for(&self, code: Code, modifiers: Modifiers) -> Option<UiAction> {
+        let chord = chord(code, modifiers)?;
+        self.ui
+            .with_model(|model| shortcuts::action_for(chord, model))
+    }
+}
+
+impl Model for Root {
+    fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        // The modifiers are read before the event is mapped: the mapping closure cannot
+        // borrow the context.
+        let modifiers = *cx.modifiers();
+
+        event.map(|shell_event: &ShellEvent, _| match shell_event {
+            ShellEvent::Action(action) => run_action(&self.ui, action.clone()),
+            ShellEvent::DismissStatus => self.ui.dismiss_status(),
+        });
+
+        event.map(|window_event: &WindowEvent, _| {
+            if let WindowEvent::KeyDown(code, _) = window_event
+                && let Some(action) = self.action_for(*code, modifiers)
+            {
+                run_action(&self.ui, action);
+            }
+            if let WindowEvent::WindowClose = window_event {
+                // The close policy decides what the window does. `CloseNow` closes; the
+                // two asking decisions open the confirmation panel, which arrives with
+                // the project flows (Task 33) — until then the window closes.
+                let decision = self.ui.with_model(close_policy::decide);
+                if decision != CloseDecision::CloseNow {
+                    tracing::debug!(?decision, "the window closes without asking");
+                }
+            }
+        });
+    }
+}
+
+/// Carries out one action.
+///
+/// The toolbar buttons and the keyboard shortcuts both come here, so the two can never
+/// do different things.
+pub(crate) fn run_action(ui: &Ui, action: UiAction) {
+    match action {
+        UiAction::Run(command) => {
+            ui.send(command);
+        }
+        UiAction::OpenProject => open_project(ui),
+        UiAction::ImportStems => import_stems(ui),
+        UiAction::ExportMix => export_mix(ui),
+        // The flows that arrive with the project and plugin screens.
+        UiAction::NewProject => {
+            ui.set_status(
+                Severity::Info,
+                "Creating a new project is not available yet.",
+            );
+        }
+        UiAction::OpenPlugins => {
+            ui.set_status(Severity::Info, "The plugin list is not available yet.");
+        }
+        UiAction::OpenSettings => {
+            ui.set_status(Severity::Info, "The settings are not available yet.");
+        }
+        UiAction::OpenLegacyImport => {
+            ui.set_status(
+                Severity::Info,
+                "Importing an old project is not available yet.",
+            );
+        }
+    }
+}
+
+/// Asks for a project folder and opens it.
+fn open_project(ui: &Ui) {
+    let start = ui.with_model(|model| {
+        model
+            .project
+            .as_ref()
+            .and_then(|project| project.path.as_ref())
+            .and_then(|path| path.parent())
+            .map(Path::to_path_buf)
+    });
+    let Some(path) = ui.dialogs().pick_folder("Open a project", start.as_deref()) else {
+        return;
+    };
+    ui.send(Command::OpenProject {
+        path,
+        read_only: false,
+    });
+}
+
+/// Asks for audio files and imports them into the open project.
+fn import_stems(ui: &Ui) {
+    let files = ui.dialogs().pick_files("Import audio", None);
+    if files.is_empty() {
+        return;
+    }
+    ui.send(Command::ImportStems(files));
+}
+
+/// Asks where the mix should be written and renders it there.
+fn export_mix(ui: &Ui) {
+    let Some(path) = ui.dialogs().save_file("Export the mix", "mix.wav", None) else {
+        return;
+    };
+    ui.send(Command::ExportMix(Box::new(ExportRequest {
+        path,
+        format: ExportFormat::Float32,
+        mode: ExportMode::Peak,
+        target_lufs: -23.0,
+        ceiling_db: -1.0,
+    })));
+}
+
+/// The key the app binds, if any.
+fn key_name(code: Code) -> Option<KeyName> {
+    match code {
+        Code::Space => Some(KeyName::Space),
+        Code::KeyZ => Some(KeyName::Z),
+        Code::KeyY => Some(KeyName::Y),
+        Code::KeyS => Some(KeyName::S),
+        Code::KeyO => Some(KeyName::O),
+        Code::KeyI => Some(KeyName::I),
+        Code::KeyN => Some(KeyName::N),
+        Code::KeyE => Some(KeyName::E),
+        _ => None,
+    }
+}
+
+/// The chord the key press means, if the app binds the key at all.
+fn chord(code: Code, modifiers: Modifiers) -> Option<Chord> {
+    Some(Chord {
+        code: key_name(code)?,
+        ctrl_or_cmd: ctrl_or_cmd(&modifiers),
+        shift: modifiers.shift(),
+    })
+}
+
+/// Whether the platform's "command" modifier is held: Cmd on macOS, Ctrl everywhere
+/// else.
+fn ctrl_or_cmd(modifiers: &Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.logo()
+    } else {
+        modifiers.ctrl()
+    }
+}
+
+/// Closes the window after the given time.
+///
+/// The deadline is checked on every sync tick as well, so a stalled event loop cannot
+/// stretch "two seconds" into minutes, and the window closes exactly once.
+fn arm_close(cx: &mut Context, deadline: Instant) {
+    let closed = Rc::new(Cell::new(false));
+    let delay = deadline.saturating_duration_since(Instant::now());
+    cx.with_current(Entity::root(), |cx| {
+        Deadline {
+            deadline,
+            closed: Rc::clone(&closed),
+        }
+        .build(cx);
+        let flag = Rc::clone(&closed);
+        let mut cx = EventContext::new(cx);
+        gui::Ticker::after(&mut cx, delay, move |cx| {
+            if !flag.replace(true) {
+                cx.emit(WindowEvent::WindowClose);
+            }
+        });
+    });
+}
+
+/// The wall-clock half of the window's close.
+struct Deadline {
+    /// When the window closes.
+    deadline: Instant,
+    /// Whether the window has already been closed.
+    closed: Rc<Cell<bool>>,
+}
+
+impl Model for Deadline {
+    fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        event.map(|_: &gui::SyncTick, _| {
+            if Instant::now() >= self.deadline && !self.closed.replace(true) {
+                cx.emit(WindowEvent::WindowClose);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The keys the app binds, and only those.
+    #[test]
+    fn the_bound_keys_are_the_ones_the_shortcut_table_names() {
+        let bound = [
+            (Code::Space, KeyName::Space),
+            (Code::KeyZ, KeyName::Z),
+            (Code::KeyY, KeyName::Y),
+            (Code::KeyS, KeyName::S),
+            (Code::KeyO, KeyName::O),
+            (Code::KeyI, KeyName::I),
+            (Code::KeyN, KeyName::N),
+            (Code::KeyE, KeyName::E),
+        ];
+        for (code, name) in bound {
+            assert_eq!(key_name(code), Some(name), "{code:?}");
+        }
+        assert_eq!(key_name(Code::KeyQ), None);
+        assert_eq!(key_name(Code::F1), None);
+    }
+
+    /// The chord of a key press carries the modifiers the shortcut table expects.
+    #[test]
+    fn a_chord_carries_the_modifiers() {
+        let plain = chord(Code::Space, Modifiers::empty()).expect("the space bar is bound");
+        assert_eq!(
+            plain,
+            Chord {
+                code: KeyName::Space,
+                ctrl_or_cmd: false,
+                shift: false
+            }
+        );
+        let shifted = chord(Code::KeyZ, Modifiers::SHIFT).expect("Z is bound");
+        assert!(shifted.shift && !shifted.ctrl_or_cmd);
+        let with_modifier = chord(Code::KeyS, Modifiers::CTRL).expect("S is bound");
+        assert!(with_modifier.ctrl_or_cmd && !with_modifier.shift);
+        assert_eq!(
+            chord(Code::KeyQ, Modifiers::CTRL),
+            None,
+            "a key the app does not bind is no chord"
+        );
+    }
+}
