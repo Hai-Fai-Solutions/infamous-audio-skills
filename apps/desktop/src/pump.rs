@@ -22,7 +22,7 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use infamous_adapter_mcp::{AppStatus, EngineStatus, JobStatus, ProjectStatus, write_status};
-use infamous_application::{Command, EngineTelemetry, Event};
+use infamous_application::{AppError, Command, EngineTelemetry, Event};
 
 use crate::bootstrap::Runtime;
 use crate::model::{AppModel, Severity};
@@ -77,6 +77,8 @@ pub struct Pump {
     last_status: Option<Instant>,
     /// Whether the last write of the status file failed.
     status_failed: bool,
+    /// The error of the last command that failed.
+    last_error: Option<AppError>,
 }
 
 impl Pump {
@@ -90,6 +92,7 @@ impl Pump {
             last_autosave: None,
             last_status: None,
             status_failed: false,
+            last_error: None,
         }
     }
 
@@ -143,14 +146,25 @@ impl Pump {
     pub fn run_with_events(&mut self, command: Command) -> Option<Vec<Event>> {
         match self.runtime.execute(command) {
             Ok(events) => {
+                self.last_error = None;
                 self.apply_all(&events);
                 Some(events)
             }
             Err(error) => {
+                self.last_error = Some(error.clone());
                 self.model.set_status(Severity::Error, error.to_string());
                 None
             }
         }
+    }
+
+    /// The error of the last command that failed.
+    ///
+    /// The status line shows the error too, but a view that has to *act* on it — the open
+    /// panel, which offers "open read-only" when the project is locked — needs the error
+    /// itself. The next command that succeeds clears it.
+    pub fn last_error(&self) -> Option<&AppError> {
+        self.last_error.as_ref()
     }
 
     /// The model the window shows.
@@ -400,6 +414,23 @@ mod tests {
             p.model().status.as_ref().unwrap().severity,
             crate::model::Severity::Error
         );
+    }
+
+    /// The error of the failed command is kept until the next command succeeds, so a view
+    /// can act on it (the open panel offers "open read-only" for a locked project).
+    #[test]
+    fn the_error_of_the_last_failed_command_is_kept_until_the_next_success() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut p, _) = pump(root.path());
+        new_project(&mut p, root.path());
+        assert!(!p.run(Command::RemoveStem(StemId(9))));
+        assert!(
+            matches!(p.last_error(), Some(AppError::UnknownStem(StemId(9)))),
+            "{:?}",
+            p.last_error()
+        );
+        assert!(p.run(Command::SaveProject));
+        assert_eq!(p.last_error(), None);
     }
 
     #[test]

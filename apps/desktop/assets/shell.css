@@ -502,3 +502,137 @@
     color: var(--ui-danger);
 }
 
+/* The project panels: new, open, the unsaved-changes question and the recovery offer.
+   They are modal panels over the shell, like the plugin manager. */
+/* The scrim: it dims the shell and takes its clicks while a panel is open. */
+.project-scrim {
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    background-color: var(--ui-surface);
+    opacity: 0.6;
+}
+/* The layer: it centres the panel over the window. It takes no click itself, so the
+   shell stays usable while no panel is open. */
+.project-layer {
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    alignment: center;
+    pointer-events: none;
+}
+/* The column inside the layer: the panel is centred in it. */
+.project-layer-inner {
+    layout-type: column;
+    alignment: center;
+    width: 1s;
+    height: auto;
+}
+/* The panel itself. */
+.project-panel {
+    layout-type: column;
+    gap: 8px;
+    width: 480px;
+    height: auto;
+    padding: 12px;
+    background-color: var(--ui-panel);
+    corner-radius: 8px;
+    pointer-events: auto;
+    /* The panel's own children are lined up on the left; the layer centred them. */
+    alignment: top-left;
+}
+.project-title {
+    color: var(--ui-text);
+    font-size: 14px;
+    width: auto;
+    text-align: left;
+}
+/* A line that explains what the panel wants. */
+.project-note {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: 1s;
+    text-align: left;
+}
+/* The buttons of the panels. */
+.project-button {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+/* A row of the panel: the buttons beside each other. */
+.project-row {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: auto;
+}
+/* The row of buttons at the bottom of a panel. */
+.project-actions {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: auto;
+}
+/* The field the name of the new project is typed in. */
+.project-field {
+    width: 1s;
+    height: 26px;
+}
+/* The folder the new project is created in. */
+.project-path {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: 1s;
+    text-align: left;
+}
+/* The list of the recent projects. */
+.project-recents {
+    layout-type: column;
+    gap: 4px;
+    width: 1s;
+    height: auto;
+}
+.project-recent {
+    layout-type: row;
+    alignment: center;
+    height: 22px;
+    width: 1s;
+    padding-left: 8px;
+    padding-right: 8px;
+    background-color: var(--ui-surface);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+    text-align: left;
+}
+/* A recent project whose folder is gone: it is shown, but it cannot be opened. */
+.project-missing {
+    color: var(--ui-text-dim);
+    opacity: 0.6;
+}
+/* The list is empty. */
+.project-empty {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: 1s;
+    text-align: left;
+}
+/* The offer of a project that another instance holds open. */
+.project-offer {
+    layout-type: column;
+    gap: 6px;
+    width: 1s;
+    height: auto;
+    padding: 8px;
+    background-color: var(--ui-surface);
+    corner-radius: 6px;
+}
+

@@ -76,8 +76,8 @@ impl Control {
 ///
 /// The rule, per control:
 ///
-/// - **New** and **Open** need a project that has nothing that would be lost: the
-///   session refuses both while the open project has unsaved changes.
+/// - **New** and **Open** are always there: the unsaved changes are asked about first
+///   (the guard in front of them), so the user is never shut out of them.
 /// - **Save** needs something to save: the project has unsaved changes.
 /// - **Import** and **Export** need a project to import into and to export from.
 /// - **Undo** and **Redo** follow the history.
@@ -87,7 +87,7 @@ impl Control {
 pub fn is_enabled(control: Control, model: &AppModel) -> bool {
     let project = model.project.as_ref();
     match control {
-        Control::New | Control::Open => project.is_none_or(|project| !project.dirty),
+        Control::New | Control::Open => true,
         Control::Save => project.is_some_and(|project| project.dirty),
         Control::Import | Control::Export | Control::Transport => project.is_some(),
         Control::Undo => model.history.can_undo,
@@ -281,13 +281,14 @@ mod tests {
         }
     }
 
+    /// New and Open are always there: the unsaved changes are asked about before
+    /// anything is replaced, so the button may always be pressed.
     #[test]
-    fn a_project_can_be_created_or_opened_while_nothing_would_be_lost() {
-        // The session refuses both while the open project has unsaved changes.
+    fn a_project_can_be_created_or_opened_even_with_unsaved_changes() {
         for control in [Control::New, Control::Open] {
             assert!(is_enabled(control, &empty()), "{control:?}");
             assert!(is_enabled(control, &with_project()), "{control:?}");
-            assert!(!is_enabled(control, &dirty()), "{control:?}");
+            assert!(is_enabled(control, &dirty()), "{control:?}");
         }
     }
 

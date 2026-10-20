@@ -12,6 +12,7 @@
 
 pub mod mixer;
 pub mod plugins;
+pub mod projects;
 pub mod rack;
 pub mod state;
 pub mod statusbar;
@@ -23,8 +24,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use infamous_application::{Command, ExportRequest};
-use infamous_domain::{ExportFormat, ExportMode, PluginId, SlotId, StemId};
+use infamous_application::Command;
+use infamous_domain::{PluginId, SlotId, StemId};
 use infamous_ui_kit::gui;
 use infamous_ui_kit::theme::ThemeId;
 use vizia::prelude::*;
@@ -33,6 +34,7 @@ use crate::bootstrap::Runtime;
 use crate::close_policy::{self, CloseDecision};
 use crate::controls::{Control, Controls};
 use crate::dialogs::{Dialogs, NativeDialogs};
+use crate::flows::{self, DropBatcher, Guarded, NewProjectDraft, PendingAction, UnsavedChoice};
 use crate::model::{AppModel, Severity};
 use crate::options::Cli;
 use crate::plugin_rows::{PluginAction, PluginClick, plugin_click};
@@ -47,6 +49,11 @@ use state::{RackHeader, RackPanel, Signals, Ui};
 /// It is compiled into the binary, so the window looks the same wherever the app is
 /// started from. The colours are the ui-kit's tokens and nothing else (decision U13).
 const SHELL_CSS: &str = include_str!("../../assets/shell.css");
+
+/// How long the window waits for another dropped file before it imports the batch.
+///
+/// A drop of twenty files is one command, not twenty (spec section 4).
+const DROP_IDLE: Duration = Duration::from_millis(100);
 
 /// The screen the window shows over the shell.
 ///
@@ -103,6 +110,26 @@ pub enum ShellEvent {
     RescanPlugins,
     /// Carry out an action on a plugin of the plugin manager.
     PluginAction(PluginId, PluginAction),
+    /// The name in the New-project panel changed.
+    DraftName(String),
+    /// The New-project panel wants the folder the project is created in.
+    ChooseProjectFolder,
+    /// The New-project panel's Create button was pressed.
+    CreateProject,
+    /// The Open-project panel wants a project folder.
+    ChooseProjectToOpen,
+    /// Open the project at this folder.
+    OpenProject(PathBuf),
+    /// The user answered the question about the unsaved changes.
+    UnsavedChoice(UnsavedChoice),
+    /// Recover the newer autosave.
+    Recover,
+    /// Keep the saved version and drop the offer.
+    KeepSavedVersion,
+    /// Open the project that another instance holds open, read-only.
+    OpenReadOnly,
+    /// Refuse the read-only offer.
+    DismissReadOnly,
 }
 
 /// Opens the window and runs the app until the window is closed.
@@ -160,6 +187,9 @@ fn build(
 
     let signals = Signals::new();
     let (status_entity, transport_entity) = build_tree(cx, &signals, ui);
+    // The files that were dropped on the window: they are batched, so a drop of twenty
+    // files is one command.
+    let drops = Rc::new(RefCell::new(DropBatcher::new(DROP_IDLE)));
     let shell = Shell {
         ui: ui.clone(),
         signals,
@@ -167,6 +197,7 @@ fn build(
         transport_entity,
         pending_project: Rc::new(RefCell::new(project)),
         title: Rc::new(RefCell::new(String::new())),
+        drops: Rc::clone(&drops),
     };
 
     // The root model: the keyboard shortcuts and the close request.
@@ -174,6 +205,7 @@ fn build(
         Root {
             ui: ui.clone(),
             signals,
+            drops,
         }
         .build(cx);
     });
@@ -222,6 +254,7 @@ fn build_tree(cx: &mut Context, signals: &Signals, ui: &Ui) -> (Entity, Entity) 
     // The screens that are over the shell: they are children of the window's root, so
     // that they cover the whole window.
     plugins::build(cx, signals);
+    projects::build(cx, signals);
 
     (status_entity.get(), transport_entity.get())
 }
@@ -241,6 +274,8 @@ struct Shell {
     pending_project: Rc<RefCell<Option<PathBuf>>>,
     /// The title the window had last, so it is only set when it changes.
     title: Rc<RefCell<String>>,
+    /// The files that were dropped on the window.
+    drops: Rc<RefCell<DropBatcher>>,
 }
 
 impl Shell {
@@ -254,11 +289,26 @@ impl Shell {
             });
         }
         self.ui.tick();
+        // The files that were dropped on the window are imported as one batch, when no
+        // new file arrived for a moment.
+        if let Some(files) = self.drops.borrow_mut().take_ready(Instant::now())
+            && let Some(command) = flows::import_command(files)
+        {
+            self.ui.send(command);
+        }
         self.refresh(cx);
     }
 
     /// Writes the model into the signals the views read.
     fn refresh(&self, cx: &mut EventContext) {
+        // An autosave that is newer than the stored project is taken out of the model and
+        // kept in a signal: the panel shows it until the user decides.
+        if let Some(path) = self.ui.take_recovery_offer() {
+            self.signals.recovery.set(Some(path));
+            if self.signals.screen.get() == Screen::None {
+                self.signals.screen.set(Screen::Recovery);
+            }
+        }
         let (
             status,
             has_status,
@@ -405,6 +455,22 @@ impl Shell {
         if self.signals.allow_third_party.get() != allow_third_party {
             self.signals.allow_third_party.set(allow_third_party);
         }
+        // The recent projects of the settings, and the live message under the name field
+        // of the New-project panel.
+        let recents = self.ui.with_model(flows::recent_projects);
+        if self.signals.recents.get() != recents {
+            self.signals.recents.set(recents);
+        }
+        let name_error = NewProjectDraft {
+            name: self.signals.draft_name.get(),
+            parent: self.signals.draft_parent.get(),
+            rate_index: self.signals.draft_rate.get(),
+        }
+        .name_error()
+        .unwrap_or_default();
+        if self.signals.name_error.get() != name_error {
+            self.signals.name_error.set(name_error);
+        }
 
         // The colour of the status line follows the severity.
         cx.with_current(self.status_entity, |cx| {
@@ -435,6 +501,8 @@ struct Root {
     ui: Ui,
     /// The signals the views read and the root writes.
     signals: Signals,
+    /// The files that were dropped on the window.
+    drops: Rc<RefCell<DropBatcher>>,
 }
 
 impl Root {
@@ -443,6 +511,106 @@ impl Root {
         let chord = chord(code, modifiers)?;
         self.ui
             .with_model(|model| shortcuts::action_for(chord, model))
+    }
+
+    /// Runs an action that may throw the open project away.
+    ///
+    /// The unsaved changes are asked about first: the user may lose work otherwise. The
+    /// rule is the one of the close policy (`crate::close_policy`), so the window asks the
+    /// same question in the same places.
+    fn guarded(&self, action: PendingAction) {
+        match self.ui.with_model(|model| flows::guard(model, action)) {
+            Guarded::Proceed(action) => self.perform(action),
+            Guarded::Ask(action) => {
+                self.signals.pending.set(Some(action));
+                self.signals.screen.set(Screen::ConfirmUnsaved);
+            }
+        }
+    }
+
+    /// Carries out the action that waited for an answer.
+    fn perform(&self, action: PendingAction) {
+        match action {
+            PendingAction::New(command) => {
+                if self.ui.send(command) {
+                    self.signals.screen.set(Screen::None);
+                }
+            }
+            PendingAction::Open(command) => {
+                let path = match &command {
+                    Command::OpenProject { path, .. } => Some(path.clone()),
+                    _ => None,
+                };
+                if self.ui.send(command) {
+                    self.signals.locked.set(None);
+                    self.signals.screen.set(Screen::None);
+                } else if let Some(path) = path
+                    && let Some(error) = self.ui.last_error()
+                    && flows::offers_read_only(&error)
+                {
+                    // Another instance holds the project open: the user may read it
+                    // anyway, but not write it. The panel that offers it is the open
+                    // panel, so the window shows it.
+                    self.signals.locked.set(Some(path));
+                    self.signals.screen.set(Screen::OpenProject);
+                }
+            }
+            PendingAction::Legacy(command) => {
+                if self.ui.send(command) {
+                    self.signals.screen.set(Screen::None);
+                }
+            }
+            // The window closes for real: the caller emits the close request.
+            PendingAction::Quit => {}
+        }
+    }
+
+    /// The user answered the question about the unsaved changes.
+    ///
+    /// Returns whether the window should close for real.
+    fn answer(&self, choice: UnsavedChoice) -> bool {
+        let Some(pending) = self.signals.pending.get() else {
+            return false;
+        };
+        let Some(steps) = flows::unsaved_steps(choice) else {
+            // Cancel: nothing happens at all, and the panel goes away.
+            self.signals.pending.set(None);
+            self.signals.screen.set(Screen::None);
+            return false;
+        };
+        for step in steps {
+            if !self.ui.send(step) {
+                // The save failed: the project is still open and still unsaved. The panel
+                // stays, so the user may try again or throw the changes away.
+                return false;
+            }
+        }
+        self.signals.pending.set(None);
+        match pending {
+            PendingAction::Quit => true,
+            other => {
+                self.perform(other);
+                false
+            }
+        }
+    }
+
+    /// Creates the project the New-project panel describes.
+    fn create_project(&self) {
+        let draft = NewProjectDraft {
+            name: self.signals.draft_name.get(),
+            parent: self.signals.draft_parent.get(),
+            rate_index: self.signals.draft_rate.get(),
+        };
+        match draft.finish(&|path: &Path| path.exists()) {
+            Ok(command) => {
+                self.signals.form_error.set(String::new());
+                self.guarded(PendingAction::New(command));
+            }
+            Err(error) => {
+                self.signals.form_error.set(error.to_string());
+            }
+        }
     }
 
     /// Carries out an action on a plugin of the plugin manager.
@@ -476,6 +644,9 @@ impl Model for Root {
         // The modifiers are read before the event is mapped: the mapping closure cannot
         // borrow the context.
         let modifiers = *cx.modifiers();
+        // The window closes for real only when the user said so; the mapping closure
+        // cannot emit the close request, so it says so here.
+        let mut close_now = false;
 
         event.map(|shell_event: &ShellEvent, _| match shell_event {
             ShellEvent::Action(action) => run_action(&self.ui, &self.signals, action.clone()),
@@ -502,6 +673,8 @@ impl Model for Root {
                 // The screen goes away and nothing waits for a click any more.
                 self.signals.screen.set(Screen::None);
                 self.signals.plugin_confirm.set(None);
+                self.signals.pending.set(None);
+                self.signals.locked.set(None);
             }
             ShellEvent::RescanPlugins => {
                 self.ui.send(Command::RescanPlugins);
@@ -509,25 +682,118 @@ impl Model for Root {
             ShellEvent::PluginAction(id, action) => {
                 self.plugin_action(id.clone(), *action);
             }
+            ShellEvent::DraftName(text) => {
+                self.signals.draft_name.set(text.clone());
+            }
+            ShellEvent::ChooseProjectFolder => {
+                let start = self
+                    .ui
+                    .with_model(|model| model.settings.projects_dir.clone());
+                if let Some(folder) = self
+                    .ui
+                    .dialogs()
+                    .pick_folder("Project location", start.as_deref())
+                {
+                    self.signals.draft_parent.set(Some(folder));
+                }
+            }
+            ShellEvent::CreateProject => {
+                self.create_project();
+            }
+            ShellEvent::ChooseProjectToOpen => {
+                let start = self.ui.with_model(projects_dir);
+                if let Some(folder) = self
+                    .ui
+                    .dialogs()
+                    .pick_folder("Open a project", start.as_deref())
+                {
+                    self.guarded(PendingAction::Open(flows::open_project_command(
+                        folder, false,
+                    )));
+                }
+            }
+            ShellEvent::OpenProject(path) => {
+                self.guarded(PendingAction::Open(flows::open_project_command(
+                    path.clone(),
+                    false,
+                )));
+            }
+            ShellEvent::UnsavedChoice(choice) => {
+                close_now = self.answer(*choice);
+            }
+            ShellEvent::Recover => {
+                if let Some(path) = self.signals.recovery.get() {
+                    self.signals.recovery.set(None);
+                    self.signals.screen.set(Screen::None);
+                    // The project was just opened clean, so there is nothing to ask
+                    // about.
+                    self.ui.send(Command::OpenRecovered { path });
+                }
+            }
+            ShellEvent::KeepSavedVersion => {
+                self.signals.recovery.set(None);
+                self.signals.screen.set(Screen::None);
+            }
+            ShellEvent::OpenReadOnly => {
+                if let Some(path) = self.signals.locked.get() {
+                    self.guarded(PendingAction::Open(flows::open_project_command(path, true)));
+                }
+            }
+            ShellEvent::DismissReadOnly => {
+                self.signals.locked.set(None);
+            }
         });
 
-        event.map(|window_event: &WindowEvent, _| {
+        event.map(|window_event: &WindowEvent, meta| {
             if let WindowEvent::KeyDown(code, _) = window_event
                 && let Some(action) = self.action_for(*code, modifiers)
             {
                 run_action(&self.ui, &self.signals, action);
             }
+            if let WindowEvent::Drop(DropData::File(path)) = window_event {
+                // The files of a drop are batched: the heartbeat imports them as one
+                // command when no new file arrived for a moment.
+                self.drops.borrow_mut().push(path.clone(), Instant::now());
+            }
             if let WindowEvent::WindowClose = window_event {
                 // The close policy decides what the window does. `CloseNow` closes; the
-                // two asking decisions open the confirmation panel, which arrives with
-                // the project flows (Task 33) — until then the window closes.
+                // two asking decisions keep the window open and ask the user first.
                 let decision = self.ui.with_model(close_policy::decide);
-                if decision != CloseDecision::CloseNow {
-                    tracing::debug!(?decision, "the window closes without asking");
+                match decision {
+                    CloseDecision::CloseNow => {}
+                    CloseDecision::AskSaveOrDiscard => {
+                        meta.consume();
+                        self.signals.pending.set(Some(PendingAction::Quit));
+                        self.signals.screen.set(Screen::ConfirmUnsaved);
+                    }
+                    CloseDecision::AskJobsRunning => {
+                        meta.consume();
+                        self.ui.set_status(
+                            Severity::Warning,
+                            "Wait for the running jobs to finish, then close the window again.",
+                        );
+                    }
                 }
             }
         });
+
+        if close_now {
+            // The window closes for real: the project is saved or closed already, so the
+            // close policy lets it go this time.
+            cx.emit(WindowEvent::WindowClose);
+        }
     }
+}
+
+/// Where the file chooser starts: the folder of the open project, or the setting.
+fn projects_dir(model: &AppModel) -> Option<PathBuf> {
+    model
+        .project
+        .as_ref()
+        .and_then(|project| project.path.as_ref())
+        .and_then(|path| path.parent())
+        .map(Path::to_path_buf)
+        .or_else(|| model.settings.projects_dir.clone())
 }
 
 /// Carries out one action.
@@ -545,15 +811,19 @@ pub(crate) fn run_action(ui: &Ui, signals: &Signals, action: UiAction) {
             let command = ui.with_model(shortcuts::toggle_play);
             ui.send(command);
         }
-        UiAction::OpenProject => open_project(ui),
+        UiAction::OpenProject => {
+            // The panel holds the folder chooser and the recent list.
+            signals.locked.set(None);
+            signals.screen.set(Screen::OpenProject);
+        }
         UiAction::ImportStems => import_stems(ui),
         UiAction::ExportMix => export_mix(ui),
         // The flows that arrive with the project and plugin screens.
         UiAction::NewProject => {
-            ui.set_status(
-                Severity::Info,
-                "Creating a new project is not available yet.",
-            );
+            // The panel holds the name, the folder and the sample rate.
+            signals.form_error.set(String::new());
+            signals.name_error.set(String::new());
+            signals.screen.set(Screen::NewProject);
         }
         UiAction::OpenPlugins => {
             // The panel is over the shell, and the list is asked for once: the catalog
@@ -566,54 +836,43 @@ pub(crate) fn run_action(ui: &Ui, signals: &Signals, action: UiAction) {
             ui.set_status(Severity::Info, "The settings are not available yet.");
         }
         UiAction::OpenLegacyImport => {
-            ui.set_status(
-                Severity::Info,
-                "Importing an old project is not available yet.",
-            );
+            signals.screen.set(Screen::Legacy);
         }
     }
-}
-
-/// Asks for a project folder and opens it.
-fn open_project(ui: &Ui) {
-    let start = ui.with_model(|model| {
-        model
-            .project
-            .as_ref()
-            .and_then(|project| project.path.as_ref())
-            .and_then(|path| path.parent())
-            .map(Path::to_path_buf)
-    });
-    let Some(path) = ui.dialogs().pick_folder("Open a project", start.as_deref()) else {
-        return;
-    };
-    ui.send(Command::OpenProject {
-        path,
-        read_only: false,
-    });
 }
 
 /// Asks for audio files and imports them into the open project.
 fn import_stems(ui: &Ui) {
     let files = ui.dialogs().pick_files("Import audio", None);
-    if files.is_empty() {
+    let Some(command) = flows::import_command(files) else {
         return;
-    }
-    ui.send(Command::ImportStems(files));
+    };
+    ui.send(command);
 }
 
 /// Asks where the mix should be written and renders it there.
+///
+/// The name the chooser suggests is the name of the project, and the export defaults are
+/// the ones of the settings.
 fn export_mix(ui: &Ui) {
-    let Some(path) = ui.dialogs().save_file("Export the mix", "mix.wav", None) else {
+    let (suggested, start) = ui.with_model(|model| {
+        let start = model
+            .project
+            .as_ref()
+            .and_then(|project| project.path.as_ref())
+            .map(|path| path.join("exports"));
+        (flows::suggested_export_name(model), start)
+    });
+    let Some(path) = ui
+        .dialogs()
+        .save_file("Export the mix", &suggested, start.as_deref())
+    else {
         return;
     };
-    ui.send(Command::ExportMix(Box::new(ExportRequest {
-        path,
-        format: ExportFormat::Float32,
-        mode: ExportMode::Peak,
-        target_lufs: -23.0,
-        ceiling_db: -1.0,
-    })));
+    let Some(command) = ui.with_model(|model| flows::export_command(model, path)) else {
+        return;
+    };
+    ui.send(command);
 }
 
 /// The key the app binds, if any.
