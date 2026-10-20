@@ -8,6 +8,7 @@ mod effects;
 mod export;
 mod history;
 mod import;
+mod legacy;
 mod lifecycle;
 mod mix;
 
@@ -24,6 +25,7 @@ use crate::error::AppError;
 use crate::event::Event;
 use crate::history::History;
 use crate::job_ports::{JobId, JobKind, JobRunner, MixExporter, StemImporter};
+use crate::legacy_ports::LegacyScanner;
 use crate::pipeline::CommandHandler;
 use crate::ports::PortError;
 use crate::storage_ports::{
@@ -53,6 +55,8 @@ pub struct SessionHandler<E> {
     importer: Option<Arc<dyn StemImporter>>,
     /// The exporter that renders the mix to a file.
     exporter: Option<Arc<dyn MixExporter>>,
+    /// The scanner that looks at an old project folder.
+    legacy: Option<Box<dyn LegacyScanner>>,
     /// Bumped by every open and close; a job result from an older epoch is dropped.
     epoch: u64,
     /// The jobs that are running, and the epoch they belong to.
@@ -155,6 +159,7 @@ impl<E: AudioEngine> SessionHandler<E> {
             jobs: None,
             importer: None,
             exporter: None,
+            legacy: None,
             epoch: 0,
             in_flight: HashMap::new(),
             removed_audio: BTreeSet::new(),
@@ -189,6 +194,15 @@ impl<E: AudioEngine> SessionHandler<E> {
     /// plugin instances of an export are never shared with the live engine.
     pub fn with_exporter(mut self, exporter: Arc<dyn MixExporter>) -> Self {
         self.exporter = Some(exporter);
+        self
+    }
+
+    /// A handler that imports old projects with `scanner`.
+    ///
+    /// The scanner only looks at the old project; the session creates the new project and
+    /// copies the audio through the ordinary import jobs.
+    pub fn with_legacy(mut self, scanner: Box<dyn LegacyScanner>) -> Self {
+        self.legacy = Some(scanner);
         self
     }
 
@@ -307,6 +321,7 @@ impl<E: AudioEngine> SessionHandler<E> {
             | Command::RenameStem { .. }
             | Command::JobUpdate(_)
             | Command::CancelJob(_) => self.handle_import(command),
+            Command::ImportLegacyProject { .. } => self.import_legacy(command),
             Command::ExportMix(request) => self.export_mix(request),
             other => Err(AppError::Port {
                 port: "SessionHandler",
@@ -321,10 +336,11 @@ mod tests {
     use super::*;
     use crate::engine_ports::EffectParam;
     use crate::fakes::{
-        EngineCall, FakeCacheLocation, FakeEngine, FakeJobRunner, FakeMixExporter,
-        FakeProjectRepository, FakeStemImporter, RepositoryCall,
+        EngineCall, FakeCacheLocation, FakeEngine, FakeJobRunner, FakeLegacyScanner,
+        FakeMixExporter, FakeProjectRepository, FakeStemImporter, RepositoryCall,
     };
     use crate::job_ports::{JobEvent, JobId, JobKind};
+    use crate::legacy_ports::{ImportReport, LegacyPlan, SkippedItem};
     use crate::storage_ports::{OpenMode, OpenedProject, StorageError};
     use infamous_domain::{
         BusId, CacheKey, ChainSection, ChainTarget, Channels, EffectKind, EffectSlot, EffectState,
@@ -2264,5 +2280,125 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The plan of a legacy project that holds `files`.
+    fn plan(files: &[&str]) -> LegacyPlan {
+        LegacyPlan {
+            name: ProjectName::new("Old Song").unwrap(),
+            audio_files: files
+                .iter()
+                .map(|f| PathBuf::from(format!("/old/Old Song/{f}")))
+                .collect(),
+            report: ImportReport {
+                carried: files.iter().map(|f| (*f).to_owned()).collect(),
+                skipped: vec![SkippedItem {
+                    item: "beats.json".into(),
+                    reason: "tempo data waits for the tempo sub-project".into(),
+                }],
+            },
+        }
+    }
+
+    /// A handler that can import a legacy project.
+    fn legacy_session(
+        plan: LegacyPlan,
+    ) -> (
+        SessionHandler<FakeEngine>,
+        FakeProjectRepository,
+        FakeJobRunner,
+        FakeLegacyScanner,
+    ) {
+        let repo = FakeProjectRepository::new();
+        let runner = FakeJobRunner::new();
+        let scanner = FakeLegacyScanner::new(plan);
+        let h = SessionHandler::new(FakeEngine::new())
+            .with_repository(Box::new(repo.clone()))
+            .with_jobs(Rc::new(runner.clone()), Arc::new(FakeStemImporter::new()))
+            .with_legacy(Box::new(scanner.clone()));
+        (h, repo, runner, scanner)
+    }
+
+    /// The command that imports the old project in `/old/Old Song`.
+    fn legacy_command() -> Command {
+        Command::ImportLegacyProject {
+            source: PathBuf::from("/old/Old Song"),
+            parent: PathBuf::from("/music"),
+            sample_rate: SampleRate(48_000),
+        }
+    }
+
+    #[test]
+    fn a_legacy_import_creates_a_project_queues_the_audio_and_reports() {
+        let (mut h, repo, runner, scanner) = legacy_session(plan(&["kick.wav", "snare.wav"]));
+        let events = run(&mut h, legacy_command()).unwrap();
+        assert!(
+            matches!(&events[0], Event::ProjectOpened { path, .. } if path == &PathBuf::from("/music/Old Song.infamous"))
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::JobStarted { .. }))
+                .count(),
+            2
+        );
+        assert!(
+            matches!(events.last(), Some(Event::LegacyReport { report, .. }) if report.skipped.len() == 1)
+        );
+        assert_eq!(scanner.scanned(), vec![PathBuf::from("/old/Old Song")]);
+        assert_eq!(
+            repo.calls(),
+            vec![RepositoryCall::Create(PathBuf::from("/music"))]
+        );
+        assert_eq!(h.project().unwrap().name().as_str(), "Old Song");
+        // the audio arrives as ordinary undoable imports
+        finish_next(&mut h, &runner);
+        finish_next(&mut h, &runner);
+        assert_eq!(h.project().unwrap().stems().len(), 2);
+    }
+
+    #[test]
+    fn a_project_without_audio_still_opens_and_reports() {
+        let (mut h, _, runner, _) = legacy_session(plan(&[]));
+        let events = run(&mut h, legacy_command()).unwrap();
+        assert!(runner.pending_labels().is_empty());
+        assert!(matches!(events.last(), Some(Event::LegacyReport { .. })));
+    }
+
+    #[test]
+    fn a_scan_failure_changes_nothing() {
+        let (mut h, repo, _, scanner) = legacy_session(plan(&["a.wav"]));
+        scanner.fail_with("not an infamous-audio project");
+        assert_eq!(
+            run(&mut h, legacy_command()),
+            Err(AppError::Port {
+                port: "LegacyScanner",
+                message: "not an infamous-audio project".into()
+            })
+        );
+        assert!(repo.calls().is_empty());
+        assert!(h.project().is_none());
+    }
+
+    #[test]
+    fn a_legacy_import_over_unsaved_changes_is_refused_before_scanning() {
+        let (mut h, _, _, scanner) = legacy_session(plan(&["a.wav"]));
+        new_project(&mut h);
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        assert_eq!(run(&mut h, legacy_command()), Err(AppError::UnsavedChanges));
+        assert!(scanner.scanned().is_empty());
+    }
+
+    #[test]
+    fn an_existing_destination_is_an_error() {
+        let (mut h, repo, _, _) = legacy_session(plan(&["a.wav"]));
+        repo.fail_with(StorageError::Exists {
+            path: PathBuf::from("/music/Old Song.infamous"),
+        });
+        assert!(matches!(
+            run(&mut h, legacy_command()),
+            Err(AppError::Storage(StorageError::Exists { .. }))
+        ));
+        assert!(h.project().is_none());
     }
 }

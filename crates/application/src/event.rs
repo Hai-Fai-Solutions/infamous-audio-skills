@@ -11,6 +11,7 @@ use infamous_units::FrameCount;
 use crate::diagnostics::{LogQueryResult, LogSettings};
 use crate::engine_ports::{EffectParam, EngineHealth};
 use crate::job_ports::{JobId, JobKind};
+use crate::legacy_ports::ImportReport;
 use crate::plugin_ports::PluginInfo;
 use crate::render_mix::RenderOutcome;
 
@@ -205,5 +206,12 @@ pub enum Event {
         path: PathBuf,
         /// What the render measured.
         outcome: RenderOutcome,
+    },
+    /// An old project was imported: what was carried over and what was left behind.
+    LegacyReport {
+        /// The old project folder that was read.
+        source: PathBuf,
+        /// What was carried over and what was left behind.
+        report: ImportReport,
     },
 }
