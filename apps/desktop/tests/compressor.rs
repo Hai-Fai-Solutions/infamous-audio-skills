@@ -118,6 +118,7 @@ fn the_bundled_compressor_can_be_hosted_and_tuned() {
         paths: Paths::under(root.path()),
         fake_audio: true,
         allow_third_party_override: None,
+        writer: None,
     })
     .unwrap();
 

@@ -21,14 +21,29 @@ fn temp_name(path: &Path) -> PathBuf {
 
 /// Writes `bytes` to a temporary file next to `path`, syncs it and renames it over `path`.
 ///
+/// The write is given up when `still_wanted` says so, and the question is asked right
+/// before the rename: a write that was cancelled in the meantime — the project was
+/// saved while the autosave was on its way — must not land, or it would be newer than
+/// the project that replaced it.
+///
 /// On any failure the temporary file is removed and `path` is untouched: a save that fails
 /// never destroys what was there before.
-pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_atomic(
+    path: &Path,
+    bytes: &[u8],
+    still_wanted: impl Fn() -> bool,
+) -> std::io::Result<()> {
     let temp = temp_name(path);
     let result = (|| {
         let mut file = File::create(&temp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
+        if !still_wanted() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "the write was cancelled",
+            ));
+        }
         fs::rename(&temp, path)
     })();
     if result.is_err() {
@@ -59,9 +74,24 @@ mod tests {
     fn a_write_replaces_the_file_and_leaves_no_temporary_behind() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.json");
-        write_atomic(&path, b"one").unwrap();
-        write_atomic(&path, b"two").unwrap();
+        write_atomic(&path, b"one", || true).unwrap();
+        write_atomic(&path, b"two", || true).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("a.json")]);
+    }
+
+    /// A write that is cancelled in the meantime does not land.
+    #[test]
+    fn a_cancelled_write_leaves_the_file_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.json");
+        write_atomic(&path, b"one", || true).unwrap();
+        assert!(write_atomic(&path, b"two", || false).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"one");
         let names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name())
@@ -72,7 +102,7 @@ mod tests {
     #[test]
     fn a_write_into_a_missing_directory_fails_cleanly() {
         let dir = tempfile::tempdir().unwrap();
-        assert!(write_atomic(&dir.path().join("no/such/dir/a.json"), b"x").is_err());
+        assert!(write_atomic(&dir.path().join("no/such/dir/a.json"), b"x", || true).is_err());
     }
 
     #[test]

@@ -34,13 +34,14 @@ use infamous_application::{
     AppError, Application, Clock, Command, DiagnosticsHandler, Event, JobId, JobRunner, JobSpec,
     LogSettings, Metrics, MetricsMiddleware, MixExporter, Pipeline, PluginHandler, PluginLocator,
     RouterHandler, SessionHandler, SettingsHandler, SourceOpener, StemImporter, TelemetrySnapshot,
-    TracingMiddleware,
+    TracingMiddleware, WriteQueue,
 };
 use infamous_domain::AppSettings;
 
 use crate::catalog::SharedCatalog;
 use crate::export::OfflineMixExporter;
 use crate::paths::Paths;
+use crate::writer::ThreadWriter;
 
 /// How the composition root is built.
 pub struct Options {
@@ -50,6 +51,11 @@ pub struct Options {
     pub fake_audio: bool,
     /// Overrides the "load third-party plugins" setting; `None` keeps the stored one.
     pub allow_third_party_override: Option<bool>,
+    /// The writer the app writes its files through.
+    ///
+    /// `None` gives the app a writer thread of its own. A test hands in a writer that
+    /// is slow, to show that the tick does not wait for the disk.
+    pub writer: Option<Arc<dyn WriteQueue>>,
 }
 
 /// The running application and everything the window needs.
@@ -89,6 +95,16 @@ pub struct Runtime {
     logging: LoggingRuntime,
     /// The metrics the engine's health is recorded on.
     metrics: OtelMetrics,
+    /// The writer the files of the app go through.
+    ///
+    /// The tick only arms a write; the writer carries it out on a thread of its own,
+    /// because an `fsync` on a slow disk takes as long as it takes.
+    writer: Arc<dyn WriteQueue>,
+    /// The writer thread, when this runtime made one.
+    ///
+    /// It is joined when the runtime goes away: a thread that is left behind would keep
+    /// the app from exiting. It is never read: it is held for its drop.
+    _writer_thread: Option<ThreadWriter>,
     /// The guard that keeps this runtime's own subscriber installed for its thread, when
     /// the process-wide one was already taken. It is never read: it is held for its drop.
     _subscriber: Option<tracing::dispatcher::DefaultGuard>,
@@ -203,6 +219,7 @@ pub fn build(options: Options) -> anyhow::Result<Runtime> {
         paths,
         fake_audio,
         allow_third_party_override,
+        writer,
     } = options;
     let mut notices = Vec::new();
 
@@ -305,13 +322,37 @@ pub fn build(options: Options) -> anyhow::Result<Runtime> {
         settings: settings.clone(),
     };
 
+    // The writer: the files the app produces are written on a thread of its own, so the
+    // tick of the window never waits for an `fsync`.
+    let (writer, writer_thread) = match writer {
+        Some(writer) => (writer, None),
+        None => {
+            let thread = ThreadWriter::new();
+            let queue = thread.queue();
+            (queue, Some(thread))
+        }
+    };
+
     let (app, telemetry, metrics, fake_backend) = if fake_audio {
         let backend = FakeBackend::new(vec![48_000], 48_000);
-        let (app, telemetry, metrics) = assemble(backend.clone(), config, registry, opener, &parts);
+        let (app, telemetry, metrics) = assemble(
+            backend.clone(),
+            config,
+            registry,
+            opener,
+            &parts,
+            Arc::clone(&writer),
+        );
         (app, telemetry, metrics, Some(backend))
     } else {
-        let (app, telemetry, metrics) =
-            assemble(CpalBackend::default(), config, registry, opener, &parts);
+        let (app, telemetry, metrics) = assemble(
+            CpalBackend::default(),
+            config,
+            registry,
+            opener,
+            &parts,
+            Arc::clone(&writer),
+        );
         (app, telemetry, metrics, None)
     };
 
@@ -327,6 +368,8 @@ pub fn build(options: Options) -> anyhow::Result<Runtime> {
         catalog,
         logging,
         metrics,
+        writer,
+        _writer_thread: writer_thread,
         _subscriber: subscriber,
     }; // The runtime is alive: the last one out closes the process-wide logging.
     LIVE_RUNTIMES.fetch_add(1, Ordering::SeqCst);
@@ -340,13 +383,16 @@ fn assemble<B: AudioBackend + 'static>(
     registry: EffectRegistry,
     opener: Arc<dyn SourceOpener>,
     parts: &Parts,
+    writer: Arc<dyn WriteQueue>,
 ) -> (Application, EngineTelemetryHandle, OtelMetrics) {
     // The engine is created here, on the main thread: its CLAP plugin instances belong to
     // this thread for their whole life.
     let engine = NativeEngine::new(config, Arc::new(registry), opener, backend);
     let telemetry = engine.telemetry();
     let session = SessionHandler::new(engine)
-        .with_repository(Box::new(FolderRepository::new(env!("CARGO_PKG_VERSION"))))
+        .with_repository(Box::new(
+            FolderRepository::new(env!("CARGO_PKG_VERSION")).with_writer(writer),
+        ))
         .with_cache_location(Arc::new(parts.store.clone()))
         .with_jobs(Rc::clone(&parts.jobs), Arc::clone(&parts.importer))
         .with_exporter(Arc::clone(&parts.exporter))
@@ -400,6 +446,14 @@ impl Runtime {
     /// The pump calls this once a second, with the snapshot it just read.
     pub fn record_health(&mut self, snapshot: &TelemetrySnapshot) {
         self.metrics.record_engine(&snapshot.health);
+    }
+
+    /// The writer the files of the app go through.
+    ///
+    /// The pump hands the writes to it and goes on: the write is carried out on a
+    /// thread of its own, because an `fsync` on a slow disk takes as long as it takes.
+    pub fn writer(&self) -> &Arc<dyn WriteQueue> {
+        &self.writer
     }
 
     /// Releases the catalog's claim on the plugin state.

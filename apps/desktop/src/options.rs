@@ -67,6 +67,7 @@ impl Cli {
             paths,
             fake_audio: self.fake_audio,
             allow_third_party_override: self.allow_third_party.then_some(true),
+            writer: None,
         }
     }
 }

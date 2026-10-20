@@ -108,6 +108,12 @@ pub trait ProjectRepository {
     fn save(&self, project: &Project) -> Result<(), StorageError>;
 
     /// Writes the autosave copy of `project` to the open folder.
+    ///
+    /// The call does not wait for the write: a repository that was given a
+    /// [`WriteQueue`] hands the write to it and returns, and the write is carried out
+    /// on a thread of its own. An `fsync` on a slow or network file system takes
+    /// hundreds of milliseconds, and the thread that owns the window must not wait for
+    /// that (spec S12).
     fn autosave(&self, project: &Project) -> Result<(), StorageError>;
 
     /// Releases the open project and its lock.
@@ -132,4 +138,42 @@ pub trait ProjectRepository {
 pub trait CacheLocation: Send + Sync {
     /// Points the store at `directory`; `None` when no project is open.
     fn use_directory(&self, directory: Option<PathBuf>);
+}
+
+/// A write that was prepared on one thread and is carried out on another.
+///
+/// Preparing a write must not touch the disk. Carrying it out may take a long time — an
+/// `fsync` on a slow or network file system takes hundreds of milliseconds, and a big
+/// project has a few files — so it must not run on the thread that keeps the window
+/// alive.
+pub trait PreparedWrite: Send {
+    /// What the write is, for the log and for the status line.
+    fn label(&self) -> &str;
+    /// Carries the write out. It may block for as long as the disk needs.
+    fn carry_out(&mut self) -> Result<(), StorageError>;
+}
+
+/// Hands prepared writes to a thread of its own.
+///
+/// The queue never waits: the caller prepares the write, hands it over and goes on.
+pub trait WriteQueue: Send + Sync {
+    /// Hands the write over. It never waits for the write.
+    fn enqueue(&self, write: Box<dyn PreparedWrite>);
+
+    /// The writes that failed since the last call.
+    ///
+    /// A write is carried out after the call that armed it, so its failure is only
+    /// known later: the caller asks for them the next time round.
+    fn take_failures(&self) -> Vec<WriteFailure> {
+        Vec::new()
+    }
+}
+
+/// A write that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteFailure {
+    /// What the write was.
+    pub label: String,
+    /// Why it failed.
+    pub reason: String,
 }

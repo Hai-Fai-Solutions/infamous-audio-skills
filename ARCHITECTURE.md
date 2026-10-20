@@ -191,7 +191,8 @@ UI event ─▶ Command ─▶ SessionHandler ─┬─ edits Project (domain, v
                                        └─ JobRunner (import, export)
 pump (30 Hz, main thread): JobRunner.poll ─▶ Command::JobUpdate ; EngineTelemetry ─▶ AppModel ;
                            NativeEngine.poll ─▶ events ; autosave timer ─▶ Command::Autosave ;
-                           status.json writer
+                           the status file and the autosave are armed, not written
+writer thread: the status file and the autosave copy — the `fsync` may take seconds
 ```
 
 A command that fails changes nothing: the edit is applied to a clone and committed after the
