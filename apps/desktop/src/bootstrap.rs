@@ -161,6 +161,22 @@ fn helper_file_name() -> String {
     format!("infamous-plugin-scan{}", std::env::consts::EXE_SUFFIX)
 }
 
+/// Where the scan helper is.
+///
+/// The helper ships next to the executable — `cargo xtask dist` puts it there — so that is
+/// the first place to look. A cargo *test* binary lives in `<profile>/deps/` while the
+/// helper is in `<profile>/`, so the folder above is the second place: without it a test
+/// could not host a real plugin.
+fn scan_helper(exe_dir: &Path) -> PathBuf {
+    let beside = exe_dir.join(helper_file_name());
+    if beside.is_file() {
+        return beside;
+    }
+    exe_dir
+        .parent()
+        .map_or_else(|| beside.clone(), |parent| parent.join(helper_file_name()))
+}
+
 /// Where the first-party bundles are.
 ///
 /// The rule is the CLI's: the bundles live in `<exe_dir>/plugins/`, but the layout
@@ -240,16 +256,21 @@ pub fn build(options: Options) -> anyhow::Result<Runtime> {
     // same file, so both see the same crash suspects (the ledger is guarded by a lease per
     // process). `Paths` names the platform's own ledger, so this is the platform's path for
     // the app — and the test's own folder for a test run, which keeps the test out of the
-    // user's home. The managed and the third-party folders stay where the platform says:
-    // they hold code, not state.
+    // user's home.
     dirs.state_file = paths.plugin_state_file.clone();
+    // The plugins the user installed live in the platform's own folder, so the app sees
+    // the ones the CLI installed. A test — and `--data-dir` — keeps them in its own folder,
+    // so that it never writes into the user's home.
+    if let Some(managed) = &paths.managed_plugins {
+        dirs.managed = managed.clone();
+    }
     let catalog = SharedCatalog(Arc::new(FolderCatalog::open(
         CatalogConfig {
             bundled_dir: bundled_dir(&paths),
             dirs,
             allow_third_party: settings.plugins.allow_third_party,
         },
-        Box::new(ProcessScanner::new(exe_dir.join(helper_file_name()))),
+        Box::new(ProcessScanner::new(scan_helper(&exe_dir))),
     )?));
     let locator: Arc<dyn PluginLocator> = Arc::new(catalog.clone());
 
@@ -400,5 +421,30 @@ impl Drop for Runtime {
         if LIVE_RUNTIMES.fetch_sub(1, Ordering::SeqCst) == 1 {
             self.logging.shutdown();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The helper ships next to the executable; a cargo test binary lives in
+    /// `<profile>/deps/` while the helper is in `<profile>/`.
+    #[test]
+    fn the_scan_helper_is_looked_for_next_to_the_executable_and_one_folder_above() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe_dir = dir.path().join("profile/deps");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+
+        // Nothing there yet: the folder above is the place to look.
+        assert_eq!(
+            scan_helper(&exe_dir),
+            dir.path().join("profile").join(helper_file_name())
+        );
+
+        // The helper beside the executable wins.
+        let beside = exe_dir.join(helper_file_name());
+        std::fs::write(&beside, b"").unwrap();
+        assert_eq!(scan_helper(&exe_dir), beside);
     }
 }

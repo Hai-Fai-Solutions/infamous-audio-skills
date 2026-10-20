@@ -27,6 +27,12 @@ pub struct Paths {
     /// A test that builds a runtime with [`Paths::under`] puts it in the test's own folder,
     /// so the test never writes into the user's home.
     pub plugin_state_file: PathBuf,
+    /// Where the plugins the user installed live.
+    ///
+    /// `None` means the platform's own folder: the CLI installs there too, and the app
+    /// must see the plugins the CLI installed. [`Paths::under`] puts them in the app's own
+    /// folder instead, so a test — and `--data-dir` — never writes into the user's home.
+    pub managed_plugins: Option<PathBuf>,
     /// The first-party `.clap` bundles and their manifest.
     pub bundled_plugins: PathBuf,
 }
@@ -50,6 +56,8 @@ impl Paths {
                 log_dir: home.join("Library/Logs/infamous-audio"),
                 status_file: support.join("status.json"),
                 plugin_state_file: support.join("plugins-state.json"),
+                // The platform's own folder: the CLI installs there too.
+                managed_plugins: None,
                 bundled_plugins,
             };
         }
@@ -63,6 +71,8 @@ impl Paths {
             // The platform's own ledger, where the CLI keeps it too: the crash list is
             // shared state between two binaries.
             plugin_state_file: config.join("infamous-audio/plugins-state.json"),
+            // The platform's own folder: the CLI installs there too.
+            managed_plugins: None,
             bundled_plugins,
         }
     }
@@ -74,6 +84,7 @@ impl Paths {
             log_dir: root.join("logs"),
             status_file: root.join("state/status.json"),
             plugin_state_file: root.join("state/plugins-state.json"),
+            managed_plugins: Some(root.join("managed")),
             bundled_plugins: root.join("plugins"),
         }
     }
@@ -160,6 +171,35 @@ mod tests {
         for path in [&p.settings_file, &p.log_dir, &p.status_file] {
             assert!(path.starts_with("/tmp/t"), "{path:?}");
         }
+        // The installed plugins too: a test must not write into the user's home.
+        let managed = p.managed_plugins.expect("a test folder holds them");
+        assert!(managed.starts_with("/tmp/t"), "{managed:?}");
+    }
+
+    /// The app keeps the plugins the user installed in the platform's own folder, because
+    /// the CLI installs there too and the app must see them.
+    #[test]
+    fn the_app_leaves_the_installed_plugins_where_the_platform_says() {
+        assert!(
+            Paths::for_os(
+                "linux",
+                Path::new("/home/me"),
+                &none(),
+                Path::new("/opt/ia")
+            )
+            .managed_plugins
+            .is_none()
+        );
+        assert!(
+            Paths::for_os(
+                "macos",
+                Path::new("/Users/me"),
+                &none(),
+                Path::new("/opt/ia")
+            )
+            .managed_plugins
+            .is_none()
+        );
     }
 
     /// The plugin catalogue's crash ledger is the platform's own ledger: the desktop app
