@@ -57,3 +57,6 @@ table in the **Log** (task, status, commit, note) — the table is the initial s
 ## Log
 
 (append below: `- <date> — Task N <status> at <commit>: <note>`)
+
+- 2026-10-20 — Task 0 done at ecb413f (merged 760f548): API inventory written; 6 task files corrected (Vizia fork path, EffectParam f64, fakes/feature, SliderTrack names, Ticker, PluginRestartFailed/plugin_failures/update_available).
+- 2026-10-20 — Task 0 done at a9b2bef (merged b9a8277, round-1 review fixes): inventory corrected (Vizia registry copy exists, Popover is in-window, save_dialog example is a separate window, 6 line numbers, EventContext::modifiers); task-25/29/30 corrected (PluginDirs::for_os Result, ValueRange::UNIT/ValueFormat::Percent, Meter::new takes 4 args).
