@@ -1,0 +1,38 @@
+//! Loading a graph and changing a stem's mixer state.
+
+use infamous_domain::{GraphSpec, Project, StemId, StemMix};
+
+use super::{SessionHandler, port};
+use crate::engine_ports::AudioEngine;
+use crate::error::AppError;
+use crate::event::Event;
+
+impl<E: AudioEngine> SessionHandler<E> {
+    /// `LoadGraph`: plays `spec` as an unsaved project.
+    pub(super) fn load_graph(&mut self, spec: &GraphSpec) -> Result<Vec<Event>, AppError> {
+        spec.validate()?;
+        // The project is built first: `Project::from_graph` refuses an invalid graph, and a
+        // refused graph must not reach the engine.
+        let project = Project::from_graph(spec)?;
+        self.engine.load(spec).map_err(port)?;
+        self.project = Some(project);
+        Ok(vec![Event::GraphLoaded {
+            stems: spec.stems.len(),
+        }])
+    }
+
+    /// Applies `change` to a stem's mix: validate, tell the engine, then commit.
+    pub(super) fn update_mix(
+        &mut self,
+        stem: StemId,
+        change: impl FnOnce(&mut StemMix),
+    ) -> Result<Vec<Event>, AppError> {
+        let project = self.project.as_mut().ok_or(AppError::UnknownStem(stem))?;
+        let mut mix = project.stem(stem).ok_or(AppError::UnknownStem(stem))?.mix;
+        change(&mut mix);
+        Project::check_mix(stem, &mix)?;
+        self.engine.set_mix(stem, &mix).map_err(port)?;
+        project.set_mix(stem, mix)?;
+        Ok(vec![Event::MixChanged { stem, mix }])
+    }
+}

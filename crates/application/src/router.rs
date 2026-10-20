@@ -29,7 +29,7 @@ impl<D: CommandHandler, E: CommandHandler, P: CommandHandler> CommandHandler
     fn handle(&mut self, id: CommandId, command: &Command) -> Result<Vec<Event>, AppError> {
         match command.target() {
             CommandTarget::Diagnostics => self.diagnostics.handle(id, command),
-            CommandTarget::Engine => self.engine.handle(id, command),
+            CommandTarget::Session => self.engine.handle(id, command),
             CommandTarget::Plugins => self.plugins.handle(id, command),
         }
     }
@@ -39,7 +39,7 @@ impl<D: CommandHandler, E: CommandHandler, P: CommandHandler> CommandHandler
 mod tests {
     use super::*;
     use crate::fakes::{CatalogCall, FakeEngine, FakeLogControl, FakeLogStore, FakePluginCatalog};
-    use crate::{DiagnosticsHandler, EngineHandler, LogSettings, PluginHandler};
+    use crate::{DiagnosticsHandler, LogSettings, PluginHandler, SessionHandler};
     use std::path::PathBuf;
 
     #[test]
@@ -48,7 +48,7 @@ mod tests {
         let engine = FakeEngine::new();
         let mut router = RouterHandler::new(
             DiagnosticsHandler::new(control, FakeLogStore::default()),
-            EngineHandler::new(engine.clone()),
+            SessionHandler::new(engine.clone()),
             PluginHandler::new(FakePluginCatalog::default()),
         );
         let events = router
@@ -69,7 +69,7 @@ mod tests {
                 FakeLogControl::new(LogSettings::with_directory(PathBuf::from("/logs"))),
                 FakeLogStore::default(),
             ),
-            EngineHandler::new(FakeEngine::new()),
+            SessionHandler::new(FakeEngine::new()),
             PluginHandler::new(catalog),
         );
         let events = router
