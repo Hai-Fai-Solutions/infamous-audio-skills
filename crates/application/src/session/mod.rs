@@ -6,7 +6,11 @@
 
 mod effects;
 mod history;
+mod lifecycle;
 mod mix;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use infamous_domain::Project;
 
@@ -17,12 +21,82 @@ use crate::event::Event;
 use crate::history::History;
 use crate::pipeline::CommandHandler;
 use crate::ports::PortError;
+use crate::storage_ports::{
+    CacheLocation, OpenMode, OpenedProject, ProjectRepository, StorageError,
+};
 
 /// Holds the open project and drives the engine.
 pub struct SessionHandler<E> {
     engine: E,
     project: Option<Project>,
     history: History,
+    /// The storage the project folder lives in.
+    repository: Box<dyn ProjectRepository>,
+    /// Where the source store finds the audio of the open project.
+    cache: Option<Arc<dyn CacheLocation>>,
+    /// The folder of the open project; `None` for an anonymous project.
+    path: Option<PathBuf>,
+    /// The project as it was last written; `None` when it was never written.
+    saved: Option<Project>,
+    /// Whether the open project may not be written.
+    read_only: bool,
+    /// Whether the last command saw unsaved changes.
+    last_dirty: bool,
+}
+
+/// The storage of a session that has none: every call fails.
+#[derive(Debug, Default)]
+struct NoRepository;
+
+impl NoRepository {
+    /// The error every call reports.
+    fn error() -> StorageError {
+        StorageError::Io {
+            path: PathBuf::new(),
+            reason: "no project storage is configured".into(),
+        }
+    }
+}
+
+impl ProjectRepository for NoRepository {
+    fn create(&self, _parent: &Path, _project: &Project) -> Result<PathBuf, StorageError> {
+        Err(Self::error())
+    }
+
+    fn open(
+        &self,
+        _path: &Path,
+        _mode: OpenMode,
+        _recover: bool,
+    ) -> Result<OpenedProject, StorageError> {
+        Err(Self::error())
+    }
+
+    fn save(&self, _project: &Project) -> Result<(), StorageError> {
+        Err(Self::error())
+    }
+
+    fn autosave(&self, _project: &Project) -> Result<(), StorageError> {
+        Err(Self::error())
+    }
+
+    fn close(&self) {}
+
+    fn audio_dir(&self) -> Result<PathBuf, StorageError> {
+        Err(Self::error())
+    }
+
+    fn cache_dir(&self) -> Result<PathBuf, StorageError> {
+        Err(Self::error())
+    }
+
+    fn resolve_audio(&self, _relative: &str) -> Result<PathBuf, StorageError> {
+        Err(Self::error())
+    }
+
+    fn remove_audio(&self, _relative: &str) -> Result<(), StorageError> {
+        Err(Self::error())
+    }
 }
 
 /// Maps an engine failure to the error a command returns.
@@ -40,12 +114,35 @@ impl<E: AudioEngine> SessionHandler<E> {
             engine,
             project: None,
             history: History::new(),
+            repository: Box::new(NoRepository),
+            cache: None,
+            path: None,
+            saved: None,
+            read_only: false,
+            last_dirty: false,
         }
+    }
+
+    /// A handler that keeps its projects in `repository`.
+    pub fn with_repository(mut self, repository: Box<dyn ProjectRepository>) -> Self {
+        self.repository = repository;
+        self
+    }
+
+    /// A handler that tells the source store where the audio of the open project lives.
+    pub fn with_cache_location(mut self, cache: Arc<dyn CacheLocation>) -> Self {
+        self.cache = Some(cache);
+        self
     }
 
     /// The open project, if any.
     pub fn project(&self) -> Option<&Project> {
         self.project.as_ref()
+    }
+
+    /// A folder is attached and the project differs from the last saved copy.
+    pub fn is_dirty(&self) -> bool {
+        self.path.is_some() && self.saved.as_ref() != self.project.as_ref()
     }
 
     /// The state to record if the coming edit succeeds; none while a gesture records for us.
@@ -81,6 +178,21 @@ impl<E: AudioEngine> SessionHandler<E> {
 
 impl<E: AudioEngine> CommandHandler for SessionHandler<E> {
     fn handle(&mut self, _id: CommandId, command: &Command) -> Result<Vec<Event>, AppError> {
+        let mut events = self.dispatch(command)?;
+        // The dirty flag is read after the command: a command that failed changed nothing, and
+        // an anonymous project is never dirty, so its events stay as they were.
+        let dirty = self.is_dirty();
+        if dirty != self.last_dirty {
+            self.last_dirty = dirty;
+            events.push(Event::DirtyChanged(dirty));
+        }
+        Ok(events)
+    }
+}
+
+impl<E: AudioEngine> SessionHandler<E> {
+    /// Runs one command: every arm is a command the session answers.
+    fn dispatch(&mut self, command: &Command) -> Result<Vec<Event>, AppError> {
         match command {
             Command::LoadGraph(spec) => self.load_graph(spec),
             Command::SetTrim { stem, trim } => self.update_mix(*stem, |m| m.trim = *trim),
@@ -127,6 +239,12 @@ impl<E: AudioEngine> CommandHandler for SessionHandler<E> {
             | Command::SetEffectBypass { .. }
             | Command::SetEffectParam { .. }
             | Command::GetEffectParams(_) => self.handle_effect(command),
+            Command::NewProject { .. }
+            | Command::OpenProject { .. }
+            | Command::OpenRecovered { .. }
+            | Command::SaveProject
+            | Command::CloseProject { .. }
+            | Command::Autosave => self.handle_lifecycle(command),
             other => Err(AppError::Port {
                 port: "SessionHandler",
                 message: format!("not a session command: {}", other.kind()),
@@ -139,12 +257,18 @@ impl<E: AudioEngine> CommandHandler for SessionHandler<E> {
 mod tests {
     use super::*;
     use crate::engine_ports::EffectParam;
-    use crate::fakes::{EngineCall, FakeEngine};
+    use crate::fakes::{
+        EngineCall, FakeCacheLocation, FakeEngine, FakeProjectRepository, RepositoryCall,
+    };
+    use crate::storage_ports::{OpenMode, OpenedProject, StorageError};
     use infamous_domain::{
         BusId, CacheKey, ChainSection, ChainTarget, Channels, EffectKind, EffectSlot, EffectState,
-        GraphError, GraphSpec, ProjectError, SlotId, StemId, StemMix, StemSpec, TimeMap,
+        GraphError, GraphSpec, Project, ProjectError, ProjectName, SlotId, StemId, StemMix,
+        StemSpec, TimeMap,
     };
     use infamous_units::{Db, FrameCount, SampleRate};
+    use std::path::PathBuf;
+    use std::sync::Arc;
 
     /// A stem with the given id.
     fn stem(id: u32) -> StemSpec {
@@ -953,5 +1077,419 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    fn session() -> (
+        SessionHandler<FakeEngine>,
+        FakeEngine,
+        FakeProjectRepository,
+    ) {
+        let engine = FakeEngine::new();
+        let repo = FakeProjectRepository::new();
+        let h = SessionHandler::new(engine.clone()).with_repository(Box::new(repo.clone()));
+        (h, engine, repo)
+    }
+
+    fn new_project(h: &mut SessionHandler<FakeEngine>) -> Vec<Event> {
+        run(
+            h,
+            Command::NewProject {
+                name: ProjectName::new("Song").unwrap(),
+                parent: PathBuf::from("/music"),
+                sample_rate: SampleRate(48_000),
+            },
+        )
+        .unwrap()
+    }
+
+    fn opened(autosave_newer: bool, read_only: bool) -> OpenedProject {
+        let mut p = Project::new(ProjectName::new("Old").unwrap(), SampleRate(44_100));
+        p.add_stem("kick".into(), infamous_domain::StemSource::default())
+            .unwrap();
+        OpenedProject {
+            project: p,
+            path: PathBuf::from("/music/Old.infamous"),
+            read_only,
+            autosave_newer,
+        }
+    }
+
+    #[test]
+    fn a_new_project_is_created_on_disk_and_loaded_clean() {
+        let (mut h, engine, repo) = session();
+        let events = new_project(&mut h);
+        assert!(
+            matches!(&events[0], Event::ProjectOpened { path, read_only: false, .. } if path == &PathBuf::from("/music/Song.infamous"))
+        );
+        assert!(!events.iter().any(|e| matches!(e, Event::DirtyChanged(_))));
+        assert_eq!(
+            repo.calls(),
+            vec![RepositoryCall::Create(PathBuf::from("/music"))]
+        );
+        assert!(
+            matches!(engine.calls().last(), Some(EngineCall::Load(g)) if g.stems.is_empty() && g.sample_rate == SampleRate(48_000))
+        );
+    }
+
+    #[test]
+    fn the_cache_follows_the_open_project() {
+        let engine = FakeEngine::new();
+        let repo = FakeProjectRepository::new();
+        let cache = FakeCacheLocation::new();
+        let mut h = SessionHandler::new(engine)
+            .with_repository(Box::new(repo.clone()))
+            .with_cache_location(Arc::new(cache.clone()));
+        new_project(&mut h);
+        assert_eq!(cache.current(), Some(PathBuf::from("/fake/project/cache")));
+        run(
+            &mut h,
+            Command::CloseProject {
+                discard_changes: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(cache.current(), None);
+        assert_eq!(
+            cache.history(),
+            vec![Some(PathBuf::from("/fake/project/cache")), None]
+        );
+    }
+
+    #[test]
+    fn an_edit_makes_the_project_dirty_and_undoing_it_makes_it_clean_again() {
+        let (mut h, _, _) = session();
+        new_project(&mut h);
+        let events = run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        assert!(events.contains(&Event::DirtyChanged(true)));
+        let events = run(&mut h, Command::Undo).unwrap();
+        assert!(events.contains(&Event::DirtyChanged(false)));
+    }
+
+    #[test]
+    fn saving_writes_the_project_and_clears_dirty() {
+        let (mut h, _, repo) = session();
+        new_project(&mut h);
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        let events = run(&mut h, Command::SaveProject).unwrap();
+        assert_eq!(
+            events[0],
+            Event::ProjectSaved {
+                path: PathBuf::from("/music/Song.infamous")
+            }
+        );
+        assert!(events.contains(&Event::DirtyChanged(false)));
+        assert!(!repo.last_saved().unwrap().master().safety_limiter);
+        // saved again without changes: still clean, no flip
+        let again = run(&mut h, Command::SaveProject).unwrap();
+        assert!(!again.iter().any(|e| matches!(e, Event::DirtyChanged(_))));
+    }
+
+    #[test]
+    fn saving_captures_the_live_plugin_state() {
+        let engine = FakeEngine::new().with_effect_state(SlotId(1), b"live".to_vec());
+        let repo = FakeProjectRepository::new();
+        let mut h = SessionHandler::new(engine).with_repository(Box::new(repo.clone()));
+        new_project(&mut h);
+        run(
+            &mut h,
+            Command::AddEffect {
+                target: ChainTarget::Master,
+                kind: EffectKind("clap:x".into()),
+                index: None,
+            },
+        )
+        .unwrap();
+        run(&mut h, Command::SaveProject).unwrap();
+        let saved = repo.last_saved().unwrap();
+        assert_eq!(
+            saved.slot(SlotId(1)).unwrap().state,
+            Some(EffectState::new(b"live".to_vec()))
+        );
+    }
+
+    #[test]
+    fn a_missing_plugin_slot_keeps_its_state_through_a_save() {
+        let (mut h, _, repo) = session();
+        new_project(&mut h);
+        run(
+            &mut h,
+            Command::AddEffect {
+                target: ChainTarget::Master,
+                kind: EffectKind("clap:com.example.gone".into()),
+                index: None,
+            },
+        )
+        .unwrap();
+        let mut p = h.project().unwrap().clone();
+        p.set_slot_state(SlotId(1), Some(EffectState::new(vec![4, 5, 6])))
+            .unwrap();
+        h.project = Some(p);
+        run(&mut h, Command::SaveProject).unwrap();
+        assert_eq!(
+            repo.last_saved().unwrap().slot(SlotId(1)).unwrap().state,
+            Some(EffectState::new(vec![4, 5, 6]))
+        );
+    }
+
+    #[test]
+    fn a_failed_save_leaves_the_project_dirty() {
+        let (mut h, _, repo) = session();
+        new_project(&mut h);
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        repo.fail_with(StorageError::Io {
+            path: PathBuf::from("/music/Song.infamous"),
+            reason: "disk full".into(),
+        });
+        assert!(matches!(
+            run(&mut h, Command::SaveProject),
+            Err(AppError::Storage(StorageError::Io { .. }))
+        ));
+        repo.clear_failure();
+        // still dirty: a later save flips the flag
+        assert!(
+            run(&mut h, Command::SaveProject)
+                .unwrap()
+                .contains(&Event::DirtyChanged(false))
+        );
+    }
+
+    #[test]
+    fn closing_a_dirty_project_without_force_is_refused() {
+        let (mut h, _, repo) = session();
+        new_project(&mut h);
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        assert_eq!(
+            run(
+                &mut h,
+                Command::CloseProject {
+                    discard_changes: false
+                }
+            ),
+            Err(AppError::UnsavedChanges)
+        );
+        assert!(h.project().is_some());
+        let events = run(
+            &mut h,
+            Command::CloseProject {
+                discard_changes: true,
+            },
+        )
+        .unwrap();
+        assert!(events.contains(&Event::ProjectClosed));
+        assert!(h.project().is_none());
+        assert!(repo.calls().contains(&RepositoryCall::Close));
+    }
+
+    #[test]
+    fn closing_a_clean_project_needs_no_confirmation() {
+        let (mut h, _, _) = session();
+        new_project(&mut h);
+        assert!(
+            run(
+                &mut h,
+                Command::CloseProject {
+                    discard_changes: false
+                }
+            )
+            .unwrap()
+            .contains(&Event::ProjectClosed)
+        );
+    }
+
+    #[test]
+    fn closing_the_project_ends_the_gesture_and_forgets_the_history() {
+        let (mut h, _, _) = session();
+        new_project(&mut h);
+        run(&mut h, Command::BeginGesture).unwrap();
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        run(
+            &mut h,
+            Command::CloseProject {
+                discard_changes: true,
+            },
+        )
+        .unwrap();
+        new_project(&mut h);
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        // a one-step edit, not swallowed by the dead gesture
+        assert!(
+            run(&mut h, Command::Undo)
+                .unwrap()
+                .contains(&Event::HistoryChanged {
+                    can_undo: false,
+                    can_redo: true
+                })
+        );
+    }
+
+    #[test]
+    fn new_and_open_are_refused_over_unsaved_changes() {
+        let (mut h, _, repo) = session();
+        new_project(&mut h);
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        let before = repo.calls().len();
+        assert_eq!(
+            run(
+                &mut h,
+                Command::NewProject {
+                    name: ProjectName::new("B").unwrap(),
+                    parent: PathBuf::from("/m"),
+                    sample_rate: SampleRate(48_000)
+                }
+            ),
+            Err(AppError::UnsavedChanges)
+        );
+        assert_eq!(
+            run(
+                &mut h,
+                Command::OpenProject {
+                    path: PathBuf::from("/m/x.infamous"),
+                    read_only: false
+                }
+            ),
+            Err(AppError::UnsavedChanges)
+        );
+        // a graph would replace the open project, so it is refused as well
+        assert_eq!(
+            run(&mut h, Command::LoadGraph(spec())),
+            Err(AppError::UnsavedChanges)
+        );
+        assert_eq!(repo.calls().len(), before);
+    }
+
+    #[test]
+    fn opening_loads_the_project_and_offers_recovery_when_an_autosave_is_newer() {
+        let (mut h, engine, repo) = session();
+        repo.will_open(opened(true, false));
+        let events = run(
+            &mut h,
+            Command::OpenProject {
+                path: PathBuf::from("/music/Old.infamous"),
+                read_only: false,
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            &events[0],
+            Event::ProjectOpened {
+                read_only: false,
+                ..
+            }
+        ));
+        assert!(events.contains(&Event::RecoveryAvailable {
+            path: PathBuf::from("/music/Old.infamous")
+        }));
+        assert_eq!(h.project().unwrap().stems().len(), 1);
+        assert!(
+            matches!(engine.calls().last(), Some(EngineCall::Load(g)) if g.sample_rate == SampleRate(44_100))
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|e| matches!(e, Event::DirtyChanged(true)))
+        );
+    }
+
+    #[test]
+    fn a_recovered_project_counts_as_unsaved() {
+        let (mut h, _, repo) = session();
+        repo.will_open(opened(false, false));
+        let events = run(
+            &mut h,
+            Command::OpenRecovered {
+                path: PathBuf::from("/music/Old.infamous"),
+            },
+        )
+        .unwrap();
+        assert!(events.contains(&Event::DirtyChanged(true)));
+        assert!(repo.calls().contains(&RepositoryCall::Open {
+            path: PathBuf::from("/music/Old.infamous"),
+            mode: OpenMode::ReadWrite,
+            recover: true
+        }));
+    }
+
+    #[test]
+    fn a_read_only_project_cannot_be_saved() {
+        let (mut h, _, repo) = session();
+        repo.will_open(opened(false, true));
+        run(
+            &mut h,
+            Command::OpenProject {
+                path: PathBuf::from("/music/Old.infamous"),
+                read_only: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(run(&mut h, Command::SaveProject), Err(AppError::ReadOnly));
+    }
+
+    #[test]
+    fn a_failed_open_changes_nothing() {
+        let (mut h, engine, repo) = session();
+        new_project(&mut h);
+        repo.fail_with(StorageError::Locked {
+            path: PathBuf::from("/music/Old.infamous"),
+        });
+        let err = run(
+            &mut h,
+            Command::OpenProject {
+                path: PathBuf::from("/music/Old.infamous"),
+                read_only: false,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::Storage(StorageError::Locked { .. })
+        ));
+        assert_eq!(h.project().unwrap().name().as_str(), "Song");
+        // the storage refused before it opened anything: the open project is untouched
+        assert!(!repo.calls().contains(&RepositoryCall::Close));
+        // the engine refuses the new graph: the storage had already opened the new project,
+        // so it is closed again and nothing is left half-attached
+        repo.clear_failure();
+        repo.will_open(opened(false, false));
+        engine.fail_with("device lost");
+        let err = run(
+            &mut h,
+            Command::OpenProject {
+                path: PathBuf::from("/music/Old.infamous"),
+                read_only: false,
+            },
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            AppError::Port {
+                port: "AudioEngine",
+                ..
+            }
+        ));
+        assert!(repo.calls().contains(&RepositoryCall::Close));
+        assert!(h.project().is_none());
+    }
+
+    #[test]
+    fn autosave_writes_only_a_dirty_project() {
+        let (mut h, _, repo) = session();
+        new_project(&mut h);
+        assert!(run(&mut h, Command::Autosave).unwrap().is_empty());
+        assert!(repo.last_autosaved().is_none());
+        run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        assert_eq!(
+            run(&mut h, Command::Autosave).unwrap(),
+            vec![Event::Autosaved]
+        );
+        assert!(repo.last_autosaved().is_some());
+    }
+
+    #[test]
+    fn an_anonymous_project_is_never_dirty() {
+        let (mut h, _, _) = session();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        let events = run(&mut h, Command::SetSafetyLimiter(false)).unwrap();
+        assert!(!events.iter().any(|e| matches!(e, Event::DirtyChanged(_))));
+        assert_eq!(run(&mut h, Command::SaveProject), Err(AppError::NoProject));
     }
 }

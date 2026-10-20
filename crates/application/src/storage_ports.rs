@@ -1,0 +1,135 @@
+//! Ports for project storage: what a repository must offer to open, save and close a project.
+
+use std::path::{Path, PathBuf};
+
+use infamous_domain::Project;
+
+/// How a project folder is opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenMode {
+    /// The project may be edited and saved.
+    ReadWrite,
+    /// The project is only read; saving it is refused.
+    ReadOnly,
+}
+
+/// A project as it was opened from its folder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenedProject {
+    /// The project as it is stored.
+    pub project: Project,
+    /// The folder it lives in.
+    pub path: PathBuf,
+    /// Whether the folder may not be written.
+    pub read_only: bool,
+    /// Whether an autosave is newer than the stored project.
+    pub autosave_newer: bool,
+}
+
+/// Why a storage operation failed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StorageError {
+    /// Another instance holds the project's lock.
+    #[error("the project at {path} is locked by another instance")]
+    Locked {
+        /// The folder that is locked.
+        path: PathBuf,
+    },
+    /// There is no project at that path.
+    #[error("no project at {path}")]
+    NotFound {
+        /// The folder that was asked for.
+        path: PathBuf,
+    },
+    /// A project already exists at that path.
+    #[error("a project already exists at {path}")]
+    Exists {
+        /// The folder that is in the way.
+        path: PathBuf,
+    },
+    /// The file or folder cannot be read.
+    #[error("{path} cannot be read: {reason}")]
+    Unreadable {
+        /// The file or folder that could not be read.
+        path: PathBuf,
+        /// Why it could not be read.
+        reason: String,
+    },
+    /// The project was written by a newer version of the app.
+    #[error(
+        "the project uses format {found}, but only {supported} is supported (written by {written_by:?})"
+    )]
+    NewerFormat {
+        /// The format version the file carries.
+        found: u32,
+        /// The newest format version this build understands.
+        supported: u32,
+        /// What wrote the file, when the file says.
+        written_by: Option<String>,
+    },
+    /// A name read from a project file points outside the project folder.
+    #[error("{name} points outside the project folder")]
+    Escapes {
+        /// The offending name.
+        name: String,
+    },
+    /// There is no open project.
+    #[error("no project is open")]
+    NoProject,
+    /// The file or folder cannot be written.
+    #[error("{path} cannot be written: {reason}")]
+    Io {
+        /// The file or folder that could not be written.
+        path: PathBuf,
+        /// Why it could not be written.
+        reason: String,
+    },
+}
+
+/// What a project storage must offer the session.
+///
+/// A repository holds at most one open project at a time: `open` takes the new project's lock
+/// first and releases the previous one only when it succeeded, so a failed open leaves the
+/// project that was open before it untouched.
+pub trait ProjectRepository {
+    /// Creates a folder for `project` under `parent` and returns the folder's path.
+    fn create(&self, parent: &Path, project: &Project) -> Result<PathBuf, StorageError>;
+
+    /// Opens the project at `path`; `recover` asks for the autosave copy instead of the
+    /// stored project.
+    fn open(
+        &self,
+        path: &Path,
+        mode: OpenMode,
+        recover: bool,
+    ) -> Result<OpenedProject, StorageError>;
+
+    /// Writes `project` to the open folder, atomically, and removes the autosave.
+    fn save(&self, project: &Project) -> Result<(), StorageError>;
+
+    /// Writes the autosave copy of `project` to the open folder.
+    fn autosave(&self, project: &Project) -> Result<(), StorageError>;
+
+    /// Releases the open project and its lock.
+    fn close(&self);
+
+    /// The `audio/` folder of the open project.
+    fn audio_dir(&self) -> Result<PathBuf, StorageError>;
+
+    /// The `cache/` folder of the open project, created when it is missing.
+    fn cache_dir(&self) -> Result<PathBuf, StorageError>;
+
+    /// The path of `relative` inside the open project, after the containment check.
+    fn resolve_audio(&self, relative: &str) -> Result<PathBuf, StorageError>;
+
+    /// Removes the file `relative` inside the open project.
+    fn remove_audio(&self, relative: &str) -> Result<(), StorageError>;
+}
+
+/// Tells the source store where the decoded audio of the open project lives.
+///
+/// The store lives in the engine's thread, so the location is shared: it is `Send + Sync`.
+pub trait CacheLocation: Send + Sync {
+    /// Points the store at `directory`; `None` when no project is open.
+    fn use_directory(&self, directory: Option<PathBuf>);
+}

@@ -1,7 +1,11 @@
 //! Commands: the single way to ask the application to do something (spec section 2).
 
-use infamous_domain::{ChainTarget, EffectKind, GraphSpec, LoopRegion, PluginId, SlotId, StemId};
-use infamous_units::{Db, FrameCount};
+use std::path::PathBuf;
+
+use infamous_domain::{
+    ChainTarget, EffectKind, GraphSpec, LoopRegion, PluginId, ProjectName, SlotId, StemId,
+};
+use infamous_units::{Db, FrameCount, SampleRate};
 
 use crate::diagnostics::{LogQuery, LogSettings};
 
@@ -137,6 +141,36 @@ pub enum Command {
     },
     /// Report the parameters of a plugin effect.
     GetEffectParams(SlotId),
+    /// Create a project folder and open the new project.
+    NewProject {
+        /// The name of the new project.
+        name: ProjectName,
+        /// The folder the project folder is created in.
+        parent: PathBuf,
+        /// The sample rate of the new project.
+        sample_rate: SampleRate,
+    },
+    /// Open a project folder.
+    OpenProject {
+        /// The folder to open.
+        path: PathBuf,
+        /// Whether the project is opened read-only.
+        read_only: bool,
+    },
+    /// Open a project folder from its autosave, after a crash.
+    OpenRecovered {
+        /// The folder to recover.
+        path: PathBuf,
+    },
+    /// Write the open project to its folder.
+    SaveProject,
+    /// Close the open project.
+    CloseProject {
+        /// Whether the unsaved changes are thrown away.
+        discard_changes: bool,
+    },
+    /// Write the autosave copy of the open project.
+    Autosave,
 }
 
 impl Command {
@@ -173,6 +207,12 @@ impl Command {
             Self::SetEffectBypass { .. } => "SetEffectBypass",
             Self::SetEffectParam { .. } => "SetEffectParam",
             Self::GetEffectParams(_) => "GetEffectParams",
+            Self::NewProject { .. } => "NewProject",
+            Self::OpenProject { .. } => "OpenProject",
+            Self::OpenRecovered { .. } => "OpenRecovered",
+            Self::SaveProject => "SaveProject",
+            Self::CloseProject { .. } => "CloseProject",
+            Self::Autosave => "Autosave",
         }
     }
 

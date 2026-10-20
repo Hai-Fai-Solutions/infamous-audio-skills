@@ -22,6 +22,7 @@ mod render_mix;
 mod router;
 mod session;
 mod source_ports;
+mod storage_ports;
 
 #[cfg(any(test, feature = "fakes"))]
 pub mod fakes;
@@ -58,3 +59,4 @@ pub use source_ports::{
     AudioDecoder, CacheWriter, CancelToken, ContentHash, DecodeStream, DecodedInfo, Resampler,
     ResamplerFactory, SourceCache, SourceInfo, SourceOpener, SourceReader,
 };
+pub use storage_ports::{CacheLocation, OpenMode, OpenedProject, ProjectRepository, StorageError};

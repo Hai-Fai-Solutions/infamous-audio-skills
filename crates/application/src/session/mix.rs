@@ -10,11 +10,18 @@ use crate::event::Event;
 impl<E: AudioEngine> SessionHandler<E> {
     /// `LoadGraph`: plays `spec` as an unsaved project.
     pub(super) fn load_graph(&mut self, spec: &GraphSpec) -> Result<Vec<Event>, AppError> {
+        // A graph replaces the open project: unsaved changes are never thrown away.
+        if self.is_dirty() {
+            return Err(AppError::UnsavedChanges);
+        }
         spec.validate()?;
         // The project is built first: `Project::from_graph` refuses an invalid graph, and a
         // refused graph must not reach the engine.
         let project = Project::from_graph(spec)?;
         self.engine.load(spec).map_err(port)?;
+        // A graph has no folder: the folder that was open is released, and the project is
+        // anonymous from now on, so it is never dirty.
+        self.release_folder();
         self.project = Some(project);
         // A new graph is a new starting point: the steps of the old one are forgotten, and an
         // open gesture with them.

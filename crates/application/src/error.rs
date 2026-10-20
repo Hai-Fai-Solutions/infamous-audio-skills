@@ -3,6 +3,7 @@
 use infamous_domain::{GraphError, ProjectError, StemId};
 
 use crate::diagnostics::{QueryError, SettingsError};
+use crate::storage_ports::StorageError;
 
 /// Why a command failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -33,6 +34,15 @@ pub enum AppError {
     /// The command needs an open project.
     #[error("no project is open")]
     NoProject,
+    /// The project has unsaved changes; save them or discard them first.
+    #[error("the project has unsaved changes")]
+    UnsavedChanges,
+    /// The project was opened read-only.
+    #[error("the project is open read-only")]
+    ReadOnly,
+    /// Project storage failed.
+    #[error("{0}")]
+    Storage(#[from] StorageError),
 }
 
 impl From<ProjectError> for AppError {
