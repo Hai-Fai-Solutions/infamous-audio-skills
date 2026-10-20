@@ -124,7 +124,30 @@ generated `param_panel`. Design: `docs/superpowers/specs/2026-10-16-ui-kit-desig
 - **Plugin editors are floating windows in v1.** Decision U2 was taken on 2026-10-19 after the
   editor spike: `vizia_baseview` is not on crates.io, and mixing the registry Vizia with a git
   Vizia in one workspace is impossible (`skia-bindings` has `links = "skia"`), so plugins keep the
-  generic floating-window path in v1 — no editor backend, no git dependency, no `deny.toml`
-  exception. The committed route is a whole-workspace pin to one immutable Vizia git revision with
-  a single `[patch.crates-io] vizia_core` line plus one `allow-git` entry; it is left to the
+  generic floating-window path in v1 — no editor backend. The committed route is a whole-workspace
+  pin to one immutable Vizia git revision plus one `allow-git` entry; it is left to the
   "Plugin GUIs" follow-up and is gated on a real compile and a live-host test.
+- **Vizia comes from our fork, on a branch.** `vizia` and `vizia_core` are git dependencies on
+  `Hai-Fai-Solutions/vizia`, branch `fix/arc-track-centre-sweep`. The branch is the commit the
+  crates.io `0.4.0` release was cut from plus one patch: `ArcTrack`'s centred mode passed the
+  value's own absolute angle to `arc_to` where a *sweep* is expected, so the lower half of a
+  bipolar dial drew a wildly wrong arc. The patch and its six tests live in the fork's branch.
+  Rules for touching it:
+  - The branch is based on the **release** commit, not on upstream `main`, so `skia-bindings`
+    stays at `0.93.1` and its prebuilt Skia still downloads. Upstream `main` pulls
+    `skia-bindings 0.99.0`, whose feature set has no matching prebuilt release: the download
+    404s and the whole of Skia is compiled from source, which the 45 minute CI budget would not
+    survive. Moving to `main` is a separate, deliberate decision.
+  - `Cargo.lock` records the exact commit, so a build is reproducible until someone runs
+    `cargo update`. The manifest names the **branch** so the patch flows when the branch moves;
+    pin `rev` instead if that should not be possible.
+  - Every `vizia*` crate must come from the same source. Nothing else in the tree depends on
+    Vizia, so Cargo unifies all nine of them onto the one git source by itself and no
+    `[patch.crates-io]` line is needed. A second copy would break the widget types the app and
+    the editors share, and `skia-bindings`' `links = "skia"` forbids it outright.
+  - `deny.toml` allows the source explicitly (`[sources] allow-git`), and cargo fetches git
+    dependencies with the git CLI (`[net] git-fetch-with-cli`) so a developer's own credential
+    helpers and `url.*.insteadOf` rewrites apply. In CI the URL is plain HTTPS and anonymous.
+  - The fork carries **only** the arc patch. The `modify_timer` busy-loop is *not* patched
+    there: decision D3 chose a guard and a scheduler over a vendored fix, and the upstream
+    report is still an unfiled draft.
