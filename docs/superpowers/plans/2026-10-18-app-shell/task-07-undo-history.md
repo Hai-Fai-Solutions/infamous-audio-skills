@@ -140,6 +140,7 @@ impl History {
     /// Most steps kept; the oldest is dropped first.
     pub(crate) const CAPACITY: usize = 200;
 
+    /// An empty history.
     pub(crate) fn new() -> Self {
         Self::default()
     }
@@ -149,11 +150,13 @@ impl History {
         *self = Self::default();
     }
 
+    /// Whether a gesture is open, coalescing the edits that follow.
     pub(crate) fn in_gesture(&self) -> bool {
         self.gesture.is_some()
     }
 
-    /// Remembers `current` as the state to return to; a second call before `end_gesture` is ignored.
+    /// Remembers `current` as the state to return to; a second call before `end_gesture` is
+    /// ignored.
     pub(crate) fn begin_gesture(&mut self, current: &Project) {
         if self.gesture.is_none() {
             self.gesture = Some(current.clone());
@@ -185,6 +188,7 @@ impl History {
         }
     }
 
+    /// The project the next undo would restore.
     pub(crate) fn undo_target(&self) -> Option<&Project> {
         self.undo.last()
     }
@@ -195,6 +199,7 @@ impl History {
         self.redo.push(current);
     }
 
+    /// The project the next redo would restore.
     pub(crate) fn redo_target(&self) -> Option<&Project> {
         self.redo.last()
     }
@@ -205,10 +210,12 @@ impl History {
         self.push_undo(current);
     }
 
+    /// Whether an undo would do something.
     pub(crate) fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
 
+    /// Whether a redo would do something.
     pub(crate) fn can_redo(&self) -> bool {
         !self.redo.is_empty()
     }
@@ -380,8 +387,8 @@ Run: `cargo test -p infamous-application session::` — Expected: FAIL to compil
     Redo,
 ```
 
-with `kind()` arms `"BeginGesture" | "EndGesture" | "Undo" | "Redo"` (they fall under `_ => Session` in
-`target()`). `event.rs`: add
+with `kind()` arms `"BeginGesture"`, `"EndGesture"`, `"Undo"`, `"Redo"` (they fall under
+`_ => Session` in `target()`). `event.rs`: add `Project` to the `infamous_domain` import and add
 
 ```rust
     /// The undo and redo availability changed (or was queried).
@@ -392,7 +399,7 @@ with `kind()` arms `"BeginGesture" | "EndGesture" | "Undo" | "Redo"` (they fall 
         can_redo: bool,
     },
     /// The whole project was replaced (undo, redo); rebuild everything shown from it.
-    ProjectChanged(Box<infamous_domain::Project>),
+    ProjectChanged(Box<Project>),
 ```
 
 - [ ] **Step 7: Implement the session part**
@@ -412,7 +419,11 @@ impl<E: AudioEngine> SessionHandler<E> {
     }
 
     /// Records `before` (when there is one) and appends the history state to `events`.
-    pub(super) fn commit_edit(&mut self, before: Option<Project>, mut events: Vec<Event>) -> Vec<Event> {
+    pub(super) fn commit_edit(
+        &mut self,
+        before: Option<Project>,
+        mut events: Vec<Event>,
+    ) -> Vec<Event> {
         if let Some(before) = before {
             self.history.record(before);
         }
@@ -420,6 +431,7 @@ impl<E: AudioEngine> SessionHandler<E> {
         events
     }
 
+    /// The undo and redo availability, as the events report it.
     pub(super) fn history_event(&self) -> Event {
         Event::HistoryChanged {
             can_undo: self.history.can_undo(),
@@ -460,8 +472,28 @@ Replace the arms `SetLoop` and `SetSafetyLimiter` in `handle`:
 with no project loaded `snapshot()` is `None`, so nothing is recorded.)
 
 In `session/mix.rs`: `load_graph` ends with `self.history.clear();` before returning; `update_mix`
-takes `let before = self.snapshot();` first and returns `Ok(self.commit_edit(before, vec![Event::MixChanged { stem, mix }]))`
-(the `project` borrow must end before `commit_edit`: restructure by computing the event first).
+takes `let before = self.snapshot();` first and returns `Ok(self.commit_edit(before, events))`, where
+`events` is computed first: the `project` borrow must end before `commit_edit` is called.
+
+```rust
+    /// Applies `change` to a stem's mix: validate, tell the engine, then commit.
+    pub(super) fn update_mix(
+        &mut self,
+        stem: StemId,
+        change: impl FnOnce(&mut StemMix),
+    ) -> Result<Vec<Event>, AppError> {
+        let before = self.snapshot();
+        let project = self.project.as_mut().ok_or(AppError::UnknownStem(stem))?;
+        let mut mix = project.stem(stem).ok_or(AppError::UnknownStem(stem))?.mix;
+        change(&mut mix);
+        Project::check_mix(stem, &mix)?;
+        self.engine.set_mix(stem, &mix).map_err(port)?;
+        project.set_mix(stem, mix)?;
+        // The borrow of the project ends here: the history is written after the edit is in.
+        let events = vec![Event::MixChanged { stem, mix }];
+        Ok(self.commit_edit(before, events))
+    }
+```
 
 Create `session/history.rs`:
 
@@ -476,6 +508,7 @@ use crate::error::AppError;
 use crate::event::Event;
 
 impl<E: AudioEngine> SessionHandler<E> {
+    /// Opens a gesture: the edits that follow are one undo step.
     pub(super) fn begin_gesture(&mut self) -> Result<Vec<Event>, AppError> {
         if let Some(project) = self.project.as_ref() {
             self.history.begin_gesture(project);
@@ -483,6 +516,7 @@ impl<E: AudioEngine> SessionHandler<E> {
         Ok(vec![self.history_event()])
     }
 
+    /// Closes the gesture: one step is recorded when the project changed.
     pub(super) fn end_gesture(&mut self) -> Result<Vec<Event>, AppError> {
         if let Some(project) = self.project.as_ref() {
             self.history.end_gesture(project);
@@ -490,6 +524,7 @@ impl<E: AudioEngine> SessionHandler<E> {
         Ok(vec![self.history_event()])
     }
 
+    /// Restores the project of the last step.
     pub(super) fn undo(&mut self) -> Result<Vec<Event>, AppError> {
         self.end_open_gesture();
         let Some(target) = self.history.undo_target().cloned() else {
@@ -497,9 +532,13 @@ impl<E: AudioEngine> SessionHandler<E> {
         };
         let replaced = self.apply_project(target.clone())?;
         self.history.commit_undo(replaced);
-        Ok(vec![Event::ProjectChanged(Box::new(target)), self.history_event()])
+        Ok(vec![
+            Event::ProjectChanged(Box::new(target)),
+            self.history_event(),
+        ])
     }
 
+    /// Restores the project of the last undone step.
     pub(super) fn redo(&mut self) -> Result<Vec<Event>, AppError> {
         self.end_open_gesture();
         let Some(target) = self.history.redo_target().cloned() else {
@@ -507,9 +546,13 @@ impl<E: AudioEngine> SessionHandler<E> {
         };
         let replaced = self.apply_project(target.clone())?;
         self.history.commit_redo(replaced);
-        Ok(vec![Event::ProjectChanged(Box::new(target)), self.history_event()])
+        Ok(vec![
+            Event::ProjectChanged(Box::new(target)),
+            self.history_event(),
+        ])
     }
 
+    /// Closes a gesture that is still open, so it cannot swallow the step an undo makes.
     fn end_open_gesture(&mut self) {
         if let Some(project) = self.project.as_ref() {
             self.history.end_gesture(project);
@@ -517,25 +560,39 @@ impl<E: AudioEngine> SessionHandler<E> {
     }
 
     /// Makes `next` the project and brings the engine in step; returns the replaced project.
-    /// On an engine error nothing changed.
+    ///
+    /// The engine is asked first: when it refuses the new graph, the project, the history and
+    /// the dirty flag are all left as they were.
     pub(super) fn apply_project(&mut self, next: Project) -> Result<Project, AppError> {
-        let current = self.project.as_ref();
-        self.engine.load(&next.graph()).map_err(port)?;
-        if current.map(Project::loop_region) != Some(next.loop_region())
+        let Some(current) = self.project.take() else {
+            return Err(AppError::Port {
+                port: "SessionHandler",
+                message: "no project is open".into(),
+            });
+        };
+        if let Err(error) = self.engine.load(&next.graph()) {
+            // The engine kept its old graph: the project goes back where it was.
+            self.project = Some(current);
+            return Err(port(error));
+        }
+        if current.loop_region() != next.loop_region()
             && let Err(error) = self.engine.set_loop(next.loop_region())
         {
             // The graph is already in; a loop that cannot be set is reported, not fatal.
             tracing::warn!(%error, "the engine did not accept the restored loop region");
         }
-        let replaced = self.project.replace(next);
-        // `replaced` is `Some` whenever there was something to undo
-        replaced.ok_or(AppError::Port {
-            port: "SessionHandler",
-            message: "no project is open".into(),
-        })
+        self.project = Some(next);
+        Ok(current)
     }
 }
 ```
+
+**DEVIATION** — the domain `Project` (Task 3) has no `replace` method, so `apply_project` takes
+the project out of the handler and puts the new one in itself: `session/history.rs` is a child of
+`session`, so the private `project` field is visible there. The project is put back untouched
+when the engine refuses the new graph, which is what spec S2 asks for. The safety limiter needs
+no call of its own: the engine's `load` reads it from the graph's master section
+(`crates/adapters/engine/src/engine.rs:895`).
 
 
 - [ ] **Step 8: Run to verify it passes**

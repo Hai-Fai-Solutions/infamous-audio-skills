@@ -16,6 +16,9 @@ impl<E: AudioEngine> SessionHandler<E> {
         let project = Project::from_graph(spec)?;
         self.engine.load(spec).map_err(port)?;
         self.project = Some(project);
+        // A new graph is a new starting point: the steps of the old one are forgotten, and an
+        // open gesture with them.
+        self.history.clear();
         Ok(vec![Event::GraphLoaded {
             stems: spec.stems.len(),
         }])
@@ -27,12 +30,15 @@ impl<E: AudioEngine> SessionHandler<E> {
         stem: StemId,
         change: impl FnOnce(&mut StemMix),
     ) -> Result<Vec<Event>, AppError> {
+        let before = self.snapshot();
         let project = self.project.as_mut().ok_or(AppError::UnknownStem(stem))?;
         let mut mix = project.stem(stem).ok_or(AppError::UnknownStem(stem))?.mix;
         change(&mut mix);
         Project::check_mix(stem, &mix)?;
         self.engine.set_mix(stem, &mix).map_err(port)?;
         project.set_mix(stem, mix)?;
-        Ok(vec![Event::MixChanged { stem, mix }])
+        // The borrow of the project ends here: the history is written after the edit is in.
+        let events = vec![Event::MixChanged { stem, mix }];
+        Ok(self.commit_edit(before, events))
     }
 }

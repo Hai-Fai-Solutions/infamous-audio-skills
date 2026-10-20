@@ -11,6 +11,7 @@ mod engine_ports;
 mod error;
 mod event;
 mod health;
+mod history;
 mod middleware;
 mod pipeline;
 mod plugin_handler;
