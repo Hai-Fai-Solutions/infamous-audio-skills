@@ -4839,7 +4839,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "vizia"
 version = "0.4.0"
-source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-rendering#a644494ae705b9db50b23633b412909128318693"
 dependencies = [
  "skia-safe",
  "vizia_core",
@@ -4849,7 +4849,7 @@ dependencies = [
 [[package]]
 name = "vizia_core"
 version = "0.4.0"
-source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-rendering#a644494ae705b9db50b23633b412909128318693"
 dependencies = [
  "accesskit",
  "bitflags 2.13.2",
@@ -4882,12 +4882,12 @@ dependencies = [
 [[package]]
 name = "vizia_id"
 version = "0.4.0"
-source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-rendering#a644494ae705b9db50b23633b412909128318693"
 
 [[package]]
 name = "vizia_input"
 version = "0.4.0"
-source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-rendering#a644494ae705b9db50b23633b412909128318693"
 dependencies = [
  "bitflags 2.13.2",
  "keyboard-types",
@@ -4897,7 +4897,7 @@ dependencies = [
 [[package]]
 name = "vizia_reactive"
 version = "0.4.0"
-source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-rendering#a644494ae705b9db50b23633b412909128318693"
 dependencies = [
  "parking_lot",
  "smallvec",
@@ -4906,7 +4906,7 @@ dependencies = [
 [[package]]
 name = "vizia_storage"
 version = "0.4.0"
-source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-rendering#a644494ae705b9db50b23633b412909128318693"
 dependencies = [
  "vizia_id",
 ]
@@ -4914,7 +4914,7 @@ dependencies = [
 [[package]]
 name = "vizia_style"
 version = "0.4.0"
-source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-rendering#a644494ae705b9db50b23633b412909128318693"
 dependencies = [
  "bitflags 2.13.2",
  "cssparser",
@@ -4929,7 +4929,7 @@ dependencies = [
 [[package]]
 name = "vizia_window"
 version = "0.4.0"
-source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-rendering#a644494ae705b9db50b23633b412909128318693"
 dependencies = [
  "bitflags 2.13.2",
  "vizia_input",
@@ -4938,7 +4938,7 @@ dependencies = [
 [[package]]
 name = "vizia_winit"
 version = "0.4.0"
-source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-centre-sweep#d41f46531e5cd7a7a832a702831f16407c1451ef"
+source = "git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix%2Farc-track-rendering#a644494ae705b9db50b23633b412909128318693"
 dependencies = [
  "accesskit",
  "accesskit_winit",

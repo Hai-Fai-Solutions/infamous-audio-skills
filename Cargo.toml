@@ -83,8 +83,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "regis
 tracing-appender = "0.2"
 time = { version = "0.3", features = ["formatting", "parsing"] }
 uuid = { version = "1", features = ["v4"] }
-vizia = { git = "https://github.com/Hai-Fai-Solutions/vizia.git", branch = "fix/arc-track-centre-sweep", default-features = false, features = ["winit", "x11", "wayland", "accesskit"] }
-vizia_core = { git = "https://github.com/Hai-Fai-Solutions/vizia.git", branch = "fix/arc-track-centre-sweep", default-features = false }
+vizia = { git = "https://github.com/Hai-Fai-Solutions/vizia.git", branch = "fix/arc-track-rendering", default-features = false, features = ["winit", "x11", "wayland", "accesskit"] }
+vizia_core = { git = "https://github.com/Hai-Fai-Solutions/vizia.git", branch = "fix/arc-track-rendering", default-features = false }
 tempfile = "3"
 opentelemetry = { version = "0.33", features = ["trace", "metrics", "logs"] }
 opentelemetry_sdk = { version = "0.33", features = ["trace", "metrics", "logs"] }

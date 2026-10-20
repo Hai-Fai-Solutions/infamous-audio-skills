@@ -58,6 +58,8 @@
     height: 56px;
 }
 .ui-dial-track {
+    width: 1s;
+    height: 1s;
     color: var(--ui-accent);
     background-color: var(--ui-track);
 }
@@ -65,13 +67,18 @@
     background-color: var(--ui-tick);
 }
 .ui-dial-head {
+    width: 1s;
+    height: 1s;
+    layout-type: row;
+    top: 2px;
+    left: 2px;
+    right: 2px;
+    bottom: 2px;
+    corner-radius: 50%;
+    alignment: top-center;
     background-color: var(--ui-panel);
     border-width: 2px;
     border-color: var(--ui-tick);
-    corner-radius: 50%;
-    width: 60%;
-    height: 60%;
-    alignment: top-center;
 }
 .ui-dial-tick {
     background-color: var(--ui-thumb);
