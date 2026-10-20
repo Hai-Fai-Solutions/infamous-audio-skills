@@ -1092,7 +1092,8 @@ fn compensation(latencies: &HashMap<StemId, u32>) -> HashMap<StemId, u32> {
         .collect()
 }
 
-/// True when both specs describe the same effect chain, so the compiled latency is the same.
+/// True when both specs describe the same effect chain — the same slots in the same order,
+/// ignoring the values of plugin slots — so the compiled latency is the same.
 ///
 /// `running.spec` is the *caller's baseline* — the last spec given to `load`, plus engine-side
 /// mix edits — and is never overwritten with live plugin values: those belong to the running
@@ -1105,10 +1106,11 @@ fn compensation(latencies: &HashMap<StemId, u32>) -> HashMap<StemId, u32> {
 /// so a load that only carries new values must not restart it.
 ///
 /// Residual, closed by the caller: the first `apply_diff` that re-compiles a stem for
-/// another reason (bypass toggled, slot added or removed) re-creates its plugins from the
-/// *caller's* values. A caller that edits plugin parameters through `set_effect_param` must
-/// therefore keep those values in the spec it passes — the app shell records them in its
-/// `Project` and captures the live state before a rebuild (app-shell Tasks 8 and 16).
+/// another reason (bypass toggled, slot added, removed or moved) re-creates its plugins from
+/// the *caller's* values. A caller that edits plugin parameters through `set_effect_param`
+/// must therefore keep those values in the spec it passes — the app shell records them in its
+/// `Project` (`sync_params`) and captures the live state before a rebuild (`capture_states`,
+/// app-shell Task 8).
 fn same_effects(a: &StemSpec, b: &StemSpec) -> bool {
     a.channels == b.channels
         && same_slots(&a.input_slots, &b.input_slots)
@@ -2802,6 +2804,10 @@ mod tests {
     /// the one under test, slot 2 is the witness that shows whether the chain was compiled
     /// again. The resolver is registered under the `clap:` prefix, so the slots are plugin
     /// slots (`EffectKind::plugin_id`).
+    ///
+    /// Both slots hold the *same* plugin: only their ids and their order tell them apart,
+    /// so a comparison that looked at the kinds alone would mistake a move for the same
+    /// chain.
     fn fake_clap_engine(plugin: FakePlugin) -> (NativeEngine<FakeBackend>, GraphSpec) {
         let backend = FakeBackend::new(vec![48_000], 48_000);
         let opener: Arc<dyn SourceOpener> =
@@ -2817,7 +2823,7 @@ mod tests {
         let mut spec = one_stem(10_000);
         spec.stems[0].insert_slots = vec![
             clap_slot(1, "com.example.fake", &[]),
-            clap_slot(2, "com.example.witness", &[]),
+            clap_slot(2, "com.example.fake", &[]),
         ];
         e.load(&spec).unwrap();
         (e, spec)
@@ -2912,6 +2918,32 @@ mod tests {
         );
     }
 
+    /// A chain whose slots were *moved* is a different chain: the plugins sit in another
+    /// order now, so the chain has to be compiled again. A comparison that looked at the
+    /// kinds and the flags alone would miss the move and leave the old order playing.
+    #[test]
+    fn a_reordered_plugin_chain_is_rebuilt() {
+        let plugin = FakePlugin::new();
+        let created = Arc::clone(&plugin.created);
+        let (mut e, spec) = fake_clap_engine(plugin);
+        // The witness plugin is created again whenever the chain is compiled again.
+        let witness = SlotId(2);
+        assert_eq!(creations(&created, witness), 1, "the witness was created");
+
+        let mut reordered = spec.clone();
+        reordered.stems[0].insert_slots.swap(0, 1);
+        assert!(
+            !same_effects(&spec.stems[0], &reordered.stems[0]),
+            "a moved slot must be a different chain"
+        );
+        e.load(&reordered).unwrap();
+        assert_eq!(
+            creations(&created, witness),
+            2,
+            "a reordered chain is not rebuilt"
+        );
+    }
+
     /// The master chain is compared the same way: a plugin's values alone must not restart
     /// it either.
     #[test]
@@ -2921,7 +2953,7 @@ mod tests {
         let (mut e, mut spec) = fake_clap_engine(plugin);
         spec.master.slots = vec![
             clap_slot(3, "com.example.master", &[]),
-            clap_slot(4, "com.example.master_witness", &[]),
+            clap_slot(4, "com.example.master", &[]),
         ];
         e.load(&spec).unwrap();
         let witness = SlotId(4);
