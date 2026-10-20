@@ -22,9 +22,10 @@ pub struct Paths {
     pub status_file: PathBuf,
     /// The plugin catalogue's crash ledger (the enabled plugins and the crash list).
     ///
-    /// It is the app's own state, so it lives with the status file and never in a place the
-    /// app does not control: a test that builds a runtime must not write into the user's
-    /// home, and the ledger is a leased file that a running app would refuse.
+    /// It is the platform's own ledger, the one the CLI uses as well: the two binaries
+    /// must see the same crash suspects, and the ledger is guarded by a lease per process.
+    /// A test that builds a runtime with [`Paths::under`] puts it in the test's own folder,
+    /// so the test never writes into the user's home.
     pub plugin_state_file: PathBuf,
     /// The first-party `.clap` bundles and their manifest.
     pub bundled_plugins: PathBuf,
@@ -59,7 +60,9 @@ impl Paths {
             settings_file: config.join("infamous-audio/settings.toml"),
             log_dir: state.join("infamous-audio/logs"),
             status_file: state.join("infamous-audio/status.json"),
-            plugin_state_file: state.join("infamous-audio/plugins-state.json"),
+            // The platform's own ledger, where the CLI keeps it too: the crash list is
+            // shared state between two binaries.
+            plugin_state_file: config.join("infamous-audio/plugins-state.json"),
             bundled_plugins,
         }
     }
@@ -79,6 +82,7 @@ impl Paths {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use infamous_adapter_plugins::PluginDirs;
     use std::path::Path;
 
     fn none() -> XdgDirs {
@@ -158,31 +162,36 @@ mod tests {
         }
     }
 
-    /// The plugin catalogue's crash ledger is the app's own state: it belongs with the
-    /// status file, not in the user's config folder and never in a place the app does not
-    /// control (a test must not write into the user's home).
+    /// The plugin catalogue's crash ledger is the platform's own ledger: the desktop app
+    /// and the CLI open the catalogue on the same file, so both see the same crash
+    /// suspects. The ledger is guarded by a lease per process, which is what lets a CLI
+    /// command run beside a running app without turning its plugins into crash suspects.
     #[test]
-    fn the_plugin_ledger_lives_with_the_app_s_own_state() {
-        let p = Paths::for_os(
-            "linux",
-            Path::new("/home/me"),
-            &none(),
-            Path::new("/opt/ia"),
-        );
-        assert_eq!(
-            p.plugin_state_file,
-            Path::new("/home/me/.local/state/infamous-audio/plugins-state.json")
-        );
-        let p = Paths::for_os(
-            "macos",
-            Path::new("/Users/me"),
-            &none(),
-            Path::new("/Applications/ia.app/Contents/MacOS"),
-        );
-        assert_eq!(
-            p.plugin_state_file,
-            Path::new("/Users/me/Library/Application Support/infamous-audio/plugins-state.json")
-        );
+    fn the_app_and_the_cli_share_one_plugin_ledger() {
+        let home = Path::new("/home/me");
+        for xdg in [
+            none(),
+            XdgDirs {
+                config: Some("/cfg".into()),
+                state: None,
+            },
+        ] {
+            let paths = Paths::for_os("linux", home, &xdg, Path::new("/opt/ia"));
+            // The data home does not take part in the ledger's path.
+            let dirs = PluginDirs::for_os("linux", home, None, xdg.config.as_deref())
+                .expect("linux has plugin folders");
+            assert_eq!(paths.plugin_state_file, dirs.state_file);
+        }
+        let home = Path::new("/Users/me");
+        let paths = Paths::for_os("macos", home, &none(), Path::new("/opt/ia"));
+        let dirs = PluginDirs::for_os("macos", home, None, None).expect("macos has plugin folders");
+        assert_eq!(paths.plugin_state_file, dirs.state_file);
+    }
+
+    /// A test that builds a runtime must not write into the user's home: the ledger of a
+    /// test run lies in the test's own folder, not in the platform's.
+    #[test]
+    fn a_test_run_keeps_the_plugin_ledger_out_of_the_user_s_home() {
         let p = Paths::under(Path::new("/tmp/t"));
         assert!(
             p.plugin_state_file.starts_with("/tmp/t"),
