@@ -1,0 +1,116 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5DNHREFXFRRDXWQGVS4E452",
+  "session_id": "e2c92312-46f7-48aa-9dca-0f8c0f96fbee",
+  "strategy": "manual-commit",
+  "created_at": "2026-10-20T22:05:16.778265793Z",
+  "branch": "design/waveform-editor",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "docs/superpowers/plans/2026-10-20-waveform-editor/README.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/shared-constraints.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-02-project-regions.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-03-peak-pyramid.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-04-looped-render.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-05-region-commands.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-06-cancel-gesture.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-07-peaks-job.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-08-export-path.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-09-region-export.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-10-legacy-regions-session.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-11-storage-v2.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-12-file-peak-store.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-13-legacy-regions-reader.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-14-timeline-model.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-15-waveform-view.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-16-ruler-regionbar-playhead.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-17-text-field.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-18-editor-model.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-19-bottom-tabs.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-20-editor-tab.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-21-region-strip-and-rename.md",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-22-walk-docs-review.md",
+    "docs/superpowers/specs/2026-10-20-waveform-editor-design.md"
+  ],
+  "agent": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "turn_id": "e958940fd8cf",
+  "checkpoint_transcript_start": 1497,
+  "transcript_lines_at_start": 1497,
+  "compact_transcript_start": 158,
+  "token_usage": {
+    "input_tokens": 44,
+    "cache_creation_tokens": 84346,
+    "cache_read_tokens": 9535530,
+    "output_tokens": 68945,
+    "api_call_count": 22
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "claude-skill-toolu_01PdcH6MQR9BYCk9b5uqFNeR",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:brainstorming"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "49e10f873f24",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 173,
+        "end": 174,
+        "entry_ids": [
+          "735c6874-d35a-4657-989c-faac400b96a8"
+        ],
+        "tool_use_id": "toolu_01PdcH6MQR9BYCk9b5uqFNeR"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01PdcH6MQR9BYCk9b5uqFNeR"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:brainstorming",
+        "default_collapsed": true
+      }
+    },
+    {
+      "id": "claude-skill-toolu_01G4ZCdk1eUR9DbvDVmMbH2A",
+      "event_type": "tool_invocation",
+      "skill": {
+        "name": "superpowers:writing-plans"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "skill_tool_use",
+        "confidence": "explicit"
+      },
+      "turn_id": "710b0b809de1",
+      "transcript_anchor": {
+        "unit": "line",
+        "start": 592,
+        "end": 593,
+        "entry_ids": [
+          "b4953dea-4ba9-40c5-98a3-d4a7e77d5d5b"
+        ],
+        "tool_use_id": "toolu_01G4ZCdk1eUR9DbvDVmMbH2A"
+      },
+      "native": {
+        "tool_name": "Skill",
+        "tool_use_id": "toolu_01G4ZCdk1eUR9DbvDVmMbH2A"
+      },
+      "collapse": {
+        "target": "tool_pair",
+        "label": "Skill: superpowers:writing-plans",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 21
+  }
+}
