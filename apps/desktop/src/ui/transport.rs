@@ -8,6 +8,12 @@
 //! Everything the transport shows comes from the model, which the 30 Hz heartbeat
 //! keeps up to date: the position text, the play/pause label and the loop state are
 //! the model's, never the view's.
+//!
+//! **The transport's controls are dimmed when the model says there is nothing to
+//! play.** That is the shell's one rule (see [`crate::controls`]), the same one the
+//! toolbar uses: a control is enabled when the model says the action behind it is
+//! possible. The controls are rebuilt when that answer changes, for the same reason
+//! as the toolbar's buttons.
 
 use std::rc::Rc;
 
@@ -18,6 +24,7 @@ use infamous_ui_kit::input::Controller;
 use infamous_units::FrameCount;
 use vizia::prelude::*;
 
+use crate::controls::Control;
 use crate::shortcuts::UiAction;
 use crate::transport::{LoopBinding, SeekBinding};
 
@@ -28,43 +35,56 @@ use super::state::{Signals, Ui};
 pub fn build(cx: &mut Context, signals: Signals, ui: Ui) -> Handle<'_, VStack> {
     gui::panel(cx, "Transport", move |cx| {
         gui::row(cx, move |cx| {
-            to_start(cx, signals);
-            play_pause(cx, signals);
-            position(cx, signals);
-            seek(cx, signals, ui.clone());
-            loop_toggle(cx, signals, ui.clone());
+            Binding::new(cx, signals.controls, move |cx| {
+                let enabled = signals.controls.get().get(Control::Transport);
+                to_start(cx, enabled);
+                play_pause(cx, signals, enabled);
+                position(cx, signals);
+                seek(cx, ui.clone(), enabled);
+                loop_toggle(cx, ui.clone(), enabled);
+            });
         });
     })
     .class("transport")
 }
 
 /// The button that goes back to the start of the project.
-fn to_start(cx: &mut Context, signals: Signals) {
+fn to_start(cx: &mut Context, enabled: bool) {
     // The symbol is drawn in the text font, not as an emoji: the shell has no
     // colours of its own.
-    Button::new(cx, |cx| Label::new(cx, "◀◀"))
+    let handle = Button::new(cx, |cx| Label::new(cx, "◀◀"))
         .class("transport-button")
         .name("To the start")
-        .disabled(idle(signals))
-        .on_press(|cx| {
-            cx.emit(ShellEvent::Action(UiAction::Run(Command::Seek(
-                FrameCount(0),
-            ))));
-        });
+        .disabled(!enabled);
+    let handle = if enabled {
+        handle
+    } else {
+        handle.class("shell-disabled")
+    };
+    handle.on_press(|cx| {
+        cx.emit(ShellEvent::Action(UiAction::Run(Command::Seek(
+            FrameCount(0),
+        ))));
+    });
 }
 
 /// The play/pause button: its label follows the transport's state.
-fn play_pause(cx: &mut Context, signals: Signals) {
+fn play_pause(cx: &mut Context, signals: Signals, enabled: bool) {
     let label = signals
         .transport_playing
         .map(|playing| if *playing { "⏸" } else { "▶" }.to_owned());
-    Button::new(cx, move |cx| Label::new(cx, label))
+    let handle = Button::new(cx, move |cx| Label::new(cx, label))
         .class("transport-button")
         .name("Play or pause")
-        .disabled(idle(signals))
-        .on_press(|cx| {
-            cx.emit(ShellEvent::Action(UiAction::TogglePlay));
-        });
+        .disabled(!enabled);
+    let handle = if enabled {
+        handle
+    } else {
+        handle.class("shell-disabled")
+    };
+    handle.on_press(|cx| {
+        cx.emit(ShellEvent::Action(UiAction::TogglePlay));
+    });
 }
 
 /// The position and the length, as `"0:05.000 / 1:05.000"`.
@@ -73,7 +93,7 @@ fn position(cx: &mut Context, signals: Signals) {
 }
 
 /// The seek slider: it reads the playhead and sends `Seek`.
-fn seek(cx: &mut Context, signals: Signals, ui: Ui) {
+fn seek(cx: &mut Context, ui: Ui, enabled: bool) {
     let send = Rc::new({
         let ui = ui.clone();
         move |command: Command| ui.send(command)
@@ -85,9 +105,12 @@ fn seek(cx: &mut Context, signals: Signals, ui: Ui) {
     match SeekBinding::new(send, read) {
         Ok(binding) => {
             let controller = Controller::new(Rc::new(binding)).on_error(report);
-            labeled_slider(cx, controller, SliderLabels::default())
+            let slider = labeled_slider(cx, controller, SliderLabels::default())
                 .class("transport-seek")
-                .disabled(idle(signals));
+                .disabled(!enabled);
+            if !enabled {
+                slider.class("shell-disabled");
+            }
         }
         Err(error) => {
             tracing::error!(%error, "the seek slider cannot be built");
@@ -96,7 +119,7 @@ fn seek(cx: &mut Context, signals: Signals, ui: Ui) {
 }
 
 /// The loop toggle: it reads the loop state and sends the loop command.
-fn loop_toggle(cx: &mut Context, signals: Signals, ui: Ui) {
+fn loop_toggle(cx: &mut Context, ui: Ui, enabled: bool) {
     let send = Rc::new({
         let ui = ui.clone();
         move |command: Command| ui.send(command)
@@ -115,7 +138,10 @@ fn loop_toggle(cx: &mut Context, signals: Signals, ui: Ui) {
     match LoopBinding::new(send, read) {
         Ok(binding) => {
             let controller = Controller::new(Rc::new(binding)).on_error(report);
-            Toggle::new(cx, controller).disabled(idle(signals));
+            let toggle = Toggle::new(cx, controller).disabled(!enabled);
+            if !enabled {
+                toggle.class("shell-disabled");
+            }
         }
         Err(error) => {
             tracing::error!(%error, "the loop toggle cannot be built");
@@ -123,17 +149,11 @@ fn loop_toggle(cx: &mut Context, signals: Signals, ui: Ui) {
     }
 }
 
-/// Whether a control is idle: without an open project the transport has nothing to
-/// play, nothing to seek in and nothing to loop.
-fn idle(signals: Signals) -> Memo<bool> {
-    signals.has_project.map(|open| !open)
-}
-
 /// Reports a binding failure.
 ///
 /// The transport's refusals are the application's own (the engine said no, or there is
-/// nothing to seek in), so they go to the log; the window's status line belongs to the
-/// user.
+/// nothing to seek in), so they go to the log; the window's status line belongs to
+/// the user.
 fn report(failure: &BindingFailure) {
     tracing::warn!(
         param = %failure.param_id,

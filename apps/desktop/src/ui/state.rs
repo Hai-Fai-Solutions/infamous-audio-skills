@@ -10,6 +10,7 @@ use std::rc::Rc;
 use infamous_application::Command;
 use vizia::prelude::Signal;
 
+use crate::controls::Controls;
 use crate::dialogs::Dialogs;
 use crate::model::{AppModel, Severity};
 use crate::pump::Pump;
@@ -85,18 +86,15 @@ pub struct Signals {
     pub dsp: Signal<String>,
     /// The open project's name, with a `•` when it has unsaved changes.
     pub project: Signal<String>,
-    /// Whether an undo would do something.
-    pub can_undo: Signal<bool>,
-    /// Whether a redo would do something.
-    pub can_redo: Signal<bool>,
-    /// Whether there is anything to save.
-    pub can_save: Signal<bool>,
+    /// Which of the shell's controls can be used.
+    ///
+    /// The answer comes from the model's own rule (see [`crate::controls`]); a control
+    /// is **enabled** when the model says the action behind it is possible.
+    pub controls: Signal<Controls>,
     /// The transport's position and length, as `"0:05.000 / 1:05.000"`.
     pub transport_time: Signal<String>,
     /// Whether the transport is playing.
     pub transport_playing: Signal<bool>,
-    /// Whether a project is open; the transport is idle without one.
-    pub has_project: Signal<bool>,
 }
 
 impl Signals {
@@ -109,12 +107,9 @@ impl Signals {
             jobs: Signal::new(String::new()),
             dsp: Signal::new("dsp —".to_owned()),
             project: Signal::new(String::new()),
-            can_undo: Signal::new(false),
-            can_redo: Signal::new(false),
-            can_save: Signal::new(false),
+            controls: Signal::new(Controls::default()),
             transport_time: Signal::new("0:00.000 / 0:00.000".to_owned()),
             transport_playing: Signal::new(false),
-            has_project: Signal::new(false),
         }
     }
 }

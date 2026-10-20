@@ -15,6 +15,7 @@ use clap::Parser;
 pub mod bootstrap;
 pub mod catalog;
 pub mod close_policy;
+pub mod controls;
 pub mod dialogs;
 pub mod export;
 pub mod model;

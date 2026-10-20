@@ -30,7 +30,12 @@
     corner-radius: 6px;
     font-size: 13px;
 }
-.shell-toolbar-button:disabled {
+/* A control the model says cannot be used is dimmed by its own class, not by
+   Vizia's `:disabled` pseudo-class: the pseudo-class is computed when the style
+   pass runs, and a control that has just been rebuilt has not been through one
+   yet. The class is set when the control is built, so the control looks exactly
+   like what the model says. */
+.shell-disabled {
     opacity: 0.4;
 }
 
@@ -76,9 +81,7 @@
     corner-radius: 6px;
     font-size: 13px;
 }
-.transport-button:disabled {
-    opacity: 0.4;
-}
+
 .transport-time {
     color: var(--ui-text);
     font-size: 13px;

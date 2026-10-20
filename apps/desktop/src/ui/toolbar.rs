@@ -3,11 +3,27 @@
 //! Every button carries out the same [`UiAction`] the keyboard shortcut for that key
 //! carries out, so the two can never drift apart: both go through
 //! [`crate::ui::run_action`].
+//!
+//! **A button is dimmed when the model says its action is not possible.** The answer
+//! comes from the shell's one rule ([`crate::controls`]); the view only turns the
+//! "enabled" answer into Vizia's `disabled`, which means the opposite.
+//!
+//! The buttons are **rebuilt** when that answer changes, instead of being bound to
+//! it: Vizia's reactive `disabled` binding does not always see a change that happens
+//! after the view was built, and a button that is dimmed the wrong way round is worse
+//! than a button that is rebuilt. The heartbeat only writes the signal when the answer
+//! really changed, so the buttons are rebuilt when the model says something new, not
+//! thirty times a second.
+//!
+//! The dimming is a **class** of the button's own (`shell-disabled`), not Vizia's
+//! `:disabled` pseudo-class: the pseudo-class is computed when the style pass runs,
+//! and a button that was just rebuilt has not been through one yet. The class is set
+//! when the button is built, so the button looks exactly like what the model says.
 
-use infamous_application::Command;
 use infamous_ui_kit::gui;
 use vizia::prelude::*;
 
+use crate::controls::toolbar_buttons;
 use crate::shortcuts::UiAction;
 
 use super::ShellEvent;
@@ -16,45 +32,33 @@ use super::state::Signals;
 /// Builds the toolbar row.
 pub fn build(cx: &mut Context, signals: Signals) {
     let row = gui::row(cx, move |cx| {
-        button(cx, "New", UiAction::NewProject, None);
-        button(cx, "Open", UiAction::OpenProject, None);
-        button(
-            cx,
-            "Save",
-            UiAction::Run(Command::SaveProject),
-            Some(signals.can_save),
-        );
-        button(cx, "Import", UiAction::ImportStems, None);
-        button(cx, "Export", UiAction::ExportMix, None);
-        button(
-            cx,
-            "Undo",
-            UiAction::Run(Command::Undo),
-            Some(signals.can_undo),
-        );
-        button(
-            cx,
-            "Redo",
-            UiAction::Run(Command::Redo),
-            Some(signals.can_redo),
-        );
-        button(cx, "Plugins", UiAction::OpenPlugins, None);
-        button(cx, "Settings", UiAction::OpenSettings, None);
+        Binding::new(cx, signals.controls, move |cx| {
+            let controls = signals.controls.get();
+            for entry in toolbar_buttons() {
+                button(cx, entry.label, entry.action, controls.get(entry.control));
+            }
+        });
     });
     row.class("shell-toolbar");
 }
 
 /// One button of the toolbar.
 ///
-/// The button does not hold the app: it sends the action to the window, which owns the
-/// pump. That keeps the button's callback free of the main thread's data, which Vizia
-/// requires of every callback.
-fn button(cx: &mut Context, label: &'static str, action: UiAction, enabled: Option<Signal<bool>>) {
+/// `enabled` says whether the model says the action is possible; Vizia's `disabled`
+/// is the other way round, and this is the one place the answer is turned around.
+///
+/// The button does not hold the app: it sends the action to the window, which owns
+/// the pump. That keeps the button's callback free of the main thread's data, which
+/// Vizia requires of every callback.
+fn button(cx: &mut Context, label: &'static str, action: UiAction, enabled: bool) {
     let pressed = action.clone();
-    let handle = Button::new(cx, move |cx| Label::new(cx, label)).class("shell-toolbar-button");
-    let handle = match enabled {
-        Some(enabled) => handle.disabled(enabled),
-        None => handle,
+    let handle = Button::new(cx, move |cx| Label::new(cx, label))
+        .class("shell-toolbar-button")
+        .disabled(!enabled);
+    let handle = if enabled {
+        handle
+    } else {
+        handle.class("shell-disabled")
     };
     handle.on_press(move |cx| {
         cx.emit(ShellEvent::Action(pressed.clone()));
