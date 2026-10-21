@@ -1,0 +1,73 @@
+C
+
+---
+
+a
+
+---
+
+a
+
+---
+
+a, but lets research what smoothing algorhythms we have at hand?
+
+---
+
+please ingest your findings into /home/chris/develop/knowledge-base-ai
+
+---
+
+are there any c++ or c libraries worth researching? or go binaries we could link in?
+
+---
+
+can we have this configurable per project? which algorhythm to use polease?
+
+---
+
+offer all methods
+
+---
+
+whatr about LOWESS / LOESS,  Cubic smoothing spline, a self written crate with a Kalman / RTS smoother, and rebuilding the  Savitzky–Golay in a crate?
+
+---
+
+B with the lowes crate? for the last qwuestion: lets take 1. Signalsmith Stretch (recommended) as default, and make bungee-rs configurable? per project
+
+---
+
+A
+
+---
+
+A
+
+---
+
+a
+
+---
+
+yes
+
+---
+
+yes
+
+---
+
+yes
+
+---
+
+yes
+
+---
+
+The knowledge-base changes in ~/develop/knowledge-base-ai still aren't committed commit them
+
+---
+
+lets work on phase 6 in a worktree? fan out subagent s using hauku5.5 where possible, and sonnet 5.5 . opus  for review
