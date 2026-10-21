@@ -16,7 +16,7 @@ practice tracks, with a check that a steady export really is steady.
 
 In: per-project listening settings (speed 50–150 %, steady tempo with a target BPM, transpose
 ±12 semitones, beat-curve smoothing method and strength, stretcher kind); a new pure crate
-`beat-smoothing` with seven methods; a piecewise time map shared by all stems; warp planning; a
+`beat-smoothing` with seven methods; a piecewise warp map shared by all stems; warp planning; a
 stretcher port with Signalsmith Stretch (default) and Bungee adapters; the engine's warp stage with
 latency compensation, source-time transport, smooth parameter changes and a bypass at neutral
 settings; "as heard" / "original" exports with a file suffix; automatic verify of steady exports;
@@ -36,7 +36,7 @@ Out: Rubber Band; per-stem warp settings; formant control; hand-dragged warp mar
 | L5 | **Anchors every 4 beats** on the smoothed curve | v0.11.0: removes drift, keeps the feel inside the bar |
 | L6 | **Stretcher: Signalsmith Stretch by default, Bungee selectable per project** | Chosen by the user; both MIT/MPL-2.0 (allowed unmodified, overview D11); `timestretch` only keeps pitch within ±20 % |
 | L7 | **The editor shows the recording's time**; the transport counts source frames; the engine maps through the time map | Chosen by the user (A); nothing in the project moves when the settings change |
-| L8 | **One time map for all stems**; a stereo stem goes through one linked stretcher | Stems and stereo images stay locked (the old skill measured L/R correlation collapse with independent channels) |
+| L8 | **One warp map for all stems**; a stereo stem goes through one linked stretcher | Stems and stereo images stay locked (the old skill measured L/R correlation collapse with independent channels) |
 | L9 | **Neutral settings bypass the stretcher** | No latency, bit-identical to today |
 | L10 | **Exports offer "As heard" or "Original"**; "As heard" is preselected when a setting is active and names it; file suffix `-80pct-124bpm-+2st` | Chosen by the user |
 | L11 | **Verify runs automatically after a steady "as heard" export** and adds one line to the result; a warning beyond ±2 BPM names the bar | Chosen by the user; the old `verify` |
@@ -47,9 +47,9 @@ Out: Rubber Band; per-stem warp settings; formant control; hand-dragged warp mar
 | Crate | New or changed |
 |---|---|
 | `crates/beat-smoothing` (new, pure, no crate of ours) | `BeatSmoother` trait, `calibrate` (bisection on a method's knob until the RMS residual is σ), seven methods; deps `splinefit`, `lowess` |
-| `domain` | `PracticeSettings`, `Speed`, `SteadyTempo`, `Semitones`, `SmoothingMethod`, `JitterTolerance`, `StretcherKind`; `TimeMap` becomes a piecewise rate map; `Project.practice` |
-| `application` | `SetSpeed`, `SetSteadyTempo`, `SetTranspose`, `SetSmoothing`, `SetStretcher` (not undoable, not dirty); `WarpPlan`; the engine port gains `set_warp(TimeMap, pitch, kind)`; export `render` option; verify |
-| `adapters/stretch` (new) | the `Stretcher` trait (real-time and offline), `SignalsmithStretcher` (header-only C++ through `cc` and a C shim), `BungeeStretcher` (`bungee-rs`) |
+| `domain` | `PracticeSettings`, `Speed`, `SteadyTempo`, `Semitones`, `SmoothingMethod`, `JitterTolerance`, `StretcherKind`; **`WarpMap`**, a piecewise rate map shared by all stems (the per-stem `TimeMap` of the engine spec stays the identity until per-stem warp, J1); `Project.practice` |
+| `application` | `SetSpeed`, `SetSteadyTempo`, `SetTranspose`, `SetSmoothing`, `SetStretcher` (not undoable, not dirty); `WarpPlan`; the engine port gains `set_warp(WarpMap, pitch, kind)`; export `render` option; verify |
+| `adapters/stretch` (new) | `SignalsmithStretcher` (through the safe `ssstretch` wrapper), `BungeeStretcher` (`bungee-rs`); the `Stretcher`/`StretcherFactory` port lives in `application` |
 | `adapters/engine` | the warp stage per voice, source-time transport, latency compensation, prefill on seek and loop, crossfade on a kind switch; the offline render with warp |
 | `adapters/storage` | format 4 with `practice` |
 | `apps/desktop` | transport controls (speed, steady, transpose), the Warp panel (method, strength, stretcher), the export dialog option, verify line, playhead mapping |
@@ -77,14 +77,14 @@ pub struct PracticeSettings {
     pub stretcher: StretcherKind,
 }
 
-pub struct TimeMap { segments: Vec<(FrameCount, f64)> }   // (source start, source frames per output frame)
+pub struct WarpMap { segments: Vec<(FrameCount, f64)> }   // (source start, source frames per output frame)
 ```
 
 - `PracticeSettings::is_neutral()`: speed 1, steady off, transpose 0 (method and kind do not matter).
-- `TimeMap`: at least one segment; starts strictly increasing, the first at 0; rates finite in
+- `WarpMap`: at least one segment; starts strictly increasing, the first at 0; rates finite in
   0.25…4.0. `rate_at(source)`, `output_len(from, to)` (∫ 1/rate), `source_after(from, output_frames)`.
-  `TimeMap::identity()` = `[(0, 1.0)]`. The engine spec's `source_frame(output)` is kept on top of
-  these.
+  `WarpMap::identity()` = `[(0, 1.0)]`. The per-stem `TimeMap` of the engine spec (E7) is not changed:
+  it stays the identity, reserved for per-stem warp (J1).
 - `pitch_ratio(Semitones) = 2^(st/12)`.
 
 ## 3. Warp planning (`application::WarpPlan`, pure)
@@ -134,25 +134,28 @@ pub trait StretcherFactory: Send + Sync {
 }
 ```
 
-- **Per block:** rate at the current source position (binary search in a preallocated array); the
-  stretcher is asked for N output frames and consumes ≈ N × rate source frames from the stem's
-  prefetch reader; the source position advances by what was consumed; a block crossing a segment
-  boundary is split there.
+- **Per block:** the core reads the rate at the current source position (binary search in a
+  preallocated array), glides toward it (≈50 ms), and decides the source frames of the block once
+  (`floor(carry + N × rate)`); every voice's stretcher turns exactly those into N output frames; the
+  transport advances by them. A segment start inside a block is reached through the glide rather
+  than by splitting the block (a deliberate simplification; the glide is far shorter than a beat).
 - **Alignment:** every voice uses the same map and the same transport source position; a stereo
   stem is one stretcher with linked channels.
 - **Latency:** all voices share one kind, so one latency L; the displayed playhead is
-  `position − L · rate`; a seek prefills from `position − L_in`; a loop wrap resets and prefills, so
-  loops stay gapless.
+  `position − L · rate`; a seek prefills from `position − L_in`. Loops need nothing extra: the
+  prefetch stream already wraps the source sample-exactly, so the stretcher hears a loop as
+  continuous audio.
 - **Neutral:** bypass, no latency.
 - **Changes while playing:** speed and pitch glide over ≈50 ms; a new plan takes over at the next
-  block; a kind switch crossfades old and new stage over 20 ms (the effect-chain transition of
-  sub-project 1).
+  block; a kind switch recompiles the voices through the existing graph-load path, whose voice fades
+  make it click-free.
 - **Real time:** `process` must not allocate, lock or log (`assert_no_alloc` in tests); a stretcher
   error makes that block silent and bumps a health counter; the notice is sent through the existing
   telemetry path.
-- **Signalsmith:** header-only C++11, compiled with `cc` behind a C shim (`configure`, `reset`,
-  `seek`, `process`, latencies); MIT. **Bungee:** `bungee-rs` streaming API; MPL-2.0 unmodified;
-  needs C++17 and CMake at build time.
+- **Signalsmith:** header-only C++11 (MIT) through the `ssstretch` wrapper, a safe Rust API over
+  `cxx`, so the workspace's `unsafe_code = forbid` holds (an own C shim would need an exception — a
+  decision for the user, only if the wrapper fails). **Bungee:** `bungee-rs` stream API; MPL-2.0
+  unmodified; needs C++17 and CMake at build time.
 
 ## 6. Commands, exports, verify
 
@@ -176,7 +179,7 @@ bounds are source frames; the output length is `output_len` over the region × r
 suffix lists only the active settings (`-80pct`, `-124bpm`, `+2st` / `-3st`).
 
 **Verify** (steady, as heard): after writing, the job runs `mir::beats::analyse` on the rendered mix
-(the first stem of a stems export) and adds `VerifyReport { lowest_bpm, highest_bpm, median_offset_ms,
+(the first stem of a stems export), compares with the effective tempo (target × speed) and adds `VerifyReport { lowest_bpm, highest_bpm, median_offset_ms,
 spread_ms, worst_bar }` to the export result; beyond ±2 BPM a warning names the bar.
 
 ## 7. Storage
@@ -203,7 +206,7 @@ newer build may add methods); an older build refuses format 4.
 | Area | Tests |
 |---|---|
 | beat-smoothing | every method on synthetic drift + jitter + slips (error to the true curve, slips not bending, calibration hits σ); the spline against the v0.11.0 goldens |
-| domain | `TimeMap` rules and integrals both ways; settings ranges; neutrality |
+| domain | `WarpMap` rules and integrals both ways; settings ranges; neutrality |
 | application | `WarpPlan`: constant tempo → one rate; drifting grid → output beat intervals ≈ target; speed scaling; clamps; notes; commands neither dirty nor in history; export suffixes; verify thresholds |
 | stretch | each stretcher on a sine at 50 % and 150 % (frequency measured, pitch kept), +3 st measured, reported latency = measured latency, no allocation in `process` |
 | engine | neutral = bit-identical; two stems stay aligned under a varying map (cross-correlation); seek and loop prefill without gaps; a kind switch without clicks |
