@@ -1,0 +1,51 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5EETH1A0R6MMFDFNK385YR9",
+  "strategy": "manual-commit",
+  "branch": "design/tempo-warp",
+  "checkpoints_count": 16,
+  "files_touched": [
+    "docs/superpowers/plans/2026-10-21-live-warp/LEDGER.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/README.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/shared-constraints.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-00-repo-and-inventory.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-01-stretcher-spike.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-02-smoothing-goldens.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-03-smoothing-core.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-04-spline.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-05-whittaker-eilers.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-06-lowess.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-07-savitzky-golay.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-08-kalman-rts.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-09-practice-domain.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-10-project-practice.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-11-storage-v4.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-12-warp-plan.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-13-practice-commands.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-14-export-and-verify.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-15-signalsmith.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-16-bungee.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-17-engine-warp-stage.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-18-offline-warp-and-verify.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-19-desktop-wiring.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-20-desktop-ui.md",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-21-walk-docs-review.md",
+    "docs/superpowers/specs/2026-10-21-live-warp-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 48,
+    "cache_creation_tokens": 110119,
+    "cache_read_tokens": 18787405,
+    "output_tokens": 93085,
+    "api_call_count": 24
+  }
+}
