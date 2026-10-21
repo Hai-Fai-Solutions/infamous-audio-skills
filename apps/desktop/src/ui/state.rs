@@ -132,6 +132,16 @@ impl Ui {
         &self.home
     }
 
+    /// Asks the catalogue for the plugins it knows.
+    ///
+    /// The model must know the plugins from the start: the rack offers the enabled
+    /// ones, and without this list the rack offers nothing and no effect can be
+    /// added at all. The plugin manager asks for the list again when it opens, so a
+    /// plugin that is enabled or installed later is offered as well.
+    pub fn list_plugins(&self) {
+        self.pump.borrow_mut().list_plugins();
+    }
+
     /// Sends a command; errors become the status line. Returns whether it succeeded.
     ///
     /// A project that was opened or created is **remembered in the recent list** here and

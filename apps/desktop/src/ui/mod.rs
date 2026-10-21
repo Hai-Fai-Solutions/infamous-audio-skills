@@ -223,6 +223,10 @@ fn build(
     gui::start_sync(cx);
 
     let signals = Signals::new();
+    // The catalogue's plugins: the rack offers the enabled ones, so the model must
+    // know them from the start and not only after the plugin manager has been
+    // opened.
+    ui.list_plugins();
     let (status_entity, transport_entity) = build_tree(cx, &signals, ui);
     // The files that were dropped on the window: they are batched, so a drop of twenty
     // files is one command.
