@@ -65,11 +65,16 @@ enum Parsed {
 ///
 /// The task ends when the queue is closed and empty, or when it is told to stop; then
 /// it writes what is left, so the last line is written before the process leaves.
+///
+/// A broken output is an error: the client closed its read end of the pipe, so the
+/// line that could not be written is lost. The caller ends the server then, instead
+/// of waiting for a client that will never read the answer (D2).
 pub async fn write_lines<W>(
     mut writer: W,
     mut lines: mpsc::UnboundedReceiver<Vec<u8>>,
     mut stop: tokio::sync::oneshot::Receiver<()>,
-) where
+) -> std::io::Result<()>
+where
     W: AsyncWrite + Unpin,
 {
     loop {
@@ -82,20 +87,18 @@ pub async fn write_lines<W>(
             _ = &mut stop => {
                 // No more lines will come: write what is left and stop.
                 while let Ok(line) = lines.try_recv() {
-                    if writer.write_all(&line).await.is_err() {
-                        return;
-                    }
-                    let _ = writer.flush().await;
+                    writer.write_all(&line).await?;
+                    writer.flush().await?;
                 }
                 break;
             }
         };
-        if writer.write_all(&line).await.is_err() {
-            // The client is gone: dropping the queue tells the senders so.
-            break;
-        }
-        let _ = writer.flush().await;
+        writer.write_all(&line).await?;
+        // The pipe breaks on the write or on the flush, whichever comes first: both
+        // errors mean the same thing — the client is not reading any more.
+        writer.flush().await?;
     }
+    Ok(())
 }
 
 impl<R> LineTransport<R>

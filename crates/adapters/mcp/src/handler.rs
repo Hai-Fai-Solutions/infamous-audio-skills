@@ -132,30 +132,52 @@ pub fn run_stdio(
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    runtime.block_on(async move {
+    let result = runtime.block_on(async move {
         // The replies go through one queue that one task empties: they can never
         // interleave, and a queued line is written even when the SDK drops the
         // transport's read future.
         let (lines, queue) = tokio::sync::mpsc::unbounded_channel();
         let (stop, stopped) = tokio::sync::oneshot::channel();
-        let writer = tokio::spawn(write_lines(tokio::io::stdout(), queue, stopped));
+        // The writer reports a broken output: the client closed its read end of
+        // stdout while stdin stays open. The reply is lost and the server must
+        // end with the client, not wait for a stdin that may never close (D2).
+        let (report, mut broken) = tokio::sync::mpsc::unbounded_channel::<std::io::Error>();
+        let writer = tokio::spawn(async move {
+            if let Err(error) = write_lines(tokio::io::stdout(), queue, stopped).await {
+                let _ = report.send(error);
+            }
+        });
         // The transport is ours, not the SDK's: it answers an oversized line with a
         // parse error instead of dropping it in silence.
         let transport = LineTransport::new(tokio::io::stdin(), lines);
-        let running = server
-            .serve(transport)
-            .await
-            .map_err(std::io::Error::other)?;
-        running
-            .waiting()
-            .await
-            .map(|_| ())
-            .map_err(std::io::Error::other)?;
+        let running = tokio::select! {
+            result = server.serve(transport) => match result {
+                Ok(running) => running,
+                Err(error) => return Err(std::io::Error::other(error)),
+            },
+            // The output broke before the handshake: the client is gone.
+            _ = broken.recv() => return Ok(()),
+        };
+        // The client may be gone while stdin stays open: the reply cannot be written
+        // and the server would linger until the stdin closes. The writer's failure
+        // ends the server (D2).
+        tokio::select! {
+            result = running.waiting() => {
+                result.map(|_| ()).map_err(std::io::Error::other)?;
+            }
+            // The output broke: the client is gone.
+            _ = broken.recv() => {}
+        }
         // Everything that is queued is written before the process leaves.
         let _ = stop.send(());
         let _ = writer.await;
         Ok(())
-    })
+    });
+    // The runtime must not wait for the blocking reader of stdin: the client may
+    // keep its end of stdin open while it is gone (D2), and the server ends
+    // anyway. The reader stops with the process.
+    runtime.shutdown_background();
+    result
 }
 
 #[cfg(test)]
