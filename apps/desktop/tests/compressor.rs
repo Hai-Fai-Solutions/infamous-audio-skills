@@ -18,7 +18,7 @@ use std::path::Path;
 use std::process::Command as Process;
 
 use infamous_application::{Command, EffectParam, Event, PluginInfo, PluginOrigin, PluginStatus};
-use infamous_desktop::bootstrap::{Options, Runtime, build};
+use infamous_desktop::bootstrap::{Options, build};
 use infamous_desktop::model::AppModel;
 use infamous_desktop::paths::Paths;
 use infamous_desktop::pump::{Pump, SystemClock};
