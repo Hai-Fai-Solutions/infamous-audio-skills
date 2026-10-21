@@ -2243,6 +2243,7 @@ version = "0.11.0"
 dependencies = [
  "ebur128",
  "infamous-units",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
