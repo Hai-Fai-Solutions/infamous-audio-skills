@@ -76,7 +76,11 @@ impl SliderTrack {
                 Element::new(cx).class("ui-slider-thumb");
             })
             .class("ui-slider-fill")
-            .alignment(Alignment::Right);
+            .alignment(Alignment::Right)
+            // The fill and the thumb are part of the track, not targets of their
+            // own: the track must stay the entity the pointer hits, so that a
+            // press on the thumb is a press on the track (see `event`).
+            .hoverable(false);
             match orientation {
                 Orientation::Horizontal => {
                     fill.width(position.map(|p| Percentage(*p * 100.0)));
@@ -260,6 +264,17 @@ impl View for SliderTrack {
             }
         });
         event.map(|window_event, meta| {
+            // **A widget acts on the events that are addressed to it.** Vizia hands
+            // every window event to every view of the window, so a widget that
+            // answered all of them would move the value of *another* widget's
+            // click and swallow the mouse motion of the whole window (the window
+            // only updates its own pointer position when the event reaches it
+            // unconsumed). The target of the event is the entity the pointer (or
+            // the keyboard) is on: the track itself, because the fill and the
+            // thumb are not hoverable.
+            if meta.target != cx.current() {
+                return;
+            }
             self.reconcile(cx);
             self.end_idle_scroll();
             // Bounds and pointer share one unit (V2), so the scale factor never
@@ -555,6 +570,61 @@ mod tests {
             )
             .entity()
         })
+    }
+
+    /// **A widget acts on the events that are addressed to it.**
+    ///
+    /// Vizia hands every window event to every view of the window, so a slider
+    /// that answered all of them would move its value when the user clicks
+    /// somewhere else entirely — and it would swallow the mouse motion of the
+    /// whole window, which is what the window needs to know where the pointer
+    /// is. The press of another widget must leave the slider alone.
+    #[test]
+    fn a_press_elsewhere_leaves_the_slider_alone() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        let (entity, signals) = track(&mut harness, &binding);
+        harness.set_bounds(entity, BoundingBox::from_min_max(0.0, 0.0, 200.0, 20.0));
+        // Another widget sits to the right of the track and takes the click.
+        let other = Label::new(harness.cx(), "elsewhere").entity();
+        harness.set_bounds(other, BoundingBox::from_min_max(300.0, 0.0, 400.0, 20.0));
+
+        harness.press_at(350.0, 10.0);
+        harness.move_to(360.0, 10.0);
+        harness.release();
+
+        assert!(
+            binding.calls().is_empty(),
+            "the click belonged to another widget: {:?}",
+            binding.calls()
+        );
+        assert!(
+            (signals.position.get() - 0.5).abs() < 1e-6,
+            "the slider kept its value: {}",
+            signals.position.get()
+        );
+    }
+
+    /// The mouse motion of the window belongs to the window: a slider must not
+    /// swallow it, or the pointer position of the whole window freezes at the
+    /// place the slider last saw it.
+    #[test]
+    fn the_slider_does_not_swallow_the_mouse_motion_of_the_window() {
+        let mut harness = Harness::new();
+        let binding = threshold();
+        let (entity, _signals) = track(&mut harness, &binding);
+        harness.set_bounds(entity, BoundingBox::from_min_max(0.0, 0.0, 200.0, 20.0));
+        let other = Label::new(harness.cx(), "elsewhere").entity();
+        harness.set_bounds(other, BoundingBox::from_min_max(300.0, 0.0, 400.0, 20.0));
+
+        // The pointer moves over the other widget: the window must see it.
+        harness.move_to(350.0, 10.0);
+        let cursor = (harness.cx().mouse.cursor_x, harness.cx().mouse.cursor_y);
+        assert_eq!(
+            cursor,
+            (350.0, 10.0),
+            "the window learned where the pointer is"
+        );
     }
 
     #[test]

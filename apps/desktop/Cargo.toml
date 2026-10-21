@@ -1,0 +1,57 @@
+[package]
+name = "infamous-desktop"
+description = "The infamous-audio desktop app (composition root)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "infamous_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "infamous-audio-desktop"
+path = "src/main.rs"
+
+[features]
+default = ["gui"]
+# The window, widgets and file dialogs. Off for headless tests and quick builds.
+gui = ["dep:vizia", "dep:rfd", "infamous-ui-kit/gui"]
+# The window's own tests: they drive the panels through the ui-kit's window-less
+# harness, so they need the harness (and the Vizia types it hands out).
+gui-tests = ["gui", "infamous-ui-kit/test-support"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+infamous-adapter-audio-files.workspace = true
+infamous-adapter-engine.workspace = true
+infamous-adapter-jobs.workspace = true
+infamous-adapter-legacy-import.workspace = true
+infamous-adapter-logging.workspace = true
+infamous-adapter-mcp.workspace = true
+infamous-adapter-plugins.workspace = true
+infamous-adapter-settings.workspace = true
+infamous-adapter-storage.workspace = true
+infamous-application.workspace = true
+infamous-domain.workspace = true
+infamous-ui-kit = { workspace = true, default-features = false }
+infamous-units.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+# The window itself and the platform's file chooser. Both are behind the `gui` feature,
+# so the headless build never links Vizia (or Skia) and stays fast.
+rfd = { workspace = true, optional = true }
+vizia = { workspace = true, optional = true }
+
+[dev-dependencies]
+hound.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+infamous-application = { workspace = true, features = ["fakes"] }
+
+[lints]
+workspace = true

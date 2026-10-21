@@ -15,6 +15,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 clap.workspace = true
 infamous-adapter-logging.workspace = true
+infamous-adapter-mcp.workspace = true
 infamous-adapter-plugins.workspace = true
 infamous-application.workspace = true
 infamous-domain.workspace = true

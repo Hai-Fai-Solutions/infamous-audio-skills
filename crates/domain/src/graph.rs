@@ -62,6 +62,15 @@ impl Default for MasterSpec {
     }
 }
 
+/// The lowest ceiling the safety limiter may have, in dBFS.
+///
+/// The same range as the ceiling of an exported file (`crates/domain/src/settings.rs`): a limiter
+/// below it silences the project, one above it is not a limiter any more.
+pub const MIN_MASTER_CEILING: f32 = -12.0;
+
+/// The highest ceiling the safety limiter may have, in dBFS.
+pub const MAX_MASTER_CEILING: f32 = 0.0;
+
 /// Everything the engine needs to play a project.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GraphSpec {
@@ -103,6 +112,9 @@ pub enum GraphError {
     /// A trim or fader value is not finite.
     #[error("non-finite mix value on stem {0:?}")]
     NonFiniteMix(StemId),
+    /// The ceiling of the safety limiter is outside the range a limiter can work with.
+    #[error("the master ceiling must be between -12 and 0 dBFS")]
+    CeilingOutOfRange,
 }
 
 impl GraphSpec {
@@ -150,6 +162,14 @@ impl GraphSpec {
             }
             check_slots("input", &stem.input_slots, MAX_INPUT_SLOTS)?;
             check_slots("insert", &stem.insert_slots, MAX_INSERT_SLOTS)?;
+        }
+        // The ceiling is what the limiter holds the mix to: a value outside the range would
+        // silence the project or let it through, so it is refused here rather than in the file.
+        if !self.master.ceiling.0.is_finite()
+            || self.master.ceiling.0 < MIN_MASTER_CEILING
+            || self.master.ceiling.0 > MAX_MASTER_CEILING
+        {
+            return Err(GraphError::CeilingOutOfRange);
         }
         check_slots("master", &self.master.slots, MAX_MASTER_SLOTS)
     }
@@ -234,6 +254,31 @@ mod tests {
     fn duplicate_stem_ids_are_rejected() {
         let g = graph(vec![stem(1, 10), stem(1, 20)]);
         assert_eq!(g.validate(), Err(GraphError::DuplicateStem(StemId(1))));
+    }
+
+    #[test]
+    fn a_master_ceiling_outside_the_range_is_rejected() {
+        let mut g = graph(vec![]);
+        g.master.ceiling = Db(-1.0);
+        assert_eq!(g.validate(), Ok(()));
+        // A ceiling the limiter cannot work with is refused, however it was reached.
+        for ceiling in [1e30, 1.0, -13.0, f32::NAN, f32::INFINITY] {
+            g.master.ceiling = Db(ceiling);
+            assert_eq!(
+                g.validate(),
+                Err(GraphError::CeilingOutOfRange),
+                "ceiling {ceiling}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_edges_of_the_ceiling_range_are_accepted() {
+        let mut g = graph(vec![]);
+        for ceiling in [MIN_MASTER_CEILING, MAX_MASTER_CEILING] {
+            g.master.ceiling = Db(ceiling);
+            assert_eq!(g.validate(), Ok(()), "ceiling {ceiling}");
+        }
     }
 
     #[test]

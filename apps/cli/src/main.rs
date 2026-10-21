@@ -1,8 +1,10 @@
 //! `infamous-audio`: command line interface of the Rust rewrite and its first composition root.
 //! It wires the logging adapter into the application and exposes the diagnostics commands.
-
-// A command line tool prints its results.
-#![allow(clippy::print_stdout)]
+//!
+//! Most subcommands print their results, so they carry `#[allow(clippy::print_stdout)]`.
+//! The `mcp` subcommand does **not**: it speaks a protocol on stdout, and nothing else may
+//! be written there. The lint is therefore allowed per function and not for the crate, so
+//! a `println!` in the `mcp` path fails the build.
 
 mod render;
 
@@ -58,6 +60,16 @@ enum TopLevel {
     /// List and manage the CLAP plugin catalog.
     #[command(subcommand)]
     Plugin(PluginCommand),
+    /// Serve the diagnostics MCP server over stdio.
+    Mcp(McpArgs),
+}
+
+/// The arguments of the `mcp` subcommand.
+#[derive(Args)]
+struct McpArgs {
+    /// The status file the running application writes.
+    #[arg(long)]
+    status_file: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -186,6 +198,19 @@ impl CommandHandler for NoEngine {
     }
 }
 
+/// The CLI has no settings storage yet (the `settings.toml` adapter arrives with the desktop
+/// app); a settings command fails here with a typed error.
+struct NoSettings;
+
+impl CommandHandler for NoSettings {
+    fn handle(&mut self, _id: CommandId, command: &Command) -> Result<Vec<Event>, AppError> {
+        Err(AppError::Port {
+            port: "SettingsRepository",
+            message: format!("this binary has no settings storage: {}", command.kind()),
+        })
+    }
+}
+
 /// Platform log directory from the spec (section 3), computed from environment values.
 fn log_dir_from(
     os: &str,
@@ -215,6 +240,32 @@ fn default_log_dir() -> anyhow::Result<PathBuf> {
     let home = std::env::var("HOME").ok();
     let xdg = std::env::var("XDG_STATE_HOME").ok();
     log_dir_from(std::env::consts::OS, home.as_deref(), xdg.as_deref())
+}
+
+/// Where the running application writes its status snapshot.
+///
+/// The application and the diagnostics server must agree on the path, so it is derived from
+/// the platform's state directory: `$XDG_STATE_HOME` (or `~/.local/state`) on Linux and
+/// `~/Library/Application Support` on macOS.
+fn status_file_path(os: &str, home: &str, xdg_state_home: Option<&str>) -> anyhow::Result<PathBuf> {
+    let home = Path::new(home);
+    if home.as_os_str().is_empty() {
+        bail!("cannot determine the home directory (HOME is not set)");
+    }
+    if os == "macos" {
+        return Ok(home.join("Library/Application Support/infamous-audio/status.json"));
+    }
+    if os == "linux" {
+        let state = match xdg_state_home
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+        {
+            Some(dir) => dir,
+            None => home.join(".local/state"),
+        };
+        return Ok(state.join("infamous-audio/status.json"));
+    }
+    bail!("the state directory is not known on {os}; pass --status-file")
 }
 
 fn main() -> ExitCode {
@@ -279,33 +330,51 @@ fn catalog_config(
     allow_third_party: bool,
 ) -> anyhow::Result<CatalogConfig> {
     let dirs = match command {
-        TopLevel::Plugin(_) => {
-            let home = std::env::var("HOME")
-                .ok()
-                .filter(|value| !value.is_empty())
-                .context("cannot determine the home directory (HOME is not set)")?;
-            PluginDirs::for_os(
-                std::env::consts::OS,
-                Path::new(&home),
-                std::env::var_os("XDG_DATA_HOME")
-                    .map(PathBuf::from)
-                    .as_deref(),
-                std::env::var_os("XDG_CONFIG_HOME")
-                    .map(PathBuf::from)
-                    .as_deref(),
-            )?
-        }
-        TopLevel::Logs(_) => PluginDirs {
-            managed: PathBuf::new(),
-            state_file: PathBuf::new(),
-            third_party: Vec::new(),
+        TopLevel::Plugin(_) => plugin_dirs()?,
+        // The MCP server may be given its status file explicitly, so a missing home
+        // directory must not stop it: without one there are no plugin folders to look
+        // in, and the catalog lists nothing. The other tools still work.
+        TopLevel::Mcp(_) => match plugin_dirs() {
+            Ok(dirs) => dirs,
+            Err(reason) => {
+                eprintln!("note: no plugin catalogue ({reason}); the plugin tools list nothing");
+                empty_plugin_dirs()
+            }
         },
+        TopLevel::Logs(_) => empty_plugin_dirs(),
     };
     Ok(CatalogConfig {
         bundled_dir,
         dirs,
         allow_third_party,
     })
+}
+
+/// The plugin folders of this platform, or why they are not known.
+fn plugin_dirs() -> anyhow::Result<PluginDirs> {
+    let home = std::env::var("HOME")
+        .ok()
+        .filter(|value| !value.is_empty())
+        .context("cannot determine the home directory (HOME is not set)")?;
+    Ok(PluginDirs::for_os(
+        std::env::consts::OS,
+        Path::new(&home),
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .as_deref(),
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .as_deref(),
+    )?)
+}
+
+/// Plugin folders that hold nothing: the catalogue then lists nothing and reads no state.
+fn empty_plugin_dirs() -> PluginDirs {
+    PluginDirs {
+        managed: PathBuf::new(),
+        state_file: PathBuf::new(),
+        third_party: Vec::new(),
+    }
 }
 
 fn run(mut cli: Cli) -> anyhow::Result<()> {
@@ -363,13 +432,18 @@ fn run(mut cli: Cli) -> anyhow::Result<()> {
         TopLevel::Plugin(command) if command.manages_catalog() => {
             FolderCatalog::open(catalog_config, scanner)?
         }
-        TopLevel::Plugin(_) => FolderCatalog::open_read_only_scanning(catalog_config, scanner),
+        // The MCP server lists the plugins with their real status, like `plugin list`, but it
+        // never touches the crash ledger of a running application.
+        TopLevel::Plugin(_) | TopLevel::Mcp(_) => {
+            FolderCatalog::open_read_only_scanning(catalog_config, scanner)
+        }
         TopLevel::Logs(_) => FolderCatalog::open_read_only(catalog_config, scanner),
     };
     let pipeline = Pipeline::new(RouterHandler::new(
         DiagnosticsHandler::new(runtime.clone(), FileLogStore),
         NoEngine,
         PluginHandler::new(catalog),
+        NoSettings,
     ))
     .with(TracingMiddleware::new(SystemClock))
     .with(MetricsMiddleware::new(
@@ -381,11 +455,62 @@ fn run(mut cli: Cli) -> anyhow::Result<()> {
         TopLevel::Logs(LogsCommand::Query(args)) => query(&mut app, args),
         TopLevel::Logs(LogsCommand::Settings) => show_settings(&mut app, &status),
         TopLevel::Plugin(command) => plugins(&mut app, command),
+        TopLevel::Mcp(args) => serve_mcp(&mut app, args),
     };
     runtime.shutdown();
     result
 }
 
+/// Serves the diagnostics MCP server over stdio until the client disconnects.
+///
+/// The protocol runs on a worker thread with its own current-thread runtime, because the
+/// SDK is async and the application is not `Send`: the worker only speaks the protocol and
+/// every tool call travels to this thread, which owns the application and runs it.
+fn serve_mcp(app: &mut Application, args: McpArgs) -> anyhow::Result<()> {
+    let status = match args.status_file {
+        Some(path) => path,
+        None => {
+            let home = std::env::var("HOME").context("HOME is not set")?;
+            status_file_path(
+                std::env::consts::OS,
+                &home,
+                std::env::var("XDG_STATE_HOME").ok().as_deref(),
+            )?
+        }
+    };
+    let tools = infamous_adapter_mcp::ToolSet::new(status);
+    let listed = tools.list();
+    let (bridge, requests) = infamous_adapter_mcp::ToolBridge::channel();
+    let worker = std::thread::Builder::new()
+        .name("mcp-stdio".into())
+        .spawn(move || {
+            infamous_adapter_mcp::run_stdio(
+                listed,
+                bridge,
+                "infamous-audio",
+                env!("CARGO_PKG_VERSION"),
+            )
+        })
+        .context("cannot start the MCP worker thread")?;
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+    };
+    // The main thread owns the application and answers the tool calls until the client
+    // leaves; nothing in this arm may write to stdout but the protocol itself.
+    infamous_adapter_mcp::serve_requests(&tools, requests, &now, &mut |command| {
+        app.execute(command)
+    });
+    worker
+        .join()
+        .map_err(|_| anyhow::anyhow!("the MCP worker panicked"))?
+        .context("the MCP connection failed")?;
+    Ok(())
+}
+
+/// The `logs query` subcommand: it prints the records it found.
+#[allow(clippy::print_stdout)]
 fn query(app: &mut Application, args: QueryArgs) -> anyhow::Result<()> {
     let since_unix_ms = match args.since_minutes {
         Some(minutes) => {
@@ -434,6 +559,8 @@ fn query(app: &mut Application, args: QueryArgs) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The `logs settings` subcommand: it prints the effective settings.
+#[allow(clippy::print_stdout)]
 fn show_settings(app: &mut Application, status: &LoggingStatus) -> anyhow::Result<()> {
     for event in app.execute(Command::GetLogSettings)? {
         if let Event::LogSettingsReported(s) = event {
@@ -454,6 +581,8 @@ fn show_settings(app: &mut Application, status: &LoggingStatus) -> anyhow::Resul
     bail!("the application reported no settings")
 }
 
+/// The `plugin` subcommands: they print what they did.
+#[allow(clippy::print_stdout)]
 fn plugins(app: &mut Application, command: PluginCommand) -> anyhow::Result<()> {
     if let PluginCommand::Enable { id, yes: false } = &command {
         refuse_unconfirmed_suspect(app, id)?;
@@ -638,6 +767,47 @@ mod tests {
         assert!(log_dir_from("macos", Some(""), None).is_err());
     }
 
+    #[test]
+    fn linux_puts_the_status_file_in_the_state_directory() {
+        assert_eq!(
+            status_file_path("linux", "/home/u", Some("/state")).unwrap(),
+            PathBuf::from("/state/infamous-audio/status.json")
+        );
+        assert_eq!(
+            status_file_path("linux", "/home/u", None).unwrap(),
+            PathBuf::from("/home/u/.local/state/infamous-audio/status.json")
+        );
+        // Relative XDG values are ignored, per the XDG Base Directory spec.
+        assert_eq!(
+            status_file_path("linux", "/home/u", Some("relative/dir")).unwrap(),
+            PathBuf::from("/home/u/.local/state/infamous-audio/status.json")
+        );
+    }
+
+    #[test]
+    fn macos_puts_the_status_file_in_application_support() {
+        assert_eq!(
+            status_file_path("macos", "/Users/u", Some("/state")).unwrap(),
+            PathBuf::from("/Users/u/Library/Application Support/infamous-audio/status.json")
+        );
+    }
+
+    #[test]
+    fn a_missing_home_or_an_unknown_platform_is_an_error() {
+        assert!(status_file_path("linux", "", None).is_err());
+        assert!(status_file_path("windows", "C:\\Users\\u", None).is_err());
+    }
+
+    #[test]
+    fn the_mcp_subcommand_takes_a_status_file() {
+        let cli = Cli::try_parse_from(["infamous-audio", "mcp", "--status-file", "/tmp/s.json"])
+            .expect("the command line parses");
+        match cli.command {
+            TopLevel::Mcp(args) => assert_eq!(args.status_file, Some(PathBuf::from("/tmp/s.json"))),
+            _ => panic!("expected the mcp subcommand"),
+        }
+    }
+
     fn plugin_command(args: &[&str]) -> Command {
         let line = std::iter::once("infamous-audio")
             .chain(std::iter::once("plugin"))
@@ -645,7 +815,9 @@ mod tests {
         let cli = Cli::try_parse_from(line).expect("the command line parses");
         match cli.command {
             TopLevel::Plugin(command) => command.to_command(),
-            TopLevel::Logs(_) => panic!("expected the plugin subcommand"),
+            TopLevel::Logs(_) | TopLevel::Mcp(_) => {
+                panic!("expected the plugin subcommand")
+            }
         }
     }
 
@@ -686,7 +858,9 @@ mod tests {
                 .command
             {
                 TopLevel::Plugin(command) => command,
-                TopLevel::Logs(_) => panic!("expected the plugin subcommand"),
+                TopLevel::Logs(_) | TopLevel::Mcp(_) => {
+                    panic!("expected the plugin subcommand")
+                }
             }
         };
         assert!(matches!(

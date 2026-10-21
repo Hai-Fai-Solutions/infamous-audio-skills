@@ -278,6 +278,14 @@ impl View for Dial {
             }
         });
         event.map(|window_event, meta| {
+            // **A widget acts on the events that are addressed to it** (the same
+            // rule the slider follows): Vizia hands every window event to every
+            // view of the window, so a dial that answered all of them would turn
+            // with another widget's click and swallow the mouse motion of the
+            // whole window.
+            if meta.target != cx.current() {
+                return;
+            }
             self.reconcile(cx);
             self.end_idle_scroll();
             let scale = f64::from(cx.scale_factor());

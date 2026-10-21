@@ -12,7 +12,13 @@ members = [
     "crates/adapters/audio-files",
     "crates/adapters/engine",
     "crates/adapters/plugins",
+    "crates/adapters/mcp",
+    "crates/adapters/settings",
+    "crates/adapters/storage",
+    "crates/adapters/jobs",
+    "crates/adapters/legacy-import",
     "apps/cli",
+    "apps/desktop",
     "apps/gallery",
     "plugins/compressor",
     "plugins/test-fixture",
@@ -30,7 +36,13 @@ default-members = [
     "crates/adapters/audio-files",
     "crates/adapters/engine",
     "crates/adapters/plugins",
+    "crates/adapters/mcp",
+    "crates/adapters/settings",
+    "crates/adapters/storage",
+    "crates/adapters/jobs",
+    "crates/adapters/legacy-import",
     "apps/cli",
+    "apps/desktop",
     "plugins/compressor",
     "plugins/test-fixture",
     "xtask",
@@ -58,6 +70,11 @@ infamous-adapter-logging = { path = "crates/adapters/logging" }
 infamous-adapter-audio-files = { path = "crates/adapters/audio-files" }
 infamous-adapter-engine = { path = "crates/adapters/engine" }
 infamous-adapter-plugins = { path = "crates/adapters/plugins" }
+infamous-adapter-mcp = { path = "crates/adapters/mcp" }
+infamous-adapter-settings = { path = "crates/adapters/settings" }
+infamous-adapter-storage = { path = "crates/adapters/storage" }
+infamous-adapter-jobs = { path = "crates/adapters/jobs" }
+infamous-adapter-legacy-import = { path = "crates/adapters/legacy-import" }
 accesskit = "0.24"
 anyhow = "1"
 clack-extensions = { version = "0.2", features = ["clack-host", "audio-ports", "audio-ports-config", "latency", "params", "state"] }
@@ -69,6 +86,10 @@ cpal = "0.16"
 ebur128 = "0.1"
 hound = "3.5"
 nice-plug = { version = "0.4", default-features = false }
+# Linux file dialogs through the XDG portal (no GTK); see task-01 of the app-shell plan.
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+# The MCP server SDK, for the CLI's `mcp` subcommand only (spec S15). `macros` stays off.
+rmcp = { version = "3.6", default-features = false, features = ["server", "transport-io"] }
 rubato = "0.16"
 rtrb = "0.3"
 # Used on Unix only, for killing the scan helper's process group (safe API, no `unsafe` here).
@@ -78,6 +99,8 @@ serde_json = "1"
 sha2 = "0.10"
 symphonia = { version = "0.5", default-features = false, features = ["all"] }
 thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "io-std", "sync"] }
+toml = "0.9"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "registry"] }
 tracing-appender = "0.2"

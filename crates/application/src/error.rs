@@ -1,8 +1,9 @@
 //! Errors returned by `Application::execute`. A failed command changes nothing.
 
-use infamous_domain::{GraphError, StemId};
+use infamous_domain::{GraphError, ProjectError, StemId};
 
 use crate::diagnostics::{QueryError, SettingsError};
+use crate::storage_ports::StorageError;
 
 /// Why a command failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -27,4 +28,54 @@ pub enum AppError {
         /// Adapter error message.
         message: String,
     },
+    /// An edit of the project was refused.
+    #[error("{0}")]
+    Project(ProjectError),
+    /// The command needs an open project.
+    #[error("no project is open")]
+    NoProject,
+    /// There is nothing to export: no stem has audio yet.
+    #[error("there is nothing to export: no stem has audio yet")]
+    NothingToExport,
+    /// The project has unsaved changes; save them or discard them first.
+    #[error("the project has unsaved changes")]
+    UnsavedChanges,
+    /// The project was opened read-only.
+    #[error("the project is open read-only")]
+    ReadOnly,
+    /// Project storage failed.
+    #[error("{0}")]
+    Storage(#[from] StorageError),
+}
+
+impl From<ProjectError> for AppError {
+    fn from(error: ProjectError) -> Self {
+        match error {
+            ProjectError::Graph(graph) => Self::InvalidGraph(graph),
+            ProjectError::UnknownStem(stem) => Self::UnknownStem(stem),
+            other => Self::Project(other),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_errors_map_onto_the_app_errors_the_ui_already_knows() {
+        use infamous_domain::{GraphError, ProjectError};
+        assert_eq!(
+            AppError::from(ProjectError::UnknownStem(StemId(4))),
+            AppError::UnknownStem(StemId(4))
+        );
+        assert_eq!(
+            AppError::from(ProjectError::Graph(GraphError::PanOutOfRange(StemId(1)))),
+            AppError::InvalidGraph(GraphError::PanOutOfRange(StemId(1)))
+        );
+        assert_eq!(
+            AppError::from(ProjectError::TooManyStems),
+            AppError::Project(ProjectError::TooManyStems)
+        );
+    }
 }

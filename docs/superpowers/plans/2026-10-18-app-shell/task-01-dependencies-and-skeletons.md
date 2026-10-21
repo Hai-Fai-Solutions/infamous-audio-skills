@@ -11,7 +11,7 @@ each one passes `cargo deny`.
 **Files:**
 - Modify: `Cargo.toml` (`[workspace.dependencies]`), `deny.toml` (only if a licence needs allowing),
   `Cargo.lock`
-- Create (temporary, deleted in Step 5): `target/dep-probe/` outside the workspace
+- Create (temporary, deleted in Step 5): `/tmp/dep-probe/` outside the workspace
 
 **Interfaces:**
 - Consumes: the existing `[workspace.dependencies]` table.
@@ -22,10 +22,18 @@ each one passes `cargo deny`.
 
 ```bash
 mkdir -p /tmp/dep-probe && cd /tmp/dep-probe && cargo init --lib --name probe >/dev/null
-cargo add toml@0.9 rfd@0.15 tokio --no-default-features --features rt,macros,io-std,sync 2>&1 | tail -5
+# `cargo add` applies one --features set to every package it adds, so the four candidates are
+# added one at a time, each with its own feature set.
+cargo add toml@0.9 2>&1 | tail -5
+cargo add rfd@0.15 --no-default-features --features xdg-portal,async-std 2>&1 | tail -5
+cargo add tokio --no-default-features --features rt,macros,io-std,sync 2>&1 | tail -5
 cargo add rmcp --no-default-features --features server,transport-io 2>&1 | tail -5
 cargo tree -e normal --prefix none | sort -u | wc -l
 ```
+
+The scratch crate needs `license = "MIT"` in its `Cargo.toml`: cargo-deny's privacy test exempts
+only crates with `publish = false`, and `cargo init` leaves `publish` unset, so the probe counts
+as publishable and is licence-checked — without a licence expression the probe itself fails.
 
 Use the newest compatible versions; record the exact versions. `rmcp` was 3.5.x when this plan was written (spec S15): check its licence in the repository's
 `LICENSE` file (the docs page does not state it) and that `--no-default-features --features
@@ -45,13 +53,14 @@ sentence.
 
 - [ ] **Step 3: Add the entries to the workspace**
 
-In `[workspace.dependencies]` of the root `Cargo.toml`, alphabetically near the others:
+In `[workspace.dependencies]` of the root `Cargo.toml`, alphabetically among the other entries
+(`rfd`, `rmcp`, `tokio`, `toml` — the four are in alphabetical order too):
 
 ```toml
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
-toml = "0.9"
-rmcp = { version = "<probed>", default-features = false, features = ["server", "transport-io"] }
+rmcp = { version = "3.6", default-features = false, features = ["server", "transport-io"] }
 tokio = { version = "1", default-features = false, features = ["rt", "macros", "io-std", "sync"] }
+toml = "0.9"
 ```
 
 (replace with the versions and features from Step 1; keep `default-features = false`).
@@ -70,6 +79,8 @@ Expected: all green. `rs-check` compiles nothing new (unused workspace deps are 
 
 ```bash
 rm -rf /tmp/dep-probe
-git add Cargo.toml Cargo.lock deny.toml
+git add Cargo.toml Cargo.lock deny.toml \
+  docs/superpowers/plans/2026-10-18-app-shell/task-01-dependencies-and-skeletons.md \
+  docs/superpowers/plans/2026-10-18-app-shell/api-inventory.md
 git commit -m "build(app-shell): add toml, rfd, rmcp and tokio to the workspace dependencies"
 ```

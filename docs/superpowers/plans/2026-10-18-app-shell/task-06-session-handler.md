@@ -20,7 +20,11 @@ unchanged apart from the type name** — that is the proof that nothing behaviou
 - Consumes: `Project`, `ProjectError` (Tasks 3–4); the existing `AudioEngine` port.
 - Produces:
   - `infamous_domain::Project::check_mix(id: StemId, mix: &StemMix) -> Result<(), ProjectError>`
-    (associated function; the validation `set_mix` already does, extracted).
+    (associated function; the validation `set_mix` already does, extracted). It already exists
+    (the round-3 fix of Task 3).
+  - `infamous_domain::Project::from_graph(spec: &GraphSpec) -> Result<Project, ProjectError>` —
+    **fallible** since the round-3 fix of Task 3: the spec is validated and its stems must be in
+    ascending id order, so a refused graph never reaches the engine.
   - `infamous_application::SessionHandler<E: AudioEngine>` with `new(engine: E) -> Self` and
     `project(&self) -> Option<&Project>`; `impl CommandHandler for SessionHandler<E>`.
   - `CommandTarget::Session` (replaces `Engine`).
@@ -29,17 +33,28 @@ unchanged apart from the type name** — that is the proof that nothing behaviou
     `AppError::Project(ProjectError)`.
   - `pub(super) fn port(PortError) -> AppError` in `session/mod.rs` (used by later session files).
 
-- [ ] **Step 1: Write the failing test for `check_mix`**
+- [ ] **Step 1: Write the test for `check_mix`**
 
-In `crates/domain/src/project.rs`, add to the existing test module:
+`Project::check_mix` already exists (the round-3 fix of Task 3 extracted it, with the same
+signature as below), so this step only adds the test that pins it. In
+`crates/domain/src/project.rs`, add to the existing test module:
 
 ```rust
     #[test]
     fn check_mix_validates_without_a_project() {
         assert!(Project::check_mix(StemId(1), &StemMix::default()).is_ok());
-        let nan = StemMix { pan: f32::NAN, ..StemMix::default() };
-        assert!(matches!(Project::check_mix(StemId(1), &nan), Err(ProjectError::Graph(_))));
-        let huge = StemMix { fader: Db(800.0), ..StemMix::default() };
+        let nan = StemMix {
+            pan: f32::NAN,
+            ..StemMix::default()
+        };
+        assert!(matches!(
+            Project::check_mix(StemId(1), &nan),
+            Err(ProjectError::Graph(_))
+        ));
+        let huge = StemMix {
+            fader: Db(800.0),
+            ..StemMix::default()
+        };
         assert!(matches!(
             Project::check_mix(StemId(1), &huge),
             Err(ProjectError::Graph(GraphError::NonFiniteMix(_)))
@@ -47,28 +62,24 @@ In `crates/domain/src/project.rs`, add to the existing test module:
     }
 ```
 
-Run: `cargo test -p infamous-domain check_mix` — Expected: FAIL (`no function check_mix`).
+Run: `cargo test -p infamous-domain check_mix` — Expected: PASS (the function is there).
 
-- [ ] **Step 2: Implement `check_mix`**
+- [ ] **Step 2: Nothing to implement for `check_mix`**
 
-Replace the body of `Project::set_mix` in `project.rs`:
+It is already in `crates/domain/src/project.rs`:
 
 ```rust
-    /// Checks a mix without applying it.
-    pub fn check_mix(id: StemId, mix: &StemMix) -> Result<(), ProjectError> {
+    /// Checks a stem's mixer state against the graph rules.
+    ///
+    /// The pan must be a finite number within −1…+1, and the trim and the fader must not
+    /// overflow to a non-finite gain.
+    pub fn check_mix(stem: StemId, mix: &StemMix) -> Result<(), ProjectError> {
         if !mix.pan.is_finite() || mix.pan.abs() > 1.0 {
-            return Err(GraphError::PanOutOfRange(id).into());
+            return Err(GraphError::PanOutOfRange(stem).into());
         }
         if !mix.trim.to_linear().is_finite() || !mix.fader.to_linear().is_finite() {
-            return Err(GraphError::NonFiniteMix(id).into());
+            return Err(GraphError::NonFiniteMix(stem).into());
         }
-        Ok(())
-    }
-
-    /// Replaces a stem's mixer state after checking it.
-    pub fn set_mix(&mut self, id: StemId, mix: StemMix) -> Result<(), ProjectError> {
-        Self::check_mix(id, &mix)?;
-        self.stem_mut(id)?.mix = mix;
         Ok(())
     }
 ```
@@ -106,7 +117,9 @@ Run it (FAIL: no `AppError::Project`), then add:
     #[error("{0}")]
     Project(ProjectError),
 ```
-to the enum (import `ProjectError` from `infamous_domain`), and
+to the enum (import `ProjectError` from `infamous_domain`: the file's import becomes
+`use infamous_domain::{GraphError, ProjectError, StemId};` — `AppError::InvalidGraph` and
+`AppError::UnknownStem` already exist, so only the new variant is added), and
 
 ```rust
 impl From<ProjectError> for AppError {
@@ -119,6 +132,9 @@ impl From<ProjectError> for AppError {
     }
 }
 ```
+
+The `Project` variant carries **no** `#[from]`: thiserror would then generate a second
+`From<ProjectError> for AppError` and the two would collide.
 
 - [ ] **Step 4: Create the session module**
 
@@ -217,6 +233,16 @@ impl<E: AudioEngine> CommandHandler for SessionHandler<E> {
 and change the test module's `use`/helper lines: `EngineHandler` → `SessionHandler` (type names in
 `handler()` only). Keep every test body as it is.
 
+The test module's `use` line also grows: the new head of the file imports only `Project` from
+`infamous_domain`, so the names the tests use (`GraphError`, `GraphSpec`, `StemId`) move into the
+test module's own import:
+
+```rust
+    use infamous_domain::{
+        BusId, CacheKey, Channels, GraphError, GraphSpec, StemId, StemMix, StemSpec, TimeMap,
+    };
+```
+
 Create `session/mix.rs`:
 
 ```rust
@@ -233,8 +259,11 @@ impl<E: AudioEngine> SessionHandler<E> {
     /// `LoadGraph`: plays `spec` as an unsaved project.
     pub(super) fn load_graph(&mut self, spec: &GraphSpec) -> Result<Vec<Event>, AppError> {
         spec.validate()?;
+        // The project is built first: `Project::from_graph` refuses an invalid graph, and a
+        // refused graph must not reach the engine.
+        let project = Project::from_graph(spec)?;
         self.engine.load(spec).map_err(port)?;
-        self.project = Some(Project::from_graph(spec));
+        self.project = Some(project);
         Ok(vec![Event::GraphLoaded {
             stems: spec.stems.len(),
         }])

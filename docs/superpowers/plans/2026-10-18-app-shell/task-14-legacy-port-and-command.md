@@ -30,24 +30,39 @@ report. The old project stays untouched.
   - `SessionHandler::with_legacy(self, Box<dyn LegacyScanner>) -> Self`.
   - `fakes::FakeLegacyScanner` (`new(plan: LegacyPlan)`, `fail_with(&str)`, `scanned() -> Vec<PathBuf>`).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Append to the session tests (helpers `with_jobs`, `new_project`, `run`, `finish_next` from earlier
 tasks; `use crate::fakes::FakeLegacyScanner; use crate::legacy_ports::{ImportReport, LegacyPlan, SkippedItem};`):
 
 ```rust
+    /// The plan of a legacy project that holds `files`.
     fn plan(files: &[&str]) -> LegacyPlan {
         LegacyPlan {
             name: ProjectName::new("Old Song").unwrap(),
-            audio_files: files.iter().map(|f| PathBuf::from(format!("/old/Old Song/{f}"))).collect(),
+            audio_files: files
+                .iter()
+                .map(|f| PathBuf::from(format!("/old/Old Song/{f}")))
+                .collect(),
             report: ImportReport {
                 carried: files.iter().map(|f| (*f).to_owned()).collect(),
-                skipped: vec![SkippedItem { item: "beats.json".into(), reason: "tempo data waits for the tempo sub-project".into() }],
+                skipped: vec![SkippedItem {
+                    item: "beats.json".into(),
+                    reason: "tempo data waits for the tempo sub-project".into(),
+                }],
             },
         }
     }
 
-    fn legacy_session(plan: LegacyPlan) -> (SessionHandler<FakeEngine>, FakeProjectRepository, FakeJobRunner, FakeLegacyScanner) {
+    /// A handler that can import a legacy project.
+    fn legacy_session(
+        plan: LegacyPlan,
+    ) -> (
+        SessionHandler<FakeEngine>,
+        FakeProjectRepository,
+        FakeJobRunner,
+        FakeLegacyScanner,
+    ) {
         let repo = FakeProjectRepository::new();
         let runner = FakeJobRunner::new();
         let scanner = FakeLegacyScanner::new(plan);
@@ -58,6 +73,7 @@ tasks; `use crate::fakes::FakeLegacyScanner; use crate::legacy_ports::{ImportRep
         (h, repo, runner, scanner)
     }
 
+    /// The command that imports the old project in `/old/Old Song`.
     fn legacy_command() -> Command {
         Command::ImportLegacyProject {
             source: PathBuf::from("/old/Old Song"),
@@ -71,10 +87,19 @@ tasks; `use crate::fakes::FakeLegacyScanner; use crate::legacy_ports::{ImportRep
         let (mut h, repo, runner, scanner) = legacy_session(plan(&["kick.wav", "snare.wav"]));
         let events = run(&mut h, legacy_command()).unwrap();
         assert!(matches!(&events[0], Event::ProjectOpened { path, .. } if path == &PathBuf::from("/music/Old Song.infamous")));
-        assert_eq!(events.iter().filter(|e| matches!(e, Event::JobStarted { .. })).count(), 2);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::JobStarted { .. }))
+                .count(),
+            2
+        );
         assert!(matches!(events.last(), Some(Event::LegacyReport { report, .. }) if report.skipped.len() == 1));
         assert_eq!(scanner.scanned(), vec![PathBuf::from("/old/Old Song")]);
-        assert_eq!(repo.calls(), vec![RepositoryCall::Create(PathBuf::from("/music"))]);
+        assert_eq!(
+            repo.calls(),
+            vec![RepositoryCall::Create(PathBuf::from("/music"))]
+        );
         assert_eq!(h.project().unwrap().name().as_str(), "Old Song");
         // the audio arrives as ordinary undoable imports
         finish_next(&mut h, &runner);
@@ -96,7 +121,10 @@ tasks; `use crate::fakes::FakeLegacyScanner; use crate::legacy_ports::{ImportRep
         scanner.fail_with("not an infamous-audio project");
         assert_eq!(
             run(&mut h, legacy_command()),
-            Err(AppError::Port { port: "LegacyScanner", message: "not an infamous-audio project".into() })
+            Err(AppError::Port {
+                port: "LegacyScanner",
+                message: "not an infamous-audio project".into()
+            })
         );
         assert!(repo.calls().is_empty());
         assert!(h.project().is_none());
@@ -114,15 +142,20 @@ tasks; `use crate::fakes::FakeLegacyScanner; use crate::legacy_ports::{ImportRep
     #[test]
     fn an_existing_destination_is_an_error() {
         let (mut h, repo, _, _) = legacy_session(plan(&["a.wav"]));
-        repo.fail_with(StorageError::Exists { path: PathBuf::from("/music/Old Song.infamous") });
-        assert!(matches!(run(&mut h, legacy_command()), Err(AppError::Storage(StorageError::Exists { .. }))));
+        repo.fail_with(StorageError::Exists {
+            path: PathBuf::from("/music/Old Song.infamous"),
+        });
+        assert!(matches!(
+            run(&mut h, legacy_command()),
+            Err(AppError::Storage(StorageError::Exists { .. }))
+        ));
         assert!(h.project().is_none());
     }
 ```
 
-- [ ] **Step 2: Run to verify they fail** — `cargo test -p infamous-application --features fakes legacy` (FAIL: compile).
+- [x] **Step 2: Run to verify they fail** — `cargo test -p infamous-application --features fakes legacy` (FAIL: compile).
 
-- [ ] **Step 3: Port, command, event, fake**
+- [x] **Step 3: Port, command, event, fake**
 
 `legacy_ports.rs` with the types above (documented; `mod legacy_ports;` + `pub use` in `lib.rs`).
 `Command::ImportLegacyProject` (kind `"ImportLegacyProject"`, target `Session`), `Event::LegacyReport`.
@@ -140,12 +173,22 @@ pub struct FakeLegacyScanner {
 impl FakeLegacyScanner {
     /// A scanner that returns `plan` for any folder.
     pub fn new(plan: LegacyPlan) -> Self {
-        Self { plan, failing: Rc::default(), scanned: Rc::default() }
+        Self {
+            plan,
+            failing: Rc::default(),
+            scanned: Rc::default(),
+        }
     }
+
     /// Later scans fail with `message`.
-    pub fn fail_with(&self, message: &str) { *self.failing.borrow_mut() = Some(message.to_owned()); }
+    pub fn fail_with(&self, message: &str) {
+        *self.failing.borrow_mut() = Some(message.to_owned());
+    }
+
     /// Folders scanned so far.
-    pub fn scanned(&self) -> Vec<PathBuf> { self.scanned.borrow().clone() }
+    pub fn scanned(&self) -> Vec<PathBuf> {
+        self.scanned.borrow().clone()
+    }
 }
 
 impl LegacyScanner for FakeLegacyScanner {
@@ -159,7 +202,7 @@ impl LegacyScanner for FakeLegacyScanner {
 }
 ```
 
-- [ ] **Step 4: Implement `session/legacy.rs`**
+- [x] **Step 4: Implement `session/legacy.rs`**
 
 Field `legacy: Option<Box<dyn LegacyScanner>>`, builder `with_legacy`, `mod legacy;`, dispatch arm
 `Command::ImportLegacyProject { .. } => self.import_legacy(command)`. In `lifecycle.rs` split
@@ -168,9 +211,15 @@ Field `legacy: Option<Box<dyn LegacyScanner>>`, builder `with_legacy`, `mod lega
 
 ```rust
 //! One-way import of an old Python project (spec S16).
+//!
+//! The scanner only looks at the old project. The session then does what a user would do
+//! by hand: it creates a new project and imports the audio files through the normal import
+//! jobs, so the copying happens in the background, with progress and cancel. The old
+//! project is never written to.
+
+use std::path::{Path, PathBuf};
 
 use infamous_units::SampleRate;
-use std::path::{Path, PathBuf};
 
 use super::SessionHandler;
 use crate::command::Command;
@@ -179,40 +228,94 @@ use crate::error::AppError;
 use crate::event::Event;
 
 impl<E: AudioEngine> SessionHandler<E> {
+    /// The command that imports an old project.
     pub(super) fn import_legacy(&mut self, command: &Command) -> Result<Vec<Event>, AppError> {
-        let Command::ImportLegacyProject { source, parent, sample_rate } = command else {
-            return Err(AppError::Port { port: "SessionHandler", message: format!("not a legacy command: {}", command.kind()) });
+        let Command::ImportLegacyProject {
+            source,
+            parent,
+            sample_rate,
+        } = command
+        else {
+            return Err(AppError::Port {
+                port: "SessionHandler",
+                message: format!("not a legacy command: {}", command.kind()),
+            });
         };
         self.legacy_import(source, parent, *sample_rate)
     }
 
-    fn legacy_import(&mut self, source: &Path, parent: &Path, rate: SampleRate) -> Result<Vec<Event>, AppError> {
+    /// Creates the new project from the plan and imports the audio through the normal
+    /// import jobs.
+    ///
+    /// The old project is only read: the scanner's plan names the files, and the import
+    /// jobs copy them into the new project folder.
+    fn legacy_import(
+        &mut self,
+        source: &Path,
+        parent: &Path,
+        rate: SampleRate,
+    ) -> Result<Vec<Event>, AppError> {
+        // The unsaved changes are refused before the old project is even looked at.
         if self.is_dirty() {
             return Err(AppError::UnsavedChanges);
         }
-        let plan = self
-            .legacy
-            .as_ref()
-            .ok_or(AppError::Port { port: "LegacyScanner", message: "no legacy importer is configured".into() })?
-            .scan(source)
-            .map_err(|e| AppError::Port { port: "LegacyScanner", message: e.0 })?;
+        let scanner = self.legacy.as_ref().ok_or_else(|| AppError::Port {
+            port: "LegacyScanner",
+            message: "no legacy importer is configured".into(),
+        })?;
+        let plan = scanner.scan(source).map_err(|error| AppError::Port {
+            port: "LegacyScanner",
+            message: error.0,
+        })?;
+        // The new project is created the way a user would create it: the name comes from
+        // the old project, and it is a valid name (the scanner refused the folder
+        // otherwise).
         let mut events = self.create_and_install(&plan.name, parent, rate)?;
         if !plan.audio_files.is_empty() {
+            // The audio is carried over by the ordinary import jobs: the copying happens
+            // in the background, with progress and cancel.
             let files: Vec<PathBuf> = plan.audio_files.clone();
             events.extend(self.handle_import(&Command::ImportStems(files))?);
         }
-        events.push(Event::LegacyReport { source: source.to_path_buf(), report: plan.report });
+        events.push(Event::LegacyReport {
+            source: source.to_path_buf(),
+            report: plan.report,
+        });
         Ok(events)
     }
 }
 ```
 
-- [ ] **Step 5: Run to verify they pass** — `cargo test -p infamous-application --features fakes`.
+- [x] **Step 5: Run to verify they pass** — `cargo test -p infamous-application --features fakes`.
+  **143 passed** (138 before + the 5 tests above).
 
-- [ ] **Step 6: Gate and commit**
+- [x] **Step 6: Gate and commit**
 
 ```bash
 mise run rs-check
 git add -A crates
 git commit -m "feat(application): legacy project import through the normal import jobs"
 ```
+
+## Deviations from the plan (2026-10-20, Task 14)
+
+1. **The plan's snippets were not rustfmt-clean** (long `assert!` lines, a one-line `Self { … }`).
+   The snippets above are the formatted ones; `cargo fmt --all` produced them.
+2. **`ImportReport`, `LegacyPlan` and `SkippedItem` also derive `Eq`.** Every field is `Eq`
+   anyway, and Task 22 puts the `ImportReport` in a `BTreeMap` key position only for lookups, so
+   `Eq` is a convenience, not a requirement.
+3. **`Command::target()` needs no new arm.** Every command that is not a diagnostics, plugin or
+   settings command is already routed to `CommandTarget::Session` by the catch-all, so
+   `ImportLegacyProject` reaches the session without a change there.
+4. **`import_stems` is private to `session/import.rs`**, so the legacy import goes through the
+   sibling entry point `handle_import(&Command::ImportStems(files))` (as the plan wrote it).
+5. **`LegacyScanner` has no `Send`/`Sync` bound.** The session lives on the main thread
+   (spec S5), so `Box<dyn LegacyScanner>` and the `Rc<RefCell<…>>` fake are enough.
+6. **The name of the new project cannot be an invalid `ProjectName`.** `LegacyPlan::name` is a
+   `ProjectName`, and `ProjectName::new` is the only way to build one, so an old folder whose
+   name is not a valid project name never reaches the session and the session cannot panic on
+   it: Task 22's scanner sanitises it (`my.song.v2` → `my_song_v2`) or refuses the folder.
+7. **`create_and_install` is `pub(super)`** — it lives in `session/lifecycle.rs`, so `pub(super)`
+   means "visible in `session` and its children", which is what `session/legacy.rs` needs.
+8. **The old project is never written to.** The session only reads the plan and hands the file
+   names to the ordinary import jobs, which copy them into the *new* project folder.

@@ -1,12 +1,12 @@
 //! The engine facade: owns the device, the prefetcher and the running graph.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
 use infamous_application::{
-    AudioEngine, EffectParam, EngineHealth, LoadedEffect, PortError, SourceOpener,
+    AudioEngine, EffectParam, EngineHealth, EngineNotice, LoadedEffect, PortError, SourceOpener,
 };
 use infamous_domain::{
     EffectSlot, EffectState, GraphSpec, LoopRegion, SlotId, StemId, StemMix, StemSpec,
@@ -27,6 +27,7 @@ use crate::prefetch::{Prefetcher, open_stream};
 use crate::registry::EffectRegistry;
 use crate::retire::{Retired, Retirer};
 use crate::ring::queue;
+use crate::telemetry::{EngineTelemetryHandle, SharedCell};
 use crate::voice::Voice;
 
 const MAX_BLOCK: usize = 4_096;
@@ -207,6 +208,29 @@ pub struct NativeEngine<B: AudioBackend> {
     backend: B,
     prefetcher: Prefetcher,
     running: Option<Running>,
+    /// Where the running stream's shared values live; the telemetry handle reads them.
+    telemetry: SharedCell,
+    /// The recovery of a lost device, waiting to be carried out.
+    ///
+    /// The recovery opens the device and builds the plugin instances again, which takes
+    /// as long as the device needs — and that is far too long for the heartbeat of the
+    /// app. The poll only *arms* the recovery; it is carried out by
+    /// [`NativeEngine::recover_device`], which the app calls at a lower rate.
+    pending_recovery: Option<Recovery>,
+}
+
+/// What the recovery of a lost device needs to start the engine again.
+struct Recovery {
+    /// Where the transport was.
+    position: u64,
+    /// Whether the transport was playing.
+    playing: bool,
+    /// The loop region of the transport.
+    region: Option<(u64, u64)>,
+    /// The caller's spec: the graph the engine was asked to run.
+    baseline: GraphSpec,
+    /// The spec with the values the plugin instances held.
+    snapshot: GraphSpec,
 }
 
 fn port(e: impl std::fmt::Display) -> PortError {
@@ -596,7 +620,23 @@ impl<B: AudioBackend> NativeEngine<B> {
             backend,
             prefetcher,
             running: None,
+            telemetry: SharedCell::default(),
+            pending_recovery: None,
         }
+    }
+
+    /// A handle for the user interface; stays valid across restarts of the stream.
+    pub fn telemetry(&self) -> EngineTelemetryHandle {
+        EngineTelemetryHandle::new(Arc::clone(&self.telemetry), self.config.buffer_frames)
+    }
+
+    /// Points the telemetry handle at the running stream (or at nothing, when idle).
+    fn set_telemetry(&mut self, shared: Option<Arc<Shared>>) {
+        let mut cell = self
+            .telemetry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *cell = shared;
     }
 
     fn ring_frames(&self, rate: SampleRate) -> usize {
@@ -667,6 +707,17 @@ impl<B: AudioBackend> NativeEngine<B> {
         let (messages, message_rx) = message_ring(256);
         let (retire_tx, retired) = queue::<Retired>(256);
         let shared = Arc::new(Shared::default());
+        // The facts of the run are published before the stream opens, so a telemetry handle
+        // never sees a half-filled run.
+        shared
+            .sample_rate
+            .store(spec.sample_rate.0, Ordering::Relaxed);
+        shared
+            .buffer_frames
+            .store(self.config.buffer_frames, Ordering::Relaxed);
+        shared
+            .resampling
+            .store(device_rate != spec.sample_rate.0, Ordering::Relaxed);
         let ring = self.ring_frames(spec.sample_rate);
         let (live, controls) = build_live_with_controls(
             spec,
@@ -701,6 +752,7 @@ impl<B: AudioBackend> NativeEngine<B> {
                 // would report a frozen `playing: true`, never recover and swallow later
                 // sends. `None` is the honest state; a retried `load` takes the full restart.
                 self.running = None;
+                self.set_telemetry(None);
                 return Err(port(e));
             }
         };
@@ -734,6 +786,8 @@ impl<B: AudioBackend> NativeEngine<B> {
             }
         }
         self.running = Some(running);
+        let shared = self.running.as_ref().map(|r| Arc::clone(&r.shared));
+        self.set_telemetry(shared);
         Ok(())
     }
 
@@ -886,7 +940,7 @@ impl<B: AudioBackend> NativeEngine<B> {
                 messages.push(Message::RemoveStem(previous.id));
             }
         }
-        if old.master.slots != spec.master.slots {
+        if !same_slots(&old.master.slots, &spec.master.slots) {
             let slots: Vec<&infamous_domain::EffectSlot> = spec.master.slots.iter().collect();
             let chain = ChainRuntime::build_collecting(&slots, 2, &registry, rate, &ctx.controls)
                 .map_err(port)?;
@@ -935,10 +989,14 @@ impl<B: AudioBackend> NativeEngine<B> {
         Ok(())
     }
 
-    /// Housekeeping: drops retired objects, reports counters and recovers from a lost device.
+    /// Housekeeping: drops retired objects and reports counters.
+    ///
+    /// A lost device is only *reported* here: the recovery opens the device again and
+    /// builds the plugin instances again, which takes as long as the device needs. That
+    /// is far too long for the heartbeat of the app, so the poll arms the recovery
+    /// ([`NativeEngine::recover_device`] carries it out) and goes on.
     pub fn poll(&mut self) -> Vec<EngineEvent> {
         let mut events = Vec::new();
-        let mut recover = None;
         if let Some(running) = self.running.as_mut() {
             while running.retired.pop().is_ok() {}
             running.graveyard.retain(SlotControls::in_use);
@@ -997,13 +1055,19 @@ impl<B: AudioBackend> NativeEngine<B> {
                     }
                 }
             }
+            // The telemetry handle reports the same number as `health`: the count is mirrored
+            // into the shared values on every poll.
+            running
+                .shared
+                .plugin_failures
+                .store(running.plugin_failures, Ordering::Relaxed);
             if !restarts.is_empty() || running.restart_budget.values().any(|b| b.pending) {
                 // Deferred requests are retried here even when no control reports anything
                 // new: the refusal (or a delivery bail) is the only trace the request has
                 // left, and dropping it would leave a latency change silently wrong.
                 rebuild_restarted(running, &self.registry, &restarts, &mut events);
             }
-            if running.lost.load(Ordering::Relaxed) {
+            if running.lost.load(Ordering::Relaxed) && self.pending_recovery.is_none() {
                 events.push(EngineEvent::DeviceLost);
                 // The instances are about to be thrown away: take what they hold now (I1).
                 // `baseline` stays the caller's spec — see the `same_effects` doc.
@@ -1011,13 +1075,15 @@ impl<B: AudioBackend> NativeEngine<B> {
                 let mut snapshot = baseline.clone();
                 let slots: Vec<SlotId> = running.controls.keys().copied().collect();
                 carry_current_values(&mut snapshot, &mut running.controls, &slots);
-                recover = Some((
-                    running.shared.position.load(Ordering::Relaxed),
-                    running.shared.playing.load(Ordering::Relaxed),
-                    running.loop_region,
+                // The recovery waits for the app to ask for it: it must not run inside
+                // the heartbeat of the window.
+                self.pending_recovery = Some(Recovery {
+                    position: running.shared.position.load(Ordering::Relaxed),
+                    playing: running.shared.playing.load(Ordering::Relaxed),
+                    region: running.loop_region,
                     baseline,
                     snapshot,
-                ));
+                });
             }
         }
         // Spec §5: at most one underrun/xrun warning per second; the events are returned every poll.
@@ -1049,37 +1115,90 @@ impl<B: AudioBackend> NativeEngine<B> {
                 _ => {}
             }
         }
-        if let Some((position, playing, region, baseline, snapshot)) = recover {
-            // Recover into a temporary flag so the user's configured device name is not lost.
-            let recover_device = self.config.device.clone();
-            self.config.device = None;
-            self.running = None;
-            match self.start(&snapshot, Some((position, playing, region))) {
-                Ok(()) => {
-                    self.config.device = recover_device;
-                    // The instances were built from the snapshot; later `load`s diff against
-                    // the caller's spec, so put that back (see `same_effects`).
-                    if let Some(running) = self.running.as_mut() {
-                        running.spec = baseline;
-                    }
-                    let (sample_rate, resampling) = self
-                        .running
-                        .as_ref()
-                        .map_or((0, false), |r| (r.device.sample_rate, r.resampling));
-                    tracing::info!(sample_rate, resampling, "audio device recovered");
-                    events.push(EngineEvent::DeviceRecovered {
-                        sample_rate,
-                        resampling,
-                    });
+        events
+    }
+
+    /// Recovers from a lost device, if one is waiting.
+    ///
+    /// The recovery opens the device again and builds the plugin instances again. It
+    /// takes as long as the device needs, so it must not run inside the heartbeat of the
+    /// app: the poll only reports the loss, and the app asks for the recovery at a
+    /// lower rate.
+    ///
+    /// The plugin instances are built on the thread that asks for the recovery, which is
+    /// the thread that owns the engine: a CLAP instance belongs to one thread for its
+    /// whole life (spec S5).
+    pub fn recover_device(&mut self) -> Vec<EngineEvent> {
+        let Some(Recovery {
+            position,
+            playing,
+            region,
+            baseline,
+            snapshot,
+        }) = self.pending_recovery.take()
+        else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        // Recover into a temporary flag so the user's configured device name is not lost.
+        let recover_device = self.config.device.clone();
+        self.config.device = None;
+        self.running = None;
+        self.set_telemetry(None);
+        match self.start(&snapshot, Some((position, playing, region))) {
+            Ok(()) => {
+                self.config.device = recover_device;
+                // The instances were built from the snapshot; later `load`s diff against
+                // the caller's spec, so put that back (see `same_effects`).
+                if let Some(running) = self.running.as_mut() {
+                    running.spec = baseline;
                 }
-                Err(e) => {
-                    self.config.device = recover_device;
-                    tracing::error!(error = %e, "audio device recovery failed");
-                    events.push(EngineEvent::RecoveryFailed(e.0));
-                }
+                let (sample_rate, resampling) = self
+                    .running
+                    .as_ref()
+                    .map_or((0, false), |r| (r.device.sample_rate, r.resampling));
+                tracing::info!(sample_rate, resampling, "audio device recovered");
+                events.push(EngineEvent::DeviceRecovered {
+                    sample_rate,
+                    resampling,
+                });
+            }
+            Err(e) => {
+                self.config.device = recover_device;
+                tracing::error!(error = %e, "audio device recovery failed");
+                events.push(EngineEvent::RecoveryFailed(e.0));
             }
         }
         events
+    }
+}
+
+/// One engine event as the application layer sees it.
+///
+/// The match is exhaustive on purpose: a new [`EngineEvent`] variant must be translated
+/// here too, or the compiler says so.
+fn notice(event: EngineEvent) -> EngineNotice {
+    match event {
+        EngineEvent::DeviceLost => EngineNotice::DeviceLost,
+        EngineEvent::DeviceRecovered {
+            sample_rate,
+            resampling,
+        } => EngineNotice::DeviceRecovered {
+            sample_rate,
+            resampling,
+        },
+        EngineEvent::RecoveryFailed(reason) => EngineNotice::RecoveryFailed(reason),
+        EngineEvent::UnderrunsIncreased(count) => EngineNotice::UnderrunsIncreased(count),
+        EngineEvent::SourceReadErrors(count) => EngineNotice::SourceReadErrors(count),
+        EngineEvent::XrunsIncreased(count) => EngineNotice::XrunsIncreased(count),
+        EngineEvent::PluginStateChanged { slot } => EngineNotice::PluginStateChanged { slot },
+        EngineEvent::PluginRestarted { slot } => EngineNotice::PluginRestarted { slot },
+        EngineEvent::PluginRestartFailed { slot, reason } => {
+            EngineNotice::PluginRestartFailed { slot, reason }
+        }
+        EngineEvent::PluginProcessFailures { slot, count } => {
+            EngineNotice::PluginProcessFailures { slot, count }
+        }
     }
 }
 
@@ -1092,23 +1211,47 @@ fn compensation(latencies: &HashMap<StemId, u32>) -> HashMap<StemId, u32> {
         .collect()
 }
 
-/// True when both specs describe the same effect chain, so the compiled latency is the same.
+/// True when both specs describe the same effect chain — the same slots in the same order,
+/// ignoring the values of plugin slots — so the compiled latency is the same.
 ///
-/// Whole `EffectSlot`s are compared, `params` and `state` included. `running.spec` is the
-/// *caller's baseline* — the last spec given to `load`, plus engine-side mix edits — and is
-/// never overwritten with live plugin values: those belong to the running instances.
-/// That is what lets a caller resend an unchanged spec without rebuilding its plugins, and
-/// why device recovery (`poll`) builds its instances from a snapshot of the controls but
-/// restores the baseline afterwards (review finding I1).
+/// `running.spec` is the *caller's baseline* — the last spec given to `load`, plus engine-side
+/// mix edits — and is never overwritten with live plugin values: those belong to the running
+/// instances. That is what lets a caller resend an unchanged spec without rebuilding its
+/// plugins, and why device recovery (`poll`) builds its instances from a snapshot of the
+/// controls but restores the baseline afterwards (review finding I1).
+///
+/// The slots themselves are compared by [`same_slot`], which ignores the values of a plugin
+/// slot: a plugin owns its values once it runs (the app moves them with `set_effect_param`),
+/// so a load that only carries new values must not restart it.
 ///
 /// Residual, closed by the caller: the first `apply_diff` that re-compiles a stem for
-/// another reason (bypass toggled, slot added or removed) re-creates its plugins from the
-/// *caller's* values. A caller that edits plugin parameters through `set_effect_param` must
-/// therefore keep those values in the spec it passes — the app shell records them in its
-/// `Project` (app-shell Tasks 8 and 16, which also make this comparison ignore plugin
-/// values).
+/// another reason (bypass toggled, slot added, removed or moved) re-creates its plugins from
+/// the *caller's* values. A caller that edits plugin parameters through `set_effect_param`
+/// must therefore keep those values in the spec it passes — the app shell records them in its
+/// `Project` (`sync_params`) and captures the live state before a rebuild (`capture_states`,
+/// app-shell Task 8).
 fn same_effects(a: &StemSpec, b: &StemSpec) -> bool {
-    a.channels == b.channels && a.input_slots == b.input_slots && a.insert_slots == b.insert_slots
+    a.channels == b.channels
+        && same_slots(&a.input_slots, &b.input_slots)
+        && same_slots(&a.insert_slots, &b.insert_slots)
+}
+
+/// True when two slots build the same effect.
+///
+/// A plugin slot is identified by its id, its kind and the bypass flag: its `params` and
+/// `state` are the values its instance was *built* with, and the plugin owns them from then
+/// on — the app moves them with `set_effect_param` and records them in its `Project`. A
+/// built-in effect is constructed from its `params`, so those are compared as well.
+fn same_slot(a: &EffectSlot, b: &EffectSlot) -> bool {
+    a.id == b.id
+        && a.kind == b.kind
+        && a.bypassed == b.bypassed
+        && (a.kind.plugin_id().is_some() || (a.params == b.params && a.state == b.state))
+}
+
+/// True when two chains hold the same slots in the same order.
+fn same_slots(a: &[EffectSlot], b: &[EffectSlot]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_slot(x, y))
 }
 
 impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
@@ -1128,6 +1271,57 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
                 self.start(spec, resume)
             }
         }
+    }
+
+    fn forget_graph(&mut self) -> Result<(), PortError> {
+        let Some(running) = self.running.as_mut() else {
+            // Nothing is running: there is nothing to forget.
+            return Ok(());
+        };
+        // The audio thread lets go of the stems it runs and of the master chain. The
+        // device keeps running: the engine goes on with no stems until a new graph is
+        // loaded.
+        let mut messages: Vec<Message> = Vec::new();
+        for stem in &running.spec.stems {
+            messages.push(Message::RemoveStem(stem.id));
+        }
+        let empty = ChainRuntime::build_collecting(
+            &[],
+            2,
+            &self.registry,
+            running.spec.sample_rate,
+            &ControlSink::default(),
+        )
+        .map_err(port)?;
+        messages.push(Message::ReplaceMaster(Box::new(empty)));
+        if running.messages.slots() < messages.len() {
+            // Nothing was delivered, so nothing is forgotten: the running graph stays as
+            // it is, and the load that follows still finds the chains it may keep.
+            return Err(PortError("the engine is busy; try again".into()));
+        }
+        for message in messages {
+            let _ = running.messages.push(message);
+        }
+        // The baseline is emptied: the next load finds no chain it could keep and builds
+        // every chain from the spec it is given — with that spec's own values.
+        //
+        // This is what a generation counter would do, without carrying one: the running
+        // graph is gone, so there is nothing left that a slot of the next graph could be
+        // "the same" as. The chains of the next graph are therefore compiled from its own
+        // values, and the instances of the old graph are destroyed on their way out.
+        running.spec.stems.clear();
+        running.spec.master.slots.clear();
+        running.latencies.clear();
+        // The restart budget belongs to the instances that are on their way out.
+        running.restart_budget.clear();
+        // The controls of the running plugins are released. They wait in the graveyard
+        // until the audio thread has dropped the effects they belong to: a plugin
+        // instance may only be destroyed by its main-thread control, and only once its
+        // audio half is gone (the drop-order contract).
+        for (_, controls) in running.controls.drain() {
+            running.graveyard.push(controls);
+        }
+        Ok(())
     }
 
     fn set_mix(&mut self, stem: StemId, mix: &StemMix) -> Result<(), PortError> {
@@ -1243,6 +1437,14 @@ impl<B: AudioBackend> AudioEngine for NativeEngine<B> {
         loaded
     }
 
+    fn poll_notices(&mut self) -> Vec<EngineNotice> {
+        self.poll().into_iter().map(notice).collect()
+    }
+
+    fn recover_device(&mut self) -> Vec<EngineNotice> {
+        self.recover_device().into_iter().map(notice).collect()
+    }
+
     fn health(&self) -> EngineHealth {
         match &self.running {
             Some(r) => {
@@ -1286,8 +1488,8 @@ mod tests {
     use crate::backend::FakeBackend;
     use crate::live::build_live;
     use crate::testing::*;
-    use infamous_application::{AudioEngine, SourceOpener};
-    use infamous_domain::{Channels, EffectKind, EffectSlot, SlotId};
+    use infamous_application::{AudioEngine, EngineNotice, EngineTelemetry, Peak, SourceOpener};
+    use infamous_domain::{CLAP_KIND_PREFIX, Channels, EffectKind, EffectSlot, PluginId, SlotId};
     use infamous_units::FrameCount;
 
     fn engine(
@@ -1999,6 +2201,9 @@ mod tests {
         let (mut e, backend) = fake_engine_with_backend(plugin);
         backend.lose_device();
         let events = e.poll();
+        assert!(events.contains(&EngineEvent::DeviceLost), "{events:?}");
+        // The recovery is not part of the poll: the app asks for it separately.
+        let events = e.recover_device();
         assert!(
             events
                 .iter()
@@ -2027,6 +2232,7 @@ mod tests {
         let (mut e, backend) = fake_engine_with_backend(plugin);
         backend.lose_device();
         e.poll();
+        e.recover_device();
         let created = created.lock().unwrap();
         assert_eq!(created.len(), 2);
         assert!(created[1].state.is_none());
@@ -2051,6 +2257,7 @@ mod tests {
         let caller_spec = e.running.as_ref().unwrap().spec.clone();
         backend.lose_device();
         e.poll();
+        e.recover_device();
         assert_eq!(created.lock().unwrap().len(), 2);
         e.load(&caller_spec).unwrap();
         assert_eq!(
@@ -2141,8 +2348,22 @@ mod tests {
         backend.drive(2_560);
         let before = e.health().position.0;
         backend.lose_device();
+        // The poll only reports the loss: the recovery waits for the app to ask for it,
+        // because opening the device again takes as long as the device needs.
         let events = e.poll();
         assert!(events.contains(&EngineEvent::DeviceLost), "{events:?}");
+        assert!(
+            !events
+                .iter()
+                .any(|ev| matches!(ev, EngineEvent::DeviceRecovered { .. })),
+            "the poll recovered the device: {events:?}"
+        );
+        assert_eq!(
+            backend.opened_requests().len(),
+            1,
+            "the device was opened again"
+        );
+        let events = e.recover_device();
         assert!(
             events
                 .iter()
@@ -2152,6 +2373,21 @@ mod tests {
         assert_eq!(backend.opened_requests().len(), 2);
         drive_until_sound(&backend, 256);
         assert!(e.health().position.0 >= before.saturating_sub(1_000));
+    }
+
+    /// The loss is reported once, not on every poll: the app would show the warning over
+    /// and over while it waits for the recovery.
+    #[test]
+    fn a_lost_device_is_reported_once_while_the_recovery_waits() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.2; 50_000])],
+            backend.clone(),
+        );
+        e.load(&one_stem(50_000)).unwrap();
+        backend.lose_device();
+        assert!(e.poll().contains(&EngineEvent::DeviceLost));
+        assert!(!e.poll().contains(&EngineEvent::DeviceLost));
     }
 
     #[test]
@@ -2166,11 +2402,98 @@ mod tests {
         backend.lose_device();
         let events = e.poll();
         assert!(events.contains(&EngineEvent::DeviceLost));
+        let events = e.recover_device();
         assert!(
             events
                 .iter()
                 .any(|ev| matches!(ev, EngineEvent::RecoveryFailed(_))),
             "{events:?}"
+        );
+    }
+
+    #[test]
+    fn telemetry_reports_playhead_and_peaks_and_resets_the_peaks() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Stereo, sine(440.0, 0.5, 96_000))],
+            backend.clone(),
+        );
+        let telemetry = e.telemetry();
+        let idle = telemetry.snapshot();
+        assert!(!idle.health.playing && idle.stems.is_empty());
+        e.load(&graph(vec![stem(1, "a", Channels::Stereo, 48_000)]))
+            .unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+        let snap = telemetry.snapshot();
+        assert!(snap.health.playing);
+        assert_eq!(snap.stems.len(), 1);
+        assert_eq!(snap.stems[0].0, StemId(1));
+        assert!(snap.stems[0].1.left > 0.2, "{:?}", snap.stems[0].1);
+        assert!(
+            snap.master.left > 0.2 && snap.master.left <= 1.0,
+            "{:?}",
+            snap.master
+        );
+        e.pause().unwrap();
+        backend.drive(256);
+        backend.drive(256);
+        let _ = telemetry.snapshot();
+        let quiet = telemetry.snapshot();
+        assert_eq!(quiet.master, Peak::default());
+    }
+
+    #[test]
+    fn the_telemetry_handle_survives_a_project_rate_change() {
+        let backend = FakeBackend::new(vec![48_000, 44_100], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.3; 100_000])],
+            backend.clone(),
+        );
+        let telemetry = e.telemetry();
+        e.load(&graph(vec![stem(1, "a", Channels::Mono, 40_000)]))
+            .unwrap();
+        let mut other = graph(vec![stem(1, "a", Channels::Mono, 40_000)]);
+        other.sample_rate = SampleRate(44_100);
+        e.load(&other).unwrap();
+        assert_eq!(telemetry.snapshot().health.sample_rate, SampleRate(44_100));
+    }
+
+    #[test]
+    fn the_telemetry_handle_agrees_with_the_engines_own_health() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.2; 100_000])],
+            backend.clone(),
+        );
+        let telemetry = e.telemetry();
+        e.load(&graph(vec![stem(1, "a", Channels::Mono, 50_000)]))
+            .unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+        // A poll is what mirrors the plugin failure count into the shared values.
+        let _ = e.poll();
+        assert_eq!(telemetry.snapshot().health, e.health());
+    }
+
+    #[test]
+    fn poll_notices_translates_every_engine_event() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.2; 100_000])],
+            backend.clone(),
+        );
+        e.load(&graph(vec![stem(1, "a", Channels::Mono, 50_000)]))
+            .unwrap();
+        e.play().unwrap();
+        backend.lose_device();
+        let notices = AudioEngine::poll_notices(&mut e);
+        assert!(notices.contains(&EngineNotice::DeviceLost), "{notices:?}");
+        assert!(
+            AudioEngine::poll_notices(&mut e)
+                .iter()
+                .all(|n| *n != EngineNotice::DeviceLost),
+            "each notice is delivered once"
         );
     }
 
@@ -2701,6 +3024,374 @@ mod tests {
         assert_eq!(
             rescale_resume((480_000, false, None), to, from),
             (441_000, false, None)
+        );
+    }
+
+    // --- Plugin values against a graph load ---------------------------------------------
+    //
+    // A plugin owns its values once it runs: `params` and `state` are the values its
+    // instance was *built* with, and the app moves them with `set_effect_param`. A load
+    // must therefore not compile the chain again just because those values differ — that
+    // would restart the plugin and glitch the audio. Everything else about a slot (its
+    // id, its kind, the bypass flag, its place in the chain) still decides.
+
+    /// A plugin slot: its kind names a CLAP plugin, so `EffectKind::plugin_id` finds it.
+    fn clap_slot(id: u32, plugin: &str, params: &[(&str, f32)]) -> EffectSlot {
+        EffectSlot {
+            id: SlotId(id),
+            kind: EffectKind::clap(&PluginId(plugin.to_owned())),
+            bypassed: false,
+            state: None,
+            params: params.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
+        }
+    }
+
+    /// One stem whose insert chain holds `slots`.
+    fn stem_with(slots: Vec<EffectSlot>) -> StemSpec {
+        let mut s = stem(1, "a", Channels::Mono, 1_000);
+        s.insert_slots = slots;
+        s
+    }
+
+    #[test]
+    fn plugin_slots_that_differ_only_in_values_count_as_the_same_chain() {
+        let a = stem_with(vec![clap_slot(1, "com.example.fake", &[("Gain", 0.1)])]);
+        let mut changed = clap_slot(1, "com.example.fake", &[("Gain", 0.9)]);
+        changed.state = Some(EffectState::new(vec![1, 2, 3]));
+        let b = stem_with(vec![changed]);
+        assert!(same_effects(&a, &b));
+    }
+
+    #[test]
+    fn a_plugin_slot_that_is_bypassed_added_or_re_kinded_is_a_different_chain() {
+        let base = stem_with(vec![clap_slot(1, "com.example.fake", &[])]);
+        let mut bypassed = base.clone();
+        bypassed.insert_slots[0].bypassed = true;
+        assert!(!same_effects(&base, &bypassed));
+        assert!(!same_effects(
+            &base,
+            &stem_with(vec![
+                clap_slot(1, "com.example.fake", &[]),
+                clap_slot(2, "com.example.fake", &[])
+            ])
+        ));
+        let mut other_kind = base.clone();
+        other_kind.insert_slots[0].kind = EffectKind::clap(&PluginId("com.example.other".into()));
+        assert!(!same_effects(&base, &other_kind));
+    }
+
+    #[test]
+    fn built_in_effects_still_compare_their_construction_parameters() {
+        let slot = |db: f32| EffectSlot {
+            id: SlotId(1),
+            kind: EffectKind("gain".into()),
+            bypassed: false,
+            state: None,
+            params: std::collections::BTreeMap::from([("db".to_owned(), db)]),
+        };
+        assert!(same_effects(
+            &stem_with(vec![slot(1.0)]),
+            &stem_with(vec![slot(1.0)])
+        ));
+        assert!(!same_effects(
+            &stem_with(vec![slot(1.0)]),
+            &stem_with(vec![slot(2.0)])
+        ));
+    }
+
+    /// An engine over one mono stem whose insert chain holds two plugin slots: slot 1 is
+    /// the one under test, slot 2 is the witness that shows whether the chain was compiled
+    /// again. The resolver is registered under the `clap:` prefix, so the slots are plugin
+    /// slots (`EffectKind::plugin_id`).
+    ///
+    /// Both slots hold the *same* plugin: only their ids and their order tell them apart,
+    /// so a comparison that looked at the kinds alone would mistake a move for the same
+    /// chain.
+    fn fake_clap_engine(plugin: FakePlugin) -> (NativeEngine<FakeBackend>, GraphSpec) {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let opener: Arc<dyn SourceOpener> =
+            Arc::new(opener(vec![("a", Channels::Mono, vec![0.2; 10_000])]));
+        let mut registry = EffectRegistry::with_builtin();
+        registry.register_resolver(CLAP_KIND_PREFIX, Arc::new(FakeResolver(plugin)));
+        let mut e = NativeEngine::new(
+            EngineConfig::default(),
+            Arc::new(registry),
+            opener,
+            backend.clone(),
+        );
+        let mut spec = one_stem(10_000);
+        spec.stems[0].insert_slots = vec![
+            clap_slot(1, "com.example.fake", &[]),
+            clap_slot(2, "com.example.fake", &[]),
+        ];
+        e.load(&spec).unwrap();
+        (e, spec)
+    }
+
+    /// How often the plugin of `slot` was created.
+    fn creations(created: &Arc<std::sync::Mutex<Vec<EffectSlot>>>, slot: SlotId) -> usize {
+        created
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry.id == slot)
+            .count()
+    }
+
+    /// A graph load must not restart a running plugin just because its values changed.
+    #[test]
+    fn a_second_load_with_new_plugin_values_does_not_rebuild_the_plugin() {
+        let plugin = FakePlugin::new();
+        let created = Arc::clone(&plugin.created);
+        let (mut e, spec) = fake_clap_engine(plugin);
+        assert_eq!(creations(&created, SlotId(1)), 1, "the plugin was created");
+
+        let mut changed = spec.clone();
+        changed.stems[0].insert_slots[0]
+            .params
+            .insert("Gain".into(), 0.9);
+        e.load(&changed).unwrap();
+        assert_eq!(
+            creations(&created, SlotId(1)),
+            1,
+            "the plugin was rebuilt because its values changed"
+        );
+
+        changed.stems[0].insert_slots[0].state = Some(EffectState::new(vec![1, 2, 3]));
+        e.load(&changed).unwrap();
+        assert_eq!(
+            creations(&created, SlotId(1)),
+            1,
+            "the plugin was rebuilt because its state changed"
+        );
+    }
+
+    /// Only the values are ignored: a slot that is bypassed, added, removed or re-kinded
+    /// still compiles its chain again.
+    #[test]
+    fn a_bypassed_added_removed_or_re_kinded_plugin_slot_rebuilds_the_chain() {
+        let plugin = FakePlugin::new();
+        let created = Arc::clone(&plugin.created);
+        let (mut e, spec) = fake_clap_engine(plugin);
+        // The witness plugin is created again whenever the chain is compiled again.
+        let witness = SlotId(2);
+        assert_eq!(creations(&created, witness), 1, "the witness was created");
+
+        let mut bypassed = spec.clone();
+        bypassed.stems[0].insert_slots[0].bypassed = true;
+        e.load(&bypassed).unwrap();
+        assert_eq!(
+            creations(&created, witness),
+            2,
+            "a bypass does not rebuild the chain"
+        );
+
+        let mut added = spec.clone();
+        added.stems[0]
+            .insert_slots
+            .push(clap_slot(3, "com.example.third", &[]));
+        e.load(&added).unwrap();
+        assert_eq!(
+            creations(&created, witness),
+            3,
+            "an added slot does not rebuild the chain"
+        );
+
+        let mut removed = spec.clone();
+        removed.stems[0].insert_slots.remove(0);
+        e.load(&removed).unwrap();
+        assert_eq!(
+            creations(&created, witness),
+            4,
+            "a removed slot does not rebuild the chain"
+        );
+
+        let mut re_kinded = spec.clone();
+        re_kinded.stems[0].insert_slots[0].kind =
+            EffectKind::clap(&PluginId("com.example.other".into()));
+        e.load(&re_kinded).unwrap();
+        assert_eq!(
+            creations(&created, witness),
+            5,
+            "a re-kinded slot does not rebuild the chain"
+        );
+    }
+
+    /// A chain whose slots were *moved* is a different chain: the plugins sit in another
+    /// order now, so the chain has to be compiled again. A comparison that looked at the
+    /// kinds and the flags alone would miss the move and leave the old order playing.
+    #[test]
+    fn a_reordered_plugin_chain_is_rebuilt() {
+        let plugin = FakePlugin::new();
+        let created = Arc::clone(&plugin.created);
+        let (mut e, spec) = fake_clap_engine(plugin);
+        // The witness plugin is created again whenever the chain is compiled again.
+        let witness = SlotId(2);
+        assert_eq!(creations(&created, witness), 1, "the witness was created");
+
+        let mut reordered = spec.clone();
+        reordered.stems[0].insert_slots.swap(0, 1);
+        assert!(
+            !same_effects(&spec.stems[0], &reordered.stems[0]),
+            "a moved slot must be a different chain"
+        );
+        e.load(&reordered).unwrap();
+        assert_eq!(
+            creations(&created, witness),
+            2,
+            "a reordered chain is not rebuilt"
+        );
+    }
+
+    /// The master chain is compared the same way: a plugin's values alone must not restart
+    /// it either.
+    #[test]
+    fn a_second_load_with_new_master_plugin_values_does_not_rebuild_the_master_chain() {
+        let plugin = FakePlugin::new();
+        let created = Arc::clone(&plugin.created);
+        let (mut e, mut spec) = fake_clap_engine(plugin);
+        spec.master.slots = vec![
+            clap_slot(3, "com.example.master", &[]),
+            clap_slot(4, "com.example.master", &[]),
+        ];
+        e.load(&spec).unwrap();
+        let witness = SlotId(4);
+        let before = creations(&created, witness);
+        assert_eq!(before, 1, "the master plugin was created");
+
+        let mut changed = spec.clone();
+        changed.master.slots[0].params.insert("Gain".into(), 0.9);
+        e.load(&changed).unwrap();
+        assert_eq!(
+            creations(&created, witness),
+            before,
+            "the master chain was rebuilt because its plugin's values changed"
+        );
+
+        // A bypass is not a value: the master chain is compiled again.
+        let mut bypassed = changed.clone();
+        bypassed.master.slots[0].bypassed = true;
+        e.load(&bypassed).unwrap();
+        assert_eq!(
+            creations(&created, witness),
+            before + 1,
+            "a bypass does not rebuild the master chain"
+        );
+    }
+
+    // --- A new project against a running one ---------------------------------------------
+    //
+    // The slot and stem ids are per-project counters, so two projects collide: project A
+    // and project B both have a `SlotId(1)`. A load of B's graph while A's graph still
+    // runs therefore sees the same id, the same kind and the same bypass flag — and for a
+    // plugin slot the values are ignored on purpose (the plugin owns them once it runs).
+    // The engine would keep A's running instance, and B would play with A's parameter
+    // values and A's plugin state.
+
+    /// Like [`fake_clap_engine`], but the fake device is handed back as well: the test
+    /// drives it, so the audio thread lets go of the chains the engine retires.
+    fn fake_clap_engine_with_backend(
+        plugin: FakePlugin,
+    ) -> (NativeEngine<FakeBackend>, FakeBackend) {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let opener: Arc<dyn SourceOpener> =
+            Arc::new(opener(vec![("a", Channels::Mono, vec![0.2; 10_000])]));
+        let mut registry = EffectRegistry::with_builtin();
+        registry.register_resolver(CLAP_KIND_PREFIX, Arc::new(FakeResolver(plugin)));
+        let e = NativeEngine::new(
+            EngineConfig::default(),
+            Arc::new(registry),
+            opener,
+            backend.clone(),
+        );
+        (e, backend)
+    }
+
+    /// A project whose stem carries one plugin slot with `params` and `state`.
+    fn project_with_plugin_slot(params: &[(&str, f32)], state: Option<Vec<u8>>) -> GraphSpec {
+        let mut spec = one_stem(10_000);
+        let mut slot = clap_slot(1, "com.example.fake", params);
+        slot.state = state.map(EffectState::new);
+        spec.stems[0].insert_slots = vec![slot];
+        spec
+    }
+
+    /// A new project must not inherit the plugin instances of the project it replaces.
+    ///
+    /// The engine is told that a different graph is coming: it lets go of the running one
+    /// — destroying its plugin instances — and the load that follows builds the new
+    /// project's plugins from the new project's own values.
+    #[test]
+    fn a_graph_that_replaces_another_one_does_not_keep_the_plugin_instances() {
+        let plugin = FakePlugin::new();
+        let created = Arc::clone(&plugin.created);
+        let drops = Arc::clone(&plugin.drops);
+        let (mut e, backend) = fake_clap_engine_with_backend(plugin);
+
+        // Project A: a plugin slot with a parameter value and a plugin state.
+        let project_a = project_with_plugin_slot(&[("Gain", 0.9)], Some(vec![1, 2, 3]));
+        e.load(&project_a).unwrap();
+        assert_eq!(created.lock().unwrap().len(), 1, "A's plugin was created");
+
+        // Project B: the same slot id and the same kind, but B's own values.
+        let project_b = project_with_plugin_slot(&[("Gain", 0.1)], Some(vec![9, 9, 9]));
+        // The engine is told that a different graph is coming.
+        e.forget_graph().unwrap();
+        e.load(&project_b).unwrap();
+
+        {
+            let created = created.lock().unwrap();
+            assert_eq!(
+                created.len(),
+                2,
+                "the plugin instance was not rebuilt: {created:?}"
+            );
+            assert_eq!(
+                created[1].params.get("Gain"),
+                Some(&0.1),
+                "B's instance was built with A's values: {created:?}"
+            );
+            assert_eq!(
+                created[1].state, project_b.stems[0].insert_slots[0].state,
+                "B's instance was built with A's state: {created:?}"
+            );
+        }
+
+        // The old instance is destroyed, not detached: both of its halves are dropped.
+        backend.drive(64);
+        e.poll();
+        let drops = drops.lock().unwrap();
+        assert_eq!(
+            drops.iter().filter(|(_, half)| *half == "control").count(),
+            1,
+            "the old instance was not destroyed: {drops:?}"
+        );
+        assert_eq!(
+            drops.iter().filter(|(_, half)| *half == "effect").count(),
+            1,
+            "the old effect was not released: {drops:?}"
+        );
+    }
+
+    /// The device stays open when the running graph is forgotten: the engine goes on with
+    /// no stems, and the graph that follows is played by the same device. Opening a
+    /// project must not interrupt the device.
+    #[test]
+    fn forgetting_the_graph_keeps_the_device_open() {
+        let plugin = FakePlugin::new();
+        let (mut e, backend) = fake_clap_engine_with_backend(plugin);
+        let mut spec = one_stem(10_000);
+        spec.stems[0].insert_slots = vec![clap_slot(1, "com.example.fake", &[])];
+        e.load(&spec).unwrap();
+        assert_eq!(backend.opened_requests().len(), 1, "the device was opened");
+
+        e.forget_graph().unwrap();
+        e.load(&spec).unwrap();
+
+        assert_eq!(
+            backend.opened_requests().len(),
+            1,
+            "the device was closed and opened again"
         );
     }
 }

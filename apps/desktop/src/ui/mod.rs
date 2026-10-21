@@ -1,0 +1,1347 @@
+//! The window: the tree of views, the heartbeat and the keyboard.
+//!
+//! The window is thin. Everything that decides *what happens* lives in the headless
+//! parts of the crate — the model, the options, the shortcut table, the close policy
+//! and the dialogs — and is tested without a window. This module only wires those
+//! parts to Vizia.
+//!
+//! **One timer per window.** [`gui::start_sync`] starts the window's only Vizia timer
+//! (a second one makes Vizia's `modify_timer` busy-loop the window at 100 % CPU), so
+//! the 30 Hz heartbeat is scheduled on the ui-kit's [`gui::Ticker`] and never on
+//! `cx.add_timer`.
+
+pub mod legacy;
+pub mod mixer;
+pub mod plugins;
+pub mod projects;
+pub mod rack;
+pub mod settings;
+pub mod state;
+pub mod statusbar;
+pub mod toolbar;
+pub mod transport;
+pub mod widgets;
+
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use infamous_adapter_legacy_import::legacy_projects_dir;
+use infamous_application::Command;
+use infamous_domain::{PluginId, SlotId, StemId};
+use infamous_ui_kit::gui;
+use infamous_ui_kit::theme::ThemeId;
+use vizia::prelude::*;
+
+use crate::bootstrap::Runtime;
+use crate::close_policy::{self, CloseDecision};
+use crate::controls::{Control, Controls};
+use crate::dialogs::{Dialogs, NativeDialogs};
+use crate::flows::{self, DropBatcher, Guarded, NewProjectDraft, PendingAction, UnsavedChoice};
+use crate::legacy::LegacyDraft;
+use crate::model::{AppModel, Severity};
+use crate::options::Cli;
+use crate::plugin_rows::{PluginAction, PluginClick, plugin_click};
+use crate::pump::{Pump, SystemClock};
+use crate::rack::{EffectChoice, RackTarget, SlotRow};
+use crate::shortcuts::{self, Chord, KeyName, UiAction};
+
+use state::{LegacyReportView, RackPanel, Signals, Ui};
+
+/// The stylesheet of the shell.
+///
+/// It is compiled into the binary, so the window looks the same wherever the app is
+/// started from. The colours are the ui-kit's tokens and nothing else (decision U13).
+const SHELL_CSS: &str = include_str!("../../assets/shell.css");
+
+/// How long the window waits for another dropped file before it imports the batch.
+///
+/// A drop of twenty files is one command, not twenty (spec section 4).
+const DROP_IDLE: Duration = Duration::from_millis(100);
+
+/// How many ticks pass between two runs of the slow half of the heartbeat.
+///
+/// The heartbeat ticks thirty times a second, so the slow half runs about every two
+/// seconds. It is where the recovery of a lost device happens: opening a device takes
+/// as long as the device needs, and the 30 Hz tick must never wait for that (spec S12).
+const MAINTENANCE_EVERY: u32 = 60;
+
+/// The screen the window shows over the shell.
+///
+/// The shell itself is [`Screen::None`]; the other screens are the **modal panels
+/// inside the window**, not new OS windows (spec section 4). Each of them is built by
+/// its own view and shown while the screen says so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    /// The shell: no panel over it.
+    None,
+    /// The plugin manager.
+    Plugins,
+    /// The settings.
+    Settings,
+    /// The new-project dialog.
+    NewProject,
+    /// The open-project dialog.
+    OpenProject,
+    /// The import of an old project.
+    Legacy,
+    /// The report of the last import of an old project.
+    Report,
+    /// The confirmation of unsaved work.
+    ConfirmUnsaved,
+    /// The recovery of a newer autosave.
+    Recovery,
+}
+
+/// The events the shell's own views send to the window.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ShellEvent {
+    /// Carry out an action.
+    Action(UiAction),
+    /// Clear the status line.
+    DismissStatus,
+    /// Pick the stem the user clicked.
+    SelectStem(StemId),
+    /// Pick the effect slot the user clicked and ask for its parameters.
+    SelectSlot(SlotId),
+    /// Add an effect to the rack's chain.
+    AddEffect(RackTarget, EffectChoice),
+    /// Flip the bypass of a slot.
+    ToggleBypass(SlotRow),
+    /// Move a slot one place up or down in the rack's chain.
+    MoveEffect {
+        /// The slot that moves.
+        slot: SlotId,
+        /// Whether it moves up (or down).
+        up: bool,
+    },
+    /// Take a slot out of its chain.
+    RemoveEffect(SlotRow),
+    /// Close the screen that is over the shell.
+    CloseScreen,
+    /// Look at the plugin folders again.
+    RescanPlugins,
+    /// Carry out an action on a plugin of the plugin manager.
+    PluginAction(PluginId, PluginAction),
+    /// The name in the New-project panel changed.
+    DraftName(String),
+    /// The New-project panel wants the folder the project is created in.
+    ChooseProjectFolder,
+    /// The New-project panel's Create button was pressed.
+    CreateProject,
+    /// The Open-project panel wants a project folder.
+    ChooseProjectToOpen,
+    /// Open the project at this folder.
+    OpenProject(PathBuf),
+    /// The user answered the question about the unsaved changes.
+    UnsavedChoice(UnsavedChoice),
+    /// Recover the newer autosave.
+    Recover,
+    /// Keep the saved version and drop the offer.
+    KeepSavedVersion,
+    /// Open the project that another instance holds open, read-only.
+    OpenReadOnly,
+    /// Refuse the read-only offer.
+    DismissReadOnly,
+    /// The import panel wants the old project folder.
+    ChooseLegacySource,
+    /// The import panel wants the folder the new project is created in.
+    ChooseLegacyParent,
+    /// The import panel's Import button was pressed.
+    ImportLegacy,
+    /// The user wants to see the report of the last import.
+    OpenLegacyReport,
+    /// The report of the last import is dismissed.
+    DismissLegacyReport,
+    /// The settings screen wants the settings that were edited.
+    ApplySettings,
+    /// The settings screen is closed without applying anything.
+    CancelSettings,
+    /// The name of the audio device changed.
+    DeviceName(String),
+    /// The settings screen wants the folder the projects are created in.
+    ChooseProjectsFolder,
+}
+
+/// Opens the window and runs the app until the window is closed.
+///
+/// The runtime stays on the main thread: it owns the engine, whose plugin instances
+/// belong to that thread for their whole life (spec S5).
+pub fn launch(runtime: Runtime, cli: &Cli, home: &Path) -> anyhow::Result<()> {
+    let mut settings = runtime.settings.clone();
+    let notices = runtime.startup_notices.clone();
+    // The command line wins over the stored setting: the user asked for this theme
+    // now. The setting follows it, so that the settings screen shows the theme the
+    // window really uses.
+    if cli.light {
+        settings.ui.light_theme = true;
+    }
+    let theme = if settings.ui.light_theme {
+        ThemeId::Light
+    } else {
+        ThemeId::Dark
+    };
+    let dialogs: Rc<dyn Dialogs> = Rc::new(NativeDialogs::new());
+    let mut pump = Pump::new(runtime, AppModel::new(settings), Box::new(SystemClock));
+    if !notices.is_empty() {
+        // What the user must know about the start-up comes first.
+        pump.model_mut()
+            .set_status(Severity::Warning, notices.join("; "));
+    }
+    let ui = Ui::new(pump, dialogs, home.to_path_buf());
+    let close_after = cli.close_after();
+    let project = cli.project.clone();
+
+    Application::new(move |cx| {
+        if let Err(error) = build(cx, &ui, theme, close_after, project.clone()) {
+            eprintln!("error: {error}");
+            std::process::exit(2);
+        }
+    })
+    .title("infamous-audio")
+    .inner_size((1200, 800))
+    .run()?;
+
+    Ok(())
+}
+
+/// Builds the window's tree and starts the heartbeat.
+fn build(
+    cx: &mut Context,
+    ui: &Ui,
+    theme: ThemeId,
+    close_after: Option<Duration>,
+    project: Option<PathBuf>,
+) -> Result<(), gui::ThemeError> {
+    // The theme first: it brings the tokens and the widget rules. The shell's own
+    // stylesheet comes after them, so it can restyle what the kit styles.
+    gui::install(cx, theme, None)?;
+    cx.add_stylesheet(SHELL_CSS)
+        .map_err(|error| gui::ThemeError::Css(format!("the shell stylesheet: {error}")))?;
+    // The one timer of this window.
+    gui::start_sync(cx);
+
+    let signals = Signals::new();
+    // The catalogue's plugins: the rack offers the enabled ones, so the model must
+    // know them from the start and not only after the plugin manager has been
+    // opened.
+    ui.list_plugins();
+    let (status_entity, transport_entity) = build_tree(cx, &signals, ui);
+    // The files that were dropped on the window: they are batched, so a drop of twenty
+    // files is one command.
+    let drops = Rc::new(RefCell::new(DropBatcher::new(DROP_IDLE)));
+    let shell = Shell {
+        ui: ui.clone(),
+        signals,
+        status_entity,
+        transport_entity,
+        pending_project: Rc::new(RefCell::new(project)),
+        title: Rc::new(RefCell::new(String::new())),
+        drops: Rc::clone(&drops),
+        ticks: Rc::new(Cell::new(0)),
+        status_classes: Rc::new(Cell::new((false, false, false))),
+        transport_idle: Rc::new(Cell::new(None)),
+    };
+
+    // The root model: the keyboard shortcuts and the close request.
+    cx.with_current(Entity::root(), |cx| {
+        Root {
+            ui: ui.clone(),
+            signals,
+            drops,
+        }
+        .build(cx);
+    });
+
+    // The heartbeat: 30 ticks a second, on the ui-kit's ticker.
+    let ticker = shell.clone();
+    cx.with_current(Entity::root(), |cx| {
+        let mut cx = EventContext::new(cx);
+        gui::Ticker::every(&mut cx, Duration::from_millis(33), move |cx| {
+            ticker.tick(cx);
+        });
+    });
+
+    if let Some(after) = close_after {
+        arm_close(cx, Instant::now() + after);
+    }
+    Ok(())
+}
+
+/// The window's tree: the toolbar, the three regions and the status bar.
+///
+/// The transport is one of the three regions (the mixer and the rack are still
+/// placeholders); the transport's own view lives in [`transport`].
+fn build_tree(cx: &mut Context, signals: &Signals, ui: &Ui) -> (Entity, Entity) {
+    let status_entity = Rc::new(Cell::new(Entity::null()));
+    let capture = Rc::clone(&status_entity);
+    let transport_entity = Rc::new(Cell::new(Entity::null()));
+    let capture_transport = Rc::clone(&transport_entity);
+    let signals = *signals;
+    let ui = ui.clone();
+    // The settings screen is over the shell, so it needs its own handle.
+    let settings_ui = ui.clone();
+
+    gui::column(cx, move |cx| {
+        toolbar::build(cx, signals);
+        gui::row(cx, move |cx| {
+            capture_transport.set(transport::build(cx, signals, ui.clone()).entity());
+            mixer::build(cx, signals, ui.clone()).class("shell-region");
+            rack::build(cx, signals, ui.clone()).class("shell-region");
+        })
+        .class("shell-regions");
+        capture.set(statusbar::build(cx, signals));
+    })
+    .class("shell-window")
+    .width(Stretch(1.0))
+    .height(Stretch(1.0));
+
+    // The screens that are over the shell: they are children of the window's root, so
+    // that they cover the whole window.
+    plugins::build(cx, signals);
+    projects::build(cx, signals);
+    legacy::build(cx, signals);
+    settings::build(cx, signals, settings_ui);
+
+    (status_entity.get(), transport_entity.get())
+}
+
+/// Everything the window's views share.
+#[derive(Clone)]
+struct Shell {
+    /// The pump, the model and the dialogs.
+    ui: Ui,
+    /// The signals the views read.
+    signals: Signals,
+    /// The element that carries the status line's severity class.
+    status_entity: Entity,
+    /// The element that carries the transport's idle class.
+    transport_entity: Entity,
+    /// The project the command line asked for; it is opened after the first tick.
+    pending_project: Rc<RefCell<Option<PathBuf>>>,
+    /// The title the window had last, so it is only set when it changes.
+    title: Rc<RefCell<String>>,
+    /// The files that were dropped on the window.
+    drops: Rc<RefCell<DropBatcher>>,
+    /// How many ticks the window has drawn; the slow half of the heartbeat runs on it.
+    ticks: Rc<Cell<u32>>,
+    /// The classes the status line carries, as they were last set.
+    ///
+    /// A class that is set again and again asks for a style pass, and a style pass
+    /// draws the window again: the heartbeat must not do that thirty times a second.
+    status_classes: Rc<Cell<(bool, bool, bool)>>,
+    /// Whether the transport was dimmed the last time the heartbeat looked at it.
+    transport_idle: Rc<Cell<Option<bool>>>,
+}
+
+impl Shell {
+    /// One heartbeat: the pump's tick, then the model into the signals.
+    fn tick(&self, cx: &mut EventContext) {
+        // The project of the command line is opened once the window is up.
+        if let Some(path) = self.pending_project.borrow_mut().take() {
+            self.ui.send(Command::OpenProject {
+                path,
+                read_only: false,
+            });
+        }
+        self.ui.tick();
+        // The slow half of the heartbeat: the recovery of a lost device opens the device
+        // again, which takes as long as the device needs. It must not run in the 30 Hz
+        // tick, so it runs every few seconds instead.
+        let ticks = self.ticks.get() + 1;
+        self.ticks.set(ticks);
+        if ticks.is_multiple_of(MAINTENANCE_EVERY) {
+            self.ui.maintenance();
+        }
+        // The files that were dropped on the window are imported as one batch, when no
+        // new file arrived for a moment.
+        if let Some(files) = self.drops.borrow_mut().take_ready(Instant::now())
+            && let Some(command) = flows::import_command(files)
+        {
+            self.ui.send(command);
+        }
+        // The heartbeat changes the views, so the window must be redrawn: without the
+        // redraw the new state stays on the screen's old picture until the user does
+        // something, and the rack's "+ effect" button would never appear.
+        if self.refresh(cx) {
+            cx.needs_redraw();
+        }
+    }
+
+    /// Writes the model into the signals the views read.
+    ///
+    /// Answers whether anything really changed: the heartbeat runs thirty times a
+    /// second, and the window is only redrawn when there is something new to show.
+    fn refresh(&self, cx: &mut EventContext) -> bool {
+        let mut changed = false;
+        // An autosave that is newer than the stored project is taken out of the model and
+        // kept in a signal: the panel shows it until the user decides.
+        if let Some(path) = self.ui.take_recovery_offer() {
+            self.signals.recovery.set(Some(path));
+            if self.signals.screen.get() == Screen::None {
+                self.signals.screen.set(Screen::Recovery);
+            }
+            changed = true;
+        }
+        let (
+            status,
+            has_status,
+            severity,
+            jobs,
+            dsp,
+            project,
+            controls,
+            title,
+            transport_time,
+            transport_playing,
+            strips_rebuilds,
+            selected_stem,
+            rack_header,
+            rack_rows,
+            rack_selected,
+            rack_panel,
+            plugin_rows,
+            allow_third_party,
+        ) = self.ui.with_model(|model| {
+            let status = model.status.clone();
+            let severity = match status.as_ref().map(|line| line.severity) {
+                Some(Severity::Info) => "info",
+                Some(Severity::Warning) => "warning",
+                Some(Severity::Error) => "error",
+                None => "info",
+            };
+            let has_status = status.is_some();
+            let status = status.map_or_else(String::new, |line| line.text);
+            let jobs = model
+                .jobs
+                .iter()
+                .map(|job| format!("{} {} %", job.label, (job.fraction * 100.0).round() as i32))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let dsp = match model.health.as_ref() {
+                Some(health) => format!("dsp {} %", (health.dsp_load * 100.0).round() as i32),
+                None => "dsp —".to_owned(),
+            };
+            let project = model.project.as_ref().map_or_else(String::new, |project| {
+                if project.dirty {
+                    format!("{} •", project.name)
+                } else {
+                    project.name.clone()
+                }
+            });
+            let title = match model.project.as_ref() {
+                Some(project) => {
+                    if project.dirty {
+                        format!("{} * — infamous-audio", project.name)
+                    } else {
+                        format!("{} — infamous-audio", project.name)
+                    }
+                }
+                None => "infamous-audio".to_owned(),
+            };
+            // The rack: the chain of the selected stem (or the master), its rows and the
+            // parameters of the slot the user picked. The header is the rule of
+            // `crate::rack`, so the window and the tests read the same thing.
+            let target = crate::rack::rack_target(model);
+            let rack_header = crate::rack::rack_header(model);
+            let rack_rows = crate::rack::rack_rows(model, target);
+            let rack_panel = model.selected_slot.and_then(|slot| {
+                let row = crate::rack::find_row(model, target, slot)?;
+                let ids = model
+                    .effect_params
+                    .get(&slot)
+                    .map(|params| params.iter().map(|param| param.id).collect())
+                    .unwrap_or_default();
+                Some(RackPanel {
+                    slot,
+                    title: row.title,
+                    missing: row.missing,
+                    ids,
+                })
+            });
+            (
+                status,
+                has_status,
+                severity,
+                jobs,
+                dsp,
+                project,
+                Controls::of(model),
+                title,
+                crate::transport::transport_label(model),
+                model.transport.playing,
+                model.strips_rebuilds,
+                model.selected_stem,
+                rack_header,
+                rack_rows,
+                model.selected_slot,
+                rack_panel,
+                crate::plugin_rows::plugin_rows(model),
+                model.settings.plugins.allow_third_party,
+            )
+        });
+
+        // Everything below is written **only when it really changed**.
+        //
+        // The heartbeat runs thirty times a second, and a signal that is written every
+        // time rebuilds the view that reads it: the label of the status line is laid
+        // out again and the window is drawn again for nothing. The work of the window
+        // has to follow what changed, not the clock.
+        changed |= set_if_changed(&self.signals.status, status);
+        changed |= set_if_changed(&self.signals.has_status, has_status);
+        changed |= set_if_changed(&self.signals.severity, severity.to_owned());
+        changed |= set_if_changed(&self.signals.jobs, jobs);
+        changed |= set_if_changed(&self.signals.dsp, dsp);
+        changed |= set_if_changed(&self.signals.project, project);
+        changed |= set_if_changed(&self.signals.controls, controls);
+        // The playhead: it moves while the transport plays, and it stands still when
+        // nothing plays.
+        changed |= set_if_changed(&self.signals.transport_time, transport_time);
+        changed |= set_if_changed(&self.signals.transport_playing, transport_playing); // The strips of the mixer are written only when the structure of the project
+        // really changed: the mixer rebuilds its strips when the list changes, and the
+        // heartbeat runs 30 times a second. The model counts the rebuilds, so the
+        // window does not even look at the strips when nothing changed.
+        if self.signals.strips_rebuilds.get() != strips_rebuilds {
+            let strips = self.ui.with_model(|model| model.strips.clone());
+            self.signals.strips.set(strips);
+            self.signals.strips_rebuilds.set(strips_rebuilds);
+        }
+        set_if_changed(&self.signals.selected_stem, selected_stem);
+        // The rack's own lists are written only when they really changed: the rack
+        // rebuilds its rows and its panel when they do, and a drag must not replace the
+        // widget under the pointer.
+        set_if_changed(&self.signals.rack_header, rack_header);
+        set_if_changed(&self.signals.rack_rows, rack_rows);
+        set_if_changed(&self.signals.rack_selected, rack_selected);
+        set_if_changed(&self.signals.rack_panel, rack_panel);
+        // The plugin list is written only when it really changed: the panel rebuilds
+        // its rows when it does, and the heartbeat runs 30 times a second.
+        set_if_changed(&self.signals.plugin_rows, plugin_rows);
+        set_if_changed(&self.signals.allow_third_party, allow_third_party);
+        // The recent projects of the settings, and the live message under the name field
+        // of the New-project panel.
+        let recents = self.ui.with_model(flows::recent_projects);
+        set_if_changed(&self.signals.recents, recents);
+        // The report of the last import of an old project. It stays in the model until
+        // the user dismisses it, and the status bar offers it for as long as it is
+        // there. The signal is written only when the report really changed, so the
+        // panel is not rebuilt on every tick.
+        let report = self.ui.with_model(|model| {
+            model
+                .legacy_report
+                .as_ref()
+                .map(|(source, report)| LegacyReportView::of(source, report))
+        });
+        let has_report = report.is_some();
+        set_if_changed(&self.signals.legacy_report, report);
+        set_if_changed(&self.signals.has_legacy_report, has_report);
+        // What the settings screen shows about its draft: the note about the settings
+        // that need a restart and the folder the projects are created in. It is
+        // written only when it really changed, so the panel's texts are rewritten when
+        // the user edits something and not thirty times a second.
+        let settings = self.ui.settings_view();
+        if self.signals.settings.get() != settings {
+            self.signals.settings.set(settings);
+            changed = true;
+        }
+        let name_error = NewProjectDraft {
+            name: self.signals.draft_name.get(),
+            parent: self.signals.draft_parent.get(),
+            rate_index: self.signals.draft_rate.get(),
+        }
+        .name_error()
+        .unwrap_or_default();
+        set_if_changed(&self.signals.name_error, name_error);
+
+        // The colour of the status line follows the severity.
+        self.set_severity_classes(cx, severity);
+
+        // The transport is idle exactly when it is not enabled: the model says there
+        // is nothing to play.
+        self.set_transport_idle(cx, !controls.get(Control::Transport));
+
+        // The title of the window follows the project.
+        let mut last = self.title.borrow_mut();
+        if *last != title {
+            *last = title.clone();
+            changed = true;
+            cx.emit(WindowEvent::SetTitle(title));
+        }
+        changed
+    }
+
+    /// Sets the classes of the status line, but only when the severity really moved.
+    ///
+    /// `toggle_class` marks the view for a style pass whether the class changed or
+    /// not, and a style pass lays the whole window out again and draws it again. The
+    /// heartbeat runs thirty times a second, so the classes are only touched when the
+    /// severity really moved: an idle window must not be drawn again for nothing.
+    fn set_severity_classes(&self, cx: &mut EventContext, severity: &str) {
+        let classes = (
+            severity == "info",
+            severity == "warning",
+            severity == "error",
+        );
+        if self.status_classes.get() == classes {
+            return;
+        }
+        self.status_classes.set(classes);
+        cx.with_current(self.status_entity, |cx| {
+            cx.toggle_class("info", classes.0);
+            cx.toggle_class("warning", classes.1);
+            cx.toggle_class("error", classes.2);
+        });
+    }
+
+    /// Dims the transport when there is nothing to play, but only when that changed.
+    ///
+    /// The same rule as the status line's classes: `toggle_class` asks for a style
+    /// pass, and a style pass draws the window again.
+    fn set_transport_idle(&self, cx: &mut EventContext, idle: bool) {
+        if self.transport_idle.get() == Some(idle) {
+            return;
+        }
+        self.transport_idle.set(Some(idle));
+        cx.with_current(self.transport_entity, |cx| {
+            cx.toggle_class("transport-idle", idle);
+        });
+    }
+}
+
+/// The window's root model: the keyboard shortcuts, the close request and the actions
+/// the views send.
+struct Root {
+    /// The running app.
+    ui: Ui,
+    /// The signals the views read and the root writes.
+    signals: Signals,
+    /// The files that were dropped on the window.
+    drops: Rc<RefCell<DropBatcher>>,
+}
+
+impl Root {
+    /// The action the key press means, if any.
+    ///
+    /// While a text field is being edited, the keyboard belongs to the field: the
+    /// app-level shortcuts do not act.
+    fn action_for(&self, code: Code, modifiers: Modifiers) -> Option<UiAction> {
+        let chord = chord(code, modifiers)?;
+        let editing = self.signals.editing_text.get();
+        self.ui
+            .with_model(|model| shortcuts::action_for(chord, model, editing))
+    }
+
+    /// Runs an action that may throw the open project away.
+    ///
+    /// The unsaved changes are asked about first: the user may lose work otherwise. The
+    /// rule is the one of the close policy (`crate::close_policy`), so the window asks the
+    /// same question in the same places.
+    fn guarded(&self, action: PendingAction) {
+        match self.ui.with_model(|model| flows::guard(model, action)) {
+            Guarded::Proceed(action) => self.perform(action),
+            Guarded::Ask(action) => {
+                self.signals.pending.set(Some(action));
+                self.signals.screen.set(Screen::ConfirmUnsaved);
+            }
+        }
+    }
+
+    /// Carries out the action that waited for an answer.
+    fn perform(&self, action: PendingAction) {
+        match action {
+            PendingAction::New(command) => {
+                if self.ui.send(command) {
+                    self.signals.screen.set(Screen::None);
+                }
+            }
+            PendingAction::Open(command) => {
+                let path = match &command {
+                    Command::OpenProject { path, .. } => Some(path.clone()),
+                    _ => None,
+                };
+                if self.ui.send(command) {
+                    self.signals.locked.set(None);
+                    self.signals.screen.set(Screen::None);
+                } else if let Some(path) = path
+                    && let Some(error) = self.ui.last_error()
+                    && flows::offers_read_only(&error)
+                {
+                    // Another instance holds the project open: the user may read it
+                    // anyway, but not write it. The panel that offers it is the open
+                    // panel, so the window shows it.
+                    self.signals.locked.set(Some(path));
+                    self.signals.screen.set(Screen::OpenProject);
+                }
+            }
+            PendingAction::Legacy(command) => {
+                if self.ui.send(command) {
+                    self.signals.screen.set(Screen::None);
+                } else {
+                    // The import failed: the panel stays open, so the user may fix the
+                    // choice and try again. The error is on the status line.
+                    self.signals.screen.set(Screen::Legacy);
+                }
+            }
+            // The window closes for real: the caller emits the close request.
+            PendingAction::Quit => {}
+        }
+    }
+
+    /// The user answered the question about the unsaved changes.
+    ///
+    /// Returns whether the window should close for real.
+    fn answer(&self, choice: UnsavedChoice) -> bool {
+        let Some(pending) = self.signals.pending.get() else {
+            return false;
+        };
+        let Some(steps) = flows::unsaved_steps(choice) else {
+            // Cancel: nothing happens at all, and the panel goes away.
+            self.signals.pending.set(None);
+            self.signals.screen.set(Screen::None);
+            return false;
+        };
+        for step in steps {
+            if !self.ui.send(step) {
+                // The save failed: the project is still open and still unsaved. The panel
+                // stays, so the user may try again or throw the changes away.
+                return false;
+            }
+        }
+        self.signals.pending.set(None);
+        match pending {
+            PendingAction::Quit => true,
+            other => {
+                self.perform(other);
+                false
+            }
+        }
+    }
+
+    /// Creates the project the New-project panel describes.
+    fn create_project(&self) {
+        let draft = NewProjectDraft {
+            name: self.signals.draft_name.get(),
+            parent: self.signals.draft_parent.get(),
+            rate_index: self.signals.draft_rate.get(),
+        };
+        match draft.finish(&|path: &Path| path.exists()) {
+            Ok(command) => {
+                self.signals.form_error.set(String::new());
+                self.guarded(PendingAction::New(command));
+            }
+            Err(error) => {
+                self.signals.form_error.set(error.to_string());
+            }
+        }
+    }
+
+    /// What the import panel says right now.
+    fn legacy_draft(&self) -> LegacyDraft {
+        LegacyDraft {
+            source: self.signals.legacy_source.get(),
+            parent: self.signals.legacy_parent.get(),
+            rate_index: self.signals.legacy_rate.get(),
+        }
+    }
+
+    /// Imports the old project the import panel describes.
+    ///
+    /// The unsaved changes of the open project are asked about first: the import opens
+    /// a new project, which would throw the open one away.
+    fn import_legacy(&self) {
+        match self.legacy_draft().finish() {
+            Ok(command) => {
+                self.signals.form_error.set(String::new());
+                self.guarded(PendingAction::Legacy(command));
+            }
+            Err(error) => {
+                self.signals.form_error.set(error.to_string());
+            }
+        }
+    }
+
+    /// Carries out an action on a plugin of the plugin manager.
+    ///
+    /// An action that loses something the user may care about — removing a plugin that
+    /// the open project uses — asks first: the first click only arms the button, and
+    /// the second one carries the command out.
+    fn plugin_action(&mut self, id: PluginId, action: PluginAction) {
+        let rows = self.signals.plugin_rows.get();
+        let Some(row) = rows.iter().find(|row| row.id == id) else {
+            return;
+        };
+        let pending = self.signals.plugin_confirm.get();
+        match plugin_click(row, action, pending.as_ref()) {
+            PluginClick::Ask(confirm) => {
+                self.signals.plugin_confirm.set(Some(confirm));
+            }
+            PluginClick::Run(command) => {
+                self.signals.plugin_confirm.set(None);
+                self.ui.send(command);
+                // The catalog's answer is only a notification; the list is asked for
+                // again so that it shows the catalog's new states.
+                self.ui.send(Command::ListPlugins);
+            }
+        }
+    }
+}
+
+impl Model for Root {
+    fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        // The modifiers are read before the event is mapped: the mapping closure cannot
+        // borrow the context.
+        let modifiers = *cx.modifiers();
+        // The window closes for real only when the user said so; the mapping closure
+        // cannot emit the close request, so it says so here.
+        let mut close_now = false;
+        // The theme the settings screen wants: the mapping closure cannot emit the
+        // theme event, so it says so here.
+        let mut theme: Option<ThemeId> = None;
+
+        // A dialog of the platform takes the keyboard with it: the button that
+        // opened it must not stay focused, or the next Space press would open the
+        // dialog again and the import would run a second time.
+        let mut opened_a_dialog = false;
+        event.map(|shell_event: &ShellEvent, _| match shell_event {
+            ShellEvent::Action(action) => {
+                opened_a_dialog = action.opens_a_dialog();
+                run_action(&self.ui, &self.signals, action.clone());
+            }
+            ShellEvent::DismissStatus => self.ui.dismiss_status(),
+            ShellEvent::SelectStem(stem) => self.ui.select_stem(*stem),
+            ShellEvent::SelectSlot(slot) => self.ui.select_slot(*slot),
+            ShellEvent::AddEffect(target, choice) => self.ui.add_effect(*target, choice),
+            ShellEvent::ToggleBypass(row) => {
+                self.ui.send(crate::rack::toggle_bypass(row));
+            }
+            ShellEvent::MoveEffect { slot, up } => {
+                let target = self.ui.with_model(crate::rack::rack_target);
+                if let Some(command) = self
+                    .ui
+                    .with_model(|model| crate::rack::move_slot(model, target, *slot, *up))
+                {
+                    self.ui.send(command);
+                }
+            }
+            ShellEvent::RemoveEffect(row) => {
+                self.ui.send(crate::rack::remove_effect(row));
+            }
+            ShellEvent::CloseScreen => {
+                // The screen goes away and nothing waits for a click any more.
+                self.signals.screen.set(Screen::None);
+                self.signals.plugin_confirm.set(None);
+                self.signals.pending.set(None);
+                self.signals.locked.set(None);
+            }
+            ShellEvent::RescanPlugins => {
+                self.ui.send(Command::RescanPlugins);
+            }
+            ShellEvent::PluginAction(id, action) => {
+                self.plugin_action(id.clone(), *action);
+            }
+            ShellEvent::DraftName(text) => {
+                self.signals.draft_name.set(text.clone());
+            }
+            ShellEvent::ChooseProjectFolder => {
+                opened_a_dialog = true;
+                let start = self
+                    .ui
+                    .with_model(|model| model.settings.projects_dir.clone());
+                if let Some(folder) = self
+                    .ui
+                    .dialogs()
+                    .pick_folder("Project location", start.as_deref())
+                {
+                    self.signals.draft_parent.set(Some(folder));
+                }
+            }
+            ShellEvent::CreateProject => {
+                self.create_project();
+            }
+            ShellEvent::ChooseProjectToOpen => {
+                opened_a_dialog = true;
+                let start = self.ui.with_model(projects_dir);
+                if let Some(folder) = self
+                    .ui
+                    .dialogs()
+                    .pick_folder("Open a project", start.as_deref())
+                {
+                    self.guarded(PendingAction::Open(flows::open_project_command(
+                        folder, false,
+                    )));
+                }
+            }
+            ShellEvent::OpenProject(path) => {
+                self.guarded(PendingAction::Open(flows::open_project_command(
+                    path.clone(),
+                    false,
+                )));
+            }
+            ShellEvent::UnsavedChoice(choice) => {
+                close_now = self.answer(*choice);
+            }
+            ShellEvent::Recover => {
+                if let Some(path) = self.signals.recovery.get() {
+                    self.signals.recovery.set(None);
+                    self.signals.screen.set(Screen::None);
+                    // The project was just opened clean, so there is nothing to ask
+                    // about.
+                    self.ui.send(Command::OpenRecovered { path });
+                }
+            }
+            ShellEvent::KeepSavedVersion => {
+                // The unsaved work is thrown away: the autosave that holds it goes with
+                // it, so the offer of the recovery does not come back on every open.
+                self.ui.send(flows::discard_autosave_command());
+                self.signals.recovery.set(None);
+                self.signals.screen.set(Screen::None);
+            }
+            ShellEvent::OpenReadOnly => {
+                if let Some(path) = self.signals.locked.get() {
+                    self.guarded(PendingAction::Open(flows::open_project_command(path, true)));
+                }
+            }
+            ShellEvent::DismissReadOnly => {
+                self.signals.locked.set(None);
+            }
+            ShellEvent::ChooseLegacySource => {
+                opened_a_dialog = true;
+                // The chooser starts in the folder the old Python version kept its
+                // projects in.
+                let start = legacy_projects_dir(self.ui.home());
+                if let Some(folder) = self.ui.dialogs().pick_folder("Old project", Some(&start)) {
+                    self.signals.legacy_source.set(Some(folder));
+                }
+            }
+            ShellEvent::ChooseLegacyParent => {
+                opened_a_dialog = true;
+                // The chooser starts in the projects folder of the settings, or in the
+                // home folder of the user.
+                let settings_dir = self
+                    .ui
+                    .with_model(|model| model.settings.projects_dir.clone());
+                let start = self
+                    .legacy_draft()
+                    .suggested_parent(settings_dir.as_deref(), self.ui.home());
+                if let Some(folder) = self
+                    .ui
+                    .dialogs()
+                    .pick_folder("New project location", Some(&start))
+                {
+                    self.signals.legacy_parent.set(Some(folder));
+                }
+            }
+            ShellEvent::ImportLegacy => {
+                self.import_legacy();
+            }
+            ShellEvent::OpenLegacyReport => {
+                if self.ui.with_model(|model| model.legacy_report.is_some()) {
+                    self.signals.screen.set(Screen::Report);
+                }
+            }
+            ShellEvent::DismissLegacyReport => {
+                self.ui.dismiss_legacy_report();
+                self.signals.screen.set(Screen::None);
+            }
+            ShellEvent::ApplySettings => {
+                // The whole draft goes to the application: the settings handler writes
+                // it to the settings file and says which values it had to replace.
+                if let Some(draft) = self.ui.settings_draft() {
+                    let command = draft.borrow().command();
+                    self.ui.send(command);
+                }
+                self.ui.end_settings();
+                self.signals.screen.set(Screen::None);
+            }
+            ShellEvent::CancelSettings => {
+                // The light/dark switch takes effect at once, so cancelling has to put
+                // the theme back.
+                let light = self.ui.theme_at_open();
+                self.ui.set_theme_light(light);
+                theme = Some(if light { ThemeId::Light } else { ThemeId::Dark });
+                self.ui.end_settings();
+                self.signals.screen.set(Screen::None);
+            }
+            ShellEvent::DeviceName(name) => {
+                if let Some(draft) = self.ui.settings_draft() {
+                    draft.borrow_mut().set_device(name);
+                }
+            }
+            ShellEvent::ChooseProjectsFolder => {
+                opened_a_dialog = true;
+                // The chooser starts in the folder the settings name, or in the home
+                // folder of the user.
+                let start = self
+                    .ui
+                    .with_model(|model| model.settings.projects_dir.clone());
+                if let Some(folder) = self
+                    .ui
+                    .dialogs()
+                    .pick_folder("Projects folder", start.as_deref())
+                    && let Some(draft) = self.ui.settings_draft()
+                {
+                    draft.borrow_mut().set_projects_dir(Some(folder));
+                }
+            }
+        });
+
+        // The theme the window shows is the one the settings screen switched to.
+        event.map(|theme_event: &gui::ThemeEvent, _| {
+            if let gui::ThemeEvent::Select(theme) = theme_event {
+                self.ui.set_theme_light(*theme == ThemeId::Light);
+            }
+        });
+
+        // A text field that has the keyboard says so: the app-level shortcuts must
+        // not act while the user types.
+        event.map(|text_event: &TextEvent, _| match text_event {
+            TextEvent::StartEdit => self.signals.editing_text.set(true),
+            TextEvent::EndEdit => self.signals.editing_text.set(false),
+            _ => {}
+        });
+
+        event.map(|window_event: &WindowEvent, meta| {
+            if let WindowEvent::KeyDown(code, _) = window_event
+                && let Some(action) = self.action_for(*code, modifiers)
+            {
+                run_action(&self.ui, &self.signals, action);
+            }
+            if let WindowEvent::Drop(DropData::File(path)) = window_event {
+                // The files of a drop are batched: the heartbeat imports them as one
+                // command when no new file arrived for a moment.
+                self.drops.borrow_mut().push(path.clone(), Instant::now());
+            }
+            if let WindowEvent::WindowClose = window_event {
+                // The close policy decides what the window does. `CloseNow` closes; the
+                // two asking decisions keep the window open and ask the user first.
+                let decision = self.ui.with_model(close_policy::decide);
+                match decision {
+                    CloseDecision::CloseNow => {}
+                    CloseDecision::AskSaveOrDiscard => {
+                        meta.consume();
+                        self.signals.pending.set(Some(PendingAction::Quit));
+                        self.signals.screen.set(Screen::ConfirmUnsaved);
+                    }
+                    CloseDecision::AskJobsRunning => {
+                        meta.consume();
+                        self.ui.set_status(
+                            Severity::Warning,
+                            "Wait for the running jobs to finish, then close the window again.",
+                        );
+                    }
+                }
+            }
+        });
+
+        if opened_a_dialog {
+            // The focus goes back to the window itself: no button stays focused, so
+            // no key press can re-run the action that opened the dialog.
+            cx.with_current(Entity::root(), |cx| cx.focus());
+        }
+
+        if close_now {
+            // The window closes for real: the project is saved or closed already, so the
+            // close policy lets it go this time.
+            cx.emit(WindowEvent::WindowClose);
+        }
+
+        if let Some(theme) = theme {
+            // The theme is a class on the window's root: the kit's theme manager puts
+            // it there as soon as it hears the event.
+            cx.emit(gui::ThemeEvent::Select(theme));
+        }
+    }
+}
+
+/// Writes `value` into `signal`, but only when it really changed.
+///
+/// The heartbeat runs thirty times a second, and `Signal::set` has no equality
+/// short-circuit: a signal that is written every time rebuilds the view that reads
+/// it — the label is laid out again and the window is drawn again — for a value that
+/// did not move. The work of the window has to follow what changed, not the clock.
+///
+/// Returns whether the signal was written.
+fn set_if_changed<T: PartialEq + Clone + 'static>(signal: &Signal<T>, value: T) -> bool {
+    if signal.get() != value {
+        signal.set(value);
+        true
+    } else {
+        false
+    }
+}
+
+/// Where the file chooser starts: the folder of the open project, or the setting.
+fn projects_dir(model: &AppModel) -> Option<PathBuf> {
+    model
+        .project
+        .as_ref()
+        .and_then(|project| project.path.as_ref())
+        .and_then(|path| path.parent())
+        .map(Path::to_path_buf)
+        .or_else(|| model.settings.projects_dir.clone())
+}
+
+/// Carries out one action.
+///
+/// The toolbar buttons and the keyboard shortcuts both come here, so the two can never
+/// do different things.
+pub(crate) fn run_action(ui: &Ui, signals: &Signals, action: UiAction) {
+    match action {
+        UiAction::Run(command) => {
+            ui.send(command);
+        }
+        UiAction::TogglePlay => {
+            // The transport's button does not know the state; the window does, exactly
+            // as the space bar's shortcut does.
+            let command = ui.with_model(shortcuts::toggle_play);
+            ui.send(command);
+        }
+        UiAction::OpenProject => {
+            // The panel holds the folder chooser and the recent list.
+            signals.locked.set(None);
+            signals.screen.set(Screen::OpenProject);
+        }
+        UiAction::ImportStems => import_stems(ui),
+        UiAction::ExportMix => export_mix(ui),
+        // The flows that arrive with the project and plugin screens.
+        UiAction::NewProject => {
+            // The panel holds the name, the folder and the sample rate.
+            signals.form_error.set(String::new());
+            signals.name_error.set(String::new());
+            signals.screen.set(Screen::NewProject);
+        }
+        UiAction::OpenPlugins => {
+            // The panel is over the shell, and the list is asked for once: the catalog
+            // answers with the plugins it knows.
+            signals.screen.set(Screen::Plugins);
+            signals.plugin_confirm.set(None);
+            ui.send(Command::ListPlugins);
+        }
+        UiAction::OpenSettings => {
+            // The panel edits a draft of the settings and applies it when the user
+            // says so.
+            signals.screen.set(Screen::Settings);
+        }
+        UiAction::OpenLegacyImport => {
+            // The panel holds the old project, the destination and the sample rate.
+            signals.form_error.set(String::new());
+            signals.screen.set(Screen::Legacy);
+        }
+    }
+}
+
+/// Asks for audio files and imports them into the open project.
+fn import_stems(ui: &Ui) {
+    let files = ui.dialogs().pick_files("Import audio", None);
+    let Some(command) = flows::import_command(files) else {
+        return;
+    };
+    ui.send(command);
+}
+
+/// Asks where the mix should be written and renders it there.
+///
+/// The name the chooser suggests is the name of the project, and the export defaults are
+/// the ones of the settings.
+fn export_mix(ui: &Ui) {
+    let (suggested, start) = ui.with_model(|model| {
+        let start = model
+            .project
+            .as_ref()
+            .and_then(|project| project.path.as_ref())
+            .map(|path| path.join("exports"));
+        (flows::suggested_export_name(model), start)
+    });
+    let Some(path) = ui
+        .dialogs()
+        .save_file("Export the mix", &suggested, start.as_deref())
+    else {
+        return;
+    };
+    let Some(command) = ui.with_model(|model| flows::export_command(model, path)) else {
+        return;
+    };
+    ui.send(command);
+}
+
+/// The key the app binds, if any.
+fn key_name(code: Code) -> Option<KeyName> {
+    match code {
+        Code::Space => Some(KeyName::Space),
+        Code::KeyZ => Some(KeyName::Z),
+        Code::KeyY => Some(KeyName::Y),
+        Code::KeyS => Some(KeyName::S),
+        Code::KeyO => Some(KeyName::O),
+        Code::KeyI => Some(KeyName::I),
+        Code::KeyN => Some(KeyName::N),
+        Code::KeyE => Some(KeyName::E),
+        Code::Comma => Some(KeyName::Comma),
+        _ => None,
+    }
+}
+
+/// The chord the key press means, if the app binds the key at all.
+fn chord(code: Code, modifiers: Modifiers) -> Option<Chord> {
+    Some(Chord {
+        code: key_name(code)?,
+        ctrl_or_cmd: ctrl_or_cmd(&modifiers),
+        shift: modifiers.shift(),
+    })
+}
+
+/// Whether the platform's "command" modifier is held: Cmd on macOS, Ctrl everywhere
+/// else.
+fn ctrl_or_cmd(modifiers: &Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.logo()
+    } else {
+        modifiers.ctrl()
+    }
+}
+
+/// Closes the window after the given time.
+///
+/// The deadline is checked on every sync tick as well, so a stalled event loop cannot
+/// stretch "two seconds" into minutes, and the window closes exactly once.
+fn arm_close(cx: &mut Context, deadline: Instant) {
+    let closed = Rc::new(Cell::new(false));
+    let delay = deadline.saturating_duration_since(Instant::now());
+    cx.with_current(Entity::root(), |cx| {
+        Deadline {
+            deadline,
+            closed: Rc::clone(&closed),
+        }
+        .build(cx);
+        let flag = Rc::clone(&closed);
+        let mut cx = EventContext::new(cx);
+        gui::Ticker::after(&mut cx, delay, move |cx| {
+            if !flag.replace(true) {
+                cx.emit(WindowEvent::WindowClose);
+            }
+        });
+    });
+}
+
+/// The wall-clock half of the window's close.
+struct Deadline {
+    /// When the window closes.
+    deadline: Instant,
+    /// Whether the window has already been closed.
+    closed: Rc<Cell<bool>>,
+}
+
+impl Model for Deadline {
+    fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        event.map(|_: &gui::SyncTick, _| {
+            if Instant::now() >= self.deadline && !self.closed.replace(true) {
+                cx.emit(WindowEvent::WindowClose);
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The keys the app binds, and only those.
+    #[test]
+    fn the_bound_keys_are_the_ones_the_shortcut_table_names() {
+        let bound = [
+            (Code::Space, KeyName::Space),
+            (Code::KeyZ, KeyName::Z),
+            (Code::KeyY, KeyName::Y),
+            (Code::KeyS, KeyName::S),
+            (Code::KeyO, KeyName::O),
+            (Code::KeyI, KeyName::I),
+            (Code::KeyN, KeyName::N),
+            (Code::KeyE, KeyName::E),
+            (Code::Comma, KeyName::Comma),
+        ];
+        for (code, name) in bound {
+            assert_eq!(key_name(code), Some(name), "{code:?}");
+        }
+        assert_eq!(key_name(Code::KeyQ), None);
+        assert_eq!(key_name(Code::F1), None);
+    }
+
+    /// The chord of a key press carries the modifiers the shortcut table expects.
+    #[test]
+    fn a_chord_carries_the_modifiers() {
+        let plain = chord(Code::Space, Modifiers::empty()).expect("the space bar is bound");
+        assert_eq!(
+            plain,
+            Chord {
+                code: KeyName::Space,
+                ctrl_or_cmd: false,
+                shift: false
+            }
+        );
+        let shifted = chord(Code::KeyZ, Modifiers::SHIFT).expect("Z is bound");
+        assert!(shifted.shift && !shifted.ctrl_or_cmd);
+        let with_modifier = chord(Code::KeyS, Modifiers::CTRL).expect("S is bound");
+        assert!(with_modifier.ctrl_or_cmd && !with_modifier.shift);
+        assert_eq!(
+            chord(Code::KeyQ, Modifiers::CTRL),
+            None,
+            "a key the app does not bind is no chord"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "gui-tests"))]
+mod gui_tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use infamous_ui_kit::gui::testing::Harness;
+
+    use super::*;
+
+    /// **The heartbeat writes a signal only when the value really changed.**
+    ///
+    /// `Signal::set` has no equality short-circuit: a signal that is written every
+    /// time rebuilds the view that reads it — the label is laid out again and the
+    /// window is drawn again — for a value that did not move. The heartbeat runs
+    /// thirty times a second, so this is the difference between an idle window that
+    /// costs nothing and one that burns a core.
+    #[test]
+    fn a_signal_that_did_not_change_is_not_written_again() {
+        let mut harness = Harness::new();
+        let signal = Signal::new("idle".to_owned());
+        let rebuilds = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&rebuilds);
+        Binding::new(harness.cx(), signal, move |cx| {
+            counter.set(counter.get() + 1);
+            Label::new(cx, signal.get());
+        });
+        assert_eq!(rebuilds.get(), 1, "the binding is built once");
+
+        // Thirty heartbeats that change nothing.
+        for _ in 0..30 {
+            assert!(
+                !set_if_changed(&signal, "idle".to_owned()),
+                "a value that did not change is not written again"
+            );
+        }
+        harness.sync();
+        assert_eq!(
+            rebuilds.get(),
+            1,
+            "the view is not rebuilt for a value that did not change"
+        );
+
+        // A value that really changed.
+        assert!(
+            set_if_changed(&signal, "playing".to_owned()),
+            "a value that changed is written"
+        );
+        harness.sync();
+        assert_eq!(
+            rebuilds.get(),
+            2,
+            "the view is rebuilt when the value changed"
+        );
+    }
+}

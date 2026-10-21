@@ -14,22 +14,36 @@ free text and an empty box means "system default".
 
 **Files:**
 - Create: `apps/desktop/src/settings_draft.rs` (headless), `apps/desktop/src/ui/settings.rs` (gui)
-- Modify: `apps/desktop/src/{lib.rs,shortcuts.rs}`, `apps/desktop/src/ui/{mod.rs,toolbar.rs}`, `apps/desktop/assets/shell.css`
+- Modify: `apps/desktop/src/{lib.rs,shortcuts.rs}`, `apps/desktop/src/ui/{mod.rs,state.rs}`, `apps/desktop/assets/shell.css`
 
 **Interfaces:**
 - Consumes: `AppSettings`, `ExportMode`, `ExportFormat` (Task 5), `Command::SetSettings`, ui-kit `ParamBinding`,
   `ParamMeta`, `ValueRange`, `ValueFormat`, `Selector`, `Toggle`, `labeled_slider`, `ThemeEvent`.
 - Produces (`infamous_desktop::settings_draft`):
   - `SettingsDraft::from(AppSettings)`, `SettingsDraft::settings(&self) -> &AppSettings`,
+    `SettingsDraft::original(&self) -> &AppSettings`,
     `set_buffer_index(usize)`, `set_device(&str)` (empty → `None`), `set_export_mode(ExportMode)`,
     `set_export_format(ExportFormat)`, `set_target_lufs(f64)`, `set_ceiling_db(f64)`,
     `set_allow_third_party(bool)`, `set_light_theme(bool)`, `set_projects_dir(Option<PathBuf>)`;
     `is_changed(&self) -> bool`; `restart_needed(&self, running: &AppSettings) -> Vec<&'static str>`
     (any of `"audio buffer"`, `"audio device"`, `"third-party plugins"` whose draft value differs from the
-    settings the app **started** with); `command(&self) -> Command` (`SetSettings`).
+    settings the app **started** with); `command(&self) -> Command` (`SetSettings`);
+    `restart_notice(draft: &SettingsDraft, running: &AppSettings) -> String` (the line the screen shows).
   - `DraftField::{Buffer, ExportMode, ExportFormat, TargetLufs, CeilingDb, ThirdParty, LightTheme}` and
-    `DraftBinding::new(field: DraftField, draft: Rc<RefCell<SettingsDraft>>) -> Self` implementing `ParamBinding`
-    (no commands, no gestures: it edits the draft; `begin_gesture`/`end_gesture` are no-ops).
+    `DraftBinding::new(field: DraftField, draft: Rc<RefCell<SettingsDraft>>) -> Result<Self, MetaError>`
+    implementing `ParamBinding` (no commands, no gestures: it edits the draft;
+    `begin_gesture`/`end_gesture` are no-ops).
+
+  **DEVIATION** — `DraftBinding::new` returns a `Result`: the ui-kit has **no infallible `ParamMeta`
+  constructor** (all four of them return `Result<ParamMeta, MetaError>`), and the workspace lints deny
+  `unwrap`/`expect` outside tests, so a binding that builds its own metadata cannot be infallible. The
+  view handles the error the way `ui/widgets.rs` does: it logs it and leaves the control out.
+
+  **DEVIATION** — the binding keeps an **optimistic copy** of the value it wrote. The ui-kit's
+  read-your-writes contract (`binding::conformance::check`) writes `0.25` and expects the binding to
+  report `0.25` back; a choice maps a position to an *index* and back, which loses the value, so the
+  written value is kept next to the plain value it stands for. When the draft moves on, the draft's own
+  value is the truth again.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -39,9 +53,12 @@ free text and an empty box means "system default".
 #[cfg(test)]
 mod tests {
     use super::*;
+    use infamous_ui_kit::binding::ParamKind;
     use infamous_ui_kit::value::Normalized;
 
-    fn draft() -> SettingsDraft { SettingsDraft::from(AppSettings::default()) }
+    fn draft() -> SettingsDraft {
+        SettingsDraft::from(AppSettings::default())
+    }
 
     #[test]
     fn a_fresh_draft_is_unchanged_and_edits_mark_it_changed() {
@@ -81,7 +98,10 @@ mod tests {
         d.set_allow_third_party(true);
         d.set_light_theme(true);
         d.set_target_lufs(-16.0);
-        assert_eq!(d.restart_needed(&running), ["audio buffer", "audio device", "third-party plugins"]);
+        assert_eq!(
+            d.restart_needed(&running),
+            ["audio buffer", "audio device", "third-party plugins"]
+        );
     }
 
     #[test]
@@ -94,7 +114,9 @@ mod tests {
         }
     }
 
-    fn binding(field: DraftField, d: &Rc<RefCell<SettingsDraft>>) -> DraftBinding { DraftBinding::new(field, d.clone()) }
+    fn binding(field: DraftField, d: &Rc<RefCell<SettingsDraft>>) -> DraftBinding {
+        DraftBinding::new(field, d.clone()).expect("a draft field always has a parameter")
+    }
 
     #[test]
     fn bindings_edit_the_draft_and_read_it_back() {
@@ -109,9 +131,13 @@ mod tests {
         ceiling.set_normalized(Normalized::new(1.0)).unwrap();
         assert_eq!(d.borrow().settings().export.ceiling_db, 0.0);
 
-        binding(DraftField::ThirdParty, &d).set_normalized(Normalized::new(1.0)).unwrap();
+        binding(DraftField::ThirdParty, &d)
+            .set_normalized(Normalized::new(1.0))
+            .unwrap();
         assert!(d.borrow().settings().plugins.allow_third_party);
-        binding(DraftField::LightTheme, &d).set_normalized(Normalized::new(1.0)).unwrap();
+        binding(DraftField::LightTheme, &d)
+            .set_normalized(Normalized::new(1.0))
+            .unwrap();
         assert!(d.borrow().settings().ui.light_theme);
 
         let mode = binding(DraftField::ExportMode, &d);
@@ -130,28 +156,79 @@ mod tests {
     #[test]
     fn choice_bindings_describe_their_options() {
         let d = Rc::new(RefCell::new(draft()));
-        let kind = |f| binding(f, &d).meta().kind.clone();
+        let kind = |f| binding(f, &d).meta().kind().clone();
         assert!(matches!(kind(DraftField::Buffer), ParamKind::Choice(o) if o == ["64", "128", "256", "512", "1024", "2048"]));
         assert!(matches!(kind(DraftField::ExportMode), ParamKind::Choice(o) if o == ["Loudness", "Peak"]));
         assert!(matches!(kind(DraftField::ExportFormat), ParamKind::Choice(o) if o == ["32-bit float", "24-bit"]));
         assert!(matches!(kind(DraftField::ThirdParty), ParamKind::Toggle));
     }
+
+    /// Every binding of the draft satisfies the ui-kit's binding contract: it reports
+    /// the value that was just written, without waiting for a round trip.
+    #[test]
+    fn every_draft_binding_satisfies_the_ui_kit_contract() {
+        let d = Rc::new(RefCell::new(draft()));
+        for field in [
+            DraftField::Buffer,
+            DraftField::ExportMode,
+            DraftField::ExportFormat,
+            DraftField::TargetLufs,
+            DraftField::CeilingDb,
+            DraftField::ThirdParty,
+            DraftField::LightTheme,
+        ] {
+            let binding = binding(field, &d);
+            infamous_ui_kit::binding::conformance::check(&binding)
+                .unwrap_or_else(|error| panic!("{field:?}: {error}"));
+        }
+    }
+
+    /// The draft only ever produces settings the domain accepts: a value that the
+    /// domain would replace with its default would be a silent surprise.
+    #[test]
+    fn the_draft_only_produces_valid_settings() {
+        let mut d = draft();
+        d.set_buffer_index(5);
+        d.set_device("  ");
+        d.set_export_mode(infamous_domain::ExportMode::Peak);
+        d.set_export_format(infamous_domain::ExportFormat::Pcm24);
+        d.set_target_lufs(-6.0);
+        d.set_ceiling_db(0.0);
+        d.set_allow_third_party(true);
+        d.set_light_theme(true);
+        let (settings, warnings) = d.settings().clone().sanitized();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(settings, *d.settings());
+    }
+
+    /// The name of the device is trimmed: a name of spaces means the system default.
+    #[test]
+    fn the_device_name_is_trimmed() {
+        let mut d = draft();
+        d.set_device("  USB  ");
+        assert_eq!(d.settings().audio.device.as_deref(), Some("USB"));
+    }
 }
 ```
+
+  **DEVIATION** — `meta().kind()`, not `meta().kind`: `ParamMeta`'s fields are private, so the
+  accessor is the only way to read the kind (the task's snippet would not compile).
 
 - [ ] **Step 2: Run to verify it fails** — `cargo test -p infamous-desktop --no-default-features settings_draft` (FAIL: compile).
 
 - [ ] **Step 3: Implement**
 
+`apps/desktop/src/settings_draft.rs` (the whole file; the tests are the ones above):
+
 ```rust
 //! An editable copy of the settings and the bindings that edit it.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use infamous_application::Command;
 use infamous_domain::{AppSettings, ExportFormat, ExportMode};
-use infamous_ui_kit::binding::{BindingError, ParamBinding, ParamKind, ParamMeta};
+use infamous_ui_kit::binding::{BindingError, MetaError, ParamBinding, ParamKind, ParamMeta};
 use infamous_ui_kit::value::{Normalized, ValueFormat, ValueRange};
 
 /// The settings being edited.
@@ -162,152 +239,216 @@ pub struct SettingsDraft {
 }
 
 impl From<AppSettings> for SettingsDraft {
-    fn from(settings: AppSettings) -> Self { Self { original: settings.clone(), edited: settings } }
+    fn from(settings: AppSettings) -> Self {
+        Self {
+            original: settings.clone(),
+            edited: settings,
+        }
+    }
 }
 
 impl SettingsDraft {
-    /// The edited settings.
-    pub fn settings(&self) -> &AppSettings { &self.edited }
+    pub fn settings(&self) -> &AppSettings {
+        &self.edited
+    }
+    pub fn original(&self) -> &AppSettings {
+        &self.original
+    }
     pub fn set_buffer_index(&mut self, index: usize) {
-        if let Some(frames) = AppSettings::BUFFER_CHOICES.get(index) { self.edited.audio.buffer_frames = *frames; }
+        if let Some(frames) = AppSettings::BUFFER_CHOICES.get(index) {
+            self.edited.audio.buffer_frames = *frames;
+        }
     }
     pub fn set_device(&mut self, name: &str) {
         let name = name.trim();
         self.edited.audio.device = (!name.is_empty()).then(|| name.to_owned());
     }
-    pub fn set_export_mode(&mut self, mode: ExportMode) { self.edited.export.mode = mode; }
-    pub fn set_export_format(&mut self, format: ExportFormat) { self.edited.export.format = format; }
-    pub fn set_target_lufs(&mut self, value: f64) { self.edited.export.target_lufs = value; }
-    pub fn set_ceiling_db(&mut self, value: f64) { self.edited.export.ceiling_db = value; }
-    pub fn set_allow_third_party(&mut self, on: bool) { self.edited.plugins.allow_third_party = on; }
-    pub fn set_light_theme(&mut self, on: bool) { self.edited.ui.light_theme = on; }
-    pub fn set_projects_dir(&mut self, dir: Option<std::path::PathBuf>) { self.edited.projects_dir = dir; }
-    /// Whether anything differs from what the draft started from.
-    pub fn is_changed(&self) -> bool { self.edited != self.original }
-
-    /// The settings that only apply after a restart and differ from those the app started with.
+    pub fn set_export_mode(&mut self, mode: ExportMode) {
+        self.edited.export.mode = mode;
+    }
+    pub fn set_export_format(&mut self, format: ExportFormat) {
+        self.edited.export.format = format;
+    }
+    pub fn set_target_lufs(&mut self, value: f64) {
+        self.edited.export.target_lufs = value;
+    }
+    pub fn set_ceiling_db(&mut self, value: f64) {
+        self.edited.export.ceiling_db = value;
+    }
+    pub fn set_allow_third_party(&mut self, on: bool) {
+        self.edited.plugins.allow_third_party = on;
+    }
+    pub fn set_light_theme(&mut self, on: bool) {
+        self.edited.ui.light_theme = on;
+    }
+    pub fn set_projects_dir(&mut self, dir: Option<std::path::PathBuf>) {
+        self.edited.projects_dir = dir;
+    }
+    pub fn is_changed(&self) -> bool {
+        self.edited != self.original
+    }
     pub fn restart_needed(&self, running: &AppSettings) -> Vec<&'static str> {
         let mut list = Vec::new();
-        if self.edited.audio.buffer_frames != running.audio.buffer_frames { list.push("audio buffer"); }
-        if self.edited.audio.device != running.audio.device { list.push("audio device"); }
-        if self.edited.plugins.allow_third_party != running.plugins.allow_third_party { list.push("third-party plugins"); }
+        if self.edited.audio.buffer_frames != running.audio.buffer_frames {
+            list.push("audio buffer");
+        }
+        if self.edited.audio.device != running.audio.device {
+            list.push("audio device");
+        }
+        if self.edited.plugins.allow_third_party != running.plugins.allow_third_party {
+            list.push("third-party plugins");
+        }
         list
     }
+    pub fn command(&self) -> Command {
+        Command::SetSettings(Box::new(self.edited.clone()))
+    }
+}
 
-    /// `SetSettings` with the edited value.
-    pub fn command(&self) -> Command { Command::SetSettings(Box::new(self.edited.clone())) }
+/// The line the settings screen shows when a setting only takes effect at the next start.
+pub fn restart_notice(draft: &SettingsDraft, running: &AppSettings) -> String {
+    let list = draft.restart_needed(running);
+    if list.is_empty() {
+        return String::new();
+    }
+    format!("Takes effect after restart: {}", list.join(", "))
 }
 
 /// Which setting a binding edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DraftField { Buffer, ExportMode, ExportFormat, TargetLufs, CeilingDb, ThirdParty, LightTheme }
+pub enum DraftField {
+    Buffer,
+    ExportMode,
+    ExportFormat,
+    TargetLufs,
+    CeilingDb,
+    ThirdParty,
+    LightTheme,
+}
 
 /// A ui-kit parameter over one field of the draft.
 pub struct DraftBinding {
     meta: ParamMeta,
     field: DraftField,
     draft: Rc<RefCell<SettingsDraft>>,
-}
-
-fn choices(list: &[&str]) -> Vec<String> { list.iter().map(|s| (*s).to_owned()).collect() }
-
-fn meta_of(field: DraftField, current: &AppSettings) -> ParamMeta {
-    let db = |min, max| ValueRange::linear(min, max).unwrap_or(ValueRange::UNIT);
-    match field {
-        DraftField::Buffer => {
-            let names: Vec<String> = AppSettings::BUFFER_CHOICES.iter().map(u32::to_string).collect();
-            let at = AppSettings::BUFFER_CHOICES.iter().position(|b| *b == current.audio.buffer_frames).unwrap_or(2);
-            ParamMeta::choice("buffer", "Audio buffer (frames)", names, at).unwrap_or_else(|_| ParamMeta::toggle("buffer", "Audio buffer", false))
-        }
-        DraftField::ExportMode => ParamMeta::choice("export-mode", "Export finishing", choices(&["Loudness", "Peak"]), 0).unwrap_or_else(|_| ParamMeta::toggle("export-mode", "Export finishing", false)),
-        DraftField::ExportFormat => ParamMeta::choice("export-format", "Export format", choices(&["32-bit float", "24-bit"]), 0).unwrap_or_else(|_| ParamMeta::toggle("export-format", "Export format", false)),
-        DraftField::TargetLufs => ParamMeta::continuous("target-lufs", "Loudness target", db(-40.0, -6.0), -23.0, ValueFormat::Number { precision: 1, suffix: " LUFS".into() }),
-        DraftField::CeilingDb => ParamMeta::continuous("ceiling", "True-peak ceiling", db(-12.0, 0.0), -1.0, ValueFormat::Db { precision: 1 }),
-        DraftField::ThirdParty => ParamMeta::toggle("third-party", "Third-party plugins (experimental)", false),
-        DraftField::LightTheme => ParamMeta::toggle("light-theme", "Light theme", false),
-    }
-}
-
-impl DraftBinding {
-    /// A binding for `field` of `draft`.
-    pub fn new(field: DraftField, draft: Rc<RefCell<SettingsDraft>>) -> Self {
-        let meta = meta_of(field, draft.borrow().settings());
-        Self { meta, field, draft }
-    }
-
-    fn option_count(&self) -> usize {
-        match &self.meta.kind { ParamKind::Choice(options) => options.len(), _ => 1 }
-    }
-
-    fn index_of(&self, value: Normalized) -> usize {
-        let last = self.option_count().saturating_sub(1);
-        (value.get() * last as f32).round() as usize
-    }
-}
-
-impl ParamBinding for DraftBinding {
-    fn meta(&self) -> &ParamMeta { &self.meta }
-
-    fn normalized(&self) -> Normalized {
-        let d = self.draft.borrow();
-        let s = d.settings();
-        let last = self.option_count().saturating_sub(1).max(1) as f32;
-        match self.field {
-            DraftField::Buffer => {
-                let at = AppSettings::BUFFER_CHOICES.iter().position(|b| *b == s.audio.buffer_frames).unwrap_or(2);
-                Normalized::new(at as f32 / last)
-            }
-            DraftField::ExportMode => Normalized::new(if s.export.mode == ExportMode::Peak { 1.0 } else { 0.0 }),
-            DraftField::ExportFormat => Normalized::new(if s.export.format == ExportFormat::Pcm24 { 1.0 } else { 0.0 }),
-            DraftField::TargetLufs => self.meta.range.to_normalized(s.export.target_lufs as f32),
-            DraftField::CeilingDb => self.meta.range.to_normalized(s.export.ceiling_db as f32),
-            DraftField::ThirdParty => Normalized::new(f32::from(u8::from(s.plugins.allow_third_party))),
-            DraftField::LightTheme => Normalized::new(f32::from(u8::from(s.ui.light_theme))),
-        }
-    }
-
-    fn begin_gesture(&self) -> Result<(), BindingError> { Ok(()) }
-
-    fn set_normalized(&self, value: Normalized) -> Result<(), BindingError> {
-        let on = value.get() >= 0.5;
-        let index = self.index_of(value);
-        let plain = f64::from(self.meta.range.to_plain(value));
-        let mut d = self.draft.borrow_mut();
-        match self.field {
-            DraftField::Buffer => d.set_buffer_index(index),
-            DraftField::ExportMode => d.set_export_mode(if on { ExportMode::Peak } else { ExportMode::Loudness }),
-            DraftField::ExportFormat => d.set_export_format(if on { ExportFormat::Pcm24 } else { ExportFormat::Float32 }),
-            DraftField::TargetLufs => d.set_target_lufs(plain),
-            DraftField::CeilingDb => d.set_ceiling_db(plain),
-            DraftField::ThirdParty => d.set_allow_third_party(on),
-            DraftField::LightTheme => d.set_light_theme(on),
-        }
-        Ok(())
-    }
-
-    fn end_gesture(&self) -> Result<(), BindingError> { Ok(()) }
+    /// The value written last and the plain value it stands for.
+    optimistic: Cell<Option<(Normalized, f64)>>,
 }
 ```
 
-Note `ValueRange::linear(…).unwrap_or(ValueRange::UNIT)` in `meta_of` for the two choice fields never
-reaches the range; `to_plain` is only used for the sliders. Run:
-`cargo test -p infamous-desktop --no-default-features settings_draft` — Expected: 7 passed. (Float
-comparisons: `-40 + 1.0*34` is exactly `-6`; if `to_plain` rounds, compare with a tolerance and keep the
-asserts' intent.)
+The rest of the file is the metadata of the fields (`meta_of`: the buffer and the two export choices,
+the two sliders over `ValueRange::linear(-40.0, -6.0)` and `ValueRange::linear(-12.0, 0.0)`, the two
+toggles), `plain_of`/`normalized_of` (the field's plain value and its normalised position) and the
+`ParamBinding` implementation:
+
+```rust
+impl ParamBinding for DraftBinding {
+    fn meta(&self) -> &ParamMeta {
+        &self.meta
+    }
+
+    fn normalized(&self) -> Normalized {
+        let draft = self.draft.borrow();
+        let settings = draft.settings();
+        let plain = self.plain_of(settings);
+        match self.optimistic.get() {
+            // The draft still holds what was written: the written value is the truth
+            // until the draft moves.
+            Some((written, seen)) if seen == plain => written,
+            _ => self.normalized_of(settings),
+        }
+    }
+
+    fn begin_gesture(&self) -> Result<(), BindingError> {
+        Ok(())
+    }
+
+    fn set_normalized(&self, value: Normalized) -> Result<(), BindingError> {
+        let on = value.get() >= 0.5;
+        let mut draft = self.draft.borrow_mut();
+        match self.field {
+            DraftField::Buffer => draft.set_buffer_index(self.index_of(value)),
+            DraftField::ExportMode => {
+                draft.set_export_mode(if on { ExportMode::Peak } else { ExportMode::Loudness })
+            }
+            DraftField::ExportFormat => {
+                draft.set_export_format(if on { ExportFormat::Pcm24 } else { ExportFormat::Float32 })
+            }
+            DraftField::TargetLufs => {
+                draft.set_target_lufs(f64::from(self.meta.range().to_plain(value)))
+            }
+            DraftField::CeilingDb => draft.set_ceiling_db(f64::from(self.meta.range().to_plain(value))),
+            DraftField::ThirdParty => draft.set_allow_third_party(on),
+            DraftField::LightTheme => draft.set_light_theme(on),
+        }
+        let plain = self.plain_of(draft.settings());
+        self.optimistic.set(Some((value, plain)));
+        Ok(())
+    }
+
+    fn end_gesture(&self) -> Result<(), BindingError> {
+        Ok(())
+    }
+}
+```
+
+Run: `cargo test -p infamous-desktop --no-default-features settings_draft` — Expected: 10 passed
+(the seven of the task plus the contract, the valid-settings and the trimmed-name tests).
 
 - [ ] **Step 4: The screen (gui)**
 
-`ui/settings.rs`, `Screen::Settings` panel built from a `Rc<RefCell<SettingsDraft>>` created from
-`model.settings` each time the screen opens, using `gui::panel`/`gui::column` and the widgets with
-`Controller::new(Rc::new(DraftBinding::new(field, draft.clone())))`: sections **Audio** (buffer
-`Selector`; device `Textbox` with the placeholder "System default"), **Export** (mode `Selector`, format
-`Selector`, `labeled_slider` for target and ceiling), **Plugins** (third-party `Toggle` with the warning
-text "Third-party plugins can crash the app. They are scanned in a separate process."), **Appearance**
-(light theme `Toggle`; on change also `cx.emit(ThemeEvent::Select(...))` for instant effect), **Projects**
-(folder chooser for the default location). A footer shows `restart_needed(&started_with)` as "Takes effect
-after restart: audio buffer, …" when non-empty. Buttons: "Apply" (`ui.send(draft.command())`, then close;
-warnings from `SettingsChanged` land on the status line), "Cancel" (and revert the instant theme change).
-`started_with` is `Runtime.settings` captured at launch (stored in `Ui`).
+`ui/settings.rs` is a **modal panel over the shell**, the same pattern as `ui/plugins.rs`: a scrim
+(`Element`, absolute, `display` bound to a `Memo` of the screen) and a layer (`gui::row` with
+`gui::column` inside) that are children of the window's root, and a `Binding::new(cx, signals.screen, …)`
+that builds the panel when the screen says so and takes it away when it does not.
+
+**The draft lives in the `Ui` handle** (`ui/state.rs`), not in the view: the panel is built by a
+Vizia callback, which may not hold the `Ui` (it keeps an `Rc`), so the window carries every action
+out. `Ui` therefore gained:
+
+- `started_with: AppSettings` — the settings the app **started** with (captured when the `Ui` is
+  built); what a setting that only takes effect at a restart is compared with.
+- `draft: Rc<RefCell<Option<Rc<RefCell<SettingsDraft>>>>>` — the draft being edited.
+- `theme_light: Rc<Cell<bool>>` and `theme_at_open: Rc<Cell<bool>>` — the theme the window shows and
+  the one it showed when the screen opened (Cancel goes back to it).
+- `begin_settings() -> Rc<RefCell<SettingsDraft>>` (a fresh draft from the model's settings),
+  `settings_draft()`, `end_settings()`, `theme_light()`, `set_theme_light()`, `theme_at_open()` and
+  `settings_view() -> SettingsView` (the restart notice and the projects folder).
+
+`Signals` gained `settings: Signal<SettingsView>`; the heartbeat writes it, so the panel's texts follow
+the draft without the panel holding it.
+
+The panel itself: the title, the sections in a `ScrollView` (there are more of them than fit on a small
+window), the note about the restart and the two buttons.
+
+- **Audio**: the buffer as a `Selector` (`< 256 >`, six options), the device as a `Textbox` with the
+  placeholder "System default" (its `on_edit` sends `ShellEvent::DeviceName` to the window, which
+  puts the name in the draft; an empty name means the system default).
+- **Export**: the mode and the format as `Selector`s, the loudness target and the true-peak ceiling
+  as `labeled_slider`s (side by side: the panel is a dialog, not a page).
+- **Plugins**: the third-party `Toggle` and the warning "Third-party plugins can crash the app. They
+  are scanned in a separate process."
+- **Appearance**: the light theme `Toggle`. **It takes effect at once**: the toggle drives a
+  `ThemeBinding` (a `ParamBinding` that edits the draft and writes a `Signal<bool>`), and a
+  `Binding::new(cx, light, …)` watches that signal and emits `gui::ThemeEvent::Select(ThemeId::Light |
+  ThemeId::Dark)` — the ui-kit's theme manager puts the class on the window's root, so the window turns
+  light at once. The window's `Root` model hears the same event and remembers the theme.
+- **Projects**: a "Choose folder…" button (`ShellEvent::ChooseProjectsFolder`; the window asks the
+  dialog and puts the folder in the draft) and the folder the chooser returned.
+- The footer shows `restart_notice(&draft, &started_with)` — "Takes effect after restart: audio buffer,
+  …" — when it is not empty.
+- **Apply** sends `ShellEvent::ApplySettings`: the window sends `draft.command()` (`SetSettings`) and
+  closes the screen; the warnings of `Event::SettingsChanged` land on the status line. **Cancel** sends
+  `ShellEvent::CancelSettings`: the window throws the draft away, puts the theme back and closes the
+  screen.
+
+`ui/mod.rs` gained the four `ShellEvent`s and the `UiAction::OpenSettings` arm (the screen opens
+instead of the old "not available yet" line). `shortcuts.rs` gained **Ctrl+,** for the settings screen,
+so that it can be opened without the mouse; `ui/mod.rs` maps `Code::Comma` to it.
+
+**DEVIATION** — the command line's `--light` now sets the stored `ui.light_theme` (the way
+`--allow-third-party` already sets `plugins.allow_third_party`), so that the model, the draft and the
+window agree on the theme and the switch shows what the user sees.
 
 - [ ] **Step 5: Smoke and walkthrough**
 

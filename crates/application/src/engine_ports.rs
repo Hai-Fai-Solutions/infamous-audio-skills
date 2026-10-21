@@ -5,6 +5,7 @@ use infamous_units::{FrameCount, SampleRate};
 
 use crate::ports::PortError;
 use crate::source_ports::CancelToken;
+use crate::telemetry_ports::EngineNotice;
 
 /// Read-only health snapshot of the engine (spec section 5).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -97,6 +98,20 @@ pub trait AudioEngine {
     /// Loads or updates the whole graph (diffed against the running one). On error the engine is
     /// left unloaded or with its previous graph intact; nothing is partially applied.
     fn load(&mut self, spec: &GraphSpec) -> Result<(), PortError>;
+    /// Lets go of the running graph: the stems are taken away and every plugin instance of
+    /// the running graph is destroyed, while the device keeps running.
+    ///
+    /// A project that replaces another one must call this before it loads its graph. The
+    /// slot and stem ids are per-project counters, so two projects collide (`SlotId(1)`
+    /// exists in both), and a plugin slot is identified by its id, its kind and its bypass
+    /// flag alone — the values a plugin slot carries are the ones its *running* instance
+    /// owns. Without this call the new project would keep the plugin instances of the
+    /// previous one: it would play with their parameter values and their plugin state.
+    ///
+    /// The graph that is loaded afterwards is therefore built from scratch, from its own
+    /// values. A load that belongs to the *same* project does not call this: a live
+    /// parameter edit must not restart the plugin that owns the value.
+    fn forget_graph(&mut self) -> Result<(), PortError>;
     /// Updates one stem's mixer state with ramps; solo/mute interplay is resolved by the engine.
     fn set_mix(&mut self, stem: StemId, mix: &StemMix) -> Result<(), PortError>;
     /// Enables or disables the master safety limiter.
@@ -125,6 +140,26 @@ pub trait AudioEngine {
     fn loaded_effects(&mut self) -> Vec<LoadedEffect>;
     /// Current health.
     fn health(&self) -> EngineHealth;
+    /// Things that happened inside the engine since the last call (device events, counters). The
+    /// composition root's pump calls this through `Command::PollEngine`.
+    ///
+    /// It never waits: a device that was lost is only reported here, and the recovery
+    /// waits for [`AudioEngine::recover_device`].
+    fn poll_notices(&mut self) -> Vec<EngineNotice> {
+        Vec::new()
+    }
+    /// Recovers from a lost device, if one is waiting.
+    ///
+    /// The recovery opens the device again and builds the plugin instances again, which
+    /// takes as long as the device needs. It must therefore not run inside the
+    /// heartbeat of the app: the app calls this at a lower rate, through
+    /// `Command::RecoverDevice`.
+    ///
+    /// The plugin instances are built on the calling thread, which is the thread that
+    /// owns the engine: a CLAP instance belongs to one thread for its whole life.
+    fn recover_device(&mut self) -> Vec<EngineNotice> {
+        Vec::new()
+    }
 }
 
 /// Receives rendered interleaved stereo frames.

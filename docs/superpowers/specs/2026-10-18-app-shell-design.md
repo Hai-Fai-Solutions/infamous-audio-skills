@@ -1,6 +1,6 @@
 # App Shell — Vizia desktop app, projects, undo, jobs, diagnostics MCP (sub-project 4)
 
-**Date:** 2026-10-18 · **Branch:** `design/rust-rewrite` · **Status:** draft for review (plan written 2026-10-18)
+**Date:** 2026-10-18 · **Branch:** `design/rust-rewrite` · **Status:** implemented; see the review
 **Depends on:** sub-project 1 (engine, merged), 2 (plugin SDK and CLAP host, merged), 3 (`ui-kit`,
 planned in `plans/2026-10-16-ui-kit/`, **must be merged before this plan starts**)
 **Plan:** `plans/2026-10-18-app-shell/`
@@ -40,8 +40,8 @@ Out (named so nobody builds them by accident):
 | S4 | **Everything the user does is a `Command`** (overview D7), including the ones new in this sub-project. Job results re-enter as `Command::JobUpdate`. The UI never calls a port | One path for undo, logging, tests and later MCP control |
 | S5 | **The application runs on the process main thread** with the engine and the Vizia event loop (CLAP main-thread rule from sub-project 2, ui-kit section 6). Workers only run jobs and talk back through a channel that the 30 Hz pump drains | Hard rule, no test can catch a violation |
 | S6 | **Project = folder `Name.infamous/`** as in overview section 7: `project.json` (`format_version: 1`), `project.lock`, `audio/`, `plugin-state/<slot>.bin`, `cache/`, `exports/`. Audio is copied into `audio/` by the import job (never referenced in place) | Projects stay valid when the original file moves; one folder to back up |
-| S7 | **Plugin state lives in `plugin-state/<slot-id>.bin`**, not inside `project.json` | Binary blobs, large, and must survive a hand-edited JSON. `project.json` stores the effect kind (which contains the plugin id), the bypass flag and the parameter map. A plugin version is not stored in v1 (`EffectSlot` has no such field; plugins read older state themselves, sub-project 2) |
-| S8 | **Saves are atomic** (temp file then rename). Autosave writes an `autosave/` folder with the project's own layout (json and plugin-state blobs) 5 s after the last change; on open, a newer autosave offers recovery. A save deletes it | Overview section 7 |
+| S7 | **Plugin state lives in `plugin-state/<slot-id>.bin`**, not inside `project.json` | Binary blobs, large, and must survive a hand-edited JSON. `project.json` stores the effect kind (which contains the plugin id), the bypass flag and the parameter map. A plugin version is not stored in v1 (`EffectSlot` has no such field; plugins read older state themselves, sub-project 2). The file name is the slot id, and a slot id is handed out once in a session (see section 2), so a state file is never inherited by another effect. The state that is written is the **live** state of the plugin: the state of a plugin is a snapshot of a running process, so an undo restores the live state and not a historical one |
+| S8 | **Saves are atomic** (temp file then rename; when the write fails the temporary file is removed and the old `project.json` stays). Autosave writes an `autosave/` folder with the project's own layout (json and plugin-state blobs) 5 s after the last change; on open, a newer autosave offers recovery. A save deletes it | Overview section 7 |
 | S9 | **The lock is `std::fs::File::lock`** on `project.lock` (stable since Rust 1.89), held for the open project's lifetime. A second writer gets a typed `Locked` error; `read_only` open skips the lock | No new dependency; released by the OS on crash |
 | S10 | **Settings = TOML** (`settings.toml`, overview section 7) behind `SettingsRepository`, changed through `SetSettings`. Unknown keys are kept and ignored; invalid values fall back to the default with a warning event | A hand-edited file must never stop the app from starting |
 | S11 | **Jobs** run on a pool of `cores − 1` (min 1) threads; `JobRunner::submit(JobSpec) -> JobId`, `cancel`, `poll` (non-blocking). A job is a closure plus a label and a kind; progress and completion come back as `JobEvent`s | Overview section 5. Closed `JobSpec` is rejected: separation and tempo add job kinds later, and the adapter must not change for each |
@@ -97,7 +97,10 @@ pump (30 Hz, main thread): JobRunner.poll ─▶ Command::JobUpdate ; EngineTele
 - Dirty flag: set by every state-changing command, cleared by `SaveProject`/`OpenProject`/`NewProject`.
   `Event::DirtyChanged(bool)` carries it.
 - Slot ids and stem ids come from counters stored in the project (`next_stem_id`, `next_slot_id`) so ids
-  are never reused after a removal and survive save/load.
+  are never reused after a removal and survive save/load. The counters of a session are monotonic: an
+  undo restores an older snapshot of the project, but it never lowers the counters, so an id that was
+  handed out once is never handed out again (the state of a plugin lives in `plugin-state/<slot-id>.bin`,
+  so a reused id would hand one effect the state file of another).
 - A plugin slot whose plugin is missing or disabled keeps `plugin id`, `version`, params and state and
   passes audio through (sub-project 2 D4); the rack shows it as "missing" with its id.
 
@@ -126,6 +129,30 @@ pump (30 Hz, main thread): JobRunner.poll ─▶ Command::JobUpdate ; EngineTele
 
 Unknown `format_version` greater than 1 is a typed error that names the version and the app that wrote
 it. Missing optional fields take defaults. `loop` frames are at `sample_rate`.
+
+The project folder holds that file and everything that belongs to it:
+
+```
+Song.infamous/
+  project.json      the file above
+  project.lock      held while the project is open for writing
+  audio/            the imported originals
+  cache/            the decoded audio at the project rate (derived, safe to delete)
+  plugin-state/     the state of every effect, one file per slot
+  exports/          the exported mixes
+  autosave/         the layout above, only while unsaved work exists
+```
+
+The autosave is a folder and not a single file, because the state of an effect lives in its own
+blob: the autosave must carry the live state too, or a recovery would restore the mix of an older
+project. On open, an autosave that is newer than `project.json` is offered for recovery; a save
+replaces the project and deletes the autosave.
+
+Every path a project file names is resolved inside the folder the file lives in: a `..`, an
+absolute path or a symlink that leaves the folder is a typed error that names the offending name,
+and nothing outside the folder is read or written. A file of a newer format is refused before any
+other field of it is read; a damaged file is refused with the name of the file, and nothing is
+changed.
 
 ## 4. UI
 
@@ -157,7 +184,7 @@ Ctrl/Cmd+I import.
 | Project folder locked by another instance | open fails with `Locked`; UI offers "open read-only" |
 | `project.json` unreadable / newer format | typed error with the path; nothing is changed; autosave file is never overwritten by a failed open |
 | Disk full during save | the temp file is removed, the old `project.json` stays, the dirty flag stays set |
-| Crash during work | next open of that project finds `project.autosave.json` newer than `project.json` and offers recovery or discard |
+| Crash during work | next open of that project finds an `autosave/` folder newer than `project.json` and offers recovery or discard |
 | Missing cache | rebuilt by background jobs; stems appear as they finish |
 | Missing plugin | placeholder slot, "missing" badge, state kept (sub-project 2 D4) |
 | Device lost | engine events (sub-project 1) become a status bar message; playback continues on the default device |

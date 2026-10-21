@@ -1,0 +1,27 @@
+[package]
+name = "infamous-adapter-mcp"
+description = "Diagnostics MCP server pieces: read-only tools and the app status snapshot."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+infamous-application.workspace = true
+# The MCP SDK and the async runtime belong to the server layer only: the tool layer
+# (`tools.rs`) stays SDK-free and knows nothing about `rmcp` or `tokio`.
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+# The transport reads and writes byte streams, which needs tokio's "io-util".
+tokio = { workspace = true, features = ["io-util"] }
+
+[dev-dependencies]
+# Only the tests need the domain: the production code never names a domain type.
+infamous-domain.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

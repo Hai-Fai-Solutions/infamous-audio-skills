@@ -2,7 +2,7 @@
 //! one clone for assertions and hand another to the application.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,17 +14,29 @@ use crate::engine_ports::{
     AudioEngine, EffectParam, EngineHealth, LoadedEffect, OfflineRenderer, RenderRequest,
     RenderSink,
 };
+use crate::job_ports::{
+    ExportJob, ImportRequest, ImportedStem, JobContext, JobEvent, JobFailure, JobId, JobKind,
+    JobRunner, JobSpec, MixExporter, StemImporter,
+};
+use crate::legacy_ports::{LegacyPlan, LegacyScanner};
 use crate::plugin_ports::{
     LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PluginStatus,
 };
 use crate::ports::{Clock, LogControl, LogStore, Metrics, Outcome, PortError};
-use crate::render_mix::{OutputFile, OutputFileFactory, OutputFormat};
+use crate::prepare_source::{PrepareError, PreparedSource};
+use crate::render_mix::{OutputFile, OutputFileFactory, OutputFormat, RenderError, RenderOutcome};
+use crate::settings_ports::SettingsRepository;
 use crate::source_ports::{
     AudioDecoder, CacheWriter, CancelToken, ContentHash, DecodeStream, DecodedInfo, Resampler,
     ResamplerFactory, SourceCache, SourceInfo,
 };
+use crate::storage_ports::{
+    CacheLocation, OpenMode, OpenedProject, ProjectRepository, StorageError,
+};
+use crate::telemetry_ports::{EngineNotice, EngineTelemetry, Peak, TelemetrySnapshot};
 use infamous_domain::{
-    CacheKey, Channels, EffectState, GraphSpec, LoopRegion, PluginId, SlotId, StemId, StemMix,
+    AppSettings, CacheKey, Channels, EffectState, GraphSpec, LoopRegion, PluginId, Project, SlotId,
+    StemId, StemMix,
 };
 use infamous_units::{FrameCount, SampleRate};
 
@@ -186,6 +198,8 @@ impl Clock for FakeClock {
 pub enum EngineCall {
     /// `load`
     Load(GraphSpec),
+    /// `forget_graph`
+    ForgetGraph,
     /// `set_mix`
     SetMix(StemId, StemMix),
     /// `set_safety_limiter`
@@ -210,6 +224,10 @@ pub enum EngineCall {
 }
 
 /// `AudioEngine` that records its calls; clones share state.
+///
+/// The fake models a running engine: it answers about a plugin effect only for the slots the
+/// loaded graph really holds. A slot that was never loaded, or whose plugin has gone, is
+/// unknown to it — the app must then keep what the project holds.
 #[derive(Debug, Clone)]
 pub struct FakeEngine {
     calls: Rc<RefCell<Vec<EngineCall>>>,
@@ -218,6 +236,9 @@ pub struct FakeEngine {
     effect_params: Rc<RefCell<HashMap<SlotId, Vec<EffectParam>>>>,
     effect_states: Rc<RefCell<HashMap<SlotId, Vec<u8>>>>,
     loaded: Rc<RefCell<Vec<LoadedEffect>>>,
+    loaded_plugins: Rc<RefCell<HashSet<SlotId>>>,
+    reported_params: Rc<RefCell<HashMap<(SlotId, u32), f64>>>,
+    notices: Rc<RefCell<Vec<EngineNotice>>>,
 }
 
 impl FakeEngine {
@@ -241,6 +262,9 @@ impl FakeEngine {
             effect_params: Rc::default(),
             effect_states: Rc::default(),
             loaded: Rc::default(),
+            loaded_plugins: Rc::default(),
+            reported_params: Rc::default(),
+            notices: Rc::default(),
         }
     }
 
@@ -252,8 +276,31 @@ impl FakeEngine {
 
     /// Makes `slot` save `state`.
     pub fn with_effect_state(self, slot: SlotId, state: Vec<u8>) -> Self {
-        self.effect_states.borrow_mut().insert(slot, state);
+        self.set_effect_state(slot, state);
         self
+    }
+
+    /// Makes `slot` save `state` from now on: the plugin wrote it.
+    ///
+    /// The engine only hands the state out for a slot it really loaded, so a state that was
+    /// written before the slot was loaded is only seen after the next `load`.
+    pub fn set_effect_state(&self, slot: SlotId, state: Vec<u8>) {
+        self.effect_states.borrow_mut().insert(slot, state);
+    }
+
+    /// Makes the engine forget `slot`: it cannot answer for it any more, as if the plugin
+    /// had disappeared. The state the project holds is then the only one left.
+    pub fn forget_effect(&self, slot: SlotId) {
+        self.effect_states.borrow_mut().remove(&slot);
+        self.loaded_plugins.borrow_mut().remove(&slot);
+    }
+
+    /// Makes the plugin in `slot` answer `value` for `param` the next time it is asked, and
+    /// to really hold that value afterwards: a plugin that reports something else.
+    pub fn report_effect_param_once(&self, slot: SlotId, param: u32, value: f64) {
+        self.reported_params
+            .borrow_mut()
+            .insert((slot, param), value);
     }
 
     /// Replaces the list of loaded effects.
@@ -281,6 +328,11 @@ impl FakeEngine {
         *self.health.borrow_mut() = health;
     }
 
+    /// Reports `notice` as if the engine had seen it since the last poll.
+    pub fn push_notice(&self, notice: EngineNotice) {
+        self.notices.borrow_mut().push(notice);
+    }
+
     fn record(&self, call: EngineCall) -> Result<(), PortError> {
         if let Some(message) = self.failure.borrow().clone() {
             return Err(PortError(message));
@@ -298,7 +350,20 @@ impl Default for FakeEngine {
 
 impl AudioEngine for FakeEngine {
     fn load(&mut self, spec: &GraphSpec) -> Result<(), PortError> {
-        self.record(EngineCall::Load(spec.clone()))
+        self.record(EngineCall::Load(spec.clone()))?;
+        // The engine runs the plugin effects of the graph it just took.
+        *self.loaded_plugins.borrow_mut() = spec
+            .slots()
+            .filter(|s| s.kind.plugin_id().is_some())
+            .map(|s| s.id)
+            .collect();
+        Ok(())
+    }
+    fn forget_graph(&mut self) -> Result<(), PortError> {
+        self.record(EngineCall::ForgetGraph)?;
+        // The running graph is gone: the engine runs no plugin effect any more.
+        self.loaded_plugins.borrow_mut().clear();
+        Ok(())
     }
     fn set_mix(&mut self, stem: StemId, mix: &StemMix) -> Result<(), PortError> {
         self.record(EngineCall::SetMix(stem, *mix))
@@ -319,6 +384,9 @@ impl AudioEngine for FakeEngine {
         self.record(EngineCall::SetLoop(region))
     }
     fn effect_params(&mut self, slot: SlotId) -> Result<Vec<EffectParam>, PortError> {
+        if !self.loaded_plugins.borrow().contains(&slot) {
+            return Err(PortError(format!("slot {} has no running plugin", slot.0)));
+        }
         self.effect_params
             .borrow()
             .get(&slot)
@@ -337,11 +405,20 @@ impl AudioEngine for FakeEngine {
             .get_mut(&slot)
             .and_then(|params| params.iter_mut().find(|p| p.id == param))
             .ok_or_else(|| PortError(format!("slot {} has no parameter {param}", slot.0)))?;
-        known.value = value.clamp(known.min, known.max);
-        known.text = known.value.to_string();
+        // A plugin that reports a value of its own answers with that one.
+        let answer = self
+            .reported_params
+            .borrow_mut()
+            .remove(&(slot, param))
+            .unwrap_or_else(|| value.clamp(known.min, known.max));
+        known.value = answer;
+        known.text = answer.to_string();
         Ok(known.clone())
     }
     fn effect_state(&mut self, slot: SlotId) -> Result<EffectState, PortError> {
+        if !self.loaded_plugins.borrow().contains(&slot) {
+            return Err(PortError(format!("slot {} has no running plugin", slot.0)));
+        }
         self.effect_states
             .borrow()
             .get(&slot)
@@ -354,10 +431,50 @@ impl AudioEngine for FakeEngine {
     fn health(&self) -> EngineHealth {
         *self.health.borrow()
     }
+    fn poll_notices(&mut self) -> Vec<EngineNotice> {
+        std::mem::take(&mut self.notices.borrow_mut())
+    }
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `EngineTelemetry` that returns what a test set; clones share state.
+#[derive(Debug, Clone)]
+pub struct FakeTelemetry {
+    snapshot: Arc<Mutex<TelemetrySnapshot>>,
+}
+
+impl FakeTelemetry {
+    /// Idle telemetry: no load, silence.
+    pub fn new() -> Self {
+        let health = FakeEngine::new().health();
+        Self {
+            snapshot: Arc::new(Mutex::new(TelemetrySnapshot {
+                health,
+                master: Peak::default(),
+                stems: Vec::new(),
+            })),
+        }
+    }
+
+    /// What the next `snapshot` returns.
+    pub fn set(&self, snapshot: TelemetrySnapshot) {
+        *locked(&self.snapshot) = snapshot;
+    }
+}
+
+impl Default for FakeTelemetry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EngineTelemetry for FakeTelemetry {
+    fn snapshot(&self) -> TelemetrySnapshot {
+        locked(&self.snapshot).clone()
+    }
 }
 
 /// Decoder over in-memory samples; clones share the `opens` counter.
@@ -672,6 +789,212 @@ impl OutputFileFactory for FakeOutputFactory {
     }
 }
 
+/// What a [`FakeProjectRepository`] was asked to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RepositoryCall {
+    /// `create` under this parent.
+    Create(PathBuf),
+    /// `open`.
+    Open {
+        /// The folder that was opened.
+        path: PathBuf,
+        /// How it was opened.
+        mode: OpenMode,
+        /// Whether the autosave copy was asked for.
+        recover: bool,
+    },
+    /// `save`.
+    Save,
+    /// `autosave`.
+    Autosave,
+    /// `discard_autosave`.
+    DiscardAutosave,
+    /// `close`.
+    Close,
+    /// `remove_audio`.
+    RemoveAudio {
+        /// The folder of the project the file belongs to.
+        root: PathBuf,
+        /// The name of the file, relative to that folder.
+        relative: String,
+    },
+}
+
+/// `ProjectRepository` that remembers its calls; clones share state.
+#[derive(Debug, Clone, Default)]
+pub struct FakeProjectRepository {
+    calls: Rc<RefCell<Vec<RepositoryCall>>>,
+    saved: Rc<RefCell<Option<Project>>>,
+    autosaved: Rc<RefCell<Option<Project>>>,
+    to_open: Rc<RefCell<Option<OpenedProject>>>,
+    failure: Rc<RefCell<Option<StorageError>>>,
+    cache_dirs: Rc<RefCell<Vec<PathBuf>>>,
+    /// Whether the open project may be written.
+    read_only: Rc<Cell<bool>>,
+}
+
+impl FakeProjectRepository {
+    /// A repository that accepts everything.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The next `open` returns this.
+    pub fn will_open(&self, opened: OpenedProject) {
+        *self.to_open.borrow_mut() = Some(opened);
+    }
+
+    /// Every later call fails with `error` until `clear_failure`.
+    pub fn fail_with(&self, error: StorageError) {
+        *self.failure.borrow_mut() = Some(error);
+    }
+
+    /// Stops failing.
+    pub fn clear_failure(&self) {
+        *self.failure.borrow_mut() = None;
+    }
+
+    /// Calls so far.
+    pub fn calls(&self) -> Vec<RepositoryCall> {
+        self.calls.borrow().clone()
+    }
+
+    /// The cache folders the repository was asked for.
+    ///
+    /// A reader writes nothing: it must not ask for the cache folder of the project.
+    pub fn cache_dir_calls(&self) -> Vec<PathBuf> {
+        self.cache_dirs.borrow().clone()
+    }
+
+    /// The project of the last successful `save`.
+    pub fn last_saved(&self) -> Option<Project> {
+        self.saved.borrow().clone()
+    }
+
+    /// The project of the last successful `autosave`.
+    pub fn last_autosaved(&self) -> Option<Project> {
+        self.autosaved.borrow().clone()
+    }
+
+    fn record(&self, call: RepositoryCall) -> Result<(), StorageError> {
+        self.calls.borrow_mut().push(call);
+        match self.failure.borrow().clone() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
+    }
+}
+
+impl ProjectRepository for FakeProjectRepository {
+    fn create(&self, parent: &Path, project: &Project) -> Result<PathBuf, StorageError> {
+        self.record(RepositoryCall::Create(parent.to_path_buf()))?;
+        Ok(parent.join(project.name().folder_name()))
+    }
+
+    fn open(
+        &self,
+        path: &Path,
+        mode: OpenMode,
+        recover: bool,
+    ) -> Result<OpenedProject, StorageError> {
+        self.record(RepositoryCall::Open {
+            path: path.to_path_buf(),
+            mode,
+            recover,
+        })?;
+        self.read_only.set(matches!(mode, OpenMode::ReadOnly));
+        self.to_open
+            .borrow()
+            .clone()
+            .ok_or_else(|| StorageError::NotFound {
+                path: path.to_path_buf(),
+            })
+    }
+
+    fn save(&self, project: &Project) -> Result<(), StorageError> {
+        self.record(RepositoryCall::Save)?;
+        *self.saved.borrow_mut() = Some(project.clone());
+        Ok(())
+    }
+
+    fn autosave(&self, project: &Project) -> Result<(), StorageError> {
+        self.record(RepositoryCall::Autosave)?;
+        *self.autosaved.borrow_mut() = Some(project.clone());
+        Ok(())
+    }
+
+    fn discard_autosave(&self) -> Result<(), StorageError> {
+        if self.read_only.get() {
+            // A reader writes nothing: it may not remove the autosave of the project.
+            return Err(StorageError::Io {
+                path: PathBuf::new(),
+                reason: "the project is open read-only".into(),
+            });
+        }
+        self.record(RepositoryCall::DiscardAutosave)
+    }
+
+    fn close(&self) {
+        self.calls.borrow_mut().push(RepositoryCall::Close);
+    }
+
+    fn audio_dir(&self) -> Result<PathBuf, StorageError> {
+        match self.failure.borrow().clone() {
+            Some(error) => Err(error),
+            None => Ok(PathBuf::from("/fake/project/audio")),
+        }
+    }
+
+    fn cache_dir(&self) -> Result<PathBuf, StorageError> {
+        let directory = PathBuf::from("/fake/project/cache");
+        self.cache_dirs.borrow_mut().push(directory.clone());
+        match self.failure.borrow().clone() {
+            Some(error) => Err(error),
+            None => Ok(directory),
+        }
+    }
+
+    fn resolve_audio(&self, relative: &str) -> Result<PathBuf, StorageError> {
+        Ok(PathBuf::from("/fake/project").join(relative))
+    }
+
+    fn remove_audio(&self, root: &Path, relative: &str) -> Result<(), StorageError> {
+        self.record(RepositoryCall::RemoveAudio {
+            root: root.to_path_buf(),
+            relative: relative.to_owned(),
+        })
+    }
+}
+
+/// `CacheLocation` that remembers every directory it was pointed at; clones share state.
+#[derive(Debug, Clone, Default)]
+pub struct FakeCacheLocation {
+    history: Arc<Mutex<Vec<Option<PathBuf>>>>,
+}
+
+impl FakeCacheLocation {
+    /// A location that was never pointed anywhere.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The directory it points at now.
+    pub fn current(&self) -> Option<PathBuf> {
+        locked(&self.history).last().cloned().flatten()
+    }
+
+    /// Every directory it was pointed at, oldest first.
+    pub fn history(&self) -> Vec<Option<PathBuf>> {
+        locked(&self.history).clone()
+    }
+}
+
+impl CacheLocation for FakeCacheLocation {
+    fn use_directory(&self, directory: Option<PathBuf>) {
+        locked(&self.history).push(directory);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -907,5 +1230,290 @@ mod plugin_catalog_tests {
             PortError("disk full".to_owned())
         );
         assert!(catalog.calls().is_empty());
+    }
+}
+
+/// `SettingsRepository` that keeps every saved value; clones share state.
+#[derive(Debug, Clone, Default)]
+pub struct FakeSettingsRepository {
+    saved: Rc<RefCell<Vec<AppSettings>>>,
+    failure: Rc<RefCell<Option<String>>>,
+}
+
+impl FakeSettingsRepository {
+    /// A repository that accepts everything.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Every value saved so far, oldest first.
+    pub fn saved(&self) -> Vec<AppSettings> {
+        self.saved.borrow().clone()
+    }
+
+    /// Later saves fail with `message`.
+    pub fn fail_with(&self, message: &str) {
+        *self.failure.borrow_mut() = Some(message.to_owned());
+    }
+
+    /// Stops failing.
+    pub fn clear_failure(&self) {
+        *self.failure.borrow_mut() = None;
+    }
+}
+
+impl SettingsRepository for FakeSettingsRepository {
+    fn save(&self, settings: &AppSettings) -> Result<(), PortError> {
+        if let Some(message) = self.failure.borrow().clone() {
+            return Err(PortError(message));
+        }
+        self.saved.borrow_mut().push(settings.clone());
+        Ok(())
+    }
+}
+
+/// `JobRunner` that runs nothing until a test says so; clones share state.
+#[derive(Clone, Default)]
+pub struct FakeJobRunner {
+    next: Rc<RefCell<u64>>,
+    pending: Rc<RefCell<Vec<(JobId, JobSpec)>>>,
+    events: Rc<RefCell<Vec<JobEvent>>>,
+    cancelled: Rc<RefCell<Vec<JobId>>>,
+}
+
+impl FakeJobRunner {
+    /// A runner with nothing queued.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Labels of the jobs waiting to run, oldest first.
+    pub fn pending_labels(&self) -> Vec<String> {
+        self.pending
+            .borrow()
+            .iter()
+            .map(|(_, s)| s.label.clone())
+            .collect()
+    }
+
+    /// Kinds of the jobs waiting to run.
+    pub fn pending_kinds(&self) -> Vec<JobKind> {
+        self.pending.borrow().iter().map(|(_, s)| s.kind).collect()
+    }
+
+    /// Jobs `cancel` was called for.
+    pub fn cancelled(&self) -> Vec<JobId> {
+        self.cancelled.borrow().clone()
+    }
+
+    /// Runs the oldest waiting job on this thread and returns its terminal event
+    /// (`Finished` or `Failed`); `None` when nothing waits.
+    pub fn run_next(&self) -> Option<JobEvent> {
+        let (id, spec) = {
+            let mut pending = self.pending.borrow_mut();
+            if pending.is_empty() {
+                return None;
+            }
+            pending.remove(0)
+        };
+        let ctx = JobContext::new(CancelToken::new(), |_| {});
+        Some(match (spec.run)(&ctx) {
+            Ok(output) => JobEvent::Finished { id, output },
+            Err(JobFailure(message)) => JobEvent::Failed { id, message },
+        })
+    }
+
+    /// Queues an event for the next `poll`.
+    pub fn emit(&self, event: JobEvent) {
+        self.events.borrow_mut().push(event);
+    }
+}
+
+impl JobRunner for FakeJobRunner {
+    fn submit(&self, spec: JobSpec) -> JobId {
+        let mut next = self.next.borrow_mut();
+        *next += 1;
+        let id = JobId(*next);
+        self.pending.borrow_mut().push((id, spec));
+        id
+    }
+
+    fn cancel(&self, id: JobId) {
+        self.cancelled.borrow_mut().push(id);
+    }
+
+    fn poll(&self) -> Vec<JobEvent> {
+        std::mem::take(&mut *self.events.borrow_mut())
+    }
+}
+
+/// `StemImporter` over canned results; clones share state.
+#[derive(Clone, Default)]
+pub struct FakeStemImporter {
+    imported: Arc<Mutex<Vec<PathBuf>>>,
+    failing: Arc<Mutex<Option<String>>>,
+}
+
+impl FakeStemImporter {
+    /// An importer that succeeds, naming the stem after the file.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Every import and prepare fails with `message`.
+    pub fn fail_with(&self, message: &str) {
+        *locked(&self.failing) = Some(message.to_owned());
+    }
+
+    /// Stops failing.
+    pub fn clear_failure(&self) {
+        *locked(&self.failing) = None;
+    }
+
+    /// Source paths imported so far.
+    pub fn imported(&self) -> Vec<PathBuf> {
+        locked(&self.imported).clone()
+    }
+
+    /// The prepared source the fake produces for any file: 1000 stereo frames.
+    pub fn prepared(name: &str) -> PreparedSource {
+        PreparedSource {
+            key: CacheKey(format!("key-{name}")),
+            info: SourceInfo {
+                frames: FrameCount(1_000),
+                channels: Channels::Stereo,
+                sample_rate: SampleRate(48_000),
+            },
+            from_cache: false,
+        }
+    }
+}
+
+impl StemImporter for FakeStemImporter {
+    fn import(
+        &self,
+        request: &ImportRequest,
+        _cancel: &CancelToken,
+        progress: &mut dyn FnMut(f32),
+    ) -> Result<ImportedStem, PrepareError> {
+        if let Some(message) = locked(&self.failing).clone() {
+            return Err(PrepareError::Port(PortError(message)));
+        }
+        progress(0.5);
+        locked(&self.imported).push(request.source.clone());
+        let name = request
+            .source
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("stem")
+            .to_owned();
+        Ok(ImportedStem {
+            audio_file: format!("audio/{name}.wav"),
+            content_hash: format!("hash-{name}"),
+            prepared: Self::prepared(&name),
+            display_name: name,
+        })
+    }
+
+    fn prepare(
+        &self,
+        audio_file: &Path,
+        _cache_dir: &Path,
+        _rate: SampleRate,
+        _cancel: &CancelToken,
+        _progress: &mut dyn FnMut(f32),
+    ) -> Result<PreparedSource, PrepareError> {
+        if let Some(message) = locked(&self.failing).clone() {
+            return Err(PrepareError::Port(PortError(message)));
+        }
+        let name = audio_file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("stem");
+        Ok(Self::prepared(name))
+    }
+}
+
+/// `MixExporter` that records the jobs it was given; clones share state.
+#[derive(Clone, Default)]
+pub struct FakeMixExporter {
+    jobs: Arc<Mutex<Vec<ExportJob>>>,
+    failing: Arc<Mutex<Option<String>>>,
+}
+
+impl FakeMixExporter {
+    /// An exporter that succeeds.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Jobs exported so far.
+    pub fn jobs(&self) -> Vec<ExportJob> {
+        locked(&self.jobs).clone()
+    }
+
+    /// Every export fails with `message`.
+    pub fn fail_with(&self, message: &str) {
+        *locked(&self.failing) = Some(message.to_owned());
+    }
+}
+
+impl MixExporter for FakeMixExporter {
+    fn export(
+        &self,
+        job: &ExportJob,
+        _cancel: &CancelToken,
+        progress: &mut dyn FnMut(f32),
+    ) -> Result<RenderOutcome, RenderError> {
+        if let Some(message) = locked(&self.failing).clone() {
+            return Err(RenderError::Port(PortError(message)));
+        }
+        progress(1.0);
+        locked(&self.jobs).push(job.clone());
+        Ok(RenderOutcome {
+            frames: job.end,
+            integrated_lufs: Some(-23.0),
+            true_peak_db: -1.0,
+            gain_db: 0.0,
+        })
+    }
+}
+
+/// `LegacyScanner` returning a canned plan; clones share state.
+#[derive(Clone)]
+pub struct FakeLegacyScanner {
+    plan: LegacyPlan,
+    failing: Rc<RefCell<Option<String>>>,
+    scanned: Rc<RefCell<Vec<PathBuf>>>,
+}
+
+impl FakeLegacyScanner {
+    /// A scanner that returns `plan` for any folder.
+    pub fn new(plan: LegacyPlan) -> Self {
+        Self {
+            plan,
+            failing: Rc::default(),
+            scanned: Rc::default(),
+        }
+    }
+
+    /// Later scans fail with `message`.
+    pub fn fail_with(&self, message: &str) {
+        *self.failing.borrow_mut() = Some(message.to_owned());
+    }
+
+    /// Folders scanned so far.
+    pub fn scanned(&self) -> Vec<PathBuf> {
+        self.scanned.borrow().clone()
+    }
+}
+
+impl LegacyScanner for FakeLegacyScanner {
+    fn scan(&self, source: &Path) -> Result<LegacyPlan, PortError> {
+        if let Some(message) = self.failing.borrow().clone() {
+            return Err(PortError(message));
+        }
+        self.scanned.borrow_mut().push(source.to_path_buf());
+        Ok(self.plan.clone())
     }
 }

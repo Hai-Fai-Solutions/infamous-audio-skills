@@ -15,10 +15,14 @@ Design (all in `crates/adapters/engine/src`):
   right: AtomicU32 (f32 bits) }` plus master `left/right`. Peaks are non-negative, and for non-negative
   `f32` the bit patterns order like the values, so `AtomicU32::fetch_max(bits)` is an atomic float max.
   The reader `swap(0)`s each cell (read and reset).
-- `Voice` tracks its own block peak (post-fader, pre-pan) while it mixes; `LiveCore::process` publishes
-  each voice's peak into `Meters` after `process_block`, and the master peak from the output buffer.
+- `Voice` tracks its own block peak (post-fader, pre-pan) while it mixes; `LiveCore::process_chunk`
+  publishes each voice's peak into `Meters` after `process_block`, and the master peak from the
+  output buffer.
 - `Shared` gains `meters: Meters` and the static facts `Running` knows (`sample_rate`, `buffer_frames`,
-  `resampling`) so a handle can build `EngineHealth` without touching `Running`.
+  `resampling`) so a handle can build `EngineHealth` without touching `Running`. `EngineHealth` also
+  carries `plugin_failures` (added by sub-project 2's follow-up Task 5), so `Shared` gains a
+  `plugin_failures: AtomicU64` as well: `poll()` stores `Running::plugin_failures` into it, so the
+  handle reports the same number `NativeEngine::health()` does.
 - `NativeEngine` keeps `telemetry: Arc<Mutex<Option<Arc<Shared>>>>`, replaced whenever a `Running`
   starts or stops (device change, project rate change). `NativeEngine::telemetry(&self) ->
   EngineTelemetryHandle` returns a clone-able handle over that cell; its `snapshot()` clones the
@@ -39,7 +43,7 @@ Design (all in `crates/adapters/engine/src`):
   - Before any graph is loaded the handle returns `TelemetrySnapshot` with idle health (the same
     values `NativeEngine::health()` returns for `running: None`), empty stems, silent master.
 
-- [ ] **Step 1: Write the failing `Meters` tests**
+- [x] **Step 1: Write the failing `Meters` tests**
 
 Create `meters.rs` with only this test module and add `mod meters;` to `lib.rs`:
 
@@ -48,6 +52,7 @@ Create `meters.rs` with only this test module and add `mod meters;` to `lib.rs`:
 mod tests {
     use super::*;
     use assert_no_alloc::assert_no_alloc;
+    use infamous_application::Peak;
     use infamous_domain::StemId;
 
     #[test]
@@ -110,9 +115,12 @@ mod tests {
 }
 ```
 
-- [ ] **Step 2: Run to verify it fails** — `cargo test -p infamous-adapter-engine meters` (FAIL: `Meters` missing).
+The test module imports `Peak` itself: the file has no `use` of its own yet in this step, and the
+failure must be "`Meters` is missing", not "`Peak` is missing".
 
-- [ ] **Step 3: Implement `Meters`**
+- [x] **Step 2: Run to verify it fails** — `cargo test -p infamous-adapter-engine meters` (FAIL: `Meters` missing).
+
+- [x] **Step 3: Implement `Meters`**
 
 ```rust
 //! Peak values published by the audio thread and read by the user interface.
@@ -141,7 +149,11 @@ pub(crate) struct Meters {
 /// The bit pattern of a non-negative finite `f32` (anything else counts as silence). For such
 /// values the patterns order like the numbers, so an integer maximum is a float maximum.
 fn bits(value: f32) -> u32 {
-    if value.is_finite() && value > 0.0 { value.to_bits() } else { 0 }
+    if value.is_finite() && value > 0.0 {
+        value.to_bits()
+    } else {
+        0
+    }
 }
 
 impl Meters {
@@ -158,7 +170,9 @@ impl Meters {
 
     /// Audio thread: records a stem's block peak in cell `slot`.
     pub(crate) fn publish_stem(&self, slot: usize, id: StemId, peak: (f32, f32)) {
-        let Some(cell) = self.cells.get(slot) else { return };
+        let Some(cell) = self.cells.get(slot) else {
+            return;
+        };
         let tag = id.0.wrapping_add(1);
         if cell.id.load(Ordering::Relaxed) != tag {
             cell.id.store(tag, Ordering::Relaxed);
@@ -208,18 +222,23 @@ impl Meters {
 Cells whose stem was removed keep reporting a stale id with zero peak until the slot is reused; the
 UI filters by the stems it knows (Task 26).
 
+The peak a voice publishes is an absolute value, and `bits` maps everything that is not a positive
+finite number to silence — a negative sample can therefore never be stored as a negative peak.
+
 Run: `cargo test -p infamous-adapter-engine meters` — Expected: 6 passed.
 
-- [ ] **Step 4: Write the failing voice and engine tests**
+- [x] **Step 4: Write the failing voice and engine tests**
 
-In `voice.rs` tests (find the existing helper that builds a `Voice` over a constant input — the
-`process_block` tests use it) add:
+In `voice.rs` tests (the file's existing helpers are `mono_voice(&registry, level)` and
+`mix(&mut voice, &mut retire)`) add:
 
 ```rust
     #[test]
     fn a_voice_reports_the_peak_of_what_it_mixed_and_resets_on_read() {
-        let (mut voice, mut bus, mut retire) = constant_voice(0.5); // the file's existing helper
-        voice.process_block(256, &mut bus, &mut retire);
+        let registry = EffectRegistry::with_builtin();
+        let mut voice = mono_voice(&registry, 0.5);
+        let mut retire = Retirer::none();
+        mix(&mut voice, &mut retire);
         let (l, r) = voice.take_block_peak();
         assert!(l > 0.3 && l <= 0.6, "{l}");
         assert!(r > 0.3 && r <= 0.6, "{r}");
@@ -227,18 +246,24 @@ In `voice.rs` tests (find the existing helper that builds a `Voice` over a const
     }
 ```
 
-(Use whatever helper the neighbouring `voice.rs` tests use to make a mono/stereo voice with constant
-samples; the assertion bounds allow for the centre-pan law.) In `engine.rs` tests:
+(The peak is post-fader and pre-pan, so a mono voice at level 0.5 reports 0.5 on both sides; the
+bounds leave room for the centre-pan law.)
+
+In `engine.rs` tests:
 
 ```rust
     #[test]
     fn telemetry_reports_playhead_and_peaks_and_resets_the_peaks() {
         let backend = FakeBackend::new(vec![48_000], 48_000);
-        let mut e = engine(vec![("a", Channels::Stereo, sine(440.0, 0.5, 96_000))], backend.clone());
+        let mut e = engine(
+            vec![("a", Channels::Stereo, sine(440.0, 0.5, 96_000))],
+            backend.clone(),
+        );
         let telemetry = e.telemetry();
         let idle = telemetry.snapshot();
         assert!(!idle.health.playing && idle.stems.is_empty());
-        e.load(&graph(vec![stem(1, "a", Channels::Stereo, 48_000)])).unwrap();
+        e.load(&graph(vec![stem(1, "a", Channels::Stereo, 48_000)]))
+            .unwrap();
         e.play().unwrap();
         drive_until_sound(&backend, 256);
         let snap = telemetry.snapshot();
@@ -246,7 +271,11 @@ samples; the assertion bounds allow for the centre-pan law.) In `engine.rs` test
         assert_eq!(snap.stems.len(), 1);
         assert_eq!(snap.stems[0].0, StemId(1));
         assert!(snap.stems[0].1.left > 0.2, "{:?}", snap.stems[0].1);
-        assert!(snap.master.left > 0.2 && snap.master.left <= 1.0, "{:?}", snap.master);
+        assert!(
+            snap.master.left > 0.2 && snap.master.left <= 1.0,
+            "{:?}",
+            snap.master
+        );
         e.pause().unwrap();
         backend.drive(256);
         backend.drive(256);
@@ -258,22 +287,44 @@ samples; the assertion bounds allow for the centre-pan law.) In `engine.rs` test
     #[test]
     fn the_telemetry_handle_survives_a_project_rate_change() {
         let backend = FakeBackend::new(vec![48_000, 44_100], 48_000);
-        let mut e = engine(vec![("a", Channels::Mono, vec![0.3; 100_000])], backend.clone());
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.3; 100_000])],
+            backend.clone(),
+        );
         let telemetry = e.telemetry();
-        e.load(&graph(vec![stem(1, "a", Channels::Mono, 40_000)])).unwrap();
+        e.load(&graph(vec![stem(1, "a", Channels::Mono, 40_000)]))
+            .unwrap();
         let mut other = graph(vec![stem(1, "a", Channels::Mono, 40_000)]);
         other.sample_rate = SampleRate(44_100);
         e.load(&other).unwrap();
         assert_eq!(telemetry.snapshot().health.sample_rate, SampleRate(44_100));
     }
+
+    #[test]
+    fn the_telemetry_handle_agrees_with_the_engines_own_health() {
+        let backend = FakeBackend::new(vec![48_000], 48_000);
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.2; 100_000])],
+            backend.clone(),
+        );
+        let telemetry = e.telemetry();
+        e.load(&graph(vec![stem(1, "a", Channels::Mono, 50_000)]))
+            .unwrap();
+        e.play().unwrap();
+        drive_until_sound(&backend, 256);
+        // A poll is what mirrors the plugin failure count into the shared values.
+        let _ = e.poll();
+        assert_eq!(telemetry.snapshot().health, e.health());
+    }
 ```
 
 (`sine`, `graph`, `stem`, `drive_until_sound` are the test helpers already used in `engine.rs` /
-`testing.rs`; add `use infamous_application::{EngineTelemetry, Peak};`.)
+`testing.rs`; add `use infamous_application::{AudioEngine, EngineNotice, EngineTelemetry, Peak,
+SourceOpener};`.)
 
-- [ ] **Step 5: Run to verify they fail** — `cargo test -p infamous-adapter-engine` (FAIL: no `telemetry()`, no `take_block_peak`).
+- [x] **Step 5: Run to verify they fail** — `cargo test -p infamous-adapter-engine` (FAIL: no `telemetry()`, no `take_block_peak`).
 
-- [ ] **Step 6: Implement**
+- [x] **Step 6: Implement**
 
 `voice.rs`: add `block_peak: (f32, f32)` to `Voice` (initialised `(0.0, 0.0)` in `Voice::new`),
 
@@ -286,28 +337,38 @@ samples; the assertion bounds allow for the centre-pan law.) In `engine.rs` test
 
 and in the mixing loop of `process_block` track the peaks: in the `out_ch == 1` branch
 `peak.0 = peak.0.max(x.abs()); peak.1 = peak.0;`, in the stereo branch
-`peak.0 = peak.0.max(a.abs()); peak.1 = peak.1.max(b.abs());` with a local `let mut peak = self.block_peak;`
-before the loop and `self.block_peak = peak;` after it (keeping the maximum across blocks until read).
+`peak.0 = peak.0.max(a.abs()); peak.1 = peak.1.max(b.abs());` with a local
+`let mut peak = self.block_peak;` before the loop and `self.block_peak = peak;` after it (keeping
+the maximum across blocks until read).
 
 `live.rs`: `Shared` gains `pub meters: Meters` (manual `Default` is no longer derivable: replace
 `#[derive(Default)]` by an explicit `impl Default for Shared` that calls `Meters::new()`), plus
-`pub sample_rate: AtomicU32, pub buffer_frames: AtomicU32, pub resampling: AtomicBool`. In
-`LiveCore::process`, after the core renders a block:
+`pub sample_rate: AtomicU32, pub buffer_frames: AtomicU32, pub resampling: AtomicBool` and
+`pub plugin_failures: AtomicU64`. In `LiveCore::process_chunk` (not in `process`: the callback
+renders in chunks of up to `MAX_BLOCK` frames, and the master peak must be the level that leaves
+the device, after the limiter and the fade), right after the core rendered the block and after the
+fade was applied:
 
 ```rust
-        for (slot, voice) in self.core.voices.iter_mut().enumerate() {
-            self.shared.meters.publish_stem(slot, voice.id, voice.take_block_peak());
-        }
-        let (mut l, mut r) = (0.0_f32, 0.0_f32);
-        for frame in out[..2 * frames].chunks_exact(2) {
-            l = l.max(frame[0].abs());
-            r = r.max(frame[1].abs());
-        }
-        self.shared.meters.publish_master((l, r));
+                // The peaks are published into preallocated cells: relaxed atomic maxima, no
+                // allocation and no lock on the audio thread.
+                for (slot, voice) in self.core.voices.iter_mut().enumerate() {
+                    self.shared
+                        .meters
+                        .publish_stem(slot, voice.id, voice.take_block_peak());
+                }
 ```
 
-(place it where `process_block` output is final; if `process` renders in sub-blocks, publish per
-sub-block.)
+```rust
+                // The master peak is the level that leaves the device, after the limiter and
+                // the fade.
+                let (mut l, mut r) = (0.0_f32, 0.0_f32);
+                for i in 0..frames {
+                    l = l.max(out[2 * i].abs());
+                    r = r.max(out[2 * i + 1].abs());
+                }
+                self.shared.meters.publish_master((l, r));
+```
 
 `telemetry.rs`:
 
@@ -323,6 +384,9 @@ use infamous_units::{FrameCount, SampleRate};
 use crate::live::Shared;
 
 /// Where the current run's shared values live; replaced when the engine restarts its stream.
+///
+/// The mutex is only ever taken on the main thread — the engine publishes into the shared
+/// values without it — and it is never held while anything else runs, so it is uncontended.
 pub(crate) type SharedCell = Arc<Mutex<Option<Arc<Shared>>>>;
 
 /// Cheap to clone; reads only atomics of the current run.
@@ -334,19 +398,36 @@ pub struct EngineTelemetryHandle {
 
 impl EngineTelemetryHandle {
     pub(crate) fn new(cell: SharedCell, idle_buffer_frames: u32) -> Self {
-        Self { cell, idle_buffer_frames }
+        Self {
+            cell,
+            idle_buffer_frames,
+        }
+    }
+
+    /// The values of the current run, or the idle ones when nothing runs.
+    fn current(&self) -> Option<Arc<Shared>> {
+        self.cell
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 }
 
 impl EngineTelemetry for EngineTelemetryHandle {
     fn snapshot(&self) -> TelemetrySnapshot {
-        let shared = self.cell.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let Some(shared) = shared else {
+        let Some(shared) = self.current() else {
             return TelemetrySnapshot {
                 health: EngineHealth {
-                    dsp_load: 0.0, xruns: 0, underruns: 0, read_errors: 0,
-                    sample_rate: SampleRate(0), buffer_frames: self.idle_buffer_frames,
-                    resampling: false, playing: false, position: FrameCount(0),
+                    dsp_load: 0.0,
+                    xruns: 0,
+                    underruns: 0,
+                    read_errors: 0,
+                    plugin_failures: 0,
+                    sample_rate: SampleRate(0),
+                    buffer_frames: self.idle_buffer_frames,
+                    resampling: false,
+                    playing: false,
+                    position: FrameCount(0),
                 },
                 master: Peak::default(),
                 stems: Vec::new(),
@@ -355,6 +436,7 @@ impl EngineTelemetry for EngineTelemetryHandle {
         let buffer = shared.buffer_frames.load(Ordering::Relaxed);
         let transport = shared.position.load(Ordering::Relaxed);
         let latency = shared.latency.load(Ordering::Relaxed);
+        // What is being heard: the transport minus the total latency (spec §5).
         let heard = transport.saturating_sub(latency + u64::from(buffer));
         TelemetrySnapshot {
             health: EngineHealth {
@@ -362,6 +444,7 @@ impl EngineTelemetry for EngineTelemetryHandle {
                 xruns: shared.xruns.load(Ordering::Relaxed),
                 underruns: shared.underruns.load(Ordering::Relaxed),
                 read_errors: shared.read_errors.load(Ordering::Relaxed),
+                plugin_failures: shared.plugin_failures.load(Ordering::Relaxed),
                 sample_rate: SampleRate(shared.sample_rate.load(Ordering::Relaxed)),
                 buffer_frames: buffer,
                 resampling: shared.resampling.load(Ordering::Relaxed),
@@ -375,21 +458,56 @@ impl EngineTelemetry for EngineTelemetryHandle {
 }
 ```
 
-`engine.rs`: field `telemetry: SharedCell` (initialised `Arc::default()`), set in `start()` right after
-`running` is installed (`*cell = Some(Arc::clone(&running.shared))` and store `sample_rate`,
-`buffer_frames`, `resampling` into the new `Shared` *before* the stream opens), cleared wherever
-`self.running = None` is assigned, and
+`engine.rs`: field `telemetry: SharedCell` (initialised `SharedCell::default()`), the facts of the
+run stored into the new `Shared` *before* the stream opens
+
+```rust
+        // The facts of the run are published before the stream opens, so a telemetry handle
+        // never sees a half-filled run.
+        shared
+            .sample_rate
+            .store(spec.sample_rate.0, Ordering::Relaxed);
+        shared
+            .buffer_frames
+            .store(self.config.buffer_frames, Ordering::Relaxed);
+        shared
+            .resampling
+            .store(device_rate != spec.sample_rate.0, Ordering::Relaxed);
+```
+
+the cell set right after `running` is installed and cleared wherever `self.running = None` is
+assigned:
 
 ```rust
     /// A handle for the user interface; stays valid across restarts of the stream.
     pub fn telemetry(&self) -> EngineTelemetryHandle {
         EngineTelemetryHandle::new(Arc::clone(&self.telemetry), self.config.buffer_frames)
     }
+
+    /// Points the telemetry handle at the running stream (or at nothing, when idle).
+    fn set_telemetry(&mut self, shared: Option<Arc<Shared>>) {
+        let mut cell = self
+            .telemetry
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *cell = shared;
+    }
+```
+
+and `poll()` keeps the plugin failure count in step:
+
+```rust
+            // The telemetry handle reports the same number as `health`: the count is mirrored
+            // into the shared values on every poll.
+            running
+                .shared
+                .plugin_failures
+                .store(running.plugin_failures, Ordering::Relaxed);
 ```
 
 Export `EngineTelemetryHandle` from `lib.rs` (`mod telemetry;`).
 
-- [ ] **Step 6b: Engine notices (failing test first)**
+- [x] **Step 6b: Engine notices (failing test first)**
 
 In `engine.rs` tests add (model the set-up on `device_loss_emits_an_event_and_recovers_on_the_default_device`):
 
@@ -397,26 +515,87 @@ In `engine.rs` tests add (model the set-up on `device_loss_emits_an_event_and_re
     #[test]
     fn poll_notices_translates_every_engine_event() {
         let backend = FakeBackend::new(vec![48_000], 48_000);
-        let mut e = engine(vec![("a", Channels::Mono, vec![0.2; 100_000])], backend.clone());
-        e.load(&graph(vec![stem(1, "a", Channels::Mono, 50_000)])).unwrap();
+        let mut e = engine(
+            vec![("a", Channels::Mono, vec![0.2; 100_000])],
+            backend.clone(),
+        );
+        e.load(&graph(vec![stem(1, "a", Channels::Mono, 50_000)]))
+            .unwrap();
         e.play().unwrap();
         backend.lose_device();
         let notices = AudioEngine::poll_notices(&mut e);
-        assert!(notices.contains(&infamous_application::EngineNotice::DeviceLost), "{notices:?}");
-        assert!(AudioEngine::poll_notices(&mut e).iter().all(|n| *n != infamous_application::EngineNotice::DeviceLost), "each notice is delivered once");
+        assert!(notices.contains(&EngineNotice::DeviceLost), "{notices:?}");
+        assert!(
+            AudioEngine::poll_notices(&mut e)
+                .iter()
+                .all(|n| *n != EngineNotice::DeviceLost),
+            "each notice is delivered once"
+        );
     }
 ```
 
 Implement `fn poll_notices(&mut self) -> Vec<EngineNotice>` in `impl AudioEngine for NativeEngine<B>` as
 `self.poll().into_iter().map(notice).collect()` with a private exhaustive `fn notice(event: EngineEvent) -> EngineNotice`
-(a `match` over every `EngineEvent` variant, so adding a variant later is a compile error).
+(a `match` over every `EngineEvent` variant, so adding a variant later is a compile error):
 
-- [ ] **Step 7: Run to verify they pass** — `cargo test -p infamous-adapter-engine` and `cargo bench -p infamous-adapter-engine --no-run` — Expected: all green; the stress benchmark still builds.
+```rust
+/// One engine event as the application layer sees it.
+///
+/// The match is exhaustive on purpose: a new [`EngineEvent`] variant must be translated
+/// here too, or the compiler says so.
+fn notice(event: EngineEvent) -> EngineNotice {
+    match event {
+        EngineEvent::DeviceLost => EngineNotice::DeviceLost,
+        EngineEvent::DeviceRecovered {
+            sample_rate,
+            resampling,
+        } => EngineNotice::DeviceRecovered {
+            sample_rate,
+            resampling,
+        },
+        EngineEvent::RecoveryFailed(reason) => EngineNotice::RecoveryFailed(reason),
+        EngineEvent::UnderrunsIncreased(count) => EngineNotice::UnderrunsIncreased(count),
+        EngineEvent::SourceReadErrors(count) => EngineNotice::SourceReadErrors(count),
+        EngineEvent::XrunsIncreased(count) => EngineNotice::XrunsIncreased(count),
+        EngineEvent::PluginStateChanged { slot } => EngineNotice::PluginStateChanged { slot },
+        EngineEvent::PluginRestarted { slot } => EngineNotice::PluginRestarted { slot },
+        EngineEvent::PluginRestartFailed { slot, reason } => {
+            EngineNotice::PluginRestartFailed { slot, reason }
+        }
+        EngineEvent::PluginProcessFailures { slot, count } => {
+            EngineNotice::PluginProcessFailures { slot, count }
+        }
+    }
+}
+```
 
-- [ ] **Step 8: Gate and commit**
+- [x] **Step 7: Run to verify they pass** — `cargo test -p infamous-adapter-engine` and `cargo bench -p infamous-adapter-engine --no-run` — Expected: all green; the stress benchmark still builds.
+
+- [x] **Step 8: Gate and commit**
 
 ```bash
 mise run rs-check
-git add -A crates
+git add -A crates docs
 git commit -m "feat(engine): publish peak levels, expose telemetry and translate engine events to notices"
 ```
+
+## What the code says (deviations from the first draft of this task)
+
+1. **`Peak` is imported by the test module.** The first draft's test module used `use super::*` only
+   and relied on the file's own `use infamous_application::Peak;` — which does not exist yet in
+   Step 1. The test module imports `Peak` itself.
+2. **The peaks are published in `LiveCore::process_chunk`, not in `LiveCore::process`.** The
+   callback renders in chunks of up to `MAX_BLOCK` frames, and the master peak must be the level
+   that leaves the device (after the limiter and the fade), so it can only be measured per chunk.
+3. **The master peak is measured with an index loop, not `chunks_exact(2)`.** Edition-2024 clippy
+   has `chunks_exact_to_as_chunks` in `clippy::all`, which the workspace denies.
+4. **`Shared` also gains `plugin_failures: AtomicU64`**, and `poll()` mirrors
+   `Running::plugin_failures` into it, so the handle reports the same number
+   `NativeEngine::health()` does. The test
+   `the_telemetry_handle_agrees_with_the_engines_own_health` compares the two directly.
+5. **`Shared`'s `Default` is written out by hand** (`Meters::new()` is not derivable).
+6. **The voice test uses the file's existing helpers** `mono_voice(&registry, level)` and
+   `mix(&mut voice, &mut retire)`; there is no `constant_voice` helper.
+7. **`Shared::buffer_frames` holds the configured buffer size**, which is what the device is
+   opened with, so the handle's `position` (the transport minus the latency and the device buffer)
+   is the same number `NativeEngine::health()` reports.

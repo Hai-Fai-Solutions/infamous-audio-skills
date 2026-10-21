@@ -38,14 +38,14 @@ If `crates/ui-kit` is missing, stop and report: sub-project 3 must be executed f
 | `EngineHandler<E: AudioEngine>::new(engine)` holding `graph: Option<GraphSpec>` | `engine_handler.rs` | 6 |
 | `RouterHandler<D, E, P>::new(diagnostics, engine, plugins)`, `Command::target() -> CommandTarget` | `router.rs`, `command.rs` | 6 |
 | `AudioEngine` methods `load, set_mix, set_safety_limiter, play, pause, seek, set_loop, effect_params, set_effect_param, effect_state, loaded_effects, health` | `engine_ports.rs` | 7–9, 15 |
-| `EffectParam { id, name, module, min, max, default, value, text, stepped }` and `slot_key()` | `engine_ports.rs` | 8, 31 |
+| `EffectParam { id: u32, name, module, min: f64, max: f64, default: f64, value: f64, text, stepped }` and `slot_key()` | `engine_ports.rs` | 8, 31 |
 | `PrepareSource::new(&dyn AudioDecoder, &dyn ResamplerFactory, &dyn SourceCache).run(path, rate, &CancelToken, &mut dyn FnMut(u64)) -> Result<PreparedSource, PrepareError>` | `prepare_source.rs` | 11, 20 |
 | `PreparedSource { key: CacheKey, info: SourceInfo, from_cache }`, `SourceInfo { frames, channels, sample_rate }` | `prepare_source.rs`, `source_ports.rs` | 3, 11 |
 | `RenderMix::new(&dyn OfflineRenderer, &dyn OutputFileFactory).run(&RenderMixRequest, &CancelToken, &mut dyn FnMut(RenderPhase, FrameCount)) -> Result<RenderOutcome, RenderError>` | `render_mix.rs` | 12 |
 | `PluginCatalog`, `PluginInfo`, `PluginStatus`, `PluginOrigin` | `plugin_ports.rs` | 26, 32 |
 | `GraphSpec { sample_rate, mono_pan_compensation, stems, master }`, `StemSpec`, `MasterSpec`, `EffectSlot { id, kind, bypassed, params: BTreeMap<String,f32>, state: Option<EffectState> }`, `StemMix` | `crates/domain/src` | 3–5 |
 | `Db(pub f32)`, `FrameCount(pub u64)`, `SampleRate(pub u32)` | `crates/units` | all |
-| fakes: `FakeEngine` (`calls()`, `fail_with`, `with_effect_params`, `with_effect_state`), `FakePluginCatalog`, `FakeLogControl`, `FakeLogStore` — all `Rc<RefCell<_>>` | `fakes.rs` | 6–14 |
+| fakes: `FakeEngine` (`calls()`, `fail_with`, `with_effect_params`, `with_effect_state`), `FakePluginCatalog`, `FakeLogControl`, `FakeLogStore` — `Rc<RefCell<_>>` except `FakePluginCatalog` and `FakeSourceCache`, which are `Arc<Mutex<_>>`; the module is behind the `fakes` Cargo feature | `fakes.rs` | 6–14 |
 
 - [ ] **Step 3: Confirm the adapter facts**
 
@@ -77,14 +77,20 @@ grep -rn "pub fn install\|pub struct ThemeManager\|pub enum ThemeId" crates/ui-k
 grep -rn "SyncTick" crates/ui-kit/src | head
 ```
 
-Write down, with file and line: the widget constructors the app uses (`Dial`, `Slider`/`LabeledSlider`,
-`Meter`, `Toggle`, `Selector`, layout helpers), their exact signatures, how a `ParamBinding` is handed
-to a widget, the theme install/switch calls and the sync timer interval. Tasks 28–35 refer to this
+Write down, with file and line: the widget constructors the app uses (`Dial`, `SliderTrack` and the
+`labeled_slider` function, `Meter`, `Toggle`, `Selector`, layout helpers), their exact signatures, how a
+`ParamBinding` is handed to a widget, the theme install/switch calls and the sync timer interval. Tasks 28–35 refer to this
 file instead of guessing.
 
 - [ ] **Step 5: Record the Vizia 0.4.0 facts the app needs**
 
-Open `apps/gallery` and the vizia source in `~/.cargo/registry/src/*/vizia*-0.4.0`. Record, with one
+Open `apps/gallery` and the vizia source. **The workspace builds against the fork, not the registry
+copy**: the workspace consumes
+`git+https://github.com/Hai-Fai-Solutions/vizia.git?branch=fix/arc-track-rendering` (root `Cargo.toml`),
+so the checkout is under `~/.cargo/git/checkouts/vizia-*/<commit>/` — find it from `Cargo.lock`
+(`source = "git+…#<commit>"`). The registry copy of 0.4.0 also exists under
+`~/.cargo/registry/src/*/vizia-0.4.0`, but nothing in the workspace builds against it. Record the
+fork's API (it is upstream 0.4.0's plus the fork's own fixes). Record, with one
 code line each: creating an application and window (`Application::new`, title, size), reading the
 close request, a repeating timer, keyboard shortcut handling, file drop events (`WindowEvent::Drop`
 or the equivalent), opening a modal-like overlay inside the window (e.g. `Popup`/conditional `Binding`),

@@ -14,6 +14,7 @@ mod engine;
 mod input;
 mod live;
 mod memory;
+mod meters;
 mod output_resampler;
 mod planar;
 mod prefetch;
@@ -21,6 +22,7 @@ mod registry;
 mod render;
 mod retire;
 mod ring;
+mod telemetry;
 mod transport;
 mod voice;
 
@@ -41,3 +43,4 @@ pub use registry::{
     CompileError, CreateRequest, CreatedEffect, EffectBuilder, EffectRegistry, EffectResolver,
 };
 pub use render::OfflineEngine;
+pub use telemetry::EngineTelemetryHandle;

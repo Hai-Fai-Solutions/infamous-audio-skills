@@ -31,6 +31,7 @@ engine.
   - `EngineNotice` (`Debug, Clone, PartialEq, Eq`): `DeviceLost`, `DeviceRecovered { sample_rate: u32, resampling: bool }`,
     `RecoveryFailed(String)`, `UnderrunsIncreased(u64)`, `SourceReadErrors(u64)`, `XrunsIncreased(u64)`,
     `PluginStateChanged { slot: SlotId }`, `PluginRestarted { slot: SlotId }`,
+    `PluginRestartFailed { slot: SlotId, reason: String }`,
     `PluginProcessFailures { slot: SlotId, count: u64 }` — one per `EngineEvent` variant, same meaning.
   - `AudioEngine::poll_notices(&mut self) -> Vec<EngineNotice>` with the default body `Vec::new()`
     (so every existing implementer keeps compiling).
@@ -55,21 +56,47 @@ mod tests {
 
     #[test]
     fn the_db_value_follows_the_louder_channel() {
-        let peak = Peak { left: 0.5, right: 1.0 };
+        let peak = Peak {
+            left: 0.5,
+            right: 1.0,
+        };
         assert!((peak.to_db().0 - 0.0).abs() < 1e-4);
-        let half = Peak { left: 0.5, right: 0.1 };
+        let half = Peak {
+            left: 0.5,
+            right: 0.1,
+        };
         assert!((half.to_db().0 - (-6.0206)).abs() < 1e-3);
     }
 
     #[test]
     fn max_takes_each_channel_separately() {
-        let m = Peak { left: 0.2, right: 0.9 }.max(Peak { left: 0.4, right: 0.1 });
-        assert_eq!(m, Peak { left: 0.4, right: 0.9 });
+        let m = Peak {
+            left: 0.2,
+            right: 0.9,
+        }
+        .max(Peak {
+            left: 0.4,
+            right: 0.1,
+        });
+        assert_eq!(
+            m,
+            Peak {
+                left: 0.4,
+                right: 0.9
+            }
+        );
     }
 
     #[test]
     fn non_finite_values_read_as_silence() {
-        assert_eq!(Peak { left: f32::NAN, right: f32::INFINITY }.to_db(), Db::FLOOR);
+        assert_eq!(
+            Peak {
+                left: f32::NAN,
+                right: f32::INFINITY
+            }
+            .to_db(),
+            Db::FLOOR
+        );
     }
 }
 ```
@@ -81,7 +108,7 @@ mod tests {
 ```rust
 //! Read-only engine telemetry for the user interface (spec S13).
 
-use infamous_domain::StemId;
+use infamous_domain::{SlotId, StemId};
 use infamous_units::Db;
 
 use crate::engine_ports::EngineHealth;
@@ -98,7 +125,10 @@ pub struct Peak {
 impl Peak {
     /// The larger of each channel.
     pub fn max(self, other: Peak) -> Peak {
-        Peak { left: self.left.max(other.left), right: self.right.max(other.right) }
+        Peak {
+            left: self.left.max(other.left),
+            right: self.right.max(other.right),
+        }
     }
 
     /// The louder channel in decibels; silence and non-finite values give [`Db::FLOOR`].
@@ -107,7 +137,11 @@ impl Peak {
             .into_iter()
             .filter(|v| v.is_finite())
             .fold(0.0_f32, f32::max);
-        if loudest <= 0.0 { Db::FLOOR } else { Db::from_linear(loudest) }
+        if loudest <= 0.0 {
+            Db::FLOOR
+        } else {
+            Db::from_linear(loudest)
+        }
     }
 }
 
@@ -145,16 +179,31 @@ impl FakeTelemetry {
     /// Idle telemetry: no load, silence.
     pub fn new() -> Self {
         let health = FakeEngine::new().health();
-        Self { snapshot: Arc::new(Mutex::new(TelemetrySnapshot { health, master: Peak::default(), stems: Vec::new() })) }
+        Self {
+            snapshot: Arc::new(Mutex::new(TelemetrySnapshot {
+                health,
+                master: Peak::default(),
+                stems: Vec::new(),
+            })),
+        }
     }
+
     /// What the next `snapshot` returns.
-    pub fn set(&self, snapshot: TelemetrySnapshot) { *locked(&self.snapshot) = snapshot; }
+    pub fn set(&self, snapshot: TelemetrySnapshot) {
+        *locked(&self.snapshot) = snapshot;
+    }
 }
 
-impl Default for FakeTelemetry { fn default() -> Self { Self::new() } }
+impl Default for FakeTelemetry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl EngineTelemetry for FakeTelemetry {
-    fn snapshot(&self) -> TelemetrySnapshot { locked(&self.snapshot).clone() }
+    fn snapshot(&self) -> TelemetrySnapshot {
+        locked(&self.snapshot).clone()
+    }
 }
 ```
 
@@ -172,7 +221,13 @@ Add to the session tests in `session/mod.rs`:
         engine.push_notice(EngineNotice::XrunsIncreased(3));
         engine.push_notice(EngineNotice::DeviceLost);
         let events = run(&mut h, Command::PollEngine).unwrap();
-        assert_eq!(events, vec![Event::EngineNotices(vec![EngineNotice::XrunsIncreased(3), EngineNotice::DeviceLost])]);
+        assert_eq!(
+            events,
+            vec![Event::EngineNotices(vec![
+                EngineNotice::XrunsIncreased(3),
+                EngineNotice::DeviceLost,
+            ])]
+        );
         assert_eq!(run(&mut h, Command::PollEngine).unwrap(), vec![]);
     }
 ```
@@ -194,7 +249,11 @@ with `std::mem::take`. `SessionHandler::dispatch` gets
 ```rust
             Command::PollEngine => {
                 let notices = self.engine.poll_notices();
-                Ok(if notices.is_empty() { Vec::new() } else { vec![Event::EngineNotices(notices)] })
+                Ok(if notices.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![Event::EngineNotices(notices)]
+                })
             }
 ```
 
@@ -207,3 +266,37 @@ mise run rs-check
 git add -A crates
 git commit -m "feat(application): engine telemetry port and engine notices"
 ```
+
+## Deviations from the plan (found while doing the task)
+
+1. **`EngineNotice` has ten variants, not eight.** Sub-project 2 added
+   `PluginRestartFailed { slot, reason }` and `PluginProcessFailures { slot, count }` to the
+   engine's `EngineEvent` (`crates/adapters/engine/src/engine.rs`), so the notice mirrors them
+   one for one.
+2. **`EngineNotice` lives in `telemetry_ports.rs`** (as the task says) and `engine_ports.rs`
+   imports it from there for the provided `poll_notices` method. The two modules refer to each
+   other (`telemetry_ports` needs `EngineHealth` from `engine_ports`), which Rust allows inside
+   one crate.
+3. **`lib.rs` re-exports four names**, not three: `EngineNotice` joins `EngineTelemetry`,
+   `Peak` and `TelemetrySnapshot`, because `lib.rs` lists the whole public surface of the
+   module and the notice is part of it.
+4. **`FakeTelemetry` uses `Arc<Mutex<…>>`**, like `FakePluginCatalog` and `FakeSourceCache`
+   and not like the `Rc<RefCell<…>>` fakes: `EngineTelemetry` is `Send + Sync`, so the fake
+   has to be shareable too.
+5. **`Db::from_linear` exists and clamps at `Db::FLOOR`**, as the task expected
+   (`crates/units/src/lib.rs`). The tests use a tolerance, so the exact rounding does not
+   matter.
+6. **`EngineHealth` carries `plugin_failures: u64`** (sub-project 2). `FakeTelemetry::new()`
+   takes the idle health from `FakeEngine::new().health()`, so it does not spell the struct
+   literal out and cannot drift from it.
+7. **`Command::PollEngine` needs no new `target()` arm**: `CommandTarget::Session` is the
+   catch-all of `Command::target`, so the command reaches the session handler.
+8. The snippets above are the code as it stands after `cargo fmt`; the plan's own snippets
+   were not rustfmt-clean.
+
+**Test count.** This task adds exactly five tests: the four `telemetry_ports` tests and the one
+session test. The application crate had 138 tests on the branch's base (`98125d8`) and had
+143 after the change. The branch was then rebased onto `feat/app-shell`, which carries Task
+14's five legacy-import tests, so the crate now reports 148 — the same five tests of this
+task on top of Task 14's.
+

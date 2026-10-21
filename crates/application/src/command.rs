@@ -1,23 +1,46 @@
 //! Commands: the single way to ask the application to do something (spec section 2).
 
-use infamous_domain::{GraphSpec, LoopRegion, PluginId, StemId};
-use infamous_units::{Db, FrameCount};
+use std::path::PathBuf;
+
+use infamous_domain::{
+    AppSettings, ChainTarget, EffectKind, ExportFormat, ExportMode, GraphSpec, LoopRegion,
+    PluginId, ProjectName, SlotId, StemId,
+};
+use infamous_units::{Db, FrameCount, SampleRate};
 
 use crate::diagnostics::{LogQuery, LogSettings};
+use crate::job_ports::{JobEvent, JobId};
 
 /// Identifies one command execution; appears in logs as `command.id`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CommandId(pub u64);
+
+/// What the user asks for when the mix is exported.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportRequest {
+    /// The file to write.
+    pub path: PathBuf,
+    /// The file format.
+    pub format: ExportFormat,
+    /// How the mix is finalised.
+    pub mode: ExportMode,
+    /// The loudness target in LUFS (loudness mode).
+    pub target_lufs: f64,
+    /// The true-peak ceiling in dBFS.
+    pub ceiling_db: f64,
+}
 
 /// Which handler executes a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandTarget {
     /// Logging and diagnostics.
     Diagnostics,
-    /// The audio engine.
-    Engine,
+    /// The open project and the audio engine.
+    Session,
     /// The plugin catalog.
     Plugins,
+    /// The user settings.
+    Settings,
 }
 
 /// Every action the application accepts. Later sub-projects add variants.
@@ -78,6 +101,14 @@ pub enum Command {
     SetSafetyLimiter(bool),
     /// Report the engine health.
     GetEngineHealth,
+    /// Ask the engine what happened since the last poll (device events, counters).
+    PollEngine,
+    /// Recover from a lost audio device, if one is waiting.
+    ///
+    /// The recovery opens the device again and builds the plugin instances again: it
+    /// takes as long as the device needs, so it does not belong in the heartbeat of the
+    /// app. The app sends this command at a lower rate than it polls the engine.
+    RecoverDevice,
     /// List the known plugins with their status.
     ListPlugins,
     /// Look at the plugin folders again and report what they hold.
@@ -92,6 +123,117 @@ pub enum Command {
         id: PluginId,
         /// New state.
         enabled: bool,
+    },
+    /// Start coalescing the edits that follow into one undo step.
+    BeginGesture,
+    /// Finish the open gesture.
+    EndGesture,
+    /// Undo the last step.
+    Undo,
+    /// Redo the last undone step.
+    Redo,
+    /// Add an effect to a chain; `index` `None` appends it.
+    AddEffect {
+        /// The chain to add it to.
+        target: ChainTarget,
+        /// The effect to instantiate.
+        kind: EffectKind,
+        /// Where in the chain it goes; `None` appends it.
+        index: Option<usize>,
+    },
+    /// Take an effect out of its chain.
+    RemoveEffect(SlotId),
+    /// Move an effect inside its own chain.
+    MoveEffect {
+        /// The effect to move.
+        slot: SlotId,
+        /// Its new position.
+        index: usize,
+    },
+    /// Bypass or engage an effect.
+    SetEffectBypass {
+        /// The effect.
+        slot: SlotId,
+        /// Whether it is skipped.
+        bypassed: bool,
+    },
+    /// Change one parameter of a plugin effect.
+    SetEffectParam {
+        /// The effect.
+        slot: SlotId,
+        /// The parameter id inside the plugin.
+        param: u32,
+        /// The new value, in the plugin's own units.
+        value: f64,
+    },
+    /// Report the parameters of a plugin effect.
+    GetEffectParams(SlotId),
+    /// Create a project folder and open the new project.
+    NewProject {
+        /// The name of the new project.
+        name: ProjectName,
+        /// The folder the project folder is created in.
+        parent: PathBuf,
+        /// The sample rate of the new project.
+        sample_rate: SampleRate,
+    },
+    /// Open a project folder.
+    OpenProject {
+        /// The folder to open.
+        path: PathBuf,
+        /// Whether the project is opened read-only.
+        read_only: bool,
+    },
+    /// Open a project folder from its autosave, after a crash.
+    OpenRecovered {
+        /// The folder to recover.
+        path: PathBuf,
+    },
+    /// Write the open project to its folder.
+    SaveProject,
+    /// Close the open project.
+    CloseProject {
+        /// Whether the unsaved changes are thrown away.
+        discard_changes: bool,
+    },
+    /// Write the autosave copy of the open project.
+    Autosave,
+    /// Throw the autosave copy of the open project away.
+    ///
+    /// The autosave holds the work that was not saved. When that work is thrown away, the
+    /// autosave must not be offered for recovery again.
+    DiscardAutosave,
+    /// Report the current user settings.
+    GetSettings,
+    /// Replace the user settings; invalid values are replaced and reported.
+    SetSettings(Box<AppSettings>),
+    /// Remember a project folder in the recent list.
+    NoteRecentProject(PathBuf),
+    /// Import files into the open project; one job per file.
+    ImportStems(Vec<PathBuf>),
+    /// Take a stem out of the project.
+    RemoveStem(StemId),
+    /// Give a stem another name.
+    RenameStem {
+        /// The stem to rename.
+        stem: StemId,
+        /// Its new name.
+        name: String,
+    },
+    /// Hand a job's report to the session.
+    JobUpdate(JobEvent),
+    /// Ask a job to stop.
+    CancelJob(JobId),
+    /// Render the mix to a file; the render runs as a background job.
+    ExportMix(Box<ExportRequest>),
+    /// Import an old Python project into a new project.
+    ImportLegacyProject {
+        /// The old project folder that is read.
+        source: PathBuf,
+        /// The folder the new project folder is created in.
+        parent: PathBuf,
+        /// The sample rate of the new project.
+        sample_rate: SampleRate,
     },
 }
 
@@ -114,11 +256,40 @@ impl Command {
             Self::Solo { .. } => "Solo",
             Self::SetSafetyLimiter(_) => "SetSafetyLimiter",
             Self::GetEngineHealth => "GetEngineHealth",
+            Self::PollEngine => "PollEngine",
+            Self::RecoverDevice => "RecoverDevice",
             Self::ListPlugins => "ListPlugins",
             Self::RescanPlugins => "RescanPlugins",
             Self::InstallPlugin(_) => "InstallPlugin",
             Self::UninstallPlugin(_) => "UninstallPlugin",
             Self::SetPluginEnabled { .. } => "SetPluginEnabled",
+            Self::BeginGesture => "BeginGesture",
+            Self::EndGesture => "EndGesture",
+            Self::Undo => "Undo",
+            Self::Redo => "Redo",
+            Self::AddEffect { .. } => "AddEffect",
+            Self::RemoveEffect(_) => "RemoveEffect",
+            Self::MoveEffect { .. } => "MoveEffect",
+            Self::SetEffectBypass { .. } => "SetEffectBypass",
+            Self::SetEffectParam { .. } => "SetEffectParam",
+            Self::GetEffectParams(_) => "GetEffectParams",
+            Self::NewProject { .. } => "NewProject",
+            Self::OpenProject { .. } => "OpenProject",
+            Self::OpenRecovered { .. } => "OpenRecovered",
+            Self::SaveProject => "SaveProject",
+            Self::CloseProject { .. } => "CloseProject",
+            Self::Autosave => "Autosave",
+            Self::DiscardAutosave => "DiscardAutosave",
+            Self::GetSettings => "GetSettings",
+            Self::SetSettings(_) => "SetSettings",
+            Self::NoteRecentProject(_) => "NoteRecentProject",
+            Self::ImportStems(_) => "ImportStems",
+            Self::RemoveStem(_) => "RemoveStem",
+            Self::RenameStem { .. } => "RenameStem",
+            Self::JobUpdate(_) => "JobUpdate",
+            Self::CancelJob(_) => "CancelJob",
+            Self::ExportMix(_) => "ExportMix",
+            Self::ImportLegacyProject { .. } => "ImportLegacyProject",
         }
     }
 
@@ -133,7 +304,10 @@ impl Command {
             | Self::InstallPlugin(_)
             | Self::UninstallPlugin(_)
             | Self::SetPluginEnabled { .. } => CommandTarget::Plugins,
-            _ => CommandTarget::Engine,
+            Self::GetSettings | Self::SetSettings(_) | Self::NoteRecentProject(_) => {
+                CommandTarget::Settings
+            }
+            _ => CommandTarget::Session,
         }
     }
 }

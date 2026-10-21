@@ -1,0 +1,967 @@
+/* The desktop shell's own rules.
+   Colours come only from the ui-kit's tokens (decision U13): no literal colour and no
+   colour keyword may appear here, or the shell would look wrong in the other theme. */
+
+/* The window: the toolbar, the regions and the status bar stacked. */
+.shell-window {
+    layout-type: column;
+    gap: 8px;
+    padding: 8px;
+    width: 1s;
+    height: 1s;
+}
+
+/* Toolbar */
+.shell-toolbar {
+    layout-type: row;
+    gap: 6px;
+    height: auto;
+    width: 1s;
+}
+.shell-toolbar-button {
+    layout-type: row;
+    alignment: center;
+    height: 28px;
+    width: auto;
+    padding-left: 12px;
+    padding-right: 12px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 13px;
+}
+/* A control the model says cannot be used is dimmed by its own class, not by
+   Vizia's `:disabled` pseudo-class: the pseudo-class is computed when the style
+   pass runs, and a control that has just been rebuilt has not been through one
+   yet. The class is set when the control is built, so the control looks exactly
+   like what the model says. */
+.shell-disabled {
+    opacity: 0.4;
+}
+
+/* The three regions the transport, the mixer and the rack come into. */
+.shell-regions {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: 1s;
+}
+.shell-region {
+    width: 1s;
+    height: 1s;
+}
+
+/* The transport bar: the buttons, the position, the seek slider and the loop toggle. */
+.transport {
+    layout-type: column;
+    gap: 8px;
+    /* The transport is a region like the mixer and the rack, so it fills its column,
+       and it needs more room than they do: it is a bar of controls, and the other
+       two regions grow with their content. */
+    height: 1s;
+    width: 2s;
+}
+/* Without a project the transport has nothing to play, so it looks asleep. */
+.transport-idle {
+    opacity: 0.5;
+}
+.transport-button {
+    layout-type: row;
+    alignment: center;
+    height: 28px;
+    width: auto;
+    padding-left: 12px;
+    padding-right: 12px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 13px;
+}
+
+.transport-time {
+    color: var(--ui-text);
+    font-size: 13px;
+}
+/* The seek slider is narrower than the ui-kit's own, so that the whole bar fits. */
+.transport-seek {
+    width: 160px;
+}
+
+/* The status bar */.shell-status {
+    layout-type: row;
+    gap: 8px;
+    alignment: center;
+    width: 1s;
+    height: auto;
+    padding-top: 4px;
+    padding-bottom: 4px;
+}
+.shell-status-message {
+    color: var(--ui-text);
+    font-size: 12px;
+}
+/* The severity of the message decides its colour. The classes are toggled on the
+   message itself, so they only ever style a message. */
+.shell-status-message.info {
+    color: var(--ui-accent-text);
+}
+.shell-status-message.warning {
+    color: var(--ui-warn);
+}
+.shell-status-message.error {
+    color: var(--ui-danger);
+}
+.shell-status-dismiss {
+    layout-type: row;
+    alignment: center;
+    height: 18px;
+    width: 18px;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 9px;
+    font-size: 12px;
+}
+.shell-status-jobs {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+}
+.shell-status-dsp {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+}
+.shell-status-project {
+    color: var(--ui-text);
+    font-size: 12px;
+}
+/* The link to the report of the last import of an old project. It is there for as
+   long as the report is. */
+.shell-status-report {
+    layout-type: row;
+    alignment: center;
+    height: 18px;
+    width: auto;
+    padding-left: 8px;
+    padding-right: 8px;
+    background-color: var(--ui-track);
+    color: var(--ui-accent-text);
+    corner-radius: 6px;
+    font-size: 11px;
+}
+
+/* The overflow of the toolbar: the entries that do not fit on it. */
+.shell-overflow {
+    width: auto;
+    height: auto;
+}
+.shell-overflow-button {
+    layout-type: row;
+    alignment: center;
+    height: 28px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 13px;
+}
+.shell-overflow-item {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    color: var(--ui-text);
+    font-size: 12px;
+}
+
+/* The mixer: the strips of the stems and the master strip. */
+.mixer {
+    layout-type: column;
+    gap: 8px;
+    width: 1s;
+    height: 1s;
+}
+/* The row of the strips and the master strip. It fills the panel, so that the strips
+   have a height of their own to fill. */
+.mixer-row {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: 1s;
+}
+.mixer-strips {
+    layout-type: row;
+    gap: 8px;
+    width: auto;
+    height: 1s;
+}
+/* The region the strips of the stems live in. It scrolls sideways: a project may hold
+   more stems than the mixer can show, and a stem whose strip is clipped away and cannot
+   be scrolled to is a stem the user cannot mix. */
+.mixer-scroll {
+    layout-type: row;
+    width: 1s;
+    height: 1s;
+    overflow: hidden;
+}
+/* What the scrolling region holds is as wide as the strips in it, and as tall as the
+   region itself. The room at the bottom is where the scrollbar lies. */
+.mixer-scroll > scroll-content {
+    layout-type: row;
+    width: auto;
+    height: 1s;
+    min-width: 100%;
+    padding-bottom: 10px;
+}
+/* The scrollbar of the mixer is always there when there is more to the side, and its
+   thumb is visible: the user has to see that there is more of the mixer to the side. */
+.mixer-scroll > scrollbar > element {
+    background-color: var(--ui-text-dim);
+    opacity: 1;
+    min-width: 24px;
+    min-height: 6px;
+}
+.strip {
+    layout-type: column;
+    gap: 4px;
+    padding: 6px;
+    width: 96px;
+    height: 1s;
+    background-color: var(--ui-panel);
+    corner-radius: 6px;
+}
+/* The strip the user picked. */
+.strip.selected {
+    background-color: var(--ui-track);
+}
+.strip-name {
+    color: var(--ui-text);
+    font-size: 12px;
+    width: 1s;
+    text-align: center;
+}
+/* A stem that is still being prepared has no controls yet. */
+.dim {
+    color: var(--ui-text-dim);
+    font-size: 11px;
+}
+.strip-meter {
+    width: 1s;
+    height: 8px;
+}
+/* The fader is a vertical track; the wrapper gives it its place in the strip. */
+.strip-fader {
+    layout-type: column;
+    alignment: center;
+    gap: 2px;
+    width: 44px;
+    height: 210px;
+}
+.strip-value {
+    color: var(--ui-text-dim);
+    font-size: 11px;
+    width: 1s;
+    text-align: center;
+}
+.strip-pan {
+    width: 72px;
+}
+.strip-trim {
+    width: 48px;
+}
+/* The mute and the solo stand side by side under the dials. */
+.mute {
+    width: 72px;
+    height: 24px;
+}
+.solo {
+    width: 72px;
+    height: 24px;
+}
+.strip-remove {
+    layout-type: row;
+    alignment: center;
+    height: 20px;
+    width: 20px;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 10px;
+    font-size: 11px;
+}
+.strip-effects {
+    layout-type: column;
+    gap: 2px;
+    width: 1s;
+    height: auto;
+}
+.strip-effect {
+    color: var(--ui-text-dim);
+    font-size: 10px;
+    width: 1s;
+    text-align: center;
+}
+/* The master strip is a little wider than the stems. */
+.strip-master {
+    width: 110px;
+}
+.limiter {
+    width: 90px;
+}
+
+/* The rack: the chain of the selected stem (or of the master), its rows and the
+   parameter panel of the selected slot. */
+.rack {
+    layout-type: column;
+    gap: 8px;
+    width: 1s;
+    height: 1s;
+}
+.rack-header {
+    layout-type: row;
+    gap: 6px;
+    width: 1s;
+    height: auto;
+}
+.rack-target {
+    color: var(--ui-text);
+    font-size: 13px;
+    width: auto;
+    text-align: left;
+}
+.rack-add {
+    layout-type: row;
+    alignment: center;
+    height: 26px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+.rack-rows {
+    layout-type: column;
+    gap: 4px;
+    width: 1s;
+    height: auto;
+}
+.rack-row {
+    layout-type: row;
+    gap: 6px;
+    width: 1s;
+    height: auto;
+    padding: 4px;
+    background-color: var(--ui-panel);
+    corner-radius: 6px;
+}
+/* The row the user picked. */
+.rack-row.selected {
+    background-color: var(--ui-track);
+}
+.rack-slot {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 8px;
+    padding-right: 8px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    font-size: 12px;
+    text-align: left;
+}
+.bypass {
+    layout-type: row;
+    alignment: center;
+    height: 22px;
+    width: auto;
+    padding-left: 8px;
+    padding-right: 8px;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 6px;
+    font-size: 11px;
+}
+.rack-move {
+    layout-type: row;
+    alignment: center;
+    height: 22px;
+    width: 22px;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 6px;
+    font-size: 11px;
+}
+.rack-remove {
+    layout-type: row;
+    alignment: center;
+    height: 22px;
+    width: 22px;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 11px;
+    font-size: 11px;
+}
+/* The parameter panel of the selected slot. */
+.rack-panel {
+    width: 1s;
+    height: auto;
+}
+/* The line that stands in for a panel there is none of. */
+.rack-empty {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+}
+
+/* An effect whose plugin is missing is marked as such. The rule comes last, so it
+   wins over the colour of the row and of the button it stands for. */
+.missing {
+    color: var(--ui-warn);
+}
+
+
+/* The plugin manager: a modal panel over the shell. */
+/* The scrim: it dims the shell and takes its clicks while the panel is open. */
+.plugin-scrim {
+    display: none;
+    pointer-events: none;
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    background-color: var(--ui-surface);
+    opacity: 0.6;
+}
+/* The layer: it centres the panel over the window. It takes no click itself, so the
+   shell stays usable while the panel is closed. The alignment is the cross-axis one:
+   in a row it centres the column vertically. */
+.plugin-layer {
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    alignment: center;
+    pointer-events: none;
+}
+/* The column inside the layer: the panel is centred in it. */
+.plugin-layer-inner {
+    layout-type: column;
+    alignment: center;
+    width: 1s;
+    height: auto;
+}
+/* The panel itself. */
+.plugin-panel {
+    layout-type: column;
+    gap: 8px;
+    width: 640px;
+    height: auto;
+    padding: 12px;
+    background-color: var(--ui-panel);
+    corner-radius: 8px;
+    pointer-events: auto;
+    /* The panel's own children are lined up on the left; the layer centred them. */
+    alignment: top-left;
+}
+.plugin-header {
+    layout-type: row;
+    gap: 6px;
+    width: 1s;
+    height: auto;
+}
+.plugin-title {
+    color: var(--ui-text);
+    font-size: 14px;
+    width: auto;
+    text-align: left;
+}
+.plugin-button {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+/* The button that waits for a second click says so with its colour. */
+.plugin-waiting {
+    background-color: var(--ui-danger);
+    color: var(--ui-on-warn);
+}
+.plugin-rows {
+    layout-type: column;
+    gap: 4px;
+    width: 1s;
+    height: auto;
+}
+.plugin-row {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: auto;
+    padding: 4px;
+    background-color: var(--ui-surface);
+    corner-radius: 6px;
+}
+.plugin-identity {
+    layout-type: column;
+    gap: 2px;
+    width: auto;
+    height: auto;
+}
+.plugin-name {
+    color: var(--ui-text);
+    font-size: 13px;
+    width: auto;
+    text-align: left;
+}
+.plugin-meta {
+    color: var(--ui-text-dim);
+    font-size: 11px;
+    width: auto;
+    text-align: left;
+}
+.plugin-state {
+    layout-type: column;
+    gap: 2px;
+    width: auto;
+    height: auto;
+}
+.plugin-status {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: auto;
+    text-align: left;
+}
+.plugin-buttons {
+    layout-type: column;
+    gap: 4px;
+    width: auto;
+    height: auto;
+}
+.plugin-actions {
+    layout-type: row;
+    gap: 6px;
+    width: auto;
+    height: auto;
+}
+.plugin-confirm {
+    color: var(--ui-warn);
+    font-size: 11px;
+    width: 240px;
+    text-align: left;
+}
+.plugin-empty {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: 1s;
+    text-align: left;
+}
+.plugin-footer {
+    color: var(--ui-text-dim);
+    font-size: 11px;
+    width: 1s;
+    text-align: left;
+}
+/* The reason a plugin is broken. */
+.error {
+    color: var(--ui-danger);
+}
+
+/* The project panels: new, open, the unsaved-changes question and the recovery offer.
+   They are modal panels over the shell, like the plugin manager. */
+/* The scrim: it dims the shell and takes its clicks while a panel is open. */
+.project-scrim {
+    display: none;
+    pointer-events: none;
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    background-color: var(--ui-surface);
+    opacity: 0.6;
+}
+/* The layer: it centres the panel over the window. It takes no click itself, so the
+   shell stays usable while no panel is open. */
+.project-layer {
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    alignment: center;
+    pointer-events: none;
+}
+/* The column inside the layer: the panel is centred in it. */
+.project-layer-inner {
+    layout-type: column;
+    alignment: center;
+    width: 1s;
+    height: auto;
+}
+/* The panel itself. */
+.project-panel {
+    layout-type: column;
+    gap: 8px;
+    width: 480px;
+    height: auto;
+    padding: 12px;
+    background-color: var(--ui-panel);
+    corner-radius: 8px;
+    pointer-events: auto;
+    /* The panel's own children are lined up on the left; the layer centred them. */
+    alignment: top-left;
+}
+.project-title {
+    color: var(--ui-text);
+    font-size: 14px;
+    width: auto;
+    text-align: left;
+}
+/* A line that explains what the panel wants. */
+.project-note {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: 1s;
+    text-align: left;
+}
+/* The buttons of the panels. */
+.project-button {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+/* A row of the panel: the buttons beside each other. */
+.project-row {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: auto;
+}
+/* The row of buttons at the bottom of a panel. */
+.project-actions {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: auto;
+}
+/* The field the name of the new project is typed in. */
+.project-field {
+    width: 1s;
+    height: 26px;
+}
+/* The folder the new project is created in. */
+.project-path {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: 1s;
+    text-align: left;
+}
+/* The list of the recent projects. */
+.project-recents {
+    layout-type: column;
+    gap: 4px;
+    width: 1s;
+    height: auto;
+}
+.project-recent {
+    layout-type: row;
+    alignment: center;
+    height: 22px;
+    width: 1s;
+    padding-left: 8px;
+    padding-right: 8px;
+    background-color: var(--ui-surface);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+    text-align: left;
+}
+/* A recent project whose folder is gone: it is shown, but it cannot be opened. */
+.project-missing {
+    color: var(--ui-text-dim);
+    opacity: 0.6;
+}
+/* The list is empty. */
+.project-empty {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: 1s;
+    text-align: left;
+}
+/* The offer of a project that another instance holds open. */
+.project-offer {
+    layout-type: column;
+    gap: 6px;
+    width: 1s;
+    height: auto;
+    padding: 8px;
+    background-color: var(--ui-surface);
+    corner-radius: 6px;
+}
+
+/* The import of an old project and the report of the last import. They are modal
+   panels over the shell, like the project panels and the plugin manager. */
+/* The scrim: it dims the shell and takes its clicks while a panel is open. */
+.legacy-scrim {
+    display: none;
+    pointer-events: none;
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    background-color: var(--ui-surface);
+    opacity: 0.6;
+}
+/* The layer: it centres the panel over the window. It takes no click itself, so the
+   shell stays usable while the panel is closed. */
+.legacy-layer {
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    alignment: center;
+    pointer-events: none;
+}
+/* The column inside the layer: the panel is centred in it. */
+.legacy-layer-inner {
+    layout-type: column;
+    alignment: center;
+    width: 1s;
+    height: auto;
+}
+/* The panel itself. */
+.legacy-panel {
+    layout-type: column;
+    gap: 8px;
+    width: 520px;
+    height: auto;
+    padding: 12px;
+    background-color: var(--ui-panel);
+    corner-radius: 8px;
+    pointer-events: auto;
+    /* The panel's own children are lined up on the left; the layer centred them. */
+    alignment: top-left;
+}
+.legacy-title {
+    color: var(--ui-text);
+    font-size: 14px;
+    width: auto;
+    text-align: left;
+}
+/* A line that explains what the panel wants. */
+.legacy-note {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: 1s;
+    text-align: left;
+}
+/* The buttons of the panels. */
+.legacy-button {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+/* A row of the panel: the button beside the path it chose. */
+.legacy-row {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: auto;
+}
+/* The path the chooser returned. */
+.legacy-path {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: 1s;
+    text-align: left;
+}
+/* The row of buttons at the bottom of a panel. */
+.legacy-actions {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: auto;
+}
+/* The summary of the report. */
+.legacy-report-summary {
+    color: var(--ui-text);
+    font-size: 13px;
+    width: 1s;
+    text-align: left;
+}
+/* The lines of the report: they scroll when there are many. */
+.legacy-report-scroll {
+    width: 1s;
+    height: 220px;
+}
+.legacy-report-list {
+    layout-type: column;
+    gap: 2px;
+    width: 1s;
+    height: auto;
+}
+/* What the import carried over. */
+.ok {
+    color: var(--ui-meter-low);
+    font-size: 11px;
+    text-align: left;
+}
+/* The lines of the report take the width of the list, so that a long reason wraps
+   instead of running out of the panel. */
+.legacy-report-list .ok, .legacy-report-list .dim {
+    width: 1s;
+}
+
+/* The settings screen: a modal panel over the shell, like the plugin manager and the
+   project panels. */
+/* The scrim: it dims the shell and takes its clicks while the panel is open. */
+.settings-scrim {
+    display: none;
+    pointer-events: none;
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    background-color: var(--ui-surface);
+    opacity: 0.6;
+}
+/* The layer: it centres the panel over the window. It takes no click itself, so the
+   shell stays usable while no panel is open. */
+.settings-layer {
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    alignment: center;
+    pointer-events: none;
+}
+/* The column inside the layer: the panel is centred in it. */
+.settings-layer-inner {
+    layout-type: column;
+    alignment: center;
+    width: 1s;
+    height: auto;
+}
+/* The panel itself. */
+.settings-panel {
+    layout-type: column;
+    gap: 8px;
+    width: 560px;
+    height: auto;
+    padding: 12px;
+    background-color: var(--ui-panel);
+    corner-radius: 8px;
+    pointer-events: auto;
+    /* The panel's own children are lined up on the left; the layer centred them. */
+    alignment: top-left;
+}
+.settings-title {
+    color: var(--ui-text);
+    font-size: 14px;
+    width: auto;
+    text-align: left;
+}
+/* The sections scroll: there are more of them than fit on a small window. */
+.settings-scroll {
+    width: 1s;
+    height: 560px;
+}
+.settings-sections {
+    layout-type: column;
+    gap: 8px;
+    width: 1s;
+    height: auto;
+}
+/* One section of the settings. */
+.settings-section-box {
+    layout-type: column;
+    gap: 4px;
+    width: 1s;
+    height: auto;
+    padding: 6px;
+    background-color: var(--ui-surface);
+    corner-radius: 6px;
+}
+/* The name of a section. */
+.settings-section {
+    color: var(--ui-text);
+    font-size: 13px;
+    width: 1s;
+    text-align: left;
+}
+/* A line that explains what a field does. */
+.settings-note {
+    color: var(--ui-text-dim);
+    font-size: 11px;
+    width: 1s;
+    text-align: left;
+}
+/* The field the name of the device is typed in. */
+.settings-field {
+    width: 1s;
+    height: 26px;
+}
+/* A row of the panel: the button beside the path it chose. */
+.settings-row {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: auto;
+}
+/* The path the chooser returned. */
+.settings-path {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: 1s;
+    text-align: left;
+}
+/* The note about the settings that only take effect at the next start. */
+.settings-restart {
+    color: var(--ui-warn);
+    font-size: 12px;
+    width: 1s;
+    text-align: left;
+}
+/* The buttons of the panel. */
+.settings-button {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+/* The row of buttons at the bottom of the panel. */
+.settings-actions {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: auto;
+}
+
+
+/* The scrim of an open modal panel: it is drawn over the shell and it takes
+   the clicks, so that the shell behind it cannot be used. The class is set
+   while the panel is open; the rules above hide the scrim and let the
+   clicks through while it is closed. */
+.panel-scrim-open {
+    display: flex;
+    pointer-events: auto;
+}

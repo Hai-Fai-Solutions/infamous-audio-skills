@@ -75,11 +75,19 @@ impl ReaderJob {
     }
 
     /// A failed read: counts it and stops reading until the next restart, so the stem stays
-    /// silent. The stream is marked settled so that waiting for it to fill does not hang.
+    /// silent. The stream is settled by the caller, so that waiting for it to fill does not
+    /// hang.
     fn fail(&mut self) {
         self.shared.read_errors.fetch_add(1, Ordering::Relaxed);
         self.at_end = true;
         self.shared.failed.store(true, Ordering::Release);
+    }
+
+    /// Publishes the end of the source to the consumer. It must be called once the frames
+    /// of the source are in the ring: the consumer reads the publication as "the source is
+    /// done, do not wait for a full ring", so publishing it earlier would let the consumer
+    /// start playing an empty ring and count an underrun that never happened.
+    fn publish_end(&self) {
         self.shared
             .end_generation
             .store(self.generation, Ordering::Release);
@@ -99,11 +107,13 @@ impl ReaderJob {
         }
         self.scratch.resize(want * ch, 0.0);
         let mut frames = 0;
+        let mut ended = false;
         while frames < want {
             let limit = run_length(self.position, self.loop_region, want - frames);
             let slice = &mut self.scratch[frames * ch..(frames + limit) * ch];
             let Ok(read) = self.reader.read(FrameCount(self.position), slice) else {
                 self.fail();
+                ended = true;
                 break;
             };
             if read < limit && self.loop_region.is_none() {
@@ -111,9 +121,7 @@ impl ReaderJob {
                 frames += read;
                 self.position += read as u64;
                 self.at_end = true;
-                self.shared
-                    .end_generation
-                    .store(self.generation, Ordering::Release);
+                ended = true;
                 break;
             }
             if read < limit {
@@ -132,6 +140,10 @@ impl ReaderJob {
             }
         }
         self.pushed_total += (frames * ch) as u64;
+        if ended {
+            // The end of the source is published only now, after its frames are in the ring.
+            self.publish_end();
+        }
         frames > 0
     }
 }

@@ -10,7 +10,8 @@ sanitizes (Task 5) and reports what it replaced.
 
 **Files:**
 - Create: `crates/application/src/settings_ports.rs`, `crates/application/src/settings_handler.rs`
-- Modify: `crates/application/src/{lib.rs,command.rs,event.rs,router.rs,fakes.rs}`
+- Modify: `crates/application/src/{lib.rs,command.rs,event.rs,router.rs,fakes.rs}`,
+  `apps/cli/src/main.rs`
 
 **Interfaces:**
 - Consumes: `AppSettings`, `SettingsWarning` (Task 5), `PortError`, `CommandHandler`.
@@ -22,7 +23,8 @@ sanitizes (Task 5) and reports what it replaced.
   - `Command::{GetSettings, SetSettings(Box<AppSettings>), NoteRecentProject(PathBuf)}`;
     `CommandTarget::Settings`.
   - `Event::{SettingsReported(Box<AppSettings>), SettingsChanged { settings: Box<AppSettings>, warnings: Vec<SettingsWarning> }}`.
-  - `RouterHandler::new(diagnostics, session, plugins, settings)` (four handlers).
+  - `RouterHandler::new(diagnostics, engine, plugins, settings)` (four handlers; the second parameter
+    is still called `engine` in the code, the session handler it holds).
   - `fakes::FakeSettingsRepository` (`new()`, `saved() -> Vec<AppSettings>`, `fail_with(&str)`, `clear_failure()`).
 
 - [ ] **Step 1: Write the failing tests**
@@ -38,12 +40,21 @@ mod tests {
     use infamous_domain::ExportMode;
     use std::path::PathBuf;
 
-    fn handler() -> (SettingsHandler<FakeSettingsRepository>, FakeSettingsRepository) {
+    fn handler() -> (
+        SettingsHandler<FakeSettingsRepository>,
+        FakeSettingsRepository,
+    ) {
         let repo = FakeSettingsRepository::new();
-        (SettingsHandler::new(repo.clone(), AppSettings::default()), repo)
+        (
+            SettingsHandler::new(repo.clone(), AppSettings::default()),
+            repo,
+        )
     }
 
-    fn run(h: &mut SettingsHandler<FakeSettingsRepository>, c: Command) -> Result<Vec<Event>, AppError> {
+    fn run(
+        h: &mut SettingsHandler<FakeSettingsRepository>,
+        c: Command,
+    ) -> Result<Vec<Event>, AppError> {
         h.handle(CommandId(1), &c)
     }
 
@@ -52,7 +63,7 @@ mod tests {
         let (mut h, _) = handler();
         assert_eq!(
             run(&mut h, Command::GetSettings).unwrap(),
-            vec![Event::SettingsReported(Box::new(AppSettings::default()))]
+            vec![Event::SettingsReported(Box::default())]
         );
     }
 
@@ -63,9 +74,18 @@ mod tests {
         s.export.mode = ExportMode::Peak;
         s.ui.light_theme = true;
         let events = run(&mut h, Command::SetSettings(Box::new(s.clone()))).unwrap();
-        assert_eq!(events, vec![Event::SettingsChanged { settings: Box::new(s.clone()), warnings: vec![] }]);
+        assert_eq!(
+            events,
+            vec![Event::SettingsChanged {
+                settings: Box::new(s.clone()),
+                warnings: vec![]
+            }]
+        );
         assert_eq!(repo.saved(), vec![s.clone()]);
-        assert_eq!(run(&mut h, Command::GetSettings).unwrap(), vec![Event::SettingsReported(Box::new(s))]);
+        assert_eq!(
+            run(&mut h, Command::GetSettings).unwrap(),
+            vec![Event::SettingsReported(Box::new(s))]
+        );
     }
 
     #[test]
@@ -92,18 +112,35 @@ mod tests {
         s.ui.light_theme = true;
         assert_eq!(
             run(&mut h, Command::SetSettings(Box::new(s))),
-            Err(AppError::Port { port: "SettingsRepository", message: "read-only file system".into() })
+            Err(AppError::Port {
+                port: "SettingsRepository",
+                message: "read-only file system".into()
+            })
         );
-        assert_eq!(run(&mut h, Command::GetSettings).unwrap(), vec![Event::SettingsReported(Box::new(AppSettings::default()))]);
+        assert_eq!(
+            run(&mut h, Command::GetSettings).unwrap(),
+            vec![Event::SettingsReported(Box::default())]
+        );
     }
 
     #[test]
     fn recent_projects_are_noted_newest_first() {
         let (mut h, repo) = handler();
-        run(&mut h, Command::NoteRecentProject(PathBuf::from("/a.infamous"))).unwrap();
-        run(&mut h, Command::NoteRecentProject(PathBuf::from("/b.infamous"))).unwrap();
+        run(
+            &mut h,
+            Command::NoteRecentProject(PathBuf::from("/a.infamous")),
+        )
+        .unwrap();
+        run(
+            &mut h,
+            Command::NoteRecentProject(PathBuf::from("/b.infamous")),
+        )
+        .unwrap();
         let saved = repo.saved();
-        assert_eq!(saved.last().unwrap().recent_projects, vec![PathBuf::from("/b.infamous"), PathBuf::from("/a.infamous")]);
+        assert_eq!(
+            saved.last().unwrap().recent_projects,
+            vec![PathBuf::from("/b.infamous"), PathBuf::from("/a.infamous")]
+        );
     }
 
     #[test]
@@ -115,11 +152,39 @@ mod tests {
 ```
 
 Router test (add to `router.rs` tests): a `GetSettings` command reaches the settings handler and a
-`Play` still reaches the session handler (update both existing tests to the four-handler `new`).
+`Play` still reaches the session handler (update both existing tests to the four-handler `new`):
+
+```rust
+    /// The settings commands reach the settings handler; the transport commands still reach
+    /// the session handler.
+    #[test]
+    fn settings_commands_go_to_the_settings_handler() {
+        let engine = FakeEngine::new();
+        let probe = engine.clone();
+        let mut router = RouterHandler::new(
+            DiagnosticsHandler::new(
+                FakeLogControl::new(LogSettings::with_directory(PathBuf::from("/logs"))),
+                FakeLogStore::default(),
+            ),
+            SessionHandler::new(engine),
+            PluginHandler::new(FakePluginCatalog::default()),
+            SettingsHandler::new(FakeSettingsRepository::new(), AppSettings::default()),
+        );
+        let events = router.handle(CommandId(4), &Command::GetSettings).unwrap();
+        assert!(matches!(events.as_slice(), [Event::SettingsReported(_)]));
+        let events = router.handle(CommandId(5), &Command::Play).unwrap();
+        assert_eq!(events, vec![Event::Played]);
+        assert_eq!(probe.calls().len(), 1);
+    }
+```
 
 - [ ] **Step 2: Run to verify it fails**
 
 Run: `cargo test -p infamous-application --features fakes settings` — Expected: FAIL to compile.
+
+**Note (clippy).** `Box::new(AppSettings::default())` trips clippy's `box_default` (the workspace
+denies `clippy::all`, and `clippy.toml` does not exempt that lint in tests), so the test writes
+`Box::default()` instead — the type comes from the event variant.
 
 - [ ] **Step 3: Implement**
 
@@ -160,27 +225,38 @@ pub struct SettingsHandler<R> {
 }
 
 fn port(error: PortError) -> AppError {
-    AppError::Port { port: "SettingsRepository", message: error.0 }
+    AppError::Port {
+        port: "SettingsRepository",
+        message: error.0,
+    }
 }
 
 impl<R: SettingsRepository> SettingsHandler<R> {
     /// A handler starting from `initial` (already sanitized by the composition root).
     pub fn new(repository: R, initial: AppSettings) -> Self {
-        Self { repository, current: initial }
+        Self {
+            repository,
+            current: initial,
+        }
     }
 
     fn adopt(&mut self, wanted: AppSettings) -> Result<Vec<Event>, AppError> {
         let (settings, warnings) = wanted.sanitized();
         self.repository.save(&settings).map_err(port)?;
         self.current = settings.clone();
-        Ok(vec![Event::SettingsChanged { settings: Box::new(settings), warnings }])
+        Ok(vec![Event::SettingsChanged {
+            settings: Box::new(settings),
+            warnings,
+        }])
     }
 }
 
 impl<R: SettingsRepository> CommandHandler for SettingsHandler<R> {
     fn handle(&mut self, _id: CommandId, command: &Command) -> Result<Vec<Event>, AppError> {
         match command {
-            Command::GetSettings => Ok(vec![Event::SettingsReported(Box::new(self.current.clone()))]),
+            Command::GetSettings => Ok(vec![Event::SettingsReported(Box::new(
+                self.current.clone(),
+            ))]),
             Command::SetSettings(settings) => self.adopt((**settings).clone()),
             Command::NoteRecentProject(path) => {
                 let mut next = self.current.clone();
@@ -199,7 +275,31 @@ impl<R: SettingsRepository> CommandHandler for SettingsHandler<R> {
 `command.rs`: variants + `kind()` names + `target()` arm `Self::GetSettings | Self::SetSettings(_) |
 Self::NoteRecentProject(_) => CommandTarget::Settings` (before the `_` arm); `CommandTarget::Settings`.
 `event.rs`: the two events. `router.rs`: add a fourth generic `S` and field `settings`, arm
-`CommandTarget::Settings => self.settings.handle(id, command)`.
+`CommandTarget::Settings => self.settings.handle(id, command)`:
+
+```rust
+/// Routes by [`Command::target`].
+pub struct RouterHandler<D, E, P, S> {
+    diagnostics: D,
+    engine: E,
+    plugins: P,
+    settings: S,
+}
+
+impl<D: CommandHandler, E: CommandHandler, P: CommandHandler, S: CommandHandler>
+    RouterHandler<D, E, P, S>
+{
+    /// A router over the diagnostics, engine, plugin and settings handlers.
+    pub fn new(diagnostics: D, engine: E, plugins: P, settings: S) -> Self {
+        Self {
+            diagnostics,
+            engine,
+            plugins,
+            settings,
+        }
+    }
+}
+```
 
 `fakes.rs`:
 
@@ -213,13 +313,24 @@ pub struct FakeSettingsRepository {
 
 impl FakeSettingsRepository {
     /// A repository that accepts everything.
-    pub fn new() -> Self { Self::default() }
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Every value saved so far, oldest first.
-    pub fn saved(&self) -> Vec<AppSettings> { self.saved.borrow().clone() }
+    pub fn saved(&self) -> Vec<AppSettings> {
+        self.saved.borrow().clone()
+    }
+
     /// Later saves fail with `message`.
-    pub fn fail_with(&self, message: &str) { *self.failure.borrow_mut() = Some(message.to_owned()); }
+    pub fn fail_with(&self, message: &str) {
+        *self.failure.borrow_mut() = Some(message.to_owned());
+    }
+
     /// Stops failing.
-    pub fn clear_failure(&self) { *self.failure.borrow_mut() = None; }
+    pub fn clear_failure(&self) {
+        *self.failure.borrow_mut() = None;
+    }
 }
 
 impl SettingsRepository for FakeSettingsRepository {
@@ -239,12 +350,13 @@ settings storage") and pass it as the fourth argument. Add `apps/cli` to the fil
 
 - [ ] **Step 4: Run to verify it passes**
 
-Run: `cargo test -p infamous-application --features fakes` — Expected: all pass.
+Run: `cargo test -p infamous-application --features fakes` — Expected: all pass (93 tests: the 86
+before this task, the 6 settings handler tests and the 1 new router test).
 
 - [ ] **Step 5: Gate and commit**
 
 ```bash
 mise run rs-check
-git add -A crates
+git add -A crates apps
 git commit -m "feat(application): settings commands and handler"
 ```
