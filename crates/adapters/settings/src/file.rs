@@ -316,6 +316,21 @@ mod tests {
         assert_eq!(loaded.settings.audio.buffer_frames, 256);
     }
 
+    /// A section of the wrong type is reported too: the section falls back to its
+    /// defaults, and the user is told which section it was.
+    #[test]
+    fn a_section_of_the_wrong_type_is_reported_when_the_file_is_loaded() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = settings_in(dir.path());
+        std::fs::create_dir_all(dir.path().join("infamous-audio")).unwrap();
+        std::fs::write(f.path(), "audio = 5\n[ui]\nlight_theme = true\n").unwrap();
+        let loaded = f.load();
+        assert_eq!(loaded.settings.audio.buffer_frames, 256);
+        assert!(loaded.settings.ui.light_theme);
+        assert_eq!(loaded.warnings.len(), 1, "{:?}", loaded.warnings);
+        assert_eq!(loaded.warnings[0].field, "audio");
+    }
+
     #[test]
     fn the_default_path_follows_the_platform_conventions() {
         let home = Path::new("/home/me");

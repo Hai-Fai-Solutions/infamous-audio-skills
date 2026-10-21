@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use infamous_adapter_plugins::PluginDirs;
-use infamous_application::{Command, EngineTelemetry, Event, ExportRequest};
+use infamous_adapter_storage::FolderRepository;
+use infamous_application::{
+    Command, EngineTelemetry, Event, ExportRequest, OpenMode, ProjectRepository, StorageError,
+};
 use infamous_desktop::bootstrap::{Options, Runtime, build};
 use infamous_desktop::paths::Paths;
 use infamous_domain::{ExportFormat, ExportMode, ProjectName, StemId};
@@ -478,6 +481,38 @@ fn a_read_only_open_of_a_project_that_cannot_be_written_opens_and_writes_nothing
         !project_dir.join("cache").exists(),
         "a reader writes nothing into the project folder"
     );
+    rt.shutdown();
+}
+
+/// A read-only open of the project that is already open must not let go of its write
+/// lock: the project is still open, and another instance must not write into it.
+#[test]
+fn a_read_only_open_of_the_open_project_keeps_the_write_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let mut rt = runtime(root.path());
+    let parent = root.path().join("projects");
+    std::fs::create_dir_all(&parent).unwrap();
+    rt.execute(Command::NewProject {
+        name: ProjectName::new("Song").unwrap(),
+        parent: parent.clone(),
+        sample_rate: SampleRate(48_000),
+    })
+    .unwrap();
+    let project_dir = parent.join("Song.infamous");
+
+    // The very same folder is opened again, read-only.
+    rt.execute(Command::OpenProject {
+        path: project_dir.clone(),
+        read_only: true,
+    })
+    .unwrap();
+
+    // Another instance must still be refused: the app holds the project.
+    let other = FolderRepository::new("0.11.0");
+    let err = other
+        .open(&project_dir, OpenMode::ReadWrite, false)
+        .unwrap_err();
+    assert!(matches!(err, StorageError::Locked { .. }), "{err:?}");
     rt.shutdown();
 }
 

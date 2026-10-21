@@ -55,7 +55,15 @@ struct Open {
     /// The folder of the project, as it was asked for.
     root: PathBuf,
     /// The lock, held for as long as the project is open; `None` for a read-only open.
+    ///
+    /// A read-only open of the folder that is already open keeps the lock of that folder:
+    /// the project is still open, and another instance must not write into it.
     lock: Option<File>,
+    /// Whether the project may not be written.
+    ///
+    /// This is not the same as having no lock: a read-only open of the open folder holds
+    /// the lock of that folder and may still not write into it.
+    read_only: bool,
 }
 
 impl Open {
@@ -505,7 +513,9 @@ impl FolderRepository {
     fn writable_root(&self) -> Result<PathBuf, StorageError> {
         let open = self.open.borrow();
         let open = open.as_ref().ok_or(StorageError::NoProject)?;
-        if open.lock.is_none() {
+        // A reader writes nothing: it holds no lock of its own, and a read-only open of
+        // the open folder holds the lock of that folder without being allowed to write.
+        if open.lock.is_none() || open.read_only {
             return Err(StorageError::Io {
                 path: open.root.clone(),
                 reason: "the project is open read-only".into(),
@@ -531,6 +541,7 @@ impl ProjectRepository for FolderRepository {
         *self.open.borrow_mut() = Some(Open {
             root: root.clone(),
             lock: Some(lock),
+            read_only: false,
         });
         Ok(root)
     }
@@ -556,7 +567,23 @@ impl ProjectRepository for FolderRepository {
                     return Err(error);
                 }
             },
-            OpenMode::ReadOnly => None,
+            OpenMode::ReadOnly => {
+                // A reader takes no lock of its own — but it must not let go of the lock
+                // of the project that is open either: the project is still open, and
+                // another instance must not write into the folder this session holds.
+                // A read-only open of another folder takes no lock, as before.
+                match previous.as_ref() {
+                    Some(open) => match open.duplicate_lock(path) {
+                        Ok(lock) => lock,
+                        Err(error) => {
+                            // The project that was open before it stays open and locked.
+                            *self.open.borrow_mut() = previous;
+                            return Err(error);
+                        }
+                    },
+                    None => None,
+                }
+            }
         };
         let autosave_newer = Self::newer_autosave(path);
         let source = if recover {
@@ -578,6 +605,7 @@ impl ProjectRepository for FolderRepository {
         *self.open.borrow_mut() = Some(Open {
             root: path.to_path_buf(),
             lock,
+            read_only: matches!(mode, OpenMode::ReadOnly),
         });
         Ok(OpenedProject {
             project,
@@ -873,6 +901,27 @@ mod tests {
             Err(StorageError::Io { .. })
         ));
         assert!(!path.join("autosave").exists());
+    }
+
+    /// A read-only open of the folder that is already open must not let go of its lock.
+    ///
+    /// The project is still open: another instance must not be able to write into it.
+    #[test]
+    fn a_read_only_open_of_the_open_folder_keeps_the_write_lock() {
+        let parent = tempfile::tempdir().unwrap();
+        let r = repo();
+        let path = r.create(parent.path(), &project("Song")).unwrap();
+        // The very same folder is opened again, read-only.
+        let opened = r.open(&path, OpenMode::ReadOnly, false).unwrap();
+        assert!(opened.read_only);
+        // The write lock of the project is still held: another writer is still refused.
+        assert!(
+            matches!(
+                repo().open(&path, OpenMode::ReadWrite, false),
+                Err(StorageError::Locked { .. })
+            ),
+            "a read-only open must not release the write lock"
+        );
     }
 
     #[test]
