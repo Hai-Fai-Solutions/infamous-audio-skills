@@ -1,0 +1,333 @@
+//! The one-line text field: Vizia's `Textbox` over the headless [`TextDraft`].
+//!
+//! The field **commits** on Enter or focus loss, **cancels** on Esc (back to the value
+//! it started with), caps the text at a maximum length, and reports its focus upward as
+//! [`TextFieldFocus`] so an app can suspend its keyboard shortcuts while the user types
+//! (review focus 7: typing a name must not play the song).
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use vizia_core::prelude::*;
+
+use crate::input::TextDraft;
+
+/// Emitted upward when the field gains (`true`) or loses (`false`) keyboard focus.
+///
+/// Vizia delivers `FocusIn`/`FocusOut` straight to the focused view, so the parent sees
+/// focus as the inner box's bubbling [`TextEvent::StartEdit`]/[`TextEvent::EndEdit`];
+/// the field turns those into this report, once per transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextFieldFocus(pub bool);
+
+/// What the inner `Textbox` tells its `TextField` parent.
+///
+/// A `Textbox` callback must be `Send + Sync` and may only emit, so the field's
+/// non-`Send` work (the draft and the commit callback) happens here instead.
+#[derive(Debug)]
+enum FieldMsg {
+    /// The box text changed: keep it in the draft, capped at the maximum length.
+    Edited(String),
+    /// The box submitted (Enter, or focus loss): edit, then commit if it changed.
+    Submitted(String),
+    /// Esc: throw the edit away and show the committed text again.
+    Cancelled,
+    /// The app changed the value from outside (an undo of a rename): start over.
+    Reset(String),
+}
+
+/// The app's commit callback, as the view stores it.
+type CommitCallback = Box<dyn Fn(&mut EventContext, String)>;
+
+/// A one-line text field for names: a [`Textbox`](vizia_core::prelude::Textbox) over a
+/// [`TextDraft`], committing on Enter or focus loss and cancelling on Esc.
+pub struct TextField {
+    /// The headless editing model: the text, the value it started from, the cap.
+    draft: TextDraft,
+    /// The character cap, kept to rebuild the draft when the app resets the value.
+    max_chars: usize,
+    /// What the box shows: a mirror of the draft, pushed whenever the draft's text
+    /// differs from it (truncation, cancel, external reset).
+    mirror: Signal<String>,
+    /// The inner `Textbox`, for the click that lands on the field's frame.
+    box_entity: Entity,
+    /// The focus state last reported through [`TextFieldFocus`].
+    focused: bool,
+    /// The app's commit callback, run from [`View::event`] where no `Send` is required.
+    on_commit: Option<CommitCallback>,
+}
+
+impl TextField {
+    /// A field over `value`, at most `max_chars` characters long.
+    ///
+    /// The box inside follows the draft; the app reads commits through
+    /// [`TextFieldModifiers::on_commit`] and focus through [`TextFieldFocus`].
+    pub fn new(cx: &mut Context, value: Signal<String>, max_chars: usize) -> Handle<'_, Self> {
+        let draft = TextDraft::new(&value.get(), max_chars);
+        let mirror = Signal::new(draft.text().to_owned());
+        let box_slot = Rc::new(Cell::new(Entity::null()));
+        let slot = Rc::clone(&box_slot);
+
+        Self {
+            draft,
+            max_chars,
+            mirror,
+            box_entity: Entity::null(),
+            focused: false,
+            on_commit: None,
+        }
+        .build(cx, move |cx| {
+            let box_entity = Textbox::new(cx, mirror)
+                .class("text-field-box")
+                .on_edit(|cx, text| cx.emit(FieldMsg::Edited(text)))
+                // The value is the parsed `T` (`String` here) and `cx` comes first;
+                // Vizia submits on Enter *and* on focus loss, so both commit.
+                .on_submit(|cx, text, _enter| cx.emit(FieldMsg::Submitted(text)))
+                .on_cancel(|cx| cx.emit(FieldMsg::Cancelled))
+                .entity();
+            slot.set(box_entity);
+
+            // The app changing the value from outside resets the draft — an undo of a
+            // rename must replace what is on screen even mid-edit. (`Signal` is `Copy`,
+            // so the binding and its builder each keep their own handle.)
+            Binding::new(cx, value, move |cx| {
+                cx.emit(FieldMsg::Reset(value.get()));
+            });
+        })
+        .modify(move |field| field.box_entity = box_slot.get())
+    }
+
+    /// The focus report, sent once per transition.
+    fn report_focus(&mut self, cx: &mut EventContext, focused: bool) {
+        if self.focused != focused {
+            self.focused = focused;
+            cx.emit(TextFieldFocus(focused));
+        }
+    }
+
+    /// Shows the draft's text in the box when a change made them differ (a truncated
+    /// edit, a cancel, an external reset); `set_if_changed` keeps a plain keystroke —
+    /// which the box already displays — from re-running the box's binding.
+    fn sync_mirror(&self) {
+        self.mirror.set_if_changed(self.draft.text().to_owned());
+    }
+
+    /// A click on the field's frame (not on the box) hands focus and editing to the box.
+    fn focus_box(cx: &mut EventContext, box_entity: Entity) {
+        cx.with_current(box_entity, |cx| {
+            cx.focus_with_visibility(false);
+            // Ensures the box is editing: focus may not have changed (so no `FocusIn`
+            // would start the edit), e.g. when a previous edit ended with an outside
+            // click while focus technically stayed on the box.
+            cx.emit(TextEvent::StartEdit);
+        });
+    }
+}
+
+/// Builder modifiers of a [`TextField`] handle.
+///
+/// A trait, not an inherent impl: `Handle` is `vizia_core`'s type, and the orphan rules
+/// let only that crate extend it directly (`E0116`).
+pub trait TextFieldModifiers {
+    /// The callback of a committed change: runs with the new text when the text
+    /// differs from the committed one, is not blank, and the user pressed Enter or
+    /// the field lost focus. Esc and unchanged text run it never.
+    fn on_commit<F>(self, callback: F) -> Self
+    where
+        F: Fn(&mut EventContext, String) + 'static;
+}
+
+impl TextFieldModifiers for Handle<'_, TextField> {
+    fn on_commit<F>(self, callback: F) -> Self
+    where
+        F: Fn(&mut EventContext, String) + 'static,
+    {
+        self.modify(|field| field.on_commit = Some(Box::new(callback)))
+    }
+}
+
+impl View for TextField {
+    fn element(&self) -> Option<&'static str> {
+        Some("text-field")
+    }
+
+    fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        // Messages from the box's callbacks; each was emitted with the box as target
+        // and bubbles up to here.
+        event.map(|msg: &FieldMsg, _| match msg {
+            FieldMsg::Edited(text) => {
+                self.draft.edit(text);
+                self.sync_mirror();
+            }
+            FieldMsg::Submitted(text) => {
+                self.draft.edit(text);
+                self.sync_mirror();
+                if let Some(committed) = self.draft.commit()
+                    && let Some(callback) = &self.on_commit
+                {
+                    callback(cx, committed);
+                }
+            }
+            FieldMsg::Cancelled => {
+                self.draft.cancel();
+                self.sync_mirror();
+            }
+            FieldMsg::Reset(text) => {
+                self.draft = TextDraft::new(text, self.max_chars);
+                self.sync_mirror();
+            }
+        });
+
+        // Focus, as the box shows it: it starts editing when it gains the keyboard
+        // focus and stops when it loses it — the bubbling edge of `FocusIn`/`FocusOut`,
+        // which Vizia delivers straight to the box and never to this parent.
+        event.map(|text_event: &TextEvent, meta| match text_event {
+            TextEvent::StartEdit => {
+                meta.consume();
+                self.report_focus(cx, true);
+            }
+            TextEvent::EndEdit => {
+                meta.consume();
+                self.report_focus(cx, false);
+            }
+            _ => {}
+        });
+
+        // A click aimed at the field itself (its frame — in a headless test, anywhere
+        // the box has no bounds) focuses the box instead of doing nothing; a second
+        // press on the same pixel reaches us as `Press` alone.
+        event.map(|window_event: &WindowEvent, meta| match window_event {
+            WindowEvent::MouseDown(MouseButton::Left) | WindowEvent::Press { mouse: true }
+                if meta.target == cx.current() =>
+            {
+                Self::focus_box(cx, self.box_entity);
+            }
+            _ => {}
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::*;
+    use crate::gui::testing::Harness;
+
+    struct Seen(Rc<RefCell<Vec<bool>>>);
+    impl Model for Seen {
+        fn event(&mut self, _cx: &mut EventContext, event: &mut Event) {
+            event.map(|f: &TextFieldFocus, _| self.0.borrow_mut().push(f.0));
+        }
+    }
+
+    /// Places the field where the headless harness can click it (no layout runs here).
+    fn place(harness: &mut Harness, entity: Entity) {
+        harness.set_bounds(
+            entity,
+            BoundingBox {
+                x: 0.0,
+                y: 0.0,
+                w: 120.0,
+                h: 24.0,
+            },
+        );
+    }
+
+    /// The text as the field's draft holds it.
+    fn draft_text(harness: &mut Harness, entity: Entity) -> String {
+        harness.cx().with_current(entity, |cx| {
+            cx.try_data::<TextField>()
+                .expect("the field view is registered under its entity")
+                .draft
+                .text()
+                .to_owned()
+        })
+    }
+
+    #[test]
+    fn the_field_reports_focus() {
+        let mut h = Harness::new();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        Seen(Rc::clone(&seen)).build(h.cx());
+        let e = TextField::new(h.cx(), Signal::new("Verse".to_owned()), 64).entity();
+        h.set_bounds(
+            e,
+            BoundingBox {
+                x: 0.0,
+                y: 0.0,
+                w: 120.0,
+                h: 24.0,
+            },
+        );
+        h.click_at(10.0, 10.0);
+        h.click_at(500.0, 500.0);
+        assert_eq!(seen.borrow().as_slice(), &[true, false]);
+    }
+
+    #[test]
+    fn enter_commits_and_escape_restores() {
+        let mut h = Harness::new();
+        let committed = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&committed);
+        let value = Signal::new("Verse".to_owned());
+        let e = TextField::new(h.cx(), value, 64)
+            .on_commit(move |_, text| sink.borrow_mut().push(text))
+            .entity();
+        place(&mut h, e);
+        h.click_at(10.0, 10.0);
+        // The click focuses the inner box, which selects its text (StartEdit); keys
+        // must be `route`d — `send` would deliver them to the field, not the box, and
+        // the real window backend retargets keyboard events at the focused view.
+        h.route(WindowEvent::CharInput('X'));
+        h.route(WindowEvent::KeyDown(Code::Enter, None));
+        assert_eq!(committed.borrow().as_slice(), &["X".to_owned()]);
+        h.click_at(10.0, 10.0);
+        h.route(WindowEvent::CharInput('Y'));
+        h.route(WindowEvent::KeyDown(Code::Escape, None));
+        assert_eq!(committed.borrow().len(), 1, "Esc commits nothing");
+        assert_eq!(
+            draft_text(&mut h, e),
+            "X",
+            "Esc restored the committed text"
+        );
+    }
+
+    #[test]
+    fn typing_space_and_delete_edits_text_and_keeps_the_focus_report() {
+        // Review focus 7, widget half: Space, Delete and the undo key are text here —
+        // nothing commits, and the field keeps reporting focus so the app can suspend
+        // its shortcuts while the user types.
+        let mut h = Harness::new();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        Seen(Rc::clone(&seen)).build(h.cx());
+        let committed = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&committed);
+        let e = TextField::new(h.cx(), Signal::new("Verse".to_owned()), 64)
+            .on_commit(move |_, text| sink.borrow_mut().push(text))
+            .entity();
+        place(&mut h, e);
+        h.click_at(10.0, 10.0);
+        h.route(WindowEvent::KeyDown(Code::Delete, None)); // deletes the selected "Verse"
+        assert_eq!(draft_text(&mut h, e), "", "Delete removed the selection");
+        h.route(WindowEvent::CharInput(' ')); // the spacebar types a space
+        assert_eq!(
+            draft_text(&mut h, e),
+            " ",
+            "Space typed a space, not a shortcut"
+        );
+        h.route(WindowEvent::KeyDown(Code::KeyZ, None)); // the undo key has nothing to undo
+        assert_eq!(draft_text(&mut h, e), " ", "the undo key changed no text");
+        assert!(
+            committed.borrow().is_empty(),
+            "typing commits nothing: {:?}",
+            *committed.borrow()
+        );
+        assert_eq!(
+            seen.borrow().as_slice(),
+            &[true],
+            "the field reported focus once and kept it"
+        );
+    }
+}

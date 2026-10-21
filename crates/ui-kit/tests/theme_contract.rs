@@ -342,6 +342,7 @@ fn view_classes() -> Vec<String> {
         include_str!("../src/gui/sync.rs"),
         include_str!("../src/gui/testing.rs"),
         include_str!("../src/gui/theme.rs"),
+        include_str!("../src/gui/text_field.rs"),
         include_str!("../src/gui/toggle.rs"),
         include_str!("../src/gui/waveform.rs"),
     ];

@@ -8,6 +8,7 @@ mod gesture;
 mod scalar;
 pub(crate) mod settle;
 mod slider;
+mod text;
 
 pub use crate::binding::{BindingFailure, GesturePhase};
 pub use continuous::{ControlKey, SCROLL_PER_NOTCH, key_target, logical};
@@ -16,6 +17,7 @@ pub use dial::{DialInput, DialModel, SWEEP_DEG, SWEEP_START_DEG};
 pub use effect::Effect;
 pub use gesture::GestureTracker;
 pub use slider::{SliderInput, SliderModel, track_fraction};
+pub use text::TextDraft;
 
 /// The arrow-key step, read by the slider view for its accessibility node; crate-internal
 /// like the other tuning constants, and only used by the `gui` feature.
