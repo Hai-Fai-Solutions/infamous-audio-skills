@@ -382,6 +382,14 @@ impl PeakStore for FilePeakStore {
 `FileSourceCache` writer API names (`begin`, `write`, `commit`) against `cache.rs`; the tests use
 them through the `SourceCache` trait.
 
+> **Review note (round 2)** — The "a header claiming 4 billion buckets is refused **before any
+> allocation**" constraint cannot be met inside `PeakPyramid::from_levels` (`crates/dsp/src/peaks.rs`):
+> it takes an already-built `Vec<Vec<PeakPair>>` and validates only *after* the caller has allocated
+> and filled those vectors. `FilePeakStore` must therefore check the per-level bucket counts against
+> the 64 MiB cap (the `counts`/`expected` computed with checked arithmetic in `decode`) **before**
+> constructing the `Vec<PeakPair>` levels — as the `decode` above does — rather than relying on
+> `from_levels` to refuse an over-large header.
+
 - [ ] **Step 4: Run the tests**
 
 Run: `cargo test -p infamous-adapter-audio-files`

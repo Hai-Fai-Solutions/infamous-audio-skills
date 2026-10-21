@@ -153,7 +153,10 @@ impl Drag {
         let frame = frame.min(total);
         match (self.hit, self.original) {
             (Hit::Empty, _) => {
-                let (start, end) = (self.anchor.min(frame), self.anchor.max(frame));
+                // The anchor was taken while the project may have been longer: it is
+                // clamped like the pointer, so a create span never reaches past `total`.
+                let anchor = self.anchor.min(total);
+                let (start, end) = (anchor.min(frame), anchor.max(frame));
                 if end > start {
                     DragOutcome::Create { start, end }
                 } else {
@@ -248,6 +251,20 @@ mod tests {
             DragOutcome::Create {
                 start: 500,
                 end: 1_000
+            }
+        );
+    }
+
+    #[test]
+    fn a_create_drag_never_exceeds_the_project() {
+        // The anchor was taken while the project was longer; it may not reach past the
+        // project the drag is reported in.
+        let d = Drag::begin(Hit::Empty, u64::MAX, None);
+        assert_eq!(
+            d.update(0, 128_000),
+            DragOutcome::Create {
+                start: 0,
+                end: 128_000
             }
         );
     }

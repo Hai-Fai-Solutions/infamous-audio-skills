@@ -373,6 +373,19 @@ call **without** recording the job (it was not written). `discard` pushes the pa
     }
 ```
 
+> **Review note (round 2)** — Two things the step above does not cover:
+> - **`export_path` is check-then-use.** The repository hands out a free name, but "the job never
+>   overwrites a file" only holds at that instant: a file can appear at the returned path before the
+>   job writes it. The export job must therefore create the **final** file exclusively (e.g.
+>   `OpenOptions::new().create_new(true)`), not write a temp file and `rename` over the target —
+>   `rename` silently clobbers a file that appeared meanwhile. (`MixExporter::discard` still removes
+>   this job's own partial file on a later failure.)
+> - **The fake `export_path` (`crates/application/src/fakes.rs`) is too weak for Review Focus 5.**
+>   It records no call in `calls` and ignores the failure-injection lever (`self.failure`), so "the
+>   export folder is not writable" cannot be tested through it as written. Task 9 must either make
+>   the fake's `export_path` consult `self.failure` (like the other repository methods) or add its
+>   own failing-repository wrapper around the port to cover that case.
+
 - [ ] **Step 4: Run the tests**
 
 Run: `cargo test -p infamous-application --features fakes && cargo test -p infamous-desktop --no-default-features`

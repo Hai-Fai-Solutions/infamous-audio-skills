@@ -27,7 +27,7 @@ name a path.
   - `FakeProjectRepository::export_path` returns `/project/exports/<stem>.<ext>` unless the name was
     marked taken with `take_export(&self, file_name: &str)`; then `-2`, `-3`, …
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 In `crates/application/src/storage_ports.rs` (add a tests module):
 
@@ -105,12 +105,12 @@ In `crates/adapters/storage/src/repository.rs` tests:
 (The symlink test is Unix-only: put `#[cfg(unix)]` on it. If `open_root` reports a closed project
 with another error than `NoProject`, use that error and say so in your report.)
 
-- [ ] **Step 2: Run the tests to see them fail**
+- [x] **Step 2: Run the tests to see them fail**
 
 Run: `cargo test -p infamous-application --features fakes storage_ports && cargo test -p infamous-adapter-storage export`
 Expected: FAIL to compile — `export_slug` and `export_path` not found.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `storage_ports.rs` — the trait method, documented:
 
@@ -195,12 +195,12 @@ pub fn export_slug(text: &str) -> String {
 file name; `export_path` loops like the real one over `/project/exports/…` names in `taken`
 (no file system) and records nothing in `calls`.
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run the commands of Step 2, then `cargo test --workspace --no-default-features`.
 Expected: PASS.
 
-- [ ] **Step 5: Gate and commit**
+- [x] **Step 5: Gate and commit**
 
 ```sh
 mise run rs-check

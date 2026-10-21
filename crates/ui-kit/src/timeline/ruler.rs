@@ -59,7 +59,12 @@ pub fn ticks(viewport: &Viewport, rate: u32, min_label_px: f32) -> Vec<Tick> {
             frame,
             label: format_time(frame, rate, with_millis),
         });
-        frame = frame.saturating_add(step);
+        // A step that would leave the frame counter ends the loop: a saturated counter
+        // would still satisfy `frame <= end` when the view ends at `u64::MAX`.
+        let Some(next) = frame.checked_add(step) else {
+            break;
+        };
+        frame = next;
     }
     out
 }
@@ -95,5 +100,19 @@ mod tests {
         assert_eq!(ticks[0].frame, 0);
         assert!(ticks.windows(2).all(|w| w[1].px - w[0].px >= 80.0));
         assert!(ticks.iter().all(|t| t.px >= 0.0 && t.px <= 1_000.0));
+    }
+
+    #[test]
+    fn ticks_at_the_end_of_the_largest_project_terminate() {
+        // A project of `u64::MAX` frames, zoomed all the way in and scrolled to its end:
+        // the last visible frame is `u64::MAX` itself, and the step must not loop forever
+        // on it once `frame + step` would leave the counter.
+        let mut v = Viewport::new(u64::MAX, 1_000.0, 128.0);
+        v.zoom_at(0.0, 1e18); // 128 frames per pixel: the project no longer fits the view
+        v.scroll_px(f32::MAX); // scroll to the very end
+        let ticks = ticks(&v, 48_000, 80.0);
+        assert!(!ticks.is_empty());
+        assert!(ticks.windows(2).all(|w| w[1].frame > w[0].frame));
+        assert!(ticks.len() < 100, "the view holds one screen of ticks");
     }
 }

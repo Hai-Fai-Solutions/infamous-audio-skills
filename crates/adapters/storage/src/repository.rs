@@ -181,6 +181,17 @@ fn format(path: &Path, error: FormatError) -> StorageError {
     }
 }
 
+/// Whether `name` is a file-name-safe slug: lowercase ASCII letters, digits and `-`.
+///
+/// The stem and the extension of an export come out of a project file: they are data,
+/// and only a slug of them may take part in a path.
+fn is_slug(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 /// Whether two paths name the same folder, however they are spelled.
 fn same_folder(one: &Path, other: &Path) -> bool {
     match (one.canonicalize(), other.canonicalize()) {
@@ -671,6 +682,14 @@ impl ProjectRepository for FolderRepository {
     }
 
     fn export_path(&self, stem: &str, extension: &str) -> Result<PathBuf, StorageError> {
+        // A name that came out of a project file is data, never a path: the stem and the
+        // extension must be slugs, and every candidate is checked against the exports
+        // folder, so no name can hand out a file outside it.
+        if !is_slug(stem) || !is_slug(extension) {
+            return Err(StorageError::Escapes {
+                name: format!("{stem}.{extension}"),
+            });
+        }
         let root = self.open_root()?;
         // The exports folder is a real folder of the project: a symlink is refused, and a
         // folder that is not there yet is created inside the project.
@@ -683,7 +702,7 @@ impl ProjectRepository for FolderRepository {
             } else {
                 format!("{stem}-{n}.{extension}")
             };
-            let candidate = dir.join(&name);
+            let candidate = resolve_inside(&dir, &name)?;
             if !candidate.exists() {
                 return Ok(candidate);
             }
@@ -1600,5 +1619,32 @@ mod tests {
             repo().export_path("song", "wav"),
             Err(StorageError::NoProject)
         ));
+    }
+
+    #[test]
+    fn a_hostile_stem_or_extension_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = repo();
+        let root = r.create(dir.path(), &project("Song")).unwrap();
+        // A name that came out of an old project is data, never a path: neither the stem
+        // nor the extension may name a file outside `exports/`.
+        for (stem, extension) in [
+            ("../../outside/stolen", "wav"),
+            ("song", "../../outside/stolen"),
+            ("/etc/passwd", "wav"),
+            ("song", "/etc/passwd"),
+        ] {
+            assert!(
+                matches!(
+                    r.export_path(stem, extension),
+                    Err(StorageError::Escapes { .. })
+                ),
+                "{stem:?} {extension:?} was accepted"
+            );
+        }
+        assert_eq!(
+            r.export_path("song", "wav").unwrap(),
+            root.join("exports/song.wav")
+        );
     }
 }
