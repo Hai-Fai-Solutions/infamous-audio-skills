@@ -208,6 +208,22 @@ fn the_server_leaves_the_plugin_crash_ledger_untouched() {
     );
 }
 
+/// A client that only probes the binary closes stdin without saying anything:
+/// that is a client that left, not a broken server, and the server says so by
+/// exiting cleanly (D3).
+#[test]
+fn closing_stdin_before_the_handshake_exits_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = start(dir.path());
+    // The client closes its end of stdin at once.
+    drop(child.stdin.take().unwrap());
+    let status = child.wait().unwrap();
+    assert!(
+        status.success(),
+        "the server exits cleanly when the client leaves: {status}"
+    );
+}
+
 /// The client may close its read end of stdout while stdin stays open: the reply
 /// cannot be written any more, and the server must end instead of lingering
 /// until the (still open) stdin closes (D2).

@@ -8,7 +8,7 @@ use rmcp::model::{
     Implementation, JsonObject, ListToolsResult, PaginatedRequestParams, ServerCapabilities,
     ServerConfig, Tool,
 };
-use rmcp::service::RequestContext;
+use rmcp::service::{RequestContext, ServerInitializeError};
 use rmcp::{RoleServer, ServerHandler, ServiceExt};
 use serde_json::Value;
 
@@ -153,6 +153,9 @@ pub fn run_stdio(
         let running = tokio::select! {
             result = server.serve(transport) => match result {
                 Ok(running) => running,
+                // The peer went away before the handshake: a client that only
+                // probes the binary closes stdin and expects a clean end (D3).
+                Err(error) if peer_gone(&error) => return Ok(()),
                 Err(error) => return Err(std::io::Error::other(error)),
             },
             // The output broke before the handshake: the client is gone.
@@ -178,6 +181,14 @@ pub fn run_stdio(
     // anyway. The reader stops with the process.
     runtime.shutdown_background();
     result
+}
+
+/// True when the peer closed the connection instead of speaking the protocol.
+///
+/// A client that closes its end of the pipe before the handshake is not a broken
+/// server: it is a client that left. The server ends normally then (D3).
+fn peer_gone(error: &ServerInitializeError) -> bool {
+    matches!(error, ServerInitializeError::ConnectionClosed(_))
 }
 
 #[cfg(test)]
@@ -206,6 +217,16 @@ mod tests {
         assert!(protocol_error(&ToolError::UnknownTool("play".into())).is_some());
         assert!(protocol_error(&ToolError::Failed("x".into())).is_none());
         assert!(protocol_error(&ToolError::InvalidArguments("x".into())).is_none());
+    }
+
+    /// A client that closed the connection is not a broken server: the SDK says
+    /// "connection closed", and the server ends normally (D3).
+    #[test]
+    fn a_closed_connection_is_a_client_that_left() {
+        assert!(peer_gone(&ServerInitializeError::ConnectionClosed(
+            "initialize request".into()
+        )));
+        assert!(!peer_gone(&ServerInitializeError::Cancelled));
     }
 
     #[test]
