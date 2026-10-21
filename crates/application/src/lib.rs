@@ -73,6 +73,6 @@ pub use source_ports::{
 };
 pub use storage_ports::{
     CacheLocation, OpenMode, OpenedProject, PreparedWrite, ProjectRepository, StorageError,
-    WriteFailure, WriteQueue,
+    WriteFailure, WriteQueue, export_slug,
 };
 pub use telemetry_ports::{EngineNotice, EngineTelemetry, Peak, TelemetrySnapshot};

@@ -137,6 +137,10 @@ impl ProjectRepository for NoRepository {
     fn remove_audio(&self, _root: &Path, _relative: &str) -> Result<(), StorageError> {
         Err(Self::error())
     }
+
+    fn export_path(&self, _stem: &str, _extension: &str) -> Result<PathBuf, StorageError> {
+        Err(Self::error())
+    }
 }
 
 /// Maps an engine failure to the error a command returns.
