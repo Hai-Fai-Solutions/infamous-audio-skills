@@ -121,7 +121,7 @@ pump (30 Hz, main thread): JobRunner.poll ─▶ Command::JobUpdate ; EngineTele
     "mix": { "trim_db": 0.0, "fader_db": -3.0, "pan": 0.0, "mute": false, "solo": false, "polarity_inverted": false },
     "input_slots": [], "insert_slots": [{
       "id": 4, "kind": "clap:com.hai-fai.infamous.compressor", "bypassed": false,
-      "params": { "Threshold": -18.0 }, "state_file": "plugin-state/4.bin"
+      "params": { "Threshold": 0.6 }, "state_file": "plugin-state/4.bin"
     }]
   }]
 }
@@ -129,6 +129,11 @@ pump (30 Hz, main thread): JobRunner.poll ─▶ Command::JobUpdate ; EngineTele
 
 Unknown `format_version` greater than 1 is a typed error that names the version and the app that wrote
 it. Missing optional fields take defaults. `loop` frames are at `sample_rate`.
+
+A plugin's parameter values are stored **in the plugin's own units as the engine reports them**: for a
+CLAP plugin that is the *normalized* value the host sees (0…1), because nice_plug reports every
+parameter to the host normalized and keeps the plain value (for example `-18.0 dB`) in the
+parameter's text. The file therefore holds `0.6` for a Threshold of `-18.0 dB` in a −60…0 dB range.
 
 The project folder holds that file and everything that belongs to it:
 
