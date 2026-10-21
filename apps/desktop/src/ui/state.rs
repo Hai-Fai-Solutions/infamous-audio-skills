@@ -271,22 +271,20 @@ impl SessionIo for Ui {
 
     fn mix_of(&self, stem: StemId) -> Option<StemMix> {
         self.with_model(|model| {
-            model
+            // The stems are in id order, so the stem is found by bisection: a project
+            // with many stems would otherwise cost a scan per widget and per tick.
+            let at = model
                 .stems
-                .iter()
-                .find(|view| view.id == stem)
-                .map(|view| view.mix)
+                .binary_search_by_key(&stem, |view| view.id)
+                .ok()?;
+            Some(model.stems[at].mix)
         })
     }
 
     fn peak_of(&self, stem: StemId) -> Peak {
         self.with_model(|model| {
-            model
-                .stems
-                .iter()
-                .find(|view| view.id == stem)
-                .map(|view| view.peak)
-                .unwrap_or_default()
+            let at = model.stems.binary_search_by_key(&stem, |view| view.id).ok();
+            at.map(|at| model.stems[at].peak).unwrap_or_default()
         })
     }
 
@@ -412,6 +410,12 @@ pub struct Signals {
     /// The list changes only when the structure of the project changes, so the mixer
     /// rebuilds its strips when the list really changed and not on every tick.
     pub strips: Signal<Vec<StripKey>>,
+    /// How many times the model rebuilt the strips.
+    ///
+    /// The window watches this number instead of the list itself: the list of the
+    /// strips is per-stem data, and the heartbeat must not touch it when nothing
+    /// changed.
+    pub strips_rebuilds: Signal<u64>,
     /// The stem the user picked; the mixer marks that strip as selected.
     pub selected_stem: Signal<Option<StemId>>,
     /// The rack's header: the chain it shows and the effects that may be added to it.
@@ -490,6 +494,7 @@ impl Signals {
             transport_time: Signal::new("0:00.000 / 0:00.000".to_owned()),
             transport_playing: Signal::new(false),
             strips: Signal::new(Vec::new()),
+            strips_rebuilds: Signal::new(0),
             selected_stem: Signal::new(None),
             rack_header: Signal::new(RackHeader {
                 target: RackTarget::Master,
