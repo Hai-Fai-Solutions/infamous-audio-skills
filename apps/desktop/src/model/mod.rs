@@ -24,7 +24,7 @@ use infamous_application::{
 use infamous_domain::{AppSettings, Project, SlotId, StemId};
 
 pub use project::{
-    MasterView, ProjectView, SlotView, StemView, TransportView, slot_title, slot_view,
+    MasterView, ProjectView, SlotView, StemView, StripKey, TransportView, slot_title, slot_view,
 };
 pub use status::{Severity, StatusLine};
 
@@ -87,6 +87,18 @@ pub struct AppModel {
     pub logs: Vec<LogRecord>,
     /// The log settings the app runs with.
     pub log_settings: Option<LogSettings>,
+    /// The strips of the mixer: one per stem.
+    ///
+    /// They are the **structure** of the mixer: they change when a stem is added,
+    /// removed, renamed, becomes ready or gets an effect — and not when a fader moves
+    /// or when a snapshot of the engine's numbers arrives.
+    pub strips: Vec<StripKey>,
+    /// How many times the strips were rebuilt.
+    ///
+    /// The heartbeat runs thirty times a second, and the mixer rebuilds its strips when
+    /// this changes: a counter is the cheapest way to see that the rebuilds really
+    /// follow the structure.
+    pub strips_rebuilds: u64,
 }
 
 impl AppModel {
@@ -110,6 +122,8 @@ impl AppModel {
             effect_params: BTreeMap::new(),
             logs: Vec::new(),
             log_settings: None,
+            strips: Vec::new(),
+            strips_rebuilds: 0,
         }
     }
 
@@ -309,6 +323,45 @@ impl AppModel {
             // autosave was written (the dirty flag says what is not saved yet).
             _ => {}
         }
+        // The structure of the mixer may have changed with this event: the strips are
+        // rebuilt when it did, and not when it did not.
+        self.refresh_strips();
+    }
+
+    /// Rebuilds the strips of the mixer, when the structure of the project changed.
+    ///
+    /// The comparison is free of allocations: the strips are only rebuilt when they
+    /// really changed, so the heartbeat does no per-stem work when nothing happened.
+    fn refresh_strips(&mut self) {
+        if self.strips_match_stems() {
+            return;
+        }
+        self.strips = self
+            .stems
+            .iter()
+            .map(|stem| StripKey {
+                id: stem.id,
+                name: stem.name.clone(),
+                ready: stem.ready,
+                inserts: stem.insert_slots.clone(),
+            })
+            .collect();
+        self.strips_rebuilds += 1;
+    }
+
+    /// Whether the strips of the mixer are the ones the stems ask for.
+    fn strips_match_stems(&self) -> bool {
+        self.stems.len() == self.strips.len()
+            && self
+                .stems
+                .iter()
+                .zip(self.strips.iter())
+                .all(|(stem, strip)| {
+                    stem.id == strip.id
+                        && stem.name == strip.name
+                        && stem.ready == strip.ready
+                        && stem.insert_slots == strip.inserts
+                })
     }
 
     /// Applies one telemetry snapshot: the meters, the playhead and the health.
@@ -1214,5 +1267,120 @@ mod tests {
             slot_title("clap:com.example.other", &plugins),
             ("com.example.other".to_owned(), true)
         );
+    }
+
+    /// **The strips of the mixer are rebuilt only when the structure changes.**
+    ///
+    /// The heartbeat runs thirty times a second. A fader that moves, a snapshot of the
+    /// engine's numbers and a notice from the engine do not change the *structure* of
+    /// the mixer, so they must not rebuild its strips: the mixer would rebuild every
+    /// strip of a big project thirty times a second, and the window would be drawn
+    /// again for nothing.
+    #[test]
+    fn the_strips_are_rebuilt_only_when_the_structure_changes() {
+        let mut m = AppModel::new(AppSettings::default());
+        opened(&mut m);
+        assert_eq!(m.stems.len(), 2, "the project of the test has two stems");
+        assert_eq!(m.strips.len(), 2, "every stem has a strip");
+        assert_eq!(m.strips[0].name, "kick");
+        assert!(m.strips[0].ready, "the first stem is ready");
+        assert_eq!(
+            m.strips[0].inserts.len(),
+            1,
+            "the compressor is on the first stem"
+        );
+        let rebuilds = m.strips_rebuilds;
+
+        // A fader that moves: the mixer does not change.
+        m.apply(&Event::MixChanged {
+            stem: StemId(1),
+            mix: StemMix {
+                fader: Db(-3.0),
+                ..StemMix::default()
+            },
+        });
+        assert_eq!(
+            m.strips_rebuilds, rebuilds,
+            "a fader move does not rebuild the strips"
+        );
+
+        // A snapshot of the engine's numbers: the meters move, the mixer does not.
+        m.apply_telemetry(&TelemetrySnapshot {
+            health: EngineHealth {
+                dsp_load: 0.4,
+                xruns: 0,
+                underruns: 0,
+                read_errors: 0,
+                plugin_failures: 0,
+                sample_rate: SampleRate(48_000),
+                buffer_frames: 256,
+                resampling: false,
+                playing: true,
+                position: FrameCount(9_600),
+            },
+            master: Peak {
+                left: 0.5,
+                right: 0.4,
+            },
+            stems: vec![(
+                StemId(1),
+                Peak {
+                    left: 0.2,
+                    right: 0.2,
+                },
+            )],
+        });
+        assert_eq!(
+            m.strips_rebuilds, rebuilds,
+            "the telemetry does not rebuild the strips"
+        );
+        assert_eq!(
+            m.stems[0].peak,
+            Peak {
+                left: 0.2,
+                right: 0.2
+            },
+            "the telemetry is still applied to the model"
+        );
+
+        // A notice from the engine: the status line changes, the mixer does not.
+        m.apply(&Event::EngineNotices(vec![]));
+        assert_eq!(
+            m.strips_rebuilds, rebuilds,
+            "a notice does not rebuild the strips"
+        );
+
+        // A stem that is renamed: the mixer changes.
+        m.apply(&Event::StemRenamed {
+            stem: StemId(1),
+            name: "Kick".into(),
+        });
+        assert_ne!(
+            m.strips_rebuilds, rebuilds,
+            "a renamed stem rebuilds the strips"
+        );
+        assert_eq!(m.strips[0].name, "Kick");
+    }
+
+    /// **The strips follow the stems that become ready.**
+    ///
+    /// A stem that is still being prepared shows its name and nothing else: when its
+    /// audio is ready, its strip grows the controls, and the mixer has to be rebuilt.
+    #[test]
+    fn a_stem_that_becomes_ready_rebuilds_its_strip() {
+        let mut m = AppModel::new(AppSettings::default());
+        m.apply(&Event::ProjectOpened {
+            project: Box::new(project()),
+            path: PathBuf::from("/m/Song.infamous"),
+            read_only: false,
+        });
+        let rebuilds = m.strips_rebuilds;
+        assert!(!m.strips[1].ready, "the second stem is not ready yet");
+        m.apply(&Event::StemReady { stem: StemId(2) });
+        assert_ne!(
+            m.strips_rebuilds, rebuilds,
+            "a stem that becomes ready rebuilds its strip"
+        );
+        assert!(m.strips[1].ready);
     }
 }

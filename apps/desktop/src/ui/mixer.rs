@@ -254,6 +254,8 @@ fn report(failure: &BindingFailure) {
 
 #[cfg(all(test, feature = "gui-tests"))]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
     use std::path::Path;
     use std::rc::Rc;
 
@@ -281,13 +283,15 @@ mod tests {
 
     /// The app the mixer talks to: a fake audio device and no project.
     fn app(root: &Path) -> Ui {
-        let runtime = crate::bootstrap::build(Options {
+        let runtime = match crate::bootstrap::build(Options {
             paths: Paths::under(root),
             fake_audio: true,
             allow_third_party_override: None,
             writer: None,
-        })
-        .expect("the app builds");
+        }) {
+            Ok(runtime) => runtime,
+            Err(error) => panic!("the app builds: {error}"),
+        };
         Ui::new(
             Pump::new(
                 runtime,

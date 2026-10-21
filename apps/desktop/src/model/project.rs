@@ -57,6 +57,22 @@ pub struct SlotView {
     pub missing: bool,
 }
 
+/// What identifies a strip of the mixer.
+///
+/// The mixer rebuilds a strip only when this changes: the list of the strips is the
+/// **structure** of the mixer, and a fader that moves does not change it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StripKey {
+    /// The stem the strip belongs to.
+    pub id: StemId,
+    /// The stem's display name.
+    pub name: String,
+    /// Whether the stem's audio is ready to play.
+    pub ready: bool,
+    /// The insert effects the strip's summary line shows.
+    pub inserts: Vec<SlotView>,
+}
+
 /// The master section, as the window shows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MasterView {

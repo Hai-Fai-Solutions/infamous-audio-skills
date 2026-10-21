@@ -240,6 +240,8 @@ fn build(
         title: Rc::new(RefCell::new(String::new())),
         drops: Rc::clone(&drops),
         ticks: Rc::new(Cell::new(0)),
+        status_classes: Rc::new(Cell::new((false, false, false))),
+        transport_idle: Rc::new(Cell::new(None)),
     };
 
     // The root model: the keyboard shortcuts and the close request.
@@ -324,6 +326,13 @@ struct Shell {
     drops: Rc<RefCell<DropBatcher>>,
     /// How many ticks the window has drawn; the slow half of the heartbeat runs on it.
     ticks: Rc<Cell<u32>>,
+    /// The classes the status line carries, as they were last set.
+    ///
+    /// A class that is set again and again asks for a style pass, and a style pass
+    /// draws the window again: the heartbeat must not do that thirty times a second.
+    status_classes: Rc<Cell<(bool, bool, bool)>>,
+    /// Whether the transport was dimmed the last time the heartbeat looked at it.
+    transport_idle: Rc<Cell<Option<bool>>>,
 }
 
 impl Shell {
@@ -376,7 +385,7 @@ impl Shell {
             title,
             transport_time,
             transport_playing,
-            strips,
+            strips_rebuilds,
             selected_stem,
             rack_header,
             rack_rows,
@@ -455,7 +464,7 @@ impl Shell {
                 title,
                 crate::transport::transport_label(model),
                 model.transport.playing,
-                crate::bindings::strip_keys(model),
+                model.strips_rebuilds,
                 model.selected_stem,
                 rack_header,
                 rack_rows,
@@ -466,57 +475,48 @@ impl Shell {
             )
         });
 
-        self.signals.status.set(status);
-        self.signals.has_status.set(has_status);
-        self.signals.severity.set(severity.to_owned());
-        self.signals.jobs.set(jobs);
-        self.signals.dsp.set(dsp);
-        self.signals.project.set(project);
-        // The controls are written only when they really changed: the views rebuild
-        // themselves when the answer changes, and the heartbeat runs 30 times a second.
-        if self.signals.controls.get() != controls {
-            self.signals.controls.set(controls);
-        }
-        self.signals.transport_time.set(transport_time);
-        self.signals.transport_playing.set(transport_playing);
+        // Everything below is written **only when it really changed**.
+        //
+        // The heartbeat runs thirty times a second, and a signal that is written every
+        // time rebuilds the view that reads it: the label of the status line is laid
+        // out again and the window is drawn again for nothing. The work of the window
+        // has to follow what changed, not the clock.
+        set_if_changed(&self.signals.status, status);
+        set_if_changed(&self.signals.has_status, has_status);
+        set_if_changed(&self.signals.severity, severity.to_owned());
+        set_if_changed(&self.signals.jobs, jobs);
+        set_if_changed(&self.signals.dsp, dsp);
+        set_if_changed(&self.signals.project, project);
+        set_if_changed(&self.signals.controls, controls);
+        // The playhead: it moves while the transport plays, and it stands still when
+        // nothing plays.
+        set_if_changed(&self.signals.transport_time, transport_time);
+        set_if_changed(&self.signals.transport_playing, transport_playing);
         // The strips of the mixer are written only when the structure of the project
         // really changed: the mixer rebuilds its strips when the list changes, and the
-        // heartbeat runs 30 times a second.
-        if self.signals.strips.get() != strips {
+        // heartbeat runs 30 times a second. The model counts the rebuilds, so the
+        // window does not even look at the strips when nothing changed.
+        if self.signals.strips_rebuilds.get() != strips_rebuilds {
+            let strips = self.ui.with_model(|model| model.strips.clone());
             self.signals.strips.set(strips);
+            self.signals.strips_rebuilds.set(strips_rebuilds);
         }
-        if self.signals.selected_stem.get() != selected_stem {
-            self.signals.selected_stem.set(selected_stem);
-        }
+        set_if_changed(&self.signals.selected_stem, selected_stem);
         // The rack's own lists are written only when they really changed: the rack
         // rebuilds its rows and its panel when they do, and a drag must not replace the
         // widget under the pointer.
-        if self.signals.rack_header.get() != rack_header {
-            self.signals.rack_header.set(rack_header);
-        }
-        if self.signals.rack_rows.get() != rack_rows {
-            self.signals.rack_rows.set(rack_rows);
-        }
-        if self.signals.rack_selected.get() != rack_selected {
-            self.signals.rack_selected.set(rack_selected);
-        }
-        if self.signals.rack_panel.get() != rack_panel {
-            self.signals.rack_panel.set(rack_panel);
-        }
+        set_if_changed(&self.signals.rack_header, rack_header);
+        set_if_changed(&self.signals.rack_rows, rack_rows);
+        set_if_changed(&self.signals.rack_selected, rack_selected);
+        set_if_changed(&self.signals.rack_panel, rack_panel);
         // The plugin list is written only when it really changed: the panel rebuilds
         // its rows when it does, and the heartbeat runs 30 times a second.
-        if self.signals.plugin_rows.get() != plugin_rows {
-            self.signals.plugin_rows.set(plugin_rows);
-        }
-        if self.signals.allow_third_party.get() != allow_third_party {
-            self.signals.allow_third_party.set(allow_third_party);
-        }
+        set_if_changed(&self.signals.plugin_rows, plugin_rows);
+        set_if_changed(&self.signals.allow_third_party, allow_third_party);
         // The recent projects of the settings, and the live message under the name field
         // of the New-project panel.
         let recents = self.ui.with_model(flows::recent_projects);
-        if self.signals.recents.get() != recents {
-            self.signals.recents.set(recents);
-        }
+        set_if_changed(&self.signals.recents, recents);
         // The report of the last import of an old project. It stays in the model until
         // the user dismisses it, and the status bar offers it for as long as it is
         // there. The signal is written only when the report really changed, so the
@@ -528,12 +528,8 @@ impl Shell {
                 .map(|(source, report)| LegacyReportView::of(source, report))
         });
         let has_report = report.is_some();
-        if self.signals.legacy_report.get() != report {
-            self.signals.legacy_report.set(report);
-        }
-        if self.signals.has_legacy_report.get() != has_report {
-            self.signals.has_legacy_report.set(has_report);
-        }
+        set_if_changed(&self.signals.legacy_report, report);
+        set_if_changed(&self.signals.has_legacy_report, has_report);
         // What the settings screen shows about its draft: the note about the settings
         // that need a restart and the folder the projects are created in. It is
         // written only when it really changed, so the panel's texts are rewritten when
@@ -549,22 +545,14 @@ impl Shell {
         }
         .name_error()
         .unwrap_or_default();
-        if self.signals.name_error.get() != name_error {
-            self.signals.name_error.set(name_error);
-        }
+        set_if_changed(&self.signals.name_error, name_error);
 
         // The colour of the status line follows the severity.
-        cx.with_current(self.status_entity, |cx| {
-            cx.toggle_class("info", severity == "info");
-            cx.toggle_class("warning", severity == "warning");
-            cx.toggle_class("error", severity == "error");
-        });
+        self.set_severity_classes(cx, severity);
 
         // The transport is idle exactly when it is not enabled: the model says there
         // is nothing to play.
-        cx.with_current(self.transport_entity, |cx| {
-            cx.toggle_class("transport-idle", !controls.get(Control::Transport));
-        });
+        self.set_transport_idle(cx, !controls.get(Control::Transport));
 
         // The title of the window follows the project.
         let mut last = self.title.borrow_mut();
@@ -572,6 +560,43 @@ impl Shell {
             *last = title.clone();
             cx.emit(WindowEvent::SetTitle(title));
         }
+    }
+
+    /// Sets the classes of the status line, but only when the severity really moved.
+    ///
+    /// `toggle_class` marks the view for a style pass whether the class changed or
+    /// not, and a style pass lays the whole window out again and draws it again. The
+    /// heartbeat runs thirty times a second, so the classes are only touched when the
+    /// severity really moved: an idle window must not be drawn again for nothing.
+    fn set_severity_classes(&self, cx: &mut EventContext, severity: &str) {
+        let classes = (
+            severity == "info",
+            severity == "warning",
+            severity == "error",
+        );
+        if self.status_classes.get() == classes {
+            return;
+        }
+        self.status_classes.set(classes);
+        cx.with_current(self.status_entity, |cx| {
+            cx.toggle_class("info", classes.0);
+            cx.toggle_class("warning", classes.1);
+            cx.toggle_class("error", classes.2);
+        });
+    }
+
+    /// Dims the transport when there is nothing to play, but only when that changed.
+    ///
+    /// The same rule as the status line's classes: `toggle_class` asks for a style
+    /// pass, and a style pass draws the window again.
+    fn set_transport_idle(&self, cx: &mut EventContext, idle: bool) {
+        if self.transport_idle.get() == Some(idle) {
+            return;
+        }
+        self.transport_idle.set(Some(idle));
+        cx.with_current(self.transport_entity, |cx| {
+            cx.toggle_class("transport-idle", idle);
+        });
     }
 }
 
@@ -1020,6 +1045,23 @@ impl Model for Root {
     }
 }
 
+/// Writes `value` into `signal`, but only when it really changed.
+///
+/// The heartbeat runs thirty times a second, and `Signal::set` has no equality
+/// short-circuit: a signal that is written every time rebuilds the view that reads
+/// it — the label is laid out again and the window is drawn again — for a value that
+/// did not move. The work of the window has to follow what changed, not the clock.
+///
+/// Returns whether the signal was written.
+fn set_if_changed<T: PartialEq + Clone + 'static>(signal: &Signal<T>, value: T) -> bool {
+    if signal.get() != value {
+        signal.set(value);
+        true
+    } else {
+        false
+    }
+}
+
 /// Where the file chooser starts: the folder of the open project, or the setting.
 fn projects_dir(model: &AppModel) -> Option<PathBuf> {
     model
@@ -1235,6 +1277,62 @@ mod tests {
             chord(Code::KeyQ, Modifiers::CTRL),
             None,
             "a key the app does not bind is no chord"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "gui-tests"))]
+mod gui_tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use infamous_ui_kit::gui::testing::Harness;
+
+    use super::*;
+
+    /// **The heartbeat writes a signal only when the value really changed.**
+    ///
+    /// `Signal::set` has no equality short-circuit: a signal that is written every
+    /// time rebuilds the view that reads it — the label is laid out again and the
+    /// window is drawn again — for a value that did not move. The heartbeat runs
+    /// thirty times a second, so this is the difference between an idle window that
+    /// costs nothing and one that burns a core.
+    #[test]
+    fn a_signal_that_did_not_change_is_not_written_again() {
+        let mut harness = Harness::new();
+        let signal = Signal::new("idle".to_owned());
+        let rebuilds = Rc::new(Cell::new(0));
+        let counter = Rc::clone(&rebuilds);
+        Binding::new(harness.cx(), signal, move |cx| {
+            counter.set(counter.get() + 1);
+            Label::new(cx, signal.get());
+        });
+        assert_eq!(rebuilds.get(), 1, "the binding is built once");
+
+        // Thirty heartbeats that change nothing.
+        for _ in 0..30 {
+            assert!(
+                !set_if_changed(&signal, "idle".to_owned()),
+                "a value that did not change is not written again"
+            );
+        }
+        harness.sync();
+        assert_eq!(
+            rebuilds.get(),
+            1,
+            "the view is not rebuilt for a value that did not change"
+        );
+
+        // A value that really changed.
+        assert!(
+            set_if_changed(&signal, "playing".to_owned()),
+            "a value that changed is written"
+        );
+        harness.sync();
+        assert_eq!(
+            rebuilds.get(),
+            2,
+            "the view is rebuilt when the value changed"
         );
     }
 }

@@ -18,8 +18,6 @@ use infamous_ui_kit::model::{MeterReading, MeterSource};
 use infamous_ui_kit::value::{Normalized, ValueFormat, ValueRange};
 use infamous_units::Db;
 
-use crate::model::{AppModel, SlotView};
-
 /// What the bindings need from the running app.
 ///
 /// Implemented by the window's [`Ui`](crate::ui::state::Ui) handle in the `gui` feature
@@ -334,42 +332,12 @@ impl MeterSource for MasterMeterSource {
 }
 
 /// What identifies a strip; the mixer rebuilds only when this list changes.
-#[derive(Debug, Clone, PartialEq)]
-pub struct StripKey {
-    /// The stem the strip belongs to.
-    pub id: StemId,
-    /// The stem's display name.
-    pub name: String,
-    /// Whether the stem's audio is ready to play.
-    pub ready: bool,
-    /// The insert effects the strip's summary line shows.
-    pub inserts: Vec<SlotView>,
-}
-
-/// The strips for `model`.
-///
-/// The list changes when the project changes its stems (a stem is added, removed, renamed
-/// or becomes ready) or its insert effects; a fader move does not change it, so the
-/// mixer does not rebuild its strips for every tick.
-pub fn strip_keys(model: &AppModel) -> Vec<StripKey> {
-    model
-        .stems
-        .iter()
-        .map(|stem| StripKey {
-            id: stem.id,
-            name: stem.name.clone(),
-            ready: stem.ready,
-            inserts: stem.insert_slots.clone(),
-        })
-        .collect()
-}
+pub use crate::model::StripKey;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use infamous_application::Event;
-    use infamous_domain::{Project, ProjectName, StemSource};
-    use infamous_units::{Db, SampleRate};
+    use infamous_units::Db;
     use std::cell::RefCell;
 
     /// A [`SessionIo`] that records what it was asked to do.
@@ -573,44 +541,6 @@ mod tests {
         };
         assert!((source.read().peak_db + 6.0206).abs() < 1e-3);
         assert!((MasterMeterSource::new(io).read().peak_db + 6.0206).abs() < 1e-3);
-    }
-
-    #[test]
-    fn strip_keys_change_only_with_the_structure() {
-        let mut p = Project::new(ProjectName::new("S").unwrap(), SampleRate(48_000));
-        p.add_stem("kick".into(), StemSource::default()).unwrap();
-        let mut m = AppModel::new(Default::default());
-        m.apply(&Event::ProjectOpened {
-            project: Box::new(p.clone()),
-            path: "/m".into(),
-            read_only: false,
-        });
-        let before = strip_keys(&m);
-        assert_eq!(
-            before,
-            vec![StripKey {
-                id: StemId(1),
-                name: "kick".into(),
-                ready: false,
-                inserts: vec![],
-            }]
-        );
-        m.apply(&Event::MixChanged {
-            stem: StemId(1),
-            mix: StemMix {
-                fader: Db(-3.0),
-                ..StemMix::default()
-            },
-        });
-        assert_eq!(
-            strip_keys(&m),
-            before,
-            "a fader move does not rebuild the strips"
-        );
-        m.apply(&Event::EngineNotices(vec![]));
-        p.rename_stem(StemId(1), "kick 2".into()).unwrap();
-        m.apply(&Event::ProjectChanged(Box::new(p)));
-        assert_ne!(strip_keys(&m), before);
     }
 
     #[test]
