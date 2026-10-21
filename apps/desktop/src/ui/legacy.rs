@@ -24,13 +24,7 @@ use super::widgets::rate_selector;
 /// The scrim and the layer are children of the window's root, so that the layer covers
 /// the whole window and the panel is centred in it.
 pub fn build(cx: &mut Context, signals: Signals) {
-    // The scrim: it dims the shell and takes its clicks while a panel is open.
-    let open = Memo::new(move |_| owns(signals.screen.get()));
-    Element::new(cx)
-        .size(Stretch(1.0))
-        .position_type(PositionType::Absolute)
-        .class("legacy-scrim")
-        .display(open);
+    super::widgets::scrim(cx, signals, owns).class("legacy-scrim");
 
     // The layer: it centres the panel over the window. It never takes a click itself
     // (only the panel does), so the shell stays usable while no panel is open.

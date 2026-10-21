@@ -396,6 +396,20 @@
     color: var(--ui-warn);
 }
 
+/* The scrim of a modal panel: it dims the shell while the panel is open.
+   It is hidden, and it takes no click, until its panel is open: the scrim
+   covers the whole window, so a scrim that is still a target swallows every
+   click of the shell (the faders, the toolbar, the panel's own buttons).
+   The `panel-scrim-open` class is set while the panel is open. */
+.panel-scrim {
+    display: none;
+    pointer-events: none;
+}
+.panel-scrim-open {
+    display: flex;
+    pointer-events: auto;
+}
+
 /* The plugin manager: a modal panel over the shell. */
 /* The scrim: it dims the shell and takes its clicks while the panel is open. */
 .plugin-scrim {
