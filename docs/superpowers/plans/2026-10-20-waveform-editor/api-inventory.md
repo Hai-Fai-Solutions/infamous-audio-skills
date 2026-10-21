@@ -1,7 +1,8 @@
 # Sub-project 5 — API inventory
 
 **Base:** `feat/waveform-editor` at `97626b9a30f6020ff958cb204db885ada5e00ee6` (the sub-project-4
-merge commit `97626b9 merge(app-shell): sub-project 4 …`; an ancestor of `design/rust-rewrite`).
+merge commit `97626b9 merge(app-shell): sub-project 4 …`; an ancestor of `design/rust-rewrite`;
+advanced by this task's own merge to `a45ce1c` — first parent is `97626b9`, code unchanged).
 `design/rust-rewrite` has since advanced to `2ce2bdf` — a docs-only merge (specs and plans of
 sub-projects 6a/6b; `git diff --stat 97626b9..design/rust-rewrite` touches only `docs/`), so the
 code base is identical. ·
@@ -202,8 +203,10 @@ All line numbers below are in the `v0.11.0` blob.
   `in_gesture` is only on the crate-private `History`.
 - Fakes: `FakeJobRunner::run_next(&self) -> Option<JobEvent>` `crates/application/src/fakes.rs:1311`;
   `FakeMixExporter::jobs(&self) -> Vec<ExportJob>` `:1451`. `FakeProjectRepository::calls()`
-  `:858`, and its cache-dir accessor is **`cache_dir_calls()`** `:865`; `cache_dir` is the
-  `ProjectRepository` trait method `:948` (there is no public `FakeProjectRepository::cache_dir`).
+  `:858`; `cache_dir` is the trait method, declared at `crates/application/src/storage_ports.rs:132`
+  (trait `ProjectRepository` `:94`), implemented on the fake at `fakes.rs:948` (the inherent
+  accessor is **`cache_dir_calls()`** `:865`; calling the trait method `cache_dir` on the fake also
+  logs a call).
 
 ### Other crates
 
@@ -212,21 +215,27 @@ All line numbers below are in the `v0.11.0` blob.
   (`crates/adapters/engine/src/lib.rs:45`); `render` is the `OfflineRenderer` trait method
   `fn render(&self, request: &RenderRequest<'_>, sink: &mut dyn RenderSink, cancel: &CancelToken,
   progress: &mut dyn FnMut(FrameCount)) -> Result<FrameCount, PortError>`
-  (`crates/adapters/engine/src/render.rs:33-40`).
+  — the trait `OfflineRenderer` is `crates/application/src/engine_ports.rs:185-194` (exported at
+  `crates/application/src/lib.rs:42`, identical signature), implemented on `OfflineEngine` at
+  `crates/adapters/engine/src/render.rs:33-40`.
   `Voice::restart(start, loop_region)` names a **real method**
   (`crates/adapters/engine/src/voice.rs:146`, `fn restart(&mut self, start: u64, loop_region:
   Option<(u64, u64)>)`, in `impl Voice` `voice.rs:69`), but the types are all **`pub(crate)` and
   unreachable from other crates**: `Voice` (`voice.rs:32`, not in the `lib.rs` re-exports,
   `lib.rs:35-46`), `StemInput` (`input.rs:8`, `mod input;` is private, `lib.rs:14`), `DirectInput`
   (`input.rs:54`, trait impl `input.rs:79`, `restart` impl `input.rs:121`). The only public
-  offline-render entry is `OfflineEngine::render`; a loop region reaches it through
-  `RenderRequest` (`crates/application/src/engine_ports.rs:173`).
+  offline-render entry is `OfflineEngine::render`; at this base `RenderRequest` has no loop
+  region (`crates/application/src/engine_ports.rs:172-182`, only `spec`/`start`/`end`/
+  `block_frames`) — the loop lives on `Project::loop_region()`
+  (`crates/domain/src/project.rs:439`, field `:66`) and the live engine's `set_loop`
+  (`crates/application/src/engine_ports.rs:125-126`); Task 4 must add it to the offline render.
 - `infamous_adapter_storage::format::FORMAT_VERSION` — `crates/adapters/storage/src/format.rs:18`
   (`= 1`). `convert::check_supported` `crates/adapters/storage/src/convert.rs:96`, `convert::to_file`
   `:141`, `convert::from_file` `:246`.
 - `infamous_adapter_audio_files::FileSourceCache` — `crates/adapters/audio-files/src/cache.rs:114`.
   A cache entry is `<key>.f32` (doc at `cache.rs:112`); the peak file would sit next to it as
-  `<key>.peaks`.
+  `<key>.peaks` — **plan convention, not a read fact**: `grep '\.peaks'` over `crates/` and
+  `apps/` finds nothing; the file is to be created in Task 12.
 
 ## Plan corrections
 
@@ -252,8 +261,10 @@ contradiction), because the code disagrees with the task file.
   (`input.rs:8`) and `DirectInput` (`input.rs:54`) are all `pub(crate)` and unreachable from other
   crates; the only public entry is `OfflineEngine::render`. Fixed the line to say so.
 - **Step 3 §6 — `FakeProjectRepository::{cache_dir, calls}`.** The fake's cache-dir accessor is
-  `cache_dir_calls()` (`fakes.rs:865`); `cache_dir` is the `ProjectRepository` trait method
-  (`fakes.rs:948`), not a fake accessor. Fixed.
+  `cache_dir_calls()` (`fakes.rs:865`); `cache_dir` is the trait method, declared at
+  `crates/application/src/storage_ports.rs:132` (trait `:94`), implemented on the fake at
+  `fakes.rs:948` — the inherent accessor is `cache_dir_calls()`, and calling the trait method
+  `cache_dir` on the fake also logs a call. Fixed.
 - **Step 3 §6 — `History::{begin_gesture, end_gesture, in_gesture}`.** `History` exists but is
   `pub(crate)`, not exported, and its methods are `pub(crate)`; `SessionHandler::begin_gesture`/
   `end_gesture` are `pub(super)` and `SessionHandler` has no `in_gesture`. Fixed to the real names
