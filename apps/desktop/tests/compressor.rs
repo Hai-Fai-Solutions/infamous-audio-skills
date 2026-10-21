@@ -1,9 +1,13 @@
 //! The bundled compressor, hosted and tuned: the milestone's chain, end to end.
 //!
 //! The test packages the first-party compressor the way `cargo xtask dist` does, points the
-//! app at that folder and drives the real thing through `Application::execute`: list the
-//! plugin, install and enable it, add it as an effect, read its real parameters, change one
-//! and undo the change as a single step.
+//! app at that folder and drives the real thing through the app's own path: the pump asks
+//! the catalogue for its plugins, the user installs and enables the compressor, adds it as
+//! an effect, reads its real parameters, changes one and undoes the change as a single step.
+//!
+//! The rack's header is read from the same model the window reads, so the "+ Infamous
+//! Compressor" button of the window is proven here: the header offers the plugins that are
+//! enabled, and nothing else.
 //!
 //! Everything the test touches lies below its own temporary folder: the settings, the logs,
 //! the crash ledger and the installed plugins. The user's home is never written to.
@@ -14,9 +18,12 @@ use std::path::Path;
 use std::process::Command as Process;
 
 use infamous_application::{Command, EffectParam, Event, PluginInfo, PluginOrigin, PluginStatus};
-use infamous_desktop::bootstrap::{Options, Runtime, build};
+use infamous_desktop::bootstrap::{Options, build};
+use infamous_desktop::model::AppModel;
 use infamous_desktop::paths::Paths;
-use infamous_domain::{ChainTarget, EffectKind, PluginId, ProjectName, SlotId};
+use infamous_desktop::pump::{Pump, SystemClock};
+use infamous_desktop::rack::{EffectChoice, rack_header};
+use infamous_domain::{AppSettings, ChainTarget, EffectKind, PluginId, ProjectName, SlotId};
 use infamous_units::SampleRate;
 
 /// The compressor's CLAP id.
@@ -64,9 +71,9 @@ fn package_plugins(out: &Path) -> Result<(), String> {
 }
 
 /// The plugins the catalogue lists.
-fn plugins(rt: &mut Runtime) -> Vec<PluginInfo> {
-    let events = rt
-        .execute(Command::ListPlugins)
+fn plugins(pump: &mut Pump) -> Vec<PluginInfo> {
+    let events = pump
+        .run_with_events(Command::ListPlugins)
         .expect("the plugins are listed");
     events
         .iter()
@@ -78,9 +85,9 @@ fn plugins(rt: &mut Runtime) -> Vec<PluginInfo> {
 }
 
 /// The parameters the engine reports for a slot.
-fn params_of(rt: &mut Runtime, slot: SlotId) -> Vec<EffectParam> {
-    let events = rt
-        .execute(Command::GetEffectParams(slot))
+fn params_of(pump: &mut Pump, slot: SlotId) -> Vec<EffectParam> {
+    let events = pump
+        .run_with_events(Command::GetEffectParams(slot))
         .expect("the parameters are reported");
     events
         .iter()
@@ -114,7 +121,7 @@ fn the_bundled_compressor_can_be_hosted_and_tuned() {
         bundled.display()
     );
 
-    let mut rt = build(Options {
+    let rt = build(Options {
         paths: Paths::under(root.path()),
         fake_audio: true,
         allow_third_party_override: None,
@@ -122,44 +129,71 @@ fn the_bundled_compressor_can_be_hosted_and_tuned() {
     })
     .unwrap();
 
-    // The catalogue lists the bundled compressor.
-    let listed = plugins(&mut rt);
-    let compressor = listed
+    // The app asks the catalogue for its plugins when it starts, so the model knows them
+    // before the first frame: the rack can offer the enabled ones right away.
+    let mut pump = Pump::new(
+        rt,
+        AppModel::new(AppSettings::default()),
+        Box::new(SystemClock),
+    );
+    let known = pump.model().plugins.clone();
+    let compressor = known
         .iter()
         .find(|plugin| plugin.id.0 == COMPRESSOR)
-        .unwrap_or_else(|| panic!("the compressor is not listed: {listed:?}"));
+        .unwrap_or_else(|| panic!("the app does not know the compressor: {known:?}"));
     assert_eq!(compressor.origin, PluginOrigin::FirstParty);
     assert!(!compressor.name.is_empty(), "the compressor has a name");
+    assert_eq!(
+        compressor.status,
+        PluginStatus::Available,
+        "the compressor is not installed yet"
+    );
+    // The rack offers nothing while the compressor is not enabled.
+    assert!(
+        rack_header(pump.model()).effects.is_empty(),
+        "a plugin that is not enabled is not offered"
+    );
 
     // It is not enabled yet: install the bundled copy and enable it.
-    if compressor.status != PluginStatus::Enabled {
-        rt.execute(Command::InstallPlugin(compressor.id.clone()))
-            .expect("the bundled compressor can be installed");
-        rt.execute(Command::SetPluginEnabled {
-            id: compressor.id.clone(),
-            enabled: true,
-        })
-        .expect("the installed compressor can be enabled");
-    }
-    let listed = plugins(&mut rt);
+    let id = compressor.id.clone();
+    pump.run_with_events(Command::InstallPlugin(id.clone()))
+        .expect("the bundled compressor can be installed");
+    pump.run_with_events(Command::SetPluginEnabled {
+        id: id.clone(),
+        enabled: true,
+    })
+    .expect("the installed compressor can be enabled");
+    let listed = plugins(&mut pump);
     let compressor = listed
         .iter()
         .find(|plugin| plugin.id.0 == COMPRESSOR)
         .unwrap_or_else(|| panic!("the compressor is not listed: {listed:?}"));
     assert_eq!(compressor.status, PluginStatus::Enabled, "{compressor:?}");
 
+    // The rack's header now offers the compressor: the window draws a
+    // "+ Infamous Compressor" button that adds it to the chain.
+    let header = rack_header(pump.model());
+    assert_eq!(
+        header.effects,
+        vec![EffectChoice {
+            kind: EffectKind::clap(&PluginId(COMPRESSOR.to_owned())),
+            title: compressor.name.clone(),
+        }],
+        "the header offers the enabled compressor: {header:?}"
+    );
+
     // A project, and the compressor on its master chain.
     let parent = root.path().join("projects");
     std::fs::create_dir_all(&parent).unwrap();
-    rt.execute(Command::NewProject {
+    pump.run_with_events(Command::NewProject {
         name: ProjectName::new("Mix").unwrap(),
         parent: parent.clone(),
         sample_rate: SampleRate(48_000),
     })
     .expect("the project is created");
 
-    let events = rt
-        .execute(Command::AddEffect {
+    let events = pump
+        .run_with_events(Command::AddEffect {
             target: ChainTarget::Master,
             kind: EffectKind::clap(&PluginId(COMPRESSOR.to_owned())),
             index: None,
@@ -192,7 +226,7 @@ fn the_bundled_compressor_can_be_hosted_and_tuned() {
     // would not scale with skewed ranges), and the engine copies the CLAP values as they
     // are (`ClapControl::describe`). So what the application sends, and what the project
     // stores, are the normalized ones.
-    let params = params_of(&mut rt, slot);
+    let params = params_of(&mut pump, slot);
     let threshold = named(&params, "Threshold");
     let ratio = named(&params, "Ratio");
     let attack = named(&params, "Attack");
@@ -219,8 +253,8 @@ fn the_bundled_compressor_can_be_hosted_and_tuned() {
     assert_eq!(release.text, "100.0 ms", "the release's default");
 
     // The engine accepts a new value, and it comes back changed.
-    let events = rt
-        .execute(Command::SetEffectParam {
+    let events = pump
+        .run_with_events(Command::SetEffectParam {
             slot,
             param: threshold.id,
             value: 0.25,
@@ -234,7 +268,7 @@ fn the_bundled_compressor_can_be_hosted_and_tuned() {
         )),
         "the change was reported: {events:?}"
     );
-    let after = params_of(&mut rt, slot);
+    let after = params_of(&mut pump, slot);
     let changed = named(&after, "Threshold");
     assert!(
         (changed.value - 0.25).abs() < 0.001,
@@ -247,7 +281,7 @@ fn the_bundled_compressor_can_be_hosted_and_tuned() {
 
     // The project records the value under the parameter's slot key: the normalized one,
     // like every other value the application handles.
-    rt.execute(Command::SaveProject)
+    pump.run_with_events(Command::SaveProject)
         .expect("the project is saved");
     let project_file = parent.join("Mix.infamous/project.json");
     let json: serde_json::Value =
@@ -259,21 +293,32 @@ fn the_bundled_compressor_can_be_hosted_and_tuned() {
     );
 
     // A gesture is one undo step: the value before it comes back.
-    rt.execute(Command::BeginGesture).unwrap();
-    rt.execute(Command::SetEffectParam {
+    pump.run_with_events(Command::BeginGesture).unwrap();
+    pump.run_with_events(Command::SetEffectParam {
         slot,
         param: threshold.id,
         value: 0.75,
     })
     .unwrap();
-    rt.execute(Command::EndGesture).unwrap();
-    rt.execute(Command::Undo)
+    pump.run_with_events(Command::EndGesture).unwrap();
+    pump.run_with_events(Command::Undo)
         .expect("the gesture is one undo step");
-    let after = params_of(&mut rt, slot);
+    let after = params_of(&mut pump, slot);
     assert!(
         (named(&after, "Threshold").value - 0.25).abs() < 0.001,
         "the undo restored the value of before the gesture: {after:?}"
     );
 
-    rt.shutdown();
+    // A plugin that is switched off is not offered by the rack any more.
+    pump.run_with_events(Command::SetPluginEnabled {
+        id: id.clone(),
+        enabled: false,
+    })
+    .expect("the compressor can be switched off");
+    assert!(
+        rack_header(pump.model()).effects.is_empty(),
+        "a plugin that is switched off is not offered"
+    );
+
+    pump.into_runtime().shutdown();
 }
