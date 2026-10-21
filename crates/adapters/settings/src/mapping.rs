@@ -1,8 +1,10 @@
 //! Pure mapping between a TOML table and [`AppSettings`].
 //!
 //! The mapping never fails: a key of the wrong type falls back to its default and produces a
-//! warning that names it, and the values the domain rejects are sanitized by
-//! [`AppSettings::sanitized`]. Keys the file has and this version does not know are ignored.
+//! warning that names it, a section that is not a table falls back to the defaults of that
+//! section and produces a warning that names the section, and the values the domain rejects
+//! are sanitized by [`AppSettings::sanitized`]. Keys the file has and this version does not
+//! know are ignored.
 
 use std::path::PathBuf;
 
@@ -10,8 +12,28 @@ use infamous_domain::{AppSettings, ExportFormat, ExportMode, SettingsWarning};
 use toml::{Table, Value};
 
 /// The named section of the file, if it is one.
-fn section<'a>(table: &'a Table, name: &str) -> Option<&'a Table> {
-    table.get(name).and_then(Value::as_table)
+///
+/// A key that is not a table (`audio = 5` instead of `[audio]`) is a mistake the user must
+/// hear about: the section falls back to its defaults and a warning names it. Without the
+/// warning the whole section would disappear without a word.
+fn section<'a>(
+    table: &'a Table,
+    name: &'static str,
+    warnings: &mut Vec<SettingsWarning>,
+) -> Option<&'a Table> {
+    let value = table.get(name)?;
+    match value.as_table() {
+        Some(section) => Some(section),
+        None => {
+            warnings.push(SettingsWarning {
+                field: name,
+                message: format!(
+                    "{value} is not a table; the defaults of the {name} section are used"
+                ),
+            });
+            None
+        }
+    }
 }
 
 /// Reads a typed key; a present key of the wrong type produces a warning and `None`.
@@ -47,7 +69,7 @@ pub(crate) fn read(table: &Table) -> (AppSettings, Vec<SettingsWarning>) {
     let mut warnings: Vec<SettingsWarning> = Vec::new();
     let mut settings = AppSettings::default();
 
-    let audio = section(table, "audio");
+    let audio = section(table, "audio", &mut warnings);
     if let Some(value) = pick(
         audio,
         "audio.buffer_frames",
@@ -63,7 +85,7 @@ pub(crate) fn read(table: &Table) -> (AppSettings, Vec<SettingsWarning>) {
         settings.audio.device = Some(value);
     }
 
-    let export = section(table, "export");
+    let export = section(table, "export", &mut warnings);
     if let Some(value) = pick(export, "export.mode", "mode", &mut warnings, |v| {
         match v.as_str()? {
             "loudness" => Some(ExportMode::Loudness),
@@ -105,8 +127,9 @@ pub(crate) fn read(table: &Table) -> (AppSettings, Vec<SettingsWarning>) {
         settings.export.format = value;
     }
 
+    let plugins = section(table, "plugins", &mut warnings);
     if let Some(value) = pick(
-        section(table, "plugins"),
+        plugins,
         "plugins.allow_third_party",
         "allow_third_party",
         &mut warnings,
@@ -114,8 +137,9 @@ pub(crate) fn read(table: &Table) -> (AppSettings, Vec<SettingsWarning>) {
     ) {
         settings.plugins.allow_third_party = value;
     }
+    let ui = section(table, "ui", &mut warnings);
     if let Some(value) = pick(
-        section(table, "ui"),
+        ui,
         "ui.light_theme",
         "light_theme",
         &mut warnings,
@@ -124,7 +148,7 @@ pub(crate) fn read(table: &Table) -> (AppSettings, Vec<SettingsWarning>) {
         settings.ui.light_theme = value;
     }
 
-    let projects = section(table, "projects");
+    let projects = section(table, "projects", &mut warnings);
     if let Some(value) = pick(projects, "projects_dir", "dir", &mut warnings, |v| {
         v.as_str().map(PathBuf::from)
     }) {
@@ -310,6 +334,52 @@ mod tests {
             ]
         );
         assert_eq!(s, AppSettings::default());
+    }
+
+    /// A section that is not a table (`audio = 5` instead of `[audio]`) is a mistake the
+    /// user must hear about: the section falls back to its defaults, and a warning names
+    /// it. Without the warning the whole section would disappear silently.
+    #[test]
+    fn a_section_that_is_not_a_table_warns_and_uses_the_defaults() {
+        let (s, w) = read(&parse("audio = 5\n"));
+        assert_eq!(s, AppSettings::default());
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(w[0].field, "audio");
+        assert!(w[0].message.contains("audio"), "{:?}", w[0]);
+    }
+
+    /// The other sections are still read, and the broken one produces no key warnings of
+    /// its own: one warning for the section is enough.
+    #[test]
+    fn a_section_of_the_wrong_type_does_not_hide_the_other_sections() {
+        let (s, w) = read(&parse(
+            r#"
+            audio = 5
+            [export]
+            mode = "peak"
+            "#,
+        ));
+        assert_eq!(s.export.mode, ExportMode::Peak);
+        assert_eq!(s.audio.buffer_frames, 256);
+        assert_eq!(w.len(), 1, "{w:?}");
+        assert_eq!(w[0].field, "audio");
+    }
+
+    /// Every known section is checked: a wrong type anywhere is reported.
+    #[test]
+    fn every_section_of_the_wrong_type_is_reported() {
+        let (s, w) = read(&parse(
+            r#"
+            audio = 5
+            export = "loudness"
+            plugins = true
+            ui = 1.5
+            projects = []
+            "#,
+        ));
+        assert_eq!(s, AppSettings::default());
+        let fields: Vec<_> = w.iter().map(|x| x.field).collect();
+        assert_eq!(fields, ["audio", "export", "plugins", "ui", "projects"]);
     }
 
     #[test]
