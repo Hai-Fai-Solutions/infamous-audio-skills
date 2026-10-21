@@ -358,6 +358,17 @@ Expected: PASS (11 tests).
 
 ```sh
 mise run rs-check
-git add crates/dsp
+git add crates/dsp Cargo.lock
 git commit -m "feat(dsp): a peak pyramid for waveforms — outer-peak stereo fold, clamped, four times coarser per level"
 ```
+
+## Plan notes (fixed 2026-10-20 with the code)
+
+- The Step 1 snippet shows `#[cfg(test)] mod tests` at the top of `peaks.rs`; in the final
+  file it must be at the **end**: `clippy::items_after_test_module` is in `clippy::all`
+  (deny), so no item may follow the test module.
+- `cargo fmt` (no `rustfmt.toml`, default width) reflows a few of the snippet's long lines;
+  rustfmt output is authoritative over the snippet's layout.
+- Step 5's staging command is `git add crates/dsp Cargo.lock`: adding `thiserror` to
+  `crates/dsp/Cargo.toml` changes `Cargo.lock` (the `infamous-dsp` entry gains the
+  dependency), and leaving it out would commit a manifest that disagrees with the lock.
