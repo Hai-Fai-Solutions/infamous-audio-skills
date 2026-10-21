@@ -22,6 +22,9 @@ tokio = { workspace = true, features = ["io-util"] }
 # Only the tests need the domain: the production code never names a domain type.
 infamous-domain.workspace = true
 tempfile.workspace = true
+# The tests wait for the server's answer with a deadline: a line the server cannot
+# read must still be answered, and a silent server must fail the test, not hang it.
+tokio = { workspace = true, features = ["time"] }
 
 [lints]
 workspace = true

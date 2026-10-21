@@ -59,6 +59,8 @@ enum Parsed {
     Ignore,
     /// The line is JSON but not a message: the client gets an "invalid request" error.
     Invalid,
+    /// The line is JSON that cannot be read: the client gets a "parse error".
+    Broken,
 }
 
 /// Writes the queued lines to the output, one line at a time.
@@ -194,8 +196,17 @@ where
         match serde_json::from_slice::<RxJsonRpcMessage<RoleServer>>(line) {
             Ok(message) => Parsed::Message(Box::new(message)),
             Err(error) => match error.classify() {
-                // Not JSON at all: the SDK ignores such a line, and so do we.
-                Category::Syntax | Category::Eof => Parsed::Ignore,
+                // The parser could not read the line. A line that is not JSON at all is
+                // ignored (the SDK ignores such a line, and so do we), but a line that
+                // IS JSON and cannot be read is a request the client is waiting for:
+                // it is answered with a parse error.
+                Category::Syntax | Category::Eof => {
+                    if is_json(line) {
+                        Parsed::Broken
+                    } else {
+                        Parsed::Ignore
+                    }
+                }
                 // JSON, but not a message of this protocol.
                 Category::Data | Category::Io => {
                     if looks_like_a_notification(line) {
@@ -243,6 +254,61 @@ fn strip_byte_order_mark(line: &[u8]) -> &[u8] {
 /// The line without the carriage return of a CRLF ending.
 fn strip_carriage_return(line: &[u8]) -> &[u8] {
     line.strip_suffix(b"\r").unwrap_or(line)
+}
+
+/// The nesting depth at which the JSON parser gives up.
+///
+/// `serde_json` reads a document that nests 127 levels deep and refuses a deeper one.
+/// The limit here is lower, so that a line that is too deep is recognised before the
+/// parser is asked to read it.
+const MAX_JSON_DEPTH: usize = 100;
+
+/// True when the line is JSON, even though it could not be read as a message.
+///
+/// Only a line that is not JSON at all may be ignored in silence: a line that is JSON
+/// but broken — a byte that is not UTF-8, or a nesting deeper than the parser's limit
+/// — is a request the client is waiting for, so it must be answered.
+fn is_json(line: &[u8]) -> bool {
+    // JSON text is UTF-8. The bytes that are not are replaced, so that a line with one
+    // broken byte is still read: the line is JSON, only one character is not.
+    let text = String::from_utf8_lossy(line);
+    if nests_too_deeply(&text) {
+        // The parser would give up on the depth, but the line is JSON: it is answered.
+        return true;
+    }
+    serde_json::from_str::<serde_json::Value>(&text).is_ok()
+}
+
+/// True when the line nests deeper than the JSON parser can read.
+///
+/// The brackets inside a string do not count: the line is scanned the way JSON is read.
+fn nests_too_deeply(text: &str) -> bool {
+    let mut depth = 0usize;
+    let mut deepest = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for byte in text.bytes() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'[' | b'{' => {
+                depth += 1;
+                deepest = deepest.max(depth);
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    deepest > MAX_JSON_DEPTH
 }
 
 /// True when the line looks like a notification of another protocol: it has a method
@@ -294,6 +360,14 @@ where
                     Parsed::Invalid => {
                         self.answer(ErrorData::invalid_request("Invalid request", None));
                     }
+                    Parsed::Broken => {
+                        // The line is JSON that could not be read: the client waits for
+                        // an answer, so it gets a parse error.
+                        self.answer(ErrorData::parse_error(
+                            "the request is not valid JSON",
+                            None,
+                        ));
+                    }
                 },
             }
         }
@@ -342,6 +416,21 @@ mod tests {
     async fn read_reply(client_out: &mut BufReader<tokio::io::DuplexStream>) -> Value {
         let mut line = String::new();
         client_out.read_line(&mut line).await.unwrap();
+        assert!(!line.is_empty(), "the server answered");
+        serde_json::from_str(&line).unwrap()
+    }
+
+    /// The next line the client reads from the server, but not forever: a server that
+    /// stays silent must fail the test instead of hanging it.
+    async fn read_reply_within(
+        client_out: &mut BufReader<tokio::io::DuplexStream>,
+        limit: std::time::Duration,
+    ) -> Value {
+        let mut line = String::new();
+        tokio::time::timeout(limit, client_out.read_line(&mut line))
+            .await
+            .expect("the server answered within the deadline")
+            .unwrap();
         assert!(!line.is_empty(), "the server answered");
         serde_json::from_str(&line).unwrap()
     }
@@ -412,6 +501,65 @@ mod tests {
         transport.send(reply(43)).await.unwrap();
         let line = read_reply(&mut client_out).await;
         assert_eq!(line["id"], 43, "{line}");
+    }
+
+    /// A line that is JSON but that the parser cannot read is a request the client is
+    /// waiting for: it is answered with a parse error, not dropped in silence.
+    #[tokio::test]
+    async fn a_request_with_an_invalid_utf8_byte_is_answered_with_a_parse_error() {
+        let (mut client_in, mut client_out, mut transport) = pipes();
+        // The argument holds a byte that is not UTF-8: the line is JSON, but the
+        // parser cannot read it.
+        let mut line = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"app_status","arguments":{"note":""#
+            .to_vec();
+        line.push(0xff);
+        line.extend_from_slice(br#""}}}"#);
+        line.push(b'\n');
+        client_in.write_all(&line).await.unwrap();
+        client_in
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n")
+            .await
+            .unwrap();
+        let message = transport.receive().await.unwrap();
+        assert!(matches!(
+            message,
+            RxJsonRpcMessage::<RoleServer>::Request(_)
+        ));
+        // The service answers the ping; the answer to the broken line comes first.
+        transport.send(reply(43)).await.unwrap();
+        let answer = read_reply_within(&mut client_out, std::time::Duration::from_secs(5)).await;
+        assert_eq!(answer["error"]["code"], -32700, "{answer}");
+        assert!(
+            answer.get("id").is_none(),
+            "the request could not be read, so there is no id to answer: {answer}"
+        );
+    }
+
+    /// The same, for a request that nests deeper than the JSON parser reads.
+    #[tokio::test]
+    async fn a_request_nested_too_deeply_is_answered_with_a_parse_error() {
+        let (mut client_in, mut client_out, mut transport) = pipes();
+        let line = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{{\"name\":\"app_status\",\"arguments\":{{\"deep\":{}}}}}}}\n",
+            "[".repeat(2000) + &"]".repeat(2000)
+        );
+        client_in.write_all(line.as_bytes()).await.unwrap();
+        client_in
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n")
+            .await
+            .unwrap();
+        let message = transport.receive().await.unwrap();
+        assert!(matches!(
+            message,
+            RxJsonRpcMessage::<RoleServer>::Request(_)
+        ));
+        transport.send(reply(44)).await.unwrap();
+        let answer = read_reply_within(&mut client_out, std::time::Duration::from_secs(5)).await;
+        assert_eq!(answer["error"]["code"], -32700, "{answer}");
+        assert!(
+            answer.get("id").is_none(),
+            "the request could not be read, so there is no id to answer: {answer}"
+        );
     }
 
     #[tokio::test]
