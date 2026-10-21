@@ -1,0 +1,32 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5GAH11N95ZB19AR68YQZWD3",
+  "strategy": "manual-commit",
+  "branch": "feat/waveform-editor",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/ui-kit/assets/themes/widgets.css",
+    "crates/ui-kit/src/gui/mod.rs",
+    "crates/ui-kit/src/gui/text_field.rs",
+    "crates/ui-kit/src/input/mod.rs",
+    "crates/ui-kit/src/input/text.rs",
+    "crates/ui-kit/tests/theme_contract.rs",
+    "docs/superpowers/plans/2026-10-20-waveform-editor/task-17-text-field.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  }
+}
