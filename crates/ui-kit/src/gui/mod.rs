@@ -10,6 +10,7 @@ mod slider;
 mod sync;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+mod text_field;
 mod theme;
 mod toggle;
 
@@ -29,5 +30,6 @@ pub use panel::{PanelIssue, param_panel};
 pub use selector::{Selector, SelectorEvent};
 pub use slider::{SliderEvent, SliderLabels, SliderSignals, SliderTrack, labeled_slider};
 pub use sync::{SCROLL_IDLE, SYNC_INTERVAL, SyncTick, TaskId, Ticker, start_sync};
+pub use text_field::{TextField, TextFieldFocus, TextFieldModifiers};
 pub use theme::{ThemeError, ThemeEvent, ThemeManager, install};
 pub use toggle::Toggle;

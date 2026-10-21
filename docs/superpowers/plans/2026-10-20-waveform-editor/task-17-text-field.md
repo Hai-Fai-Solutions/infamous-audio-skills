@@ -14,6 +14,10 @@ its keyboard shortcuts while the user types (Review Focus 7).
 - Create: `crates/ui-kit/src/gui/text_field.rs`
 - Modify: `crates/ui-kit/src/input/mod.rs`, `crates/ui-kit/src/gui/mod.rs`
 - Modify: `crates/ui-kit/assets/themes/widgets.css`
+- Modify: `crates/ui-kit/tests/theme_contract.rs` — its `view_classes()` file list is hard-coded;
+  `src/gui/text_field.rs` must be added to it or `every_ui_class_selector_is_set_by_a_view_and_
+  every_view_class_has_a_rule` fails on `.text-field-box` ("styled by widgets.css but set by no
+  view"). The plan did not list this file.
 
 **Interfaces:**
 - Produces:
@@ -22,7 +26,12 @@ its keyboard shortcuts while the user types (Review Focus 7).
     it differs from the initial one and is not blank after trimming; then the draft's initial value
     becomes it), `cancel(&mut self) -> String` (the initial value), `text() -> &str`
   - `gui::TextField::new(cx, value: Signal<String>, max_chars: usize) -> Handle<TextField>` — element `text-field`
-  - `Handle<TextField>::on_commit(F) where F: Fn(&mut EventContext, String) + 'static`
+  - `gui::TextFieldModifiers::on_commit(F) where F: Fn(&mut EventContext, String) + 'static`,
+    implemented for `Handle<TextField>` and exported with the widget. (The task originally said
+    `Handle<TextField>::on_commit` as an inherent method — that is an `E0116` orphan-rule error:
+    `Handle` is `vizia_core`'s type and only that crate may extend it directly. A local trait is
+    the established pattern — `gui::dial.rs` does it with `DialModifiers` — and the call site,
+    `TextField::new(…).on_commit(…)`, is unchanged.)
   - `gui::TextFieldFocus(pub bool)` — emitted upward when the field gains (`true`) or loses (`false`) keyboard focus
 
 - [ ] **Step 1: Write the failing tests**
@@ -110,21 +119,27 @@ mod tests {
             .entity();
         h.set_bounds(e, BoundingBox { x: 0.0, y: 0.0, w: 120.0, h: 24.0 });
         h.click_at(10.0, 10.0);
-        h.send(e, TextEvent::SelectAll);
-        h.send(e, WindowEvent::CharInput('X'));
-        h.send(e, WindowEvent::KeyDown(Code::Enter, None));
+        h.route(WindowEvent::CharInput('X'));
+        h.route(WindowEvent::KeyDown(Code::Enter, None));
         assert_eq!(committed.borrow().as_slice(), &["X".to_owned()]);
         h.click_at(10.0, 10.0);
-        h.send(e, WindowEvent::CharInput('Y'));
-        h.send(e, WindowEvent::KeyDown(Code::Escape, None));
+        h.route(WindowEvent::CharInput('Y'));
+        h.route(WindowEvent::KeyDown(Code::Escape, None));
         assert_eq!(committed.borrow().len(), 1, "Esc commits nothing");
     }
 }
 ```
 
-(Use the event names the inventory records for selecting all, typing a character and pressing a
-key in a `Textbox`; if a key does not reach the textbox through `send`, route it with
-`Harness::route` and say so.)
+(Original snippet used `h.send(e, …)` — corrected: `Harness::send` delivers with
+`Propagation::Direct` **to the target only**, so `send(e, …)` stops at the field and never
+reaches its child `Textbox`; `Harness::route` runs the window event through the manager's
+pre-processing, which retargets `CharInput`/`KeyDown` at the focused view (`event_manager.rs`
+`meta.target = cx.focused`) exactly like the real window backend. `TextEvent::SelectAll` is not
+a `WindowEvent` and cannot be routed at all — and it is unnecessary: focusing the box emits
+`TextEvent::StartEdit`, which selects all the text (`textbox.rs:1482`). A third test,
+`typing_space_and_delete_edits_text_and_keeps_the_focus_report`, pins review focus 7 at the
+widget: Delete deletes the selection, a space types a space, the undo key changes nothing,
+nothing commits, and the focus report stays `true` the whole time.)
 
 - [ ] **Step 2: Run the tests to see them fail**
 
@@ -178,20 +193,27 @@ impl TextDraft {
 }
 ```
 
-`gui/text_field.rs`: a `View` holding `RefCell<TextDraft>`, the `value` signal and an optional
+`gui/text_field.rs`: a `View` holding the `TextDraft`, the `value` signal and an optional
 commit callback. `new` builds a `Textbox` over an internal `Signal<String>` mirroring the draft
 (class `text-field-box`), wired as:
-- `on_edit(text)` → `draft.edit(&text)`;
-- `on_submit(text, _)` → `draft.edit(&text)`, then `if let Some(t) = draft.commit() { callback(cx, t) }`
-  (Vizia submits on Enter **and** on focus loss, so both commit);
-- `on_cancel` → `let t = draft.cancel();` set the mirror signal to `t`;
+- `on_edit(cx, text)` → `draft.edit(&text)`;
+- `on_submit(cx, text, _)` → `draft.edit(&text)`, then `if let Some(t) = draft.commit() { callback(cx, t) }`
+  (the real signature is `Fn(&mut EventContext, T, bool)` — `cx` first, the parsed `T` (`String`
+  here), then the `enter` flag; inventory §3 — and Vizia submits on Enter **and** on focus loss,
+  so both commit);
+- `on_cancel(cx)` → `let t = draft.cancel();` set the mirror signal to `t`;
 - a `Binding` on `value` resets the draft to the new value when the app changes it from outside
   (an undo of a rename).
-Focus: the inventory section 3 names how focus in/out is visible; on each change emit
+Focus: the inventory section 3 names how focus in/out is visible — `FocusIn`/`FocusOut` are
+delivered **straight** to the box (`emit_to` → `Propagation::Direct`, so a parent never sees
+them) and become the bubbling `TextEvent::StartEdit`/`EndEdit` the box emits with `cx.emit`
+(`Propagation::Up`). The field listens for those two, and on each *transition* emits
 `TextFieldFocus(true|false)` with `cx.emit`. The callbacks Vizia takes must be `Send + Sync`
 (textbox.rs:1004-1036): forward them as events to the `TextField` itself
 (`cx.emit(FieldMsg::Submitted(text))`) and run the non-`Send` commit callback in
-`TextField::event`.
+`TextField::event`. One behaviour beyond the sketch: a click aimed at the field's frame (not
+at the box) hands focus and `StartEdit` to the box — without it, a click anywhere but the box
+itself would do nothing (`MouseDown` on a non-focusable frame leaves focus where it was).
 
 `widgets.css`:
 
@@ -201,7 +223,7 @@ text-field .text-field-box {
     color: var(--ui-text);
     border-width: 1px;
     border-color: var(--ui-tick);
-    border-radius: 3px;
+    corner-radius: 3px;
     height: 22px;
 }
 
@@ -209,6 +231,11 @@ text-field .text-field-box:focus {
     border-color: var(--ui-focus);
 }
 ```
+
+(The snippet originally said `border-radius: 3px` — corrected: `vizia_style` has no
+`border-radius` property (`crates/vizia_style/src/property.rs` registers `corner-radius` at
+`:99`, which is what the rest of `widgets.css` uses), so the declaration would have been
+dropped and the rule would round nothing.)
 
 - [ ] **Step 4: Run the tests**
 
@@ -219,6 +246,10 @@ Expected: PASS.
 
 ```sh
 mise run rs-check
-git add crates/ui-kit
+git add crates/ui-kit docs/superpowers/plans/2026-10-20-waveform-editor/task-17-text-field.md
 git commit -m "feat(ui-kit): a one-line text field that commits on Enter, cancels on Esc and reports its focus"
 ```
+
+(The `docs/…task-17…` path is in the commit because this file was corrected in it — shared
+constraints: "Where a task file and the real code disagree, the task file is wrong: fix it in
+the same commit as the code".)

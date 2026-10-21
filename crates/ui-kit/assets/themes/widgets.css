@@ -283,3 +283,18 @@
     min-width: 72px;
     text-align: center;
 }
+
+/* Text field: the inner box of `text-field` (the element carries the frame rules a
+   composition root may add; only colours live here, from the tokens). */
+text-field .text-field-box {
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    border-width: 1px;
+    border-color: var(--ui-tick);
+    corner-radius: 3px;
+    height: 22px;
+}
+
+text-field .text-field-box:focus {
+    border-color: var(--ui-focus);
+}
