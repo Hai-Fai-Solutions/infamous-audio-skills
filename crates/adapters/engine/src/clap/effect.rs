@@ -1,6 +1,5 @@
 //! The audio-thread half of a hosted plugin.
 
-use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -209,16 +208,19 @@ enum BlockViolation {
     ChannelMismatch,
 }
 
-impl fmt::Display for BlockViolation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl BlockViolation {
+    /// The name of the violation.
+    ///
+    /// A static string: the assertion that names the violation sits on the audio
+    /// thread, and the audio thread must not allocate — not even to report a bug
+    /// it found (B7). The name is therefore built only in the failing branch, and
+    /// building it costs nothing.
+    fn message(self) -> &'static str {
         match self {
-            Self::TooManyFrames => write!(
-                f,
-                "the engine must never hand a hosted plugin more than {MAX_FRAMES} frames"
-            ),
-            Self::ChannelMismatch => {
-                write!(f, "a hosted plugin is built for a fixed channel layout")
+            Self::TooManyFrames => {
+                "the engine must never hand a hosted plugin more frames than it prepared"
             }
+            Self::ChannelMismatch => "a hosted plugin is built for a fixed channel layout",
         }
     }
 }
@@ -257,10 +259,12 @@ impl AudioEffect for ClapEffect {
         // Debug builds stop where the bug can be seen. Release builds pass the block through
         // untouched (never a truncated block) and count the violation, so a splitting bug in the
         // engine is reported as a plugin failure instead of a plugin that quietly stopped (M2).
+        // The message names the violation only in the failing branch, and it names it with a
+        // static string: the audio thread must not allocate, not even in a debug build (B7).
         debug_assert!(
             violation.is_none(),
             "{}",
-            violation.map_or_else(String::new, |v| v.to_string())
+            violation.map_or("", BlockViolation::message)
         );
         if violation.is_some() {
             self.flags.failures.fetch_add(1, Ordering::Relaxed);
@@ -336,14 +340,29 @@ mod tests {
         );
         assert!(
             BlockViolation::TooManyFrames
-                .to_string()
-                .contains("the engine must never hand a hosted plugin more than")
+                .message()
+                .contains("the engine must never hand a hosted plugin more")
         );
         assert!(
             BlockViolation::ChannelMismatch
-                .to_string()
+                .message()
                 .contains("a hosted plugin is built for a fixed channel layout")
         );
+    }
+
+    /// The debug assertion that guards the block contract sits on the audio thread, so
+    /// naming the violation must not allocate: the name is a static string, and it is
+    /// built only in the failing branch (B7).
+    #[test]
+    fn naming_the_violation_allocates_nothing() {
+        use assert_no_alloc::assert_no_alloc;
+
+        assert_no_alloc(|| {
+            let too_many: &'static str = BlockViolation::TooManyFrames.message();
+            let mismatch: &'static str = BlockViolation::ChannelMismatch.message();
+            assert!(too_many.contains("more"));
+            assert!(mismatch.contains("channel layout"));
+        });
     }
 
     /// The flush decision: queued host changes flush as before; a plugin's own request flushes

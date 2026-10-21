@@ -70,6 +70,25 @@ fn processing_with_parameter_changes_never_allocates() {
     }
 }
 
+/// The block contract is guarded by a debug assertion on the audio thread: a
+/// valid block reaches that assertion in a debug build, and the block must not
+/// allocate to get there (B7).
+#[test]
+fn the_block_contract_assertion_does_not_allocate() {
+    let CreatedEffect {
+        mut effect,
+        control: _,
+    } = create(COMPRESSOR_ID, 2);
+    let (mut left, mut right) = (vec![0.5_f32; 256], vec![-0.5_f32; 256]);
+    // The first block starts the plugin (activation work belongs outside the guard).
+    effect.process(&mut [&mut left, &mut right]);
+    assert_no_alloc(|| {
+        for _ in 0..10 {
+            effect.process(&mut [&mut left, &mut right]);
+        }
+    });
+}
+
 #[test]
 fn a_failing_plugin_does_not_allocate_either() {
     let CreatedEffect {
