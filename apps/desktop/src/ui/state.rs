@@ -322,17 +322,9 @@ impl EffectIo for Ui {
 
 /// What the rack's header shows.
 ///
-/// The header is rebuilt when this changes: the chain it shows, the name of that chain
-/// and the effects that may be added to it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RackHeader {
-    /// The chain the rack shows.
-    pub target: RackTarget,
-    /// What the chain is called.
-    pub title: String,
-    /// The effects that may be added to it.
-    pub effects: Vec<EffectChoice>,
-}
+/// The type lives in [`crate::rack`], next to the rule that fills it: the header is a
+/// pure function of the model, so the window and the tests read the same thing.
+pub use crate::rack::RackHeader;
 
 /// What the rack's parameter panel shows.
 ///

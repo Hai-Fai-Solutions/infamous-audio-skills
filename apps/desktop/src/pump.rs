@@ -87,8 +87,13 @@ pub struct Pump {
 
 impl Pump {
     /// A pump over the given runtime and model.
+    ///
+    /// The pump asks the application for the plugin catalogue right away: the model
+    /// must know which plugins exist **before the first frame**, because the rack
+    /// offers the plugins that are enabled — a user who starts the app must be able to
+    /// add the compressor without opening the plugin manager first.
     pub fn new(runtime: Runtime, model: AppModel, clock: Box<dyn Clock>) -> Self {
-        Self {
+        let mut pump = Self {
             runtime,
             model,
             clock,
@@ -96,7 +101,11 @@ impl Pump {
             last_autosave: None,
             last_status: None,
             last_error: None,
-        }
+        };
+        // The catalogue is asked for once, here: the answer reaches the model through
+        // the same path as every other command.
+        pump.run(Command::ListPlugins);
+        pump
     }
 
     /// One tick of the heartbeat.

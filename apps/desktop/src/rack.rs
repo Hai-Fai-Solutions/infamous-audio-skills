@@ -79,6 +79,34 @@ pub fn available_effects(model: &AppModel) -> Vec<EffectChoice> {
     choices
 }
 
+/// What the rack's header shows.
+///
+/// The header is rebuilt when this changes: the chain it shows, the name of that chain
+/// and the effects that may be added to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RackHeader {
+    /// The chain the rack shows.
+    pub target: RackTarget,
+    /// What the chain is called.
+    pub title: String,
+    /// The effects that may be added to it.
+    pub effects: Vec<EffectChoice>,
+}
+
+/// What the rack's header shows for the model as it stands.
+///
+/// This is a **pure function of the model**, so the window's own rule can be tested
+/// without a window: the rack offers exactly the plugins that are enabled, and the
+/// header is the same whether it is drawn by the window or read by a test.
+pub fn rack_header(model: &AppModel) -> RackHeader {
+    let target = rack_target(model);
+    RackHeader {
+        target,
+        title: target_title(model, target),
+        effects: available_effects(model),
+    }
+}
+
 /// One line of the rack.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotRow {
@@ -520,6 +548,67 @@ mod tests {
             available_effects(&model())[0].kind,
             EffectKind("clap:a".into())
         );
+    }
+
+    /// The header is what the rack shows, and the window reads it from here: the rule
+    /// is a pure function of the model, so the "+ effect" button of the window is the
+    /// same as the list this test reads.
+    #[test]
+    fn the_header_offers_the_plugins_that_are_enabled() {
+        let mut m = AppModel::new(Default::default());
+        // The catalogue the app was told about: the compressor ships with the app and
+        // is not installed yet, another plugin is installed but switched off.
+        m.apply(&Event::PluginsListed(vec![
+            info(
+                "com.hai-fai.infamous.compressor",
+                "Infamous Compressor",
+                PluginStatus::Available,
+            ),
+            info("com.example.other", "Other", PluginStatus::Disabled),
+        ]));
+        // Nothing is offered while no plugin is enabled.
+        assert!(
+            rack_header(&m).effects.is_empty(),
+            "a plugin that is not enabled is not offered: {:?}",
+            rack_header(&m).effects
+        );
+        // The compressor is installed and enabled: the rack offers it.
+        let id = PluginId("com.hai-fai.infamous.compressor".into());
+        m.apply(&Event::PluginInstalled(id.clone()));
+        m.apply(&Event::PluginEnabledChanged {
+            id: id.clone(),
+            enabled: true,
+        });
+        assert_eq!(
+            rack_header(&m).effects,
+            vec![EffectChoice {
+                kind: EffectKind("clap:com.hai-fai.infamous.compressor".into()),
+                title: "Infamous Compressor".into(),
+            }],
+            "the enabled plugin is offered"
+        );
+        // A plugin that is switched off is not offered any more.
+        m.apply(&Event::PluginEnabledChanged {
+            id: id.clone(),
+            enabled: false,
+        });
+        assert!(
+            rack_header(&m).effects.is_empty(),
+            "a plugin that is switched off is not offered"
+        );
+    }
+
+    /// The header names the chain it shows, and the window draws that name.
+    #[test]
+    fn the_header_names_the_chain_it_shows() {
+        let mut m = model();
+        let header = rack_header(&m);
+        assert_eq!(header.target, RackTarget::Master);
+        assert_eq!(header.title, "Master");
+        m.select_stem(Some(StemId(1)));
+        let header = rack_header(&m);
+        assert_eq!(header.target, RackTarget::Stem(StemId(1)));
+        assert_eq!(header.title, "kick");
     }
 
     #[test]

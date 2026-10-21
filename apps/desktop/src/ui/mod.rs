@@ -47,7 +47,7 @@ use crate::pump::{Pump, SystemClock};
 use crate::rack::{EffectChoice, RackTarget, SlotRow};
 use crate::shortcuts::{self, Chord, KeyName, UiAction};
 
-use state::{LegacyReportView, RackHeader, RackPanel, Signals, Ui};
+use state::{LegacyReportView, RackPanel, Signals, Ui};
 
 /// The stylesheet of the shell.
 ///
@@ -352,11 +352,20 @@ impl Shell {
         {
             self.ui.send(command);
         }
-        self.refresh(cx);
+        // The heartbeat changes the views, so the window must be redrawn: without the
+        // redraw the new state stays on the screen's old picture until the user does
+        // something, and the rack's "+ effect" button would never appear.
+        if self.refresh(cx) {
+            cx.needs_redraw();
+        }
     }
 
     /// Writes the model into the signals the views read.
-    fn refresh(&self, cx: &mut EventContext) {
+    ///
+    /// Answers whether anything really changed: the heartbeat runs thirty times a
+    /// second, and the window is only redrawn when there is something new to show.
+    fn refresh(&self, cx: &mut EventContext) -> bool {
+        let mut changed = false;
         // An autosave that is newer than the stored project is taken out of the model and
         // kept in a signal: the panel shows it until the user decides.
         if let Some(path) = self.ui.take_recovery_offer() {
@@ -364,6 +373,7 @@ impl Shell {
             if self.signals.screen.get() == Screen::None {
                 self.signals.screen.set(Screen::Recovery);
             }
+            changed = true;
         }
         let (
             status,
@@ -422,13 +432,10 @@ impl Shell {
                 None => "infamous-audio".to_owned(),
             };
             // The rack: the chain of the selected stem (or the master), its rows and the
-            // parameters of the slot the user picked.
+            // parameters of the slot the user picked. The header is the rule of
+            // `crate::rack`, so the window and the tests read the same thing.
             let target = crate::rack::rack_target(model);
-            let rack_header = RackHeader {
-                target,
-                title: crate::rack::target_title(model, target),
-                effects: crate::rack::available_effects(model),
-            };
+            let rack_header = crate::rack::rack_header(model);
             let rack_rows = crate::rack::rack_rows(model, target);
             let rack_panel = model.selected_slot.and_then(|slot| {
                 let row = crate::rack::find_row(model, target, slot)?;
@@ -466,56 +473,92 @@ impl Shell {
             )
         });
 
-        self.signals.status.set(status);
-        self.signals.has_status.set(has_status);
-        self.signals.severity.set(severity.to_owned());
-        self.signals.jobs.set(jobs);
-        self.signals.dsp.set(dsp);
-        self.signals.project.set(project);
+        // Every signal is written only when its value really changed: the views rebuild
+        // themselves when the answer changes, and the heartbeat runs 30 times a second.
+        if self.signals.status.get() != status {
+            self.signals.status.set(status);
+            changed = true;
+        }
+        if self.signals.has_status.get() != has_status {
+            self.signals.has_status.set(has_status);
+            changed = true;
+        }
+        if self.signals.severity.get() != severity {
+            self.signals.severity.set(severity.to_owned());
+            changed = true;
+        }
+        if self.signals.jobs.get() != jobs {
+            self.signals.jobs.set(jobs);
+            changed = true;
+        }
+        if self.signals.dsp.get() != dsp {
+            self.signals.dsp.set(dsp);
+            changed = true;
+        }
+        if self.signals.project.get() != project {
+            self.signals.project.set(project);
+            changed = true;
+        }
         // The controls are written only when they really changed: the views rebuild
         // themselves when the answer changes, and the heartbeat runs 30 times a second.
         if self.signals.controls.get() != controls {
             self.signals.controls.set(controls);
+            changed = true;
         }
-        self.signals.transport_time.set(transport_time);
-        self.signals.transport_playing.set(transport_playing);
+        if self.signals.transport_time.get() != transport_time {
+            self.signals.transport_time.set(transport_time);
+            changed = true;
+        }
+        if self.signals.transport_playing.get() != transport_playing {
+            self.signals.transport_playing.set(transport_playing);
+            changed = true;
+        }
         // The strips of the mixer are written only when the structure of the project
         // really changed: the mixer rebuilds its strips when the list changes, and the
         // heartbeat runs 30 times a second.
         if self.signals.strips.get() != strips {
             self.signals.strips.set(strips);
+            changed = true;
         }
         if self.signals.selected_stem.get() != selected_stem {
             self.signals.selected_stem.set(selected_stem);
+            changed = true;
         }
         // The rack's own lists are written only when they really changed: the rack
         // rebuilds its rows and its panel when they do, and a drag must not replace the
         // widget under the pointer.
         if self.signals.rack_header.get() != rack_header {
             self.signals.rack_header.set(rack_header);
+            changed = true;
         }
         if self.signals.rack_rows.get() != rack_rows {
             self.signals.rack_rows.set(rack_rows);
+            changed = true;
         }
         if self.signals.rack_selected.get() != rack_selected {
             self.signals.rack_selected.set(rack_selected);
+            changed = true;
         }
         if self.signals.rack_panel.get() != rack_panel {
             self.signals.rack_panel.set(rack_panel);
+            changed = true;
         }
         // The plugin list is written only when it really changed: the panel rebuilds
         // its rows when it does, and the heartbeat runs 30 times a second.
         if self.signals.plugin_rows.get() != plugin_rows {
             self.signals.plugin_rows.set(plugin_rows);
+            changed = true;
         }
         if self.signals.allow_third_party.get() != allow_third_party {
             self.signals.allow_third_party.set(allow_third_party);
+            changed = true;
         }
         // The recent projects of the settings, and the live message under the name field
         // of the New-project panel.
         let recents = self.ui.with_model(flows::recent_projects);
         if self.signals.recents.get() != recents {
             self.signals.recents.set(recents);
+            changed = true;
         }
         // The report of the last import of an old project. It stays in the model until
         // the user dismisses it, and the status bar offers it for as long as it is
@@ -530,9 +573,11 @@ impl Shell {
         let has_report = report.is_some();
         if self.signals.legacy_report.get() != report {
             self.signals.legacy_report.set(report);
+            changed = true;
         }
         if self.signals.has_legacy_report.get() != has_report {
             self.signals.has_legacy_report.set(has_report);
+            changed = true;
         }
         // What the settings screen shows about its draft: the note about the settings
         // that need a restart and the folder the projects are created in. It is
@@ -541,6 +586,7 @@ impl Shell {
         let settings = self.ui.settings_view();
         if self.signals.settings.get() != settings {
             self.signals.settings.set(settings);
+            changed = true;
         }
         let name_error = NewProjectDraft {
             name: self.signals.draft_name.get(),
@@ -551,6 +597,7 @@ impl Shell {
         .unwrap_or_default();
         if self.signals.name_error.get() != name_error {
             self.signals.name_error.set(name_error);
+            changed = true;
         }
 
         // The colour of the status line follows the severity.
@@ -570,8 +617,10 @@ impl Shell {
         let mut last = self.title.borrow_mut();
         if *last != title {
             *last = title.clone();
+            changed = true;
             cx.emit(WindowEvent::SetTitle(title));
         }
+        changed
     }
 }
 
