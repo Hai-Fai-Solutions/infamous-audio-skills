@@ -132,6 +132,16 @@ impl Ui {
         &self.home
     }
 
+    /// Asks the catalogue for the plugins it knows.
+    ///
+    /// The model must know the plugins from the start: the rack offers the enabled
+    /// ones, and without this list the rack offers nothing and no effect can be
+    /// added at all. The plugin manager asks for the list again when it opens, so a
+    /// plugin that is enabled or installed later is offered as well.
+    pub fn list_plugins(&self) {
+        self.pump.borrow_mut().list_plugins();
+    }
+
     /// Sends a command; errors become the status line. Returns whether it succeeded.
     ///
     /// A project that was opened or created is **remembered in the recent list** here and
@@ -467,6 +477,11 @@ pub struct Signals {
     /// It changes only when the draft really changes, so the panel's texts are
     /// rewritten when the user edits something and not thirty times a second.
     pub settings: Signal<SettingsView>,
+    /// Whether a text field of the window is being edited.
+    ///
+    /// While it is, the keyboard belongs to the field: the app-level shortcuts do
+    /// not act, so that typing a name with a space does not start the transport.
+    pub editing_text: Signal<bool>,
 }
 
 impl Signals {
@@ -511,6 +526,7 @@ impl Signals {
             legacy_report: Signal::new(None),
             has_legacy_report: Signal::new(false),
             settings: Signal::new(SettingsView::default()),
+            editing_text: Signal::new(false),
         }
     }
 }

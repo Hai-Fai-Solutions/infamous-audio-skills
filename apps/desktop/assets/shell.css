@@ -396,9 +396,12 @@
     color: var(--ui-warn);
 }
 
+
 /* The plugin manager: a modal panel over the shell. */
 /* The scrim: it dims the shell and takes its clicks while the panel is open. */
 .plugin-scrim {
+    display: none;
+    pointer-events: none;
     position-type: absolute;
     width: 1s;
     height: 1s;
@@ -548,6 +551,8 @@
    They are modal panels over the shell, like the plugin manager. */
 /* The scrim: it dims the shell and takes its clicks while a panel is open. */
 .project-scrim {
+    display: none;
+    pointer-events: none;
     position-type: absolute;
     width: 1s;
     height: 1s;
@@ -682,6 +687,8 @@
    panels over the shell, like the project panels and the plugin manager. */
 /* The scrim: it dims the shell and takes its clicks while a panel is open. */
 .legacy-scrim {
+    display: none;
+    pointer-events: none;
     position-type: absolute;
     width: 1s;
     height: 1s;
@@ -798,6 +805,8 @@
    project panels. */
 /* The scrim: it dims the shell and takes its clicks while the panel is open. */
 .settings-scrim {
+    display: none;
+    pointer-events: none;
     position-type: absolute;
     width: 1s;
     height: 1s;
@@ -921,3 +930,12 @@
     height: auto;
 }
 
+
+/* The scrim of an open modal panel: it is drawn over the shell and it takes
+   the clicks, so that the shell behind it cannot be used. The class is set
+   while the panel is open; the rules above hide the scrim and let the
+   clicks through while it is closed. */
+.panel-scrim-open {
+    display: flex;
+    pointer-events: auto;
+}

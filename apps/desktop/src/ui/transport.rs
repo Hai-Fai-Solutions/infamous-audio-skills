@@ -35,55 +35,69 @@ use super::state::{Signals, Ui};
 pub fn build(cx: &mut Context, signals: Signals, ui: Ui) -> Handle<'_, VStack> {
     gui::panel(cx, "Transport", move |cx| {
         gui::row(cx, move |cx| {
-            Binding::new(cx, signals.controls, move |cx| {
-                let enabled = signals.controls.get().get(Control::Transport);
-                to_start(cx, enabled);
-                play_pause(cx, signals, enabled);
-                position(cx, signals);
-                seek(cx, ui.clone(), enabled);
-                loop_toggle(cx, ui.clone(), enabled);
-            });
+            // The controls are built once and follow the model's answer: a rebuilt
+            // button loses the click that started on it, and a rebuilt slider loses
+            // the drag that is on it.
+            // `disabled` is the other way round: the control is disabled when the
+            // model says its action is not possible.
+            let disabled = signals
+                .controls
+                .map(|controls| !controls.get(Control::Transport));
+            to_start(cx, disabled);
+            play_pause(cx, signals, disabled);
+            position(cx, signals);
+            seek(cx, ui.clone(), disabled);
+            loop_toggle(cx, ui.clone(), disabled);
         });
     })
     .class("transport")
 }
 
 /// The button that goes back to the start of the project.
-fn to_start(cx: &mut Context, enabled: bool) {
+fn to_start(cx: &mut Context, disabled: Memo<bool>) {
     // The symbol is drawn in the text font, not as an emoji: the shell has no
     // colours of its own.
-    let handle = Button::new(cx, |cx| Label::new(cx, "◀◀"))
-        .class("transport-button")
-        .name("To the start")
-        .disabled(!enabled);
-    let handle = if enabled {
-        handle
-    } else {
-        handle.class("shell-disabled")
+    let entity = {
+        let handle = Button::new(cx, |cx| Label::new(cx, "◀◀"))
+            .class("transport-button")
+            .name("To the start")
+            .disabled(disabled)
+            .on_press(|cx| {
+                cx.emit(ShellEvent::Action(UiAction::Run(Command::Seek(
+                    FrameCount(0),
+                ))));
+            });
+        handle.entity()
     };
-    handle.on_press(|cx| {
-        cx.emit(ShellEvent::Action(UiAction::Run(Command::Seek(
-            FrameCount(0),
-        ))));
-    });
+    dim_when_unusable(cx, disabled, entity);
 }
 
 /// The play/pause button: its label follows the transport's state.
-fn play_pause(cx: &mut Context, signals: Signals, enabled: bool) {
+fn play_pause(cx: &mut Context, signals: Signals, disabled: Memo<bool>) {
     let label = signals
         .transport_playing
         .map(|playing| if *playing { "⏸" } else { "▶" }.to_owned());
-    let handle = Button::new(cx, move |cx| Label::new(cx, label))
-        .class("transport-button")
-        .name("Play or pause")
-        .disabled(!enabled);
-    let handle = if enabled {
-        handle
-    } else {
-        handle.class("shell-disabled")
+    let entity = {
+        let handle = Button::new(cx, move |cx| Label::new(cx, label))
+            .class("transport-button")
+            .name("Play or pause")
+            .disabled(disabled)
+            .on_press(|cx| {
+                cx.emit(ShellEvent::Action(UiAction::TogglePlay));
+            });
+        handle.entity()
     };
-    handle.on_press(|cx| {
-        cx.emit(ShellEvent::Action(UiAction::TogglePlay));
+    dim_when_unusable(cx, disabled, entity);
+}
+
+/// Dims the control `entity` while the model says it cannot be used.
+fn dim_when_unusable(cx: &mut Context, disabled: Memo<bool>, entity: Entity) {
+    let dim = disabled;
+    Binding::new(cx, disabled, move |cx| {
+        let unusable = dim.get();
+        cx.with_current(entity, |cx| {
+            cx.toggle_class("shell-disabled", unusable);
+        });
     });
 }
 
@@ -93,7 +107,7 @@ fn position(cx: &mut Context, signals: Signals) {
 }
 
 /// The seek slider: it reads the playhead and sends `Seek`.
-fn seek(cx: &mut Context, ui: Ui, enabled: bool) {
+fn seek(cx: &mut Context, ui: Ui, disabled: Memo<bool>) {
     let send = Rc::new({
         let ui = ui.clone();
         move |command: Command| ui.send(command)
@@ -107,10 +121,9 @@ fn seek(cx: &mut Context, ui: Ui, enabled: bool) {
             let controller = Controller::new(Rc::new(binding)).on_error(report);
             let slider = labeled_slider(cx, controller, SliderLabels::default())
                 .class("transport-seek")
-                .disabled(!enabled);
-            if !enabled {
-                slider.class("shell-disabled");
-            }
+                .disabled(disabled);
+            let entity = slider.entity();
+            dim_when_unusable(cx, disabled, entity);
         }
         Err(error) => {
             tracing::error!(%error, "the seek slider cannot be built");
@@ -119,7 +132,7 @@ fn seek(cx: &mut Context, ui: Ui, enabled: bool) {
 }
 
 /// The loop toggle: it reads the loop state and sends the loop command.
-fn loop_toggle(cx: &mut Context, ui: Ui, enabled: bool) {
+fn loop_toggle(cx: &mut Context, ui: Ui, disabled: Memo<bool>) {
     let send = Rc::new({
         let ui = ui.clone();
         move |command: Command| ui.send(command)
@@ -138,10 +151,9 @@ fn loop_toggle(cx: &mut Context, ui: Ui, enabled: bool) {
     match LoopBinding::new(send, read) {
         Ok(binding) => {
             let controller = Controller::new(Rc::new(binding)).on_error(report);
-            let toggle = Toggle::new(cx, controller).disabled(!enabled);
-            if !enabled {
-                toggle.class("shell-disabled");
-            }
+            let toggle = Toggle::new(cx, controller).disabled(disabled);
+            let entity = toggle.entity();
+            dim_when_unusable(cx, disabled, entity);
         }
         Err(error) => {
             tracing::error!(%error, "the loop toggle cannot be built");

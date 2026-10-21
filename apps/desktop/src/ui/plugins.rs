@@ -28,13 +28,7 @@ use super::state::Signals;
 /// The scrim and the layer are children of the window's root, so that the layer covers
 /// the whole window and the panel is centred in it.
 pub fn build(cx: &mut Context, signals: Signals) {
-    // The scrim: it dims the shell and takes its clicks while the panel is open.
-    let open = Memo::new(move |_| signals.screen.get() == Screen::Plugins);
-    Element::new(cx)
-        .size(Stretch(1.0))
-        .position_type(PositionType::Absolute)
-        .class("plugin-scrim")
-        .display(open);
+    super::widgets::scrim(cx, signals, |screen| screen == Screen::Plugins).class("plugin-scrim");
 
     // The layer: it centres the panel over the window. It never takes a click itself
     // (only the panel does), so the shell stays usable while the panel is closed.

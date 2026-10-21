@@ -136,6 +136,15 @@ impl Pump {
         self.apply_all(&events);
     }
 
+    /// Asks the catalogue for the plugins it knows.
+    ///
+    /// The rack offers the enabled plugins, so the model must know them from the start
+    /// and not only after the plugin manager has been opened: without this list the rack
+    /// offers nothing and no effect can be added at all.
+    pub fn list_plugins(&mut self) -> bool {
+        self.run(Command::ListPlugins)
+    }
+
     /// Runs a command and applies what it produced to the model.
     ///
     /// This is the single place the views send commands through: a failed command becomes

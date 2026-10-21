@@ -15,7 +15,10 @@ use std::process::Command as Process;
 
 use infamous_application::{Command, EffectParam, Event, PluginInfo, PluginOrigin, PluginStatus};
 use infamous_desktop::bootstrap::{Options, Runtime, build};
+use infamous_desktop::model::AppModel;
 use infamous_desktop::paths::Paths;
+use infamous_desktop::pump::{Pump, SystemClock};
+use infamous_desktop::rack::available_effects;
 use infamous_domain::{ChainTarget, EffectKind, PluginId, ProjectName, SlotId};
 use infamous_units::SampleRate;
 
@@ -276,4 +279,67 @@ fn the_bundled_compressor_can_be_hosted_and_tuned() {
     );
 
     rt.shutdown();
+}
+
+/// The rack offers the enabled plugins, so the app must know them from the start.
+///
+/// The model only learns the catalogue's plugins when it is asked for them, and the
+/// app asked for them only when the plugin manager was opened: until then the rack
+/// offered nothing, and no effect could be added at all.
+#[test]
+fn the_app_asks_the_catalogue_for_its_plugins_and_the_rack_offers_the_enabled_ones() {
+    let root = tempfile::tempdir().unwrap();
+    let bundled = root.path().join("plugins");
+    std::fs::create_dir_all(&bundled).unwrap();
+    if let Err(reason) = package_plugins(&bundled) {
+        eprintln!("skipping the compressor test: {reason}");
+        return;
+    }
+
+    let rt = build(Options {
+        paths: Paths::under(root.path()),
+        fake_audio: true,
+        allow_third_party_override: None,
+        writer: None,
+    })
+    .unwrap();
+    let mut pump = Pump::new(rt, AppModel::new(Default::default()), Box::new(SystemClock));
+
+    // The model starts without plugins: it has not asked the catalogue yet.
+    assert!(
+        pump.model().plugins.is_empty(),
+        "the model starts without plugins"
+    );
+
+    // The app asks the catalogue when it starts.
+    assert!(pump.list_plugins(), "the catalogue answered");
+    let listed: Vec<PluginInfo> = pump.model().plugins.clone();
+    let compressor = listed
+        .iter()
+        .find(|plugin| plugin.id.0 == COMPRESSOR)
+        .unwrap_or_else(|| panic!("the compressor is not listed: {listed:?}"));
+    assert_eq!(compressor.origin, PluginOrigin::FirstParty);
+
+    // The rack offers the plugins that are enabled -- and only those.
+    if compressor.status != PluginStatus::Enabled {
+        assert!(
+            pump.run(Command::InstallPlugin(compressor.id.clone())),
+            "the bundled compressor can be installed"
+        );
+        assert!(
+            pump.run(Command::SetPluginEnabled {
+                id: compressor.id.clone(),
+                enabled: true,
+            }),
+            "the installed compressor can be enabled"
+        );
+        pump.list_plugins();
+    }
+    let offered = available_effects(pump.model());
+    assert!(
+        offered
+            .iter()
+            .any(|choice| choice.kind == EffectKind::clap(&PluginId(COMPRESSOR.to_owned()))),
+        "the rack offers the compressor: {offered:?}"
+    );
 }

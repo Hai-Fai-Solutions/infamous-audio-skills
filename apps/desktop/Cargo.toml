@@ -19,6 +19,9 @@ path = "src/main.rs"
 default = ["gui"]
 # The window, widgets and file dialogs. Off for headless tests and quick builds.
 gui = ["dep:vizia", "dep:rfd", "infamous-ui-kit/gui"]
+# The window's own tests: they drive the panels through the ui-kit's window-less
+# harness, so they need the harness (and the Vizia types it hands out).
+gui-tests = ["gui", "infamous-ui-kit/test-support"]
 
 [dependencies]
 anyhow.workspace = true

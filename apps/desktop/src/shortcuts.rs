@@ -67,11 +67,29 @@ pub enum UiAction {
     OpenLegacyImport,
 }
 
+impl UiAction {
+    /// Whether the action opens a modal dialog of the platform.
+    ///
+    /// A dialog takes the keyboard with it: the button that opened it must not stay
+    /// focused, or the next Space press would open the dialog again and the import
+    /// would run a second time.
+    pub fn opens_a_dialog(&self) -> bool {
+        matches!(self, UiAction::ImportStems | UiAction::ExportMix)
+    }
+}
+
 /// The action for `chord`, if any.
 ///
 /// The space bar is the only chord that depends on the model: it plays what is stopped
 /// and pauses what is playing. Everything else is a fixed table.
-pub fn action_for(chord: Chord, model: &AppModel) -> Option<UiAction> {
+///
+/// `editing_text` says whether a text field of the window is being edited. While it
+/// is, the keyboard belongs to the field: the app-level shortcuts do not act, so that
+/// typing a name with a space does not start the transport.
+pub fn action_for(chord: Chord, model: &AppModel, editing_text: bool) -> Option<UiAction> {
+    if editing_text {
+        return None;
+    }
     match (chord.code, chord.ctrl_or_cmd, chord.shift) {
         (KeyName::Space, false, false) => Some(UiAction::Run(toggle_play(model))),
         (KeyName::Z, true, false) => Some(UiAction::Run(Command::Undo)),
@@ -121,12 +139,12 @@ mod tests {
     fn space_toggles_play_and_pause_from_the_transport_state() {
         let mut m = AppModel::new(Default::default());
         assert_eq!(
-            action_for(plain(KeyName::Space), &m),
+            action_for(plain(KeyName::Space), &m, false),
             Some(UiAction::Run(Command::Play))
         );
         m.apply(&Event::Played);
         assert_eq!(
-            action_for(plain(KeyName::Space), &m),
+            action_for(plain(KeyName::Space), &m, false),
             Some(UiAction::Run(Command::Pause))
         );
     }
@@ -145,7 +163,7 @@ mod tests {
     fn undo_redo_and_save_use_the_platform_modifier() {
         let m = AppModel::new(Default::default());
         assert_eq!(
-            action_for(ctrl(KeyName::Z), &m),
+            action_for(ctrl(KeyName::Z), &m, false),
             Some(UiAction::Run(Command::Undo))
         );
         assert_eq!(
@@ -154,27 +172,31 @@ mod tests {
                     shift: true,
                     ..ctrl(KeyName::Z)
                 },
-                &m
+                &m,
+                false
             ),
             Some(UiAction::Run(Command::Redo))
         );
         assert_eq!(
-            action_for(ctrl(KeyName::Y), &m),
+            action_for(ctrl(KeyName::Y), &m, false),
             Some(UiAction::Run(Command::Redo))
         );
         assert_eq!(
-            action_for(ctrl(KeyName::S), &m),
+            action_for(ctrl(KeyName::S), &m, false),
             Some(UiAction::Run(Command::SaveProject))
         );
         assert_eq!(
-            action_for(ctrl(KeyName::O), &m),
+            action_for(ctrl(KeyName::O), &m, false),
             Some(UiAction::OpenProject)
         );
         assert_eq!(
-            action_for(ctrl(KeyName::I), &m),
+            action_for(ctrl(KeyName::I), &m, false),
             Some(UiAction::ImportStems)
         );
-        assert_eq!(action_for(ctrl(KeyName::N), &m), Some(UiAction::NewProject));
+        assert_eq!(
+            action_for(ctrl(KeyName::N), &m, false),
+            Some(UiAction::NewProject)
+        );
     }
 
     /// The settings screen has a shortcut of its own, so that it can be opened
@@ -183,27 +205,68 @@ mod tests {
     fn the_settings_screen_has_a_shortcut() {
         let m = AppModel::new(Default::default());
         assert_eq!(
-            action_for(ctrl(KeyName::Comma), &m),
+            action_for(ctrl(KeyName::Comma), &m, false),
             Some(UiAction::OpenSettings)
         );
-        assert_eq!(action_for(plain(KeyName::Comma), &m), None);
+        assert_eq!(action_for(plain(KeyName::Comma), &m, false), None);
     }
 
     #[test]
     fn letters_without_the_modifier_and_unknown_chords_do_nothing() {
         let m = AppModel::new(Default::default());
-        assert_eq!(action_for(plain(KeyName::Z), &m), None);
+        assert_eq!(action_for(plain(KeyName::Z), &m, false), None);
         assert_eq!(
             action_for(
                 Chord {
                     shift: true,
                     ..plain(KeyName::Space)
                 },
-                &m
+                &m,
+                false
             ),
             None
         );
-        assert_eq!(action_for(ctrl(KeyName::Space), &m), None);
+        assert_eq!(action_for(ctrl(KeyName::Space), &m, false), None);
+    }
+
+    /// **While a text field is being edited, the keyboard belongs to the field.**
+    ///
+    /// The space bar plays the transport, and the space bar is also a character the
+    /// user types: without this rule, typing a name with a space starts the playback.
+    #[test]
+    fn the_shortcuts_do_not_act_while_a_text_field_is_being_edited() {
+        let m = AppModel::new(Default::default());
+        for chord in [
+            plain(KeyName::Space),
+            ctrl(KeyName::Z),
+            ctrl(KeyName::S),
+            ctrl(KeyName::N),
+            ctrl(KeyName::Comma),
+        ] {
+            assert_eq!(
+                action_for(chord, &m, true),
+                None,
+                "the keyboard belongs to the text field: {chord:?}"
+            );
+        }
+    }
+
+    /// The actions that open a dialog of the platform are the two that ask the user
+    /// for files.
+    #[test]
+    fn the_actions_that_open_a_dialog_are_the_two_that_ask_for_files() {
+        assert!(UiAction::ImportStems.opens_a_dialog());
+        assert!(UiAction::ExportMix.opens_a_dialog());
+        for action in [
+            UiAction::NewProject,
+            UiAction::OpenProject,
+            UiAction::OpenPlugins,
+            UiAction::OpenSettings,
+            UiAction::OpenLegacyImport,
+            UiAction::TogglePlay,
+        ] {
+            assert!(!action.opens_a_dialog(), "{action:?}");
+        }
     }
 
     /// The chords the window binds and nothing else.
@@ -241,7 +304,7 @@ mod tests {
                         shift,
                     };
                     assert_eq!(
-                        action_for(chord, &m).is_some(),
+                        action_for(chord, &m, false).is_some(),
                         bound.contains(&(code, ctrl_or_cmd, shift)),
                         "{code:?} ctrl={ctrl_or_cmd} shift={shift}"
                     );
