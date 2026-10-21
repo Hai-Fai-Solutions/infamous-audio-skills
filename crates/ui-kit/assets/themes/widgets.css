@@ -283,3 +283,22 @@
     min-width: 72px;
     text-align: center;
 }
+
+/* Waveform */
+waveform {
+    color: var(--ui-wave);
+    background-color: var(--ui-panel);
+    height: 1s;
+}
+
+waveform.inaudible {
+    color: var(--ui-wave-dim);
+}
+
+waveform .waveform-note {
+    color: var(--ui-text-dim);
+    left: 1s;
+    right: 1s;
+    top: 1s;
+    bottom: 1s;
+}

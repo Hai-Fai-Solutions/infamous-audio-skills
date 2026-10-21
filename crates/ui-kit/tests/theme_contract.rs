@@ -318,8 +318,10 @@ fn each_token_file_declares_exactly_its_own_scope() {
 
 /// Classes `widgets.css` styles although no view sets them: the root theme classes come from
 /// `ThemeId::class()` at the window root. `ui-surface` is not here — `gui::install` sets it on the
-/// window root itself, so the view scan finds it like any other class.
-const STYLED_ELSEWHERE: [&str; 2] = ["ui-theme-dark", "ui-theme-light"];
+/// window root itself, so the view scan finds it like any other class. `inaudible` is here because
+/// the waveform's class is toggled by the *caller* (the desktop editor, Task 20) with
+/// `.toggle_class`, outside this crate, so the view scan cannot see it.
+const STYLED_ELSEWHERE: [&str; 3] = ["ui-theme-dark", "ui-theme-light", "inaudible"];
 
 /// View classes deliberately without a v1 rule; each is documented where the view sets it.
 const NO_V1_RULE: [&str; 1] = ["stepped"];
@@ -341,6 +343,7 @@ fn view_classes() -> Vec<String> {
         include_str!("../src/gui/testing.rs"),
         include_str!("../src/gui/theme.rs"),
         include_str!("../src/gui/toggle.rs"),
+        include_str!("../src/gui/waveform.rs"),
     ];
     let mut found = Vec::new();
     for file in files {

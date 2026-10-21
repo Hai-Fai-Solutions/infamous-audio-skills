@@ -153,4 +153,26 @@ mod tests {
         assert!((out[0].max - 900.0 / 32_767.0).abs() < 1e-4);
         assert!((out[0].min + 500.0 / 32_767.0).abs() < 1e-4);
     }
+
+    /// Bench note (spec section 5), measured not asserted: eight lanes of a 3-hour project
+    /// fitted to a 1920 px timeline must stay under 2 ms per redraw *in total*. Run once
+    /// with `cargo test --release -p infamous-ui-kit --no-default-features -- --ignored
+    /// --nocapture columns_for_eight`.
+    #[test]
+    #[ignore = "bench note: run with --release -- --ignored --nocapture"]
+    #[allow(clippy::print_stdout)]
+    fn columns_for_eight_lanes_at_1920_px_are_fast() {
+        let total = 48_000_u64 * 3 * 3_600;
+        let levels = flat(total, 100);
+        let viewport = Viewport::new(total, 1_920.0, 128.0);
+        let mut out = Vec::new();
+        let started = std::time::Instant::now();
+        for _ in 0..8 {
+            columns(&levels, &viewport, &mut out);
+        }
+        println!(
+            "8 lanes × 1920 px over a 3-hour source: {:?} (target: < 2 ms total)",
+            started.elapsed()
+        );
+    }
 }
