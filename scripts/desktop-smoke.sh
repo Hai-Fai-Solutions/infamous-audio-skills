@@ -82,6 +82,10 @@ allow_pattern="$(
 )"
 
 status=0
+# The app's own files (settings, logs, status) go below $data because of --data-dir; the
+# plugin layout — the crash ledger and the installed plugins — follows the platform's
+# folders, which the XDG variables point at $data as well. So the run touches nothing
+# outside its own temporary folder.
 case "$mode" in
 x11)
     need xvfb-run "the X11 smoke test needs Xvfb (Debian/Ubuntu: apt-get install xvfb; Arch: pacman -S xorg-server-xvfb)"
@@ -91,7 +95,7 @@ x11)
     # is what the app sees. (The old WINIT_UNIX_BACKEND variable was removed from
     # winit in 0.29.)
     unset WAYLAND_DISPLAY WAYLAND_SOCKET
-    xvfb-run -a -s "-screen 0 1280x800x24" timeout 20 "$bin" --smoke-test --fake-audio --data-dir "$data" 2>"$err" || status=$?
+    xvfb-run -a -s "-screen 0 1280x800x24" timeout 20 env HOME="$data" XDG_CONFIG_HOME="$data/config" XDG_DATA_HOME="$data/data" XDG_STATE_HOME="$data/state" "$bin" --smoke-test --fake-audio --data-dir "$data" 2>"$err" || status=$?
     ;;
 wayland)
     need weston "the Wayland smoke test needs weston (Debian/Ubuntu: apt-get install weston; Arch: pacman -S weston)"
@@ -117,7 +121,7 @@ wayland)
     # WAYLAND_DISPLAY points at weston's socket; DISPLAY is emptied so winit cannot
     # fall back to X11 behind our back.
     unset WAYLAND_SOCKET
-    WAYLAND_DISPLAY=smoke-0 DISPLAY= timeout 20 "$bin" --smoke-test --fake-audio --data-dir "$data" 2>"$err" || status=$?
+    WAYLAND_DISPLAY=smoke-0 DISPLAY= timeout 20 env HOME="$data" XDG_CONFIG_HOME="$data/config" XDG_DATA_HOME="$data/data" XDG_STATE_HOME="$data/state" "$bin" --smoke-test --fake-audio --data-dir "$data" 2>"$err" || status=$?
     ;;
 esac
 

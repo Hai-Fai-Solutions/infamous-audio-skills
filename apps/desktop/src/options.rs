@@ -56,12 +56,15 @@ impl Cli {
 
     /// The composition-root options.
     ///
-    /// `--data-dir` puts every file below one folder (what the tests and the CI smoke
-    /// test use); without it the platform's own folders are used.
+    /// `--data-dir` puts the app's own files (settings, logs, status) below one folder
+    /// (what the tests and the CI smoke test use); the plugin layout — the crash ledger
+    /// and the installed plugins — stays where the platform says, because the CLI shares
+    /// it with the app. Without `--data-dir` the platform's own folders are used.
     pub fn to_bootstrap(&self, os: &str, home: &Path, xdg: &XdgDirs, exe_dir: &Path) -> Options {
+        let platform = Paths::for_os(os, home, xdg, exe_dir);
         let paths = match &self.data_dir {
-            Some(root) => Paths::under(root),
-            None => Paths::for_os(os, home, xdg, exe_dir),
+            Some(root) => Paths::sandboxed(root, platform),
+            None => platform,
         };
         Options {
             paths,
@@ -103,6 +106,30 @@ mod tests {
             Some(Duration::from_secs(7))
         );
         assert!(Cli::try_parse_from(["x", "--seconds", "soon"]).is_err());
+    }
+
+    /// The plugin crash ledger is **shared state**: the desktop app and the CLI must open
+    /// the same file, or the app forgets what the CLI enabled (and what the app enabled
+    /// itself) and the CLI never sees the app's crash suspects.
+    ///
+    /// `--data-dir` sandboxes the app's **own** files — the settings, the logs and the
+    /// status snapshot, exactly as the flag says. It must **not** move the shared ledger
+    /// into the sandbox: a plugin that was enabled would then be forgotten as soon as the
+    /// app is started again, and the CLI would keep its own, empty ledger.
+    #[test]
+    fn the_data_dir_sandbox_does_not_move_the_shared_plugin_ledger() {
+        let cli = parse(&["--data-dir", "/tmp/t"]);
+        let options = cli.to_bootstrap(
+            "linux",
+            Path::new("/home/me"),
+            &Default::default(),
+            Path::new("/opt"),
+        );
+        assert_eq!(
+            options.paths.plugin_state_file,
+            Path::new("/home/me/.config/infamous-audio/plugins-state.json"),
+            "the sandbox moved the shared plugin ledger away from the platform's place"
+        );
     }
 
     #[test]

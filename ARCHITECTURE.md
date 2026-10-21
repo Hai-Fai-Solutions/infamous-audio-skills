@@ -246,5 +246,9 @@ On Linux `XDG_CONFIG_HOME` and `XDG_STATE_HOME` override the config and the stat
 `XDG_DATA_HOME` the folder of the installed plugins (only when they are absolute); macOS ignores
 them and uses its own library folders. The app and the CLI share the plugin ledger and the
 installed plugins, so a plugin the CLI installed is visible in the app.
-The desktop app's `--data-dir` puts every file below one folder instead (what the tests and the
-CI smoke test use); the bundled first-party plugins live next to the executable, in `plugins/`.
+The desktop app's `--data-dir` puts the app's **own** files (settings, logs, status snapshot)
+below one folder instead (what the tests and the CI smoke test use); the plugin crash ledger
+and the installed plugins stay where the platform says, because the CLI shares them with the
+app — a plugin that was enabled must still be enabled after a restart, and both binaries must
+see the same crash suspects. The bundled first-party plugins live next to the executable, in
+`plugins/`.
