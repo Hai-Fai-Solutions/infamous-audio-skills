@@ -58,6 +58,7 @@ impl<E: AudioEngine> SessionHandler<E> {
             target_lufs: request.target_lufs,
             ceiling_db: request.ceiling_db,
             block_frames: EXPORT_BLOCK_FRAMES,
+            loop_region: None,
         };
         let path = request.path.clone();
         let name = path

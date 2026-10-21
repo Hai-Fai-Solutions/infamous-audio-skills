@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use infamous_domain::{GraphSpec, StemId};
+use infamous_domain::{GraphSpec, LoopRegion, StemId};
 use infamous_dsp::FinalizeMode;
 use infamous_units::{FrameCount, SampleRate};
 
@@ -198,6 +198,8 @@ pub struct ExportJob {
     pub ceiling_db: f64,
     /// The processing block size.
     pub block_frames: u32,
+    /// Loop the voices over this region; `None` plays straight through.
+    pub loop_region: Option<LoopRegion>,
 }
 
 /// Renders the mix to a file.

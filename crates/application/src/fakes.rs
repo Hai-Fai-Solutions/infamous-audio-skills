@@ -684,6 +684,7 @@ impl SourceCache for FakeSourceCache {
 pub struct FakeRenderer {
     samples: Arc<Vec<f32>>,
     renders: Arc<AtomicUsize>,
+    loops: Arc<Mutex<Vec<Option<LoopRegion>>>>,
 }
 
 impl FakeRenderer {
@@ -692,12 +693,18 @@ impl FakeRenderer {
         Self {
             samples: Arc::new(interleaved_stereo),
             renders: Arc::new(AtomicUsize::new(0)),
+            loops: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     /// How many renders were started.
     pub fn renders(&self) -> usize {
         self.renders.load(Ordering::Relaxed)
+    }
+
+    /// The loop of every render, in order.
+    pub fn loops(&self) -> Vec<Option<LoopRegion>> {
+        locked(&self.loops).clone()
     }
 }
 
@@ -710,6 +717,7 @@ impl OfflineRenderer for FakeRenderer {
         progress: &mut dyn FnMut(FrameCount),
     ) -> Result<FrameCount, PortError> {
         self.renders.fetch_add(1, Ordering::Relaxed);
+        locked(&self.loops).push(request.loop_region);
         let block = request.block_frames.max(1) as usize * 2;
         let mut written = 0_u64;
         for chunk in self.samples.chunks(block) {

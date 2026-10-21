@@ -70,6 +70,7 @@ fn check_case(case: &str) {
         start: FrameCount(0),
         end: spec.length(),
         block_frames: 256,
+        loop_region: None,
     };
     engine
         .render(&request, &mut sink, &CancelToken::new(), &mut |_| {})

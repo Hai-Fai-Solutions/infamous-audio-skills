@@ -75,6 +75,7 @@ fn export_case(case: &str) {
         target_lufs: case_meta["target_lufs"].as_f64().unwrap(),
         ceiling_db: ceiling,
         block_frames: 512,
+        loop_region: None,
     };
     let outcome = RenderMix::new(&engine, &WavFileFactory)
         .run(&request, &CancelToken::new(), &mut |_, _| {})
