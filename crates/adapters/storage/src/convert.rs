@@ -332,6 +332,9 @@ fn parts_of(
         loop_region,
         next_stem_id: file.next_stem_id,
         next_slot_id: file.next_slot_id,
+        // The v1 file holds no regions; Task 11 fills them from the v2 file.
+        regions: Vec::new(),
+        next_region_id: 1,
     })
 }
 

@@ -12,7 +12,7 @@ leaves the project leaves every region's set. Stem names get the same rule as re
 - Modify: `crates/domain/src/project.rs` (struct, `new`, `from_graph`, `restore`, `parts`,
   `keep_ids_above`, `remove_stem`, `rename_stem`, new region methods, tests)
 - Modify: `crates/domain/src/lib.rs` (no new exports beyond Task 1 unless the compiler asks)
-- Modify: `crates/adapters/storage/src/convert.rs:307` — the `ProjectParts { … }` literal gets
+- Modify: `crates/adapters/storage/src/convert.rs:326` — the `ProjectParts { … }` literal gets
   `regions: Vec::new(), next_region_id: 1` (Task 11 fills them from the file)
 
 **Interfaces:**
@@ -427,7 +427,7 @@ impl Project {
 7. `remove_stem`: after removing the stem, `for region in &mut self.regions { region.stems.remove(&id); }`.
 8. `rename_stem`: `let name = display_name(&name)?; self.stem_mut(id)?.name = name;` — the
    `ProjectError::Name` `#[from]` makes `?` work.
-9. Fix `crates/adapters/storage/src/convert.rs:307` as listed under **Files**.
+9. Fix `crates/adapters/storage/src/convert.rs:326` as listed under **Files**.
 
 `FrameCount` must be `Ord` + `Default` for the code above (it is). If `ProjectError` is matched
 exhaustively anywhere (`rg "ProjectError::" crates apps`), add the new arms there.
