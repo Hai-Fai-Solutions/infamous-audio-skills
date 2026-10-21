@@ -101,7 +101,7 @@ other toolbar buttons stopped working entirely.
 *Fix:* the keyboard belongs to the focused widget; a dialog takes it with it and gives it back
 afterwards.
 
-### C3 — The rack offers no effects, so no plugin can be added — **fixed** (`e0f669d`)
+### C3 — The rack offers no effects, so no plugin can be added — **fixed** (`e0f669d`, `f5ec37c`)
 
 *Where:* `apps/desktop/src/ui/rack.rs` (the rack header), `apps/desktop/src/ui/mod.rs`.
 *What happens:* the model only learned the catalogue's plugins when the **plugin manager** was
@@ -109,7 +109,13 @@ opened, so the rack header showed only "Master" — there was no "+ Infamous Com
 `AddEffect` could never be sent. The milestone's headline feature was unreachable through the UI
 even though the command path worked (the headless test drives the commands directly).
 *Trigger:* install and enable the compressor, close the plugin manager, look at the rack.
-*Fix:* the app asks the catalogue for its plugins at start-up.
+*Fix:* two defects, both found by running the app. **The app never asked the catalogue** — the
+model learned the plugins only when the plugin manager was opened, so the rack offered nothing on any
+fresh start; the app now asks at start-up. And **the window was never redrawn** when the heartbeat
+changed the views: Vizia only draws when something is in the window's redraw list, and the heartbeat
+never asked for one, so the new state stayed invisible until the user clicked something. The header's
+rule now lives in the headless module (`crate::rack::rack_header`), so the window and the tests read
+the same thing.
 
 ## 3. Should-fix findings — fixed or recorded
 
@@ -125,9 +131,9 @@ even though the command path worked (the headless test drives the commands direc
 | B3 | The 30 Hz tick did blocking file I/O (an `fsync` for the autosave and for the status snapshot), so a slow disk froze the window. | `apps/desktop/src/pump.rs` | **fixed** (`89a19b3`) — the tick only arms the writes; a writer thread does them. |
 | B4 | The 30 Hz tick could block on the engine: the device recovery opened the audio device and rebuilt plugin instances inside the tick. | `adapters/engine/src/engine.rs` (`poll`) | **fixed** (`cebd4fa`) — `poll` reports the loss and arms the recovery; a `Command::RecoverDevice` carries it out, still on the main thread. |
 | C4 | The mixer fader ignored the pointer: a drag did nothing and a click set an inverted value. | `crates/ui-kit/src/gui/slider.rs`, `apps/desktop/src/ui/mixer.rs` | **fixed** (`ff1f538`) — the slider's fill and thumb were hoverable, so the pointer landed on the thumb and the track never saw the press; they are no longer hoverable and the slider answers only the events addressed to it. |
-| C5 | The mixer did not scroll: with 51 stems only 3 were visible and the strips overlapped the master strip. | `apps/desktop/src/ui/mixer.rs` | **fixed** — see the commit in the log below. |
+| C5 | The mixer did not scroll: with 51 stems only 3 were visible and the strips overlapped the master strip. | `apps/desktop/src/ui/mixer.rs` | **fixed** (`802baff`) — the strips live in a `ScrollView` that scrolls sideways, the master strip stands beside it and is always in sight. |
 | C6 | Space played the transport while a name was being typed in a text field. | `apps/desktop/src/ui/mod.rs` | **fixed** (`8869d72`, with C2). |
-| C7 | The app burned a third of a core with a project open. | the 30 Hz heartbeat, the mixer rebuild | **fixed** — see the commit in the log below. |
+| C7 | The app burned a third of a core with a project open. | the 30 Hz heartbeat, the mixer rebuild | **fixed** (`c313cca`) — the heartbeat writes a signal only when its value really changed. The idle window went from 62 % to 3.5 % of a core, and a 51-stem project from ~100 % to 23 % (the rest is Vizia delivering the 30 Hz sync tick to the mixer's views; the tick's own work is 0.3 ms). |
 | C8 | Toolbar buttons lost clicks when they were rebuilt: the press and the release landed on two different views, so *New*, *Export* and *Import* needed a second click. | `apps/desktop/src/ui/toolbar.rs` | **fixed** (`7daad94`) — the buttons are built once and *bind* the answer. |
 | C9 | A plugin that was enabled was off again after a restart. | `apps/desktop/src/paths.rs` (`Paths::under`) | **fixed** (`17eb9de`) — the `--data-dir` sandbox moved the **shared** plugin crash ledger into the app's own directory, so the app and the CLI wrote two different ledgers. The sandbox now moves only the app's own files. |
 | C10 | The legacy-import panel's "Choose old project…" button was not clickable (the hit test landed on the next button). | `apps/desktop/src/ui/legacy.rs` | **fixed** (`a669b22`, with C1 — the same scrim, not the row geometry). |
