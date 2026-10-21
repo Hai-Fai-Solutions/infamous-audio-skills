@@ -33,22 +33,32 @@ use super::ShellEvent;
 use super::state::{Signals, Ui};
 
 /// Builds the mixer panel.
+///
+/// The strips of the stems live in a region that **scrolls sideways**: a project may
+/// hold more stems than the mixer can show, and a stem whose strip is clipped away is a
+/// stem the user cannot mix. The master strip stands beside that region, so it is always
+/// in sight.
 pub fn build(cx: &mut Context, signals: Signals, ui: Ui) -> Handle<'_, VStack> {
     gui::panel(cx, "Mixer", move |cx| {
         // The master strip is always there; it does not belong to the strips of the stems.
         let master = ui.clone();
         gui::row(cx, move |cx| {
-            // The strips of the stems: rebuilt when the structure of the project changes.
-            Binding::new(cx, signals.strips, move |cx| {
-                let strips = signals.strips.get();
-                let ui = ui.clone();
-                gui::row(cx, move |cx| {
-                    for strip in strips {
-                        strip_view(cx, strip, &ui, signals.selected_stem);
-                    }
-                })
-                .class("mixer-strips");
-            });
+            // The strips of the stems: rebuilt when the structure of the project changes,
+            // and scrolled sideways when there are more of them than the mixer can show.
+            let strips_ui = ui.clone();
+            ScrollView::new(cx, move |cx| {
+                Binding::new(cx, signals.strips, move |cx| {
+                    let strips = signals.strips.get();
+                    let ui = strips_ui.clone();
+                    gui::row(cx, move |cx| {
+                        for strip in strips {
+                            strip_view(cx, strip, &ui, signals.selected_stem);
+                        }
+                    })
+                    .class("mixer-strips");
+                });
+            })
+            .class("mixer-scroll");
             master_strip(cx, &master);
         })
         .class("mixer-row");
@@ -240,4 +250,153 @@ fn report(failure: &BindingFailure) {
         ui.error.type = %failure.error,
         "the mixer could not follow the widget"
     );
+}
+
+#[cfg(all(test, feature = "gui-tests"))]
+mod tests {
+    use std::path::Path;
+    use std::rc::Rc;
+
+    use infamous_ui_kit::gui::testing::Harness;
+
+    use super::*;
+    use crate::bootstrap::Options;
+    use crate::dialogs::NativeDialogs;
+    use crate::model::AppModel;
+    use crate::paths::Paths;
+    use crate::pump::{Pump, SystemClock};
+
+    /// The stylesheet of the shell.
+    const SHELL_CSS: &str = include_str!("../../assets/shell.css");
+
+    /// A harness with the shell's stylesheet.
+    fn shell() -> Harness {
+        let mut harness = Harness::new();
+        assert!(
+            harness.cx().add_stylesheet(SHELL_CSS).is_ok(),
+            "the shell's stylesheet parses"
+        );
+        harness
+    }
+
+    /// The app the mixer talks to: a fake audio device and no project.
+    fn app(root: &Path) -> Ui {
+        let runtime = crate::bootstrap::build(Options {
+            paths: Paths::under(root),
+            fake_audio: true,
+            allow_third_party_override: None,
+            writer: None,
+        })
+        .expect("the app builds");
+        Ui::new(
+            Pump::new(
+                runtime,
+                AppModel::new(Default::default()),
+                Box::new(SystemClock),
+            ),
+            Rc::new(NativeDialogs::new()),
+            root.to_path_buf(),
+        )
+    }
+
+    /// Every entity in the subtree of `entity` that carries `class`.
+    fn with_class(harness: &mut Harness, entity: Entity, class: &str) -> Vec<Entity> {
+        EventContext::new_with_current(harness.cx(), entity).get_entities_by_class(class)
+    }
+
+    /// The strips of `count` stems.
+    fn strips(count: usize) -> Vec<StripKey> {
+        (0..count)
+            .map(|number| StripKey {
+                id: StemId(number as u32 + 1),
+                name: format!("stem {number}"),
+                ready: false,
+                inserts: Vec::new(),
+            })
+            .collect()
+    }
+
+    /// The mixer, with `count` stems in it.
+    fn mixer(harness: &mut Harness, root: &Path, count: usize) -> Entity {
+        let signals = Signals::new();
+        signals.strips.set(strips(count));
+        build(harness.cx(), signals, app(root)).entity()
+    }
+
+    /// **Every stem of the mixer has a strip, and every strip can be reached.**
+    ///
+    /// The strips of the stems live in a region that scrolls sideways: a project may
+    /// hold more stems than the mixer can show, and a strip that is clipped away and
+    /// cannot be scrolled to is a stem the user cannot mix at all.
+    #[test]
+    fn the_strips_of_the_stems_live_in_a_region_that_scrolls() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = shell();
+        let mixer = mixer(&mut harness, root.path(), 51);
+
+        let scroll = with_class(&mut harness, mixer, "mixer-scroll");
+        assert_eq!(scroll.len(), 1, "the mixer has one scrolling region");
+        let scroll = scroll[0];
+
+        assert_eq!(
+            with_class(&mut harness, scroll, "strip").len(),
+            51,
+            "every stem has its strip inside the scrolling region"
+        );
+        assert!(
+            !with_class(&mut harness, mixer, "thumb").is_empty(),
+            "the region that holds the strips has a scrollbar, so the strips can be scrolled to"
+        );
+    }
+
+    /// **The master strip stays beside the strips, not among them.**
+    ///
+    /// The master strip is the one the user cannot do without: it must stay visible and
+    /// it must not be one of the strips that scroll away.
+    #[test]
+    fn the_master_strip_stays_beside_the_scrolling_strips() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = shell();
+        let mixer = mixer(&mut harness, root.path(), 51);
+
+        let master = with_class(&mut harness, mixer, "strip-master");
+        assert_eq!(master.len(), 1, "the mixer has one master strip");
+        assert!(
+            with_class(&mut harness, master[0], "mixer-scroll").is_empty(),
+            "the master strip must not be inside the scrolling region"
+        );
+
+        let scroll = with_class(&mut harness, mixer, "mixer-scroll");
+        assert_eq!(scroll.len(), 1, "the mixer has one scrolling region");
+        assert!(
+            with_class(&mut harness, scroll[0], "strip-master").is_empty(),
+            "the master strip must not scroll away with the stems"
+        );
+    }
+
+    /// **The strips are wider than the region that shows them.**
+    ///
+    /// This is the rule the layout has to keep: a strip that does not fit is not a
+    /// strip that is lost — the region that holds the strips scrolls sideways, so every
+    /// stem of the project stays reachable.
+    #[test]
+    fn the_strips_do_not_fit_in_the_region_that_shows_them() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = shell();
+        let mixer = mixer(&mut harness, root.path(), 51);
+        harness.backend.process_style_updates();
+        harness.backend.process_visual_updates();
+
+        let scroll = with_class(&mut harness, mixer, "mixer-scroll");
+        let strips = with_class(&mut harness, mixer, "mixer-strips");
+        assert_eq!(scroll.len(), 1, "the mixer has one scrolling region");
+        assert_eq!(strips.len(), 1, "the mixer has one row of strips");
+        let region = harness.backend.cache().get_bounds(scroll[0]);
+        let row = harness.backend.cache().get_bounds(strips[0]);
+        assert!(
+            row.w > region.w,
+            "the strips ({row:?}) must be wider than the region that shows them ({region:?}): \
+             a strip that does not fit has to be scrollable to"
+        );
+    }
 }

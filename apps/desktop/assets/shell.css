@@ -197,6 +197,32 @@
     width: auto;
     height: 1s;
 }
+/* The region the strips of the stems live in. It scrolls sideways: a project may hold
+   more stems than the mixer can show, and a stem whose strip is clipped away and cannot
+   be scrolled to is a stem the user cannot mix. */
+.mixer-scroll {
+    layout-type: row;
+    width: 1s;
+    height: 1s;
+    overflow: hidden;
+}
+/* What the scrolling region holds is as wide as the strips in it, and as tall as the
+   region itself. The room at the bottom is where the scrollbar lies. */
+.mixer-scroll > scroll-content {
+    layout-type: row;
+    width: auto;
+    height: 1s;
+    min-width: 100%;
+    padding-bottom: 10px;
+}
+/* The scrollbar of the mixer is always there when there is more to the side, and its
+   thumb is visible: the user has to see that there is more of the mixer to the side. */
+.mixer-scroll > scrollbar > element {
+    background-color: var(--ui-text-dim);
+    opacity: 1;
+    min-width: 24px;
+    min-height: 6px;
+}
 .strip {
     layout-type: column;
     gap: 4px;
