@@ -8,12 +8,11 @@
 //! comes from the shell's one rule ([`crate::controls`]); the view only turns the
 //! "enabled" answer into Vizia's `disabled`, which means the opposite.
 //!
-//! The buttons are **rebuilt** when that answer changes, instead of being bound to
-//! it: Vizia's reactive `disabled` binding does not always see a change that happens
-//! after the view was built, and a button that is dimmed the wrong way round is worse
-//! than a button that is rebuilt. The heartbeat only writes the signal when the answer
-//! really changed, so the buttons are rebuilt when the model says something new, not
-//! thirty times a second.
+//! **The buttons are built once and never rebuilt.** A rebuilt button loses the click
+//! that started on it: the press and the release would land on two different views, and
+//! the button would never see its own press. The button therefore *binds* the answer
+//! of the model instead of being rebuilt with it: the answer is a signal, and the
+//! button's `disabled` follows it.
 //!
 //! The dimming is a **class** of the button's own (`shell-disabled`), not Vizia's
 //! `:disabled` pseudo-class: the pseudo-class is computed when the style pass runs,
@@ -23,7 +22,7 @@
 use infamous_ui_kit::gui;
 use vizia::prelude::*;
 
-use crate::controls::toolbar_buttons;
+use crate::controls::{Control, Controls, toolbar_buttons};
 use crate::shortcuts::UiAction;
 
 use super::ShellEvent;
@@ -32,12 +31,15 @@ use super::state::Signals;
 /// Builds the toolbar row.
 pub fn build(cx: &mut Context, signals: Signals) {
     let row = gui::row(cx, move |cx| {
-        Binding::new(cx, signals.controls, move |cx| {
-            let controls = signals.controls.get();
-            for entry in toolbar_buttons() {
-                button(cx, entry.label, entry.action, controls.get(entry.control));
-            }
-        });
+        for entry in toolbar_buttons() {
+            button(
+                cx,
+                entry.label,
+                entry.action,
+                signals.controls,
+                entry.control,
+            );
+        }
         overflow(cx);
     });
     row.class("shell-toolbar");
@@ -71,23 +73,36 @@ fn overflow(cx: &mut Context) {
 
 /// One button of the toolbar.
 ///
-/// `enabled` says whether the model says the action is possible; Vizia's `disabled`
-/// is the other way round, and this is the one place the answer is turned around.
-///
-/// The button does not hold the app: it sends the action to the window, which owns
-/// the pump. That keeps the button's callback free of the main thread's data, which
-/// Vizia requires of every callback.
-fn button(cx: &mut Context, label: &'static str, action: UiAction, enabled: bool) {
+/// `control` names the answer of the model that says whether the button can be used.
+/// The button follows that answer; it is never rebuilt, so a click that starts on it
+/// always ends on it.
+fn button(
+    cx: &mut Context,
+    label: &'static str,
+    action: UiAction,
+    controls: Signal<Controls>,
+    control: Control,
+) {
+    // `disabled` is the other way round: the button is disabled when the model says
+    // its action is not possible.
+    let disabled = controls.map(move |controls| !controls.get(control));
     let pressed = action.clone();
-    let handle = Button::new(cx, move |cx| Label::new(cx, label))
-        .class("shell-toolbar-button")
-        .disabled(!enabled);
-    let handle = if enabled {
-        handle
-    } else {
-        handle.class("shell-disabled")
+    let entity = {
+        let handle = Button::new(cx, move |cx| Label::new(cx, label))
+            .class("shell-toolbar-button")
+            .disabled(disabled)
+            .on_press(move |cx| {
+                cx.emit(ShellEvent::Action(pressed.clone()));
+            });
+        handle.entity()
     };
-    handle.on_press(move |cx| {
-        cx.emit(ShellEvent::Action(pressed.clone()));
+    // The dimming follows the same answer as the button's own state. The class is
+    // set on the button itself, not on the binding that watches the answer.
+    let dim = disabled;
+    Binding::new(cx, disabled, move |cx| {
+        let unusable = dim.get();
+        cx.with_current(entity, |cx| {
+            cx.toggle_class("shell-disabled", unusable);
+        });
     });
 }
