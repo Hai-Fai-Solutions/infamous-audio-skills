@@ -399,6 +399,10 @@ impl LiveCore {
                         };
                         // `NativeEngine` replaces the whole stem when the layout changes, so a
                         // mismatch here is a bug in the caller; the audio thread cannot report it.
+                        // The assertion compares the values, and its message is built only in the
+                        // failing branch: the audio thread must not allocate, not even in a debug
+                        // build (B7). The mismatch it names is two numbers, so naming it does not
+                        // allocate either.
                         debug_assert!(swapped.is_ok(), "source replaced: {swapped:?}");
                     }
                     None => self.retirer.retire(Retired::Input(input)),

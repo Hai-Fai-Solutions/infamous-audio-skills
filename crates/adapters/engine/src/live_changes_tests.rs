@@ -314,6 +314,33 @@ fn structural_changes_do_not_allocate_on_the_audio_thread() {
 }
 
 #[test]
+fn replacing_the_source_while_playing_does_not_allocate() {
+    // The swap is applied on the audio thread, and it is guarded by a debug
+    // assertion: the block that carries it must not allocate, not even in a
+    // debug build (B7).
+    let mut r = rig(vec![("a", Channels::Mono, vec![0.1; 400_000])]);
+    r.start();
+    // The replacement has the stem's channel layout, so the swap succeeds and
+    // the assertion passes: its message is never built.
+    let b: Vec<f32> = (0..300_000).map(|n| 0.5 + n as f32 * 1e-6).collect();
+    let replacement = opener(vec![("b", Channels::Mono, b)]);
+    let reader = replacement
+        .open(&infamous_domain::CacheKey("b".into()))
+        .unwrap();
+    let input = crate::prefetch::open_stream(&r.prefetcher, reader, 16_384);
+    r.send(Message::ReplaceSource {
+        stem: StemId(1),
+        input: Box::new(input),
+        length: 300_000,
+    });
+    let mut out = vec![0.0_f32; 512];
+    assert_no_alloc(|| {
+        // The first block applies the message: the assertion is reached.
+        r.core.process(&mut out, 256);
+    });
+}
+
+#[test]
 fn seek_during_a_pending_source_swap_stays_aligned() {
     let mut r = rig(vec![("a", Channels::Mono, ramp_signal(400_000))]);
     r.start();
