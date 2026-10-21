@@ -8,6 +8,7 @@ pub mod binding;
 pub mod input;
 pub mod model;
 pub mod theme;
+pub mod timeline;
 pub mod value;
 
 #[cfg(feature = "gui")]

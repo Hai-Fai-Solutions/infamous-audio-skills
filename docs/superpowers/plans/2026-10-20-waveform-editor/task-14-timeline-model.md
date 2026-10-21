@@ -43,7 +43,7 @@ thin shells over this module.
     `DragOutcome::{Create { start, end }, Move { key, start }, Resize { key, start, end }, Nothing}`;
     a create needs ≥ 1 frame (else `Nothing`), a move keeps the length and stays in `[0, total − len]`, a resize keeps ≥ 1 frame and stays in `[0, total]`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `viewport.rs` tests:
 
@@ -322,12 +322,12 @@ pub use ruler::{Tick, format_time, tick_step_frames, ticks};
 pub use viewport::Viewport;
 ```
 
-- [ ] **Step 2: Run the tests to see them fail**
+- [x] **Step 2: Run the tests to see them fail**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features timeline::`
 Expected: FAIL to compile — the types and functions do not exist.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `viewport.rs`:
 
@@ -697,12 +697,12 @@ impl Drag {
 
 Document every field of the `DragOutcome` variants (`missing_docs` applies to them).
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `cargo test -p infamous-ui-kit --no-default-features timeline::`
-Expected: PASS (24 tests).
+Expected: PASS (22 tests: 8 viewport, 4 ruler, 4 peaks, 6 regions).
 
-- [ ] **Step 5: Gate and commit**
+- [x] **Step 5: Gate and commit**
 
 ```sh
 mise run rs-check
