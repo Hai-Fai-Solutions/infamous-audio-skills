@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use infamous_domain::GraphSpec;
+use infamous_domain::{GraphSpec, LoopRegion};
 use infamous_dsp::{FinalizeMode, LoudnessMeter, TruePeakMeter, finalize_gain};
 use infamous_units::{FrameCount, SampleRate};
 
@@ -62,6 +62,8 @@ pub struct RenderMixRequest<'a> {
     pub ceiling_db: f64,
     /// Processing block size.
     pub block_frames: u32,
+    /// Loop the voices over this region; `None` plays straight through.
+    pub loop_region: Option<LoopRegion>,
 }
 
 /// Which pass is running.
@@ -161,6 +163,7 @@ impl<'a> RenderMix<'a> {
             start: request.start,
             end: request.end,
             block_frames: request.block_frames,
+            loop_region: request.loop_region,
         };
         let map = |e: PortError| {
             if cancel.is_cancelled() {
@@ -173,7 +176,7 @@ impl<'a> RenderMix<'a> {
         let mut meters = MeterSink {
             loudness: match request.mode {
                 FinalizeMode::Loudness => Some(LoudnessMeter::new(rate, 2).map_err(PortError)?),
-                FinalizeMode::Peak => None,
+                FinalizeMode::Peak | FinalizeMode::Unity => None,
             },
             peak: TruePeakMeter::new(2),
             left: Vec::new(),
@@ -252,6 +255,7 @@ mod tests {
             target_lufs: target,
             ceiling_db: ceiling,
             block_frames: 4_096,
+            loop_region: None,
         }
     }
 
@@ -357,5 +361,29 @@ mod tests {
         );
         assert_eq!(result, Err(RenderError::Cancelled));
         assert!(!files.finished());
+    }
+
+    #[test]
+    fn both_passes_render_with_the_requested_loop() {
+        let renderer = FakeRenderer::new(vec![0.1; 2 * 64]);
+        let files = FakeOutputFactory::default();
+        let spec = GraphSpec::new(SampleRate(48_000));
+        let looped = LoopRegion::new(FrameCount(0), FrameCount(16)).unwrap();
+        let request = RenderMixRequest {
+            spec: &spec,
+            start: FrameCount(0),
+            end: FrameCount(64),
+            path: Path::new("/out/a.wav"),
+            format: OutputFormat::Float32,
+            mode: FinalizeMode::Unity,
+            target_lufs: -14.0,
+            ceiling_db: -1.0,
+            block_frames: 32,
+            loop_region: Some(looped),
+        };
+        RenderMix::new(&renderer, &files)
+            .run(&request, &CancelToken::new(), &mut |_, _| {})
+            .unwrap();
+        assert_eq!(renderer.loops(), vec![Some(looped), Some(looped)]);
     }
 }

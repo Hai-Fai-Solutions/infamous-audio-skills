@@ -50,6 +50,7 @@ impl MixExporter for OfflineMixExporter {
             target_lufs: job.target_lufs,
             ceiling_db: job.ceiling_db,
             block_frames: job.block_frames,
+            loop_region: job.loop_region,
         };
         let total = (job.end.0.saturating_sub(job.start.0)).max(1) as f32;
         RenderMix::new(&engine, &WavFileFactory).run(&request, cancel, &mut |phase, done| {

@@ -36,6 +36,8 @@ pub enum FinalizeMode {
     Loudness,
     /// Down-only to the true-peak ceiling.
     Peak,
+    /// No gain at all: the stems of one export keep their relative levels.
+    Unity,
 }
 
 /// The single static gain that finalises a mix, as v0.11.0's `finalize_mix_bus` did.
@@ -48,6 +50,9 @@ pub fn finalize_gain(
     target_lufs: f64,
     ceiling_db: f64,
 ) -> f64 {
+    if mode == FinalizeMode::Unity {
+        return 1.0;
+    }
     let mut gain = 1.0;
     if mode == FinalizeMode::Loudness
         && let Some(measured) = lufs
@@ -125,5 +130,15 @@ mod tests {
             finalize_gain(FinalizeMode::Loudness, None, 0.0, -23.0, -1.0),
             1.0
         );
+    }
+
+    #[test]
+    fn unity_never_changes_the_level() {
+        for (lufs, peak) in [(Some(-30.0), 0.1), (Some(-3.0), 4.0), (None, 0.0)] {
+            assert_eq!(
+                finalize_gain(FinalizeMode::Unity, lufs, peak, -14.0, -1.0),
+                1.0
+            );
+        }
     }
 }

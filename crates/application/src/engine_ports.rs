@@ -179,6 +179,8 @@ pub struct RenderRequest<'a> {
     pub end: FrameCount,
     /// Processing block size in frames.
     pub block_frames: u32,
+    /// Loop the voices over this region; `None` plays straight through.
+    pub loop_region: Option<LoopRegion>,
 }
 
 /// Renders a graph faster than real time without a device.
