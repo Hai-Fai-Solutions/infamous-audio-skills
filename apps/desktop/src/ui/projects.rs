@@ -29,7 +29,7 @@ use super::widgets::rate_selector;
 /// The scrim and the layer are children of the window's root, so that the layer covers
 /// the whole window and the panel is centred in it.
 pub fn build(cx: &mut Context, signals: Signals) {
-    super::widgets::scrim(cx, signals, owns).class("project-scrim");
+    super::widgets::scrim(cx, signals, "project-scrim", owns).class("project-scrim");
 
     // The layer: it centres the panel over the window. It never takes a click itself
     // (only the panel does), so the shell stays usable while no panel is open.
