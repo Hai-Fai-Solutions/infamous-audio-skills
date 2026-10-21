@@ -123,7 +123,7 @@ the same thing.
 |---|---|---|---|
 | A3 | The audio of a removed stem was deleted while an undo (or a crash recovery) could still bring that stem back — a failed open deleted the file while the history still held the stem. | `session/import.rs` (`forget_removed_audio`) | **fixed** (`15a94a5`) — the stale audio is deleted only after the open/create succeeded and the history was cleared. |
 | A4 | "Discard" left the autosave in the folder, so the discarded work was offered for recovery again on every later open. | `session/lifecycle.rs`, `storage/repository.rs` | **fixed** (`3ecb084`) — a new `ProjectRepository::discard_autosave` and `Command::DiscardAutosave`; the session discards on discard, the desktop's "Keep saved version" does the same. |
-| A5 | A read-only open of the folder that is already open released the app's own write lock. | `storage/repository.rs` (`open`) | **open** — the desktop never offers a read-only open of the folder it holds (it is only offered after a `Locked` error from *another* instance), so it is not reachable from the UI. The adapter's contract says the repository holds one project at a time, so this should be tightened. |
+| A5 | A read-only open of the folder that is already open released the app's own write lock. | `storage/repository.rs` (`open`) | **fixed** (`0570ba4`) — a read-only open of the open folder keeps that folder's lock (a separate flag records that it may not be written); a read-only open of ANOTHER folder takes no lock, as before. |
 | A6 | A read-only open created `cache/` in the project folder, and failed outright when the folder could not be written. | `storage/repository.rs` (`cache_dir`), `session/lifecycle.rs` (`install`) | **fixed** (`f6e7977`) — a read-only project gets no cache and the open never fails on a cache error. See follow-up **F11** for the consequence. |
 | A7 | The recovery offer was decided by an mtime comparison, so an autosave written in the same timestamp tick as the save was silently never offered. | `storage/repository.rs` (`newer_autosave`) | **fixed** (`9337052`) — the offer is decided by content (the json and the plugin-state blobs). |
 | A8 | The state blobs were read before the format limits were checked, so a crafted `project.json` could make the app read gigabytes before it refused. | `storage/convert.rs` (`from_file`) | **fixed** (`06b7636`) — the DTO's counts and ids are validated in one cheap pass before a blob is loaded. |
@@ -142,9 +142,11 @@ the same thing.
 ## 4. Notes (recorded, not fixed here)
 
 * **A9** — `PrepareError::Empty` and `Cancelled` do not carry the file name (the UI shows it from the
-  job label, but a message-only consumer does not).
+  job label, but a message-only consumer does not). **Fixed** (`2da5cb5`): the two errors now carry
+  the file, and every error that leaves the importer names its file.
 * **A10** — a settings *section* with the wrong type (`audio = 5`) is ignored silently, with no
-  warning; the spec says an invalid value falls back with a warning.
+  warning; the spec says an invalid value falls back with a warning. **Fixed** (`fa05f96`): the
+  section falls back to its defaults and the warning names the section.
 * **A11** — an import job that is still running when the project is closed keeps writing into the old
   folder; the result is dropped (correct) but the copy is not cleaned up.
 * **A12** — the open project's folder is not re-validated on write: replacing the folder with a
@@ -154,7 +156,9 @@ the same thing.
   window); the scan should be a job.
 * **B6** — nothing in the UI ever sends `Command::CancelJob`, so a long import can only be waited out.
 * **B7** — two `debug_assert!` messages on the audio path evaluate their message expression in debug
-  builds (an allocation in the failure case).
+  builds (an allocation in the failure case). **Fixed** (`cc0829d`): the assertion stays, the
+  message is only built in the failing branch, and the audio thread is allocation-free in debug
+  builds too.
 * **B8** — the meter cell of a removed stem keeps its tag (harmless: the model drops it).
 * **C11** — the light theme's dim tokens and section headings are barely legible, because the CSS
   custom properties are not re-resolved when the root class changes. **This is in the Vizia fork**
@@ -166,13 +170,15 @@ the same thing.
 * **C13** — clicking a stem's name did not switch the rack to that stem; the click landed on the
   overlapping master strip, so it could not be reproduced before the mixer was fixed (C5).
 * **D2** — if the client closes its read end of stdout, the server drops the reply and stays alive
-  until stdin closes; it should end when the output breaks.
+  until stdin closes; it should end when the output breaks. **Fixed** (`f54cd94`).
 * **D3** — closing stdin before the `initialize` handshake exits 1 with an error; a client that only
-  probes the binary sees a failure.
+  probes the binary sees a failure. **Fixed** (`ebf20e2`): a peer that left is a client that left.
 * **D4** — the "read-only" server writes its own log file into the app's log directory (no app state
   is touched, but the server's own records show up in `logs_query`).
 * **D5** — a request that is JSON but cannot be deserialised (invalid UTF-8, or nested 2000 deep) is
-  dropped without any answer, because serde_json classifies those as syntax errors.
+  dropped without any answer, because serde_json classifies those as syntax errors. **Fixed**
+  (`b78330f`): such a line is answered with `-32700`; only a line that is not JSON at all stays
+  silent, as the plan requires.
 * **D6** — the scan helper is spawned at start-up even if the client never asks about plugins, and
   the catalogue is a start-up snapshot (no rescan is exposed).
 * **D7** — a crash during the status write leaves a `status.json.tmp-<pid>` file behind.
@@ -184,10 +190,12 @@ the same thing.
   implementation stores the value the engine reports, which for a CLAP plugin is the **normalized**
   one (nice_plug reports every parameter to the host as `[0, 1]` and puts the plain value in the
   parameter's text). The file is therefore correct but not as readable as the spec's example
-  suggests. Follow-up **F2** covers the display; the spec's example should be corrected.
+  suggests. **Fixed** — the spec's example now holds `0.6` and says so in a sentence; follow-up F2
+  still covers the display of the plain value.
 * **O2** — the api-inventory does not list the public API the review's fixes added
   (`AudioEngine::forget_graph`, `ProjectRepository::discard_autosave`, `Command::DiscardAutosave`,
-  the new `remove_audio` signature). Follow-up **F13**.
+  the new `remove_audio` signature, `StatusReading::Future`). **Fixed** — the inventory's
+  `AudioEngine` row and its correction 17 now carry them (follow-up F13).
 
 ## 5. What the review confirmed works
 
@@ -232,8 +240,8 @@ The reviewers probed these behaviours and could not break them, and the tests na
 | F10 | Waveforms and regions | sub-project 5 |
 | F11 | A read-only project cannot be played: its decoded audio lives in the project's own `cache/`, which a reader may not write, so it has no cache at all | playing a read-only project needs a cache **outside** the project folder — a change of the port's contract, and the plan's "a read-only project can be played and mixed in memory" cannot hold while the cache is inside the folder |
 | F12 | The light theme's dim tokens are not re-resolved when the theme changes | the bug is in the Vizia fork (`crates/vizia_core`), which is a separate repository; the ui-kit's own contrast contract stays green |
-| F13 | The api-inventory does not list the API the review's fixes added (`forget_graph`, `discard_autosave`, `Command::DiscardAutosave`, the new `remove_audio` signature) | the inventory is Task 0's record of the code as found; it should be refreshed when the next sub-project starts |
-| F14 | A read-only open of the folder that is already open releases the app's write lock (A5) | not reachable from the UI; the adapter's contract should be tightened |
+| F13 | The api-inventory does not list the API the review's fixes added (`forget_graph`, `discard_autosave`, `Command::DiscardAutosave`, the new `remove_audio` signature) | **done** — the inventory's `AudioEngine` row and correction 17 now carry them |
+| F14 | A read-only open of the folder that is already open releases the app's write lock (A5) | **done** — the read-only open of the open folder keeps that folder's lock (`0570ba4`) |
 
 ## 7. How to re-check this
 
