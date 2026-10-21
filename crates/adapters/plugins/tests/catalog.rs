@@ -153,6 +153,28 @@ fn install_then_enable_makes_the_plugin_locatable_and_survives_a_restart() {
     assert_eq!(status_of(&reopened, "fp"), PluginStatus::Enabled);
 }
 
+/// The enabled set is **written to the ledger** and **read back from it**: a plugin that
+/// was enabled must still be enabled when the catalogue is opened again from the same
+/// file. The ledger is shared state (the app and the CLI write to it), so the file — not
+/// the catalogue's memory — is what holds the answer.
+#[test]
+fn the_enabled_set_is_written_to_the_ledger_and_read_back() {
+    let env = Env::new();
+    let catalog = env.open(false);
+    catalog.install(&id("fp")).unwrap();
+    catalog.set_enabled(&id("fp"), true).unwrap();
+
+    // The ledger names the plugin as enabled.
+    assert_eq!(ledger(&env)["enabled"], serde_json::json!(["fp"]));
+
+    // The catalogue is closed and opened again from the same file: the plugin is still
+    // enabled, and the ledger still says so.
+    drop(catalog);
+    let reopened = env.open(false);
+    assert_eq!(status_of(&reopened, "fp"), PluginStatus::Enabled);
+    assert_eq!(ledger(&env)["enabled"], serde_json::json!(["fp"]));
+}
+
 #[test]
 fn disabling_hides_the_plugin_from_the_engine() {
     let env = Env::new();

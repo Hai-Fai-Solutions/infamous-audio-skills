@@ -24,7 +24,7 @@ sub-project 9.
 ```sh
 cargo run -p infamous-desktop                          # the real audio device
 cargo run -p infamous-desktop -- --fake-audio         # a silent fake device (no sound card)
-cargo run -p infamous-desktop -- --data-dir /tmp/ia    # keep every file below one folder
+cargo run -p infamous-desktop -- --data-dir /tmp/ia    # keep the app's own files below one folder
 ```
 
 The window opens in the dark theme; `--light` starts in the light theme, `--project <folder>`

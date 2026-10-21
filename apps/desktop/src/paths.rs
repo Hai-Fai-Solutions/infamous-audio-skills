@@ -25,13 +25,16 @@ pub struct Paths {
     /// It is the platform's own ledger, the one the CLI uses as well: the two binaries
     /// must see the same crash suspects, and the ledger is guarded by a lease per process.
     /// A test that builds a runtime with [`Paths::under`] puts it in the test's own folder,
-    /// so the test never writes into the user's home.
+    /// so the test never writes into the user's home. [`Paths::sandboxed`] — what
+    /// `--data-dir` uses — keeps it at the platform's place: the ledger is shared state,
+    /// not one of the app's own files.
     pub plugin_state_file: PathBuf,
     /// Where the plugins the user installed live.
     ///
     /// `None` means the platform's own folder: the CLI installs there too, and the app
     /// must see the plugins the CLI installed. [`Paths::under`] puts them in the app's own
-    /// folder instead, so a test — and `--data-dir` — never writes into the user's home.
+    /// folder instead, so a test never writes into the user's home; [`Paths::sandboxed`]
+    /// keeps them where the platform says, because the CLI installs there as well.
     pub managed_plugins: Option<PathBuf>,
     /// The first-party `.clap` bundles and their manifest.
     pub bundled_plugins: PathBuf,
@@ -78,6 +81,12 @@ impl Paths {
     }
 
     /// Everything below `root`; the plugin folder is `root/plugins` (tests install fixtures there).
+    ///
+    /// This is the **test's** folder: the settings, the logs, the status snapshot *and* the
+    /// plugin layout (the crash ledger and the installed plugins) all lie below it, so a
+    /// test never writes into the user's home. An app run that only wants its own files
+    /// out of the way uses [`Paths::sandboxed`] instead — the plugin layout is shared with
+    /// the CLI and stays where the platform says.
     pub fn under(root: &Path) -> Self {
         Self {
             settings_file: root.join("config/settings.toml"),
@@ -86,6 +95,33 @@ impl Paths {
             plugin_state_file: root.join("state/plugins-state.json"),
             managed_plugins: Some(root.join("managed")),
             bundled_plugins: root.join("plugins"),
+        }
+    }
+
+    /// The platform's locations, with the app's **own** files below `root`.
+    ///
+    /// This is what `--data-dir` means: the settings, the logs and the status snapshot go
+    /// below the folder, so that a run can be kept apart from the user's own files. The
+    /// **plugin layout stays where the platform says** — the crash ledger and the installed
+    /// plugins are shared with the CLI, not the app's own state:
+    ///
+    /// * the ledger holds the *enabled* plugins and the crash suspects. A sandbox that
+    ///   moved it would give the app and the CLI two different files: the app would
+    ///   forget every plugin it enabled as soon as it was started again (with another
+    ///   data directory, or without one), and the CLI would keep an empty ledger;
+    /// * the installed plugins are the ones the CLI installs too, so the app must see
+    ///   them and write them in the same place.
+    ///
+    /// A test that must not write into the user's home at all uses [`Paths::under`]
+    /// instead: it puts the plugin layout into the test's own folder as well.
+    pub fn sandboxed(root: &Path, platform: Self) -> Self {
+        Self {
+            settings_file: root.join("config/settings.toml"),
+            log_dir: root.join("logs"),
+            status_file: root.join("state/status.json"),
+            plugin_state_file: platform.plugin_state_file,
+            managed_plugins: platform.managed_plugins,
+            bundled_plugins: platform.bundled_plugins,
         }
     }
 }
@@ -176,6 +212,34 @@ mod tests {
         assert!(managed.starts_with("/tmp/t"), "{managed:?}");
     }
 
+    /// The sandbox (`--data-dir`) moves the app's **own** files and nothing else: the
+    /// crash ledger and the installed plugins are shared with the CLI, so they stay where
+    /// the platform says. A sandbox that moved them would give the app and the CLI two
+    /// different ledgers — the app would forget every plugin it enabled, and the CLI
+    /// would keep an empty one.
+    #[test]
+    fn the_sandbox_moves_the_apps_own_files_and_nothing_else() {
+        let platform = Paths::for_os(
+            "linux",
+            Path::new("/home/me"),
+            &none(),
+            Path::new("/opt/ia"),
+        );
+        let sandbox = Paths::sandboxed(Path::new("/tmp/t"), platform.clone());
+        // The app's own files are below the sandbox.
+        for path in [
+            &sandbox.settings_file,
+            &sandbox.log_dir,
+            &sandbox.status_file,
+        ] {
+            assert!(path.starts_with("/tmp/t"), "{path:?}");
+        }
+        // The shared plugin layout is where the platform says.
+        assert_eq!(sandbox.plugin_state_file, platform.plugin_state_file);
+        assert_eq!(sandbox.managed_plugins, platform.managed_plugins);
+        assert_eq!(sandbox.bundled_plugins, platform.bundled_plugins);
+    }
+
     /// The app keeps the plugins the user installed in the platform's own folder, because
     /// the CLI installs there too and the app must see them.
     #[test]
@@ -226,6 +290,19 @@ mod tests {
         let paths = Paths::for_os("macos", home, &none(), Path::new("/opt/ia"));
         let dirs = PluginDirs::for_os("macos", home, None, None).expect("macos has plugin folders");
         assert_eq!(paths.plugin_state_file, dirs.state_file);
+    }
+
+    /// The sandbox keeps the shared ledger where the platform says it is: the app and the
+    /// CLI must open the same file, or the app forgets what the CLI enabled (and what
+    /// the app enabled itself) and the CLI never sees the app's crash suspects.
+    #[test]
+    fn the_sandboxed_app_and_the_cli_share_one_plugin_ledger() {
+        let home = Path::new("/home/me");
+        let platform = Paths::for_os("linux", home, &none(), Path::new("/opt/ia"));
+        let sandbox = Paths::sandboxed(Path::new("/tmp/t"), platform.clone());
+        let dirs = PluginDirs::for_os("linux", home, None, None).expect("linux has plugin folders");
+        assert_eq!(sandbox.plugin_state_file, dirs.state_file);
+        assert_eq!(sandbox.plugin_state_file, platform.plugin_state_file);
     }
 
     /// A test that builds a runtime must not write into the user's home: the ledger of a
