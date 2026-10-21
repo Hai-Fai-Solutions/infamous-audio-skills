@@ -2,7 +2,7 @@
 //! one clone for assertions and hand another to the application.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -831,6 +831,8 @@ pub struct FakeProjectRepository {
     cache_dirs: Rc<RefCell<Vec<PathBuf>>>,
     /// Whether the open project may be written.
     read_only: Rc<Cell<bool>>,
+    /// The export file names a test marked as taken.
+    taken: Rc<RefCell<BTreeSet<String>>>,
 }
 
 impl FakeProjectRepository {
@@ -874,6 +876,16 @@ impl FakeProjectRepository {
     /// The project of the last successful `autosave`.
     pub fn last_autosaved(&self) -> Option<Project> {
         self.autosaved.borrow().clone()
+    }
+
+    /// Marks the export file name `file_name` (for example `song.wav`) as taken.
+    ///
+    /// [`export_path`] hands out the next free name instead of that one, like the real
+    /// repository does for a file that is already in the exports folder.
+    ///
+    /// [`export_path`]: ProjectRepository::export_path
+    pub fn take_export(&self, file_name: &str) {
+        self.taken.borrow_mut().insert(file_name.to_owned());
     }
 
     fn record(&self, call: RepositoryCall) -> Result<(), StorageError> {
@@ -963,6 +975,49 @@ impl ProjectRepository for FakeProjectRepository {
             root: root.to_path_buf(),
             relative: relative.to_owned(),
         })
+    }
+
+    fn export_path(&self, stem: &str, extension: &str) -> Result<PathBuf, StorageError> {
+        // Like the real repository: the name itself, then `-2`, `-3`, … over the names a
+        // test marked taken. No file system, and nothing recorded in `calls`.
+        let taken = self.taken.borrow();
+        for n in 1..1_000_u32 {
+            let name = if n == 1 {
+                format!("{stem}.{extension}")
+            } else {
+                format!("{stem}-{n}.{extension}")
+            };
+            if !taken.contains(&name) {
+                return Ok(PathBuf::from("/project/exports").join(name));
+            }
+        }
+        Err(StorageError::Io {
+            path: PathBuf::from("/project/exports"),
+            reason: format!("every name for {stem} is taken"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod export_path_tests {
+    use super::*;
+
+    /// A name the test marked taken is stepped over, and handing out a path is not a
+    /// recorded call: it names no disk operation the test watches.
+    #[test]
+    fn a_taken_export_name_gets_a_number() {
+        let repo = FakeProjectRepository::new();
+        assert_eq!(
+            repo.export_path("song", "wav").unwrap(),
+            PathBuf::from("/project/exports/song.wav")
+        );
+        repo.take_export("song.wav");
+        repo.take_export("song-2.wav");
+        assert_eq!(
+            repo.export_path("song", "wav").unwrap(),
+            PathBuf::from("/project/exports/song-3.wav")
+        );
+        assert!(repo.calls().is_empty());
     }
 }
 

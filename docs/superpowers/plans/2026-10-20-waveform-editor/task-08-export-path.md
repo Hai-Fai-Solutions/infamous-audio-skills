@@ -11,7 +11,7 @@ name a path.
 
 **Files:**
 - Modify: `crates/application/src/storage_ports.rs` (trait method, `export_slug`)
-- Modify: `crates/application/src/lib.rs` (`pub use storage_ports::export_slug;`)
+- Modify: `crates/application/src/lib.rs` (`export_slug` joins the existing grouped `pub use storage_ports::{…}`)
 - Modify: `crates/application/src/session/mod.rs` (`NoRepository::export_path`)
 - Modify: `crates/application/src/fakes.rs` (`FakeProjectRepository::export_path`, `take_export`)
 - Modify: `crates/adapters/storage/src/repository.rs` (`FolderRepository::export_path`, tests)
@@ -159,10 +159,11 @@ pub fn export_slug(text: &str) -> String {
 ```rust
     fn export_path(&self, stem: &str, extension: &str) -> Result<PathBuf, StorageError> {
         let root = self.open_root()?;
-        let dir = resolve_inside(&root, EXPORTS_DIR)?;
-        fs::create_dir_all(&dir).map_err(|e| io(&dir, &e))?;
-        // A folder that is a link out of the project is refused, even when it already existed.
-        let dir = resolve_inside(&root, EXPORTS_DIR)?;
+        // The exports folder is a real folder of the project: a symlink is refused, and a
+        // folder that is not there yet is created inside the project.
+        let dir = ensure_dir(&root, EXPORTS_DIR)?;
+        // The first free name: the name itself, then `-2`, `-3`, … An export never
+        // overwrites a file that is already in the folder.
         for n in 1..1_000_u32 {
             let name = if n == 1 {
                 format!("{stem}.{extension}")
@@ -174,13 +175,19 @@ pub fn export_slug(text: &str) -> String {
                 return Ok(candidate);
             }
         }
-        Err(StorageError::Io { path: dir, reason: format!("every name for {stem} is taken") })
+        Err(StorageError::Io {
+            path: dir,
+            reason: format!("every name for {stem} is taken"),
+        })
     }
 ```
 
-Check what `resolve_inside` returns for a path that does not exist yet (the first call) — if it
-requires the target to exist, create the folder with `root.join(EXPORTS_DIR)` first and run the
-check after. The second call is the one that refuses the symlink.
+> **Fixed against the code:** the earlier draft of this snippet built on `resolve_inside` plus a
+> manual `create_dir_all` and a second `resolve_inside` check. The module already has `ensure_dir`
+> — the helper `audio_dir`, `cache_dir` and the autosave use for exactly this (refuse any symlink,
+> create a missing folder inside the project, re-check afterwards) — so `export_path` uses it too.
+> The symlink test passes either way; `ensure_dir` additionally refuses a link that points *inside*
+> the project, like every other folder of a project.
 
 `NoRepository::export_path` returns `Err(Self::error())`.
 

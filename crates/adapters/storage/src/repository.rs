@@ -669,6 +669,30 @@ impl ProjectRepository for FolderRepository {
             Err(e) => Err(io(&path, &e)),
         }
     }
+
+    fn export_path(&self, stem: &str, extension: &str) -> Result<PathBuf, StorageError> {
+        let root = self.open_root()?;
+        // The exports folder is a real folder of the project: a symlink is refused, and a
+        // folder that is not there yet is created inside the project.
+        let dir = ensure_dir(&root, EXPORTS_DIR)?;
+        // The first free name: the name itself, then `-2`, `-3`, … An export never
+        // overwrites a file that is already in the folder.
+        for n in 1..1_000_u32 {
+            let name = if n == 1 {
+                format!("{stem}.{extension}")
+            } else {
+                format!("{stem}-{n}.{extension}")
+            };
+            let candidate = dir.join(&name);
+            if !candidate.exists() {
+                return Ok(candidate);
+            }
+        }
+        Err(StorageError::Io {
+            path: dir,
+            reason: format!("every name for {stem} is taken"),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1519,5 +1543,62 @@ mod tests {
                 .unwrap()
                 .autosave_newer
         );
+    }
+
+    // --- export_path: a name in the project's exports folder that is not taken yet.
+
+    #[test]
+    fn an_export_path_lies_in_the_exports_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = repo();
+        let root = r.create(dir.path(), &project("Song")).unwrap();
+        let path = r.export_path("song-chorus", "wav").unwrap();
+        assert_eq!(path, root.join("exports/song-chorus.wav"));
+    }
+
+    #[test]
+    fn a_taken_name_gets_a_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = repo();
+        let root = r.create(dir.path(), &project("Song")).unwrap();
+        std::fs::write(root.join("exports/song.wav"), b"x").unwrap();
+        std::fs::write(root.join("exports/song-2.wav"), b"x").unwrap();
+        assert_eq!(
+            r.export_path("song", "wav").unwrap(),
+            root.join("exports/song-3.wav")
+        );
+    }
+
+    #[test]
+    fn a_missing_exports_folder_is_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = repo();
+        let root = r.create(dir.path(), &project("Song")).unwrap();
+        std::fs::remove_dir(root.join("exports")).unwrap();
+        r.export_path("song", "wav").unwrap();
+        assert!(root.join("exports").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_exports_symlink_out_of_the_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let r = repo();
+        let root = r.create(dir.path(), &project("Song")).unwrap();
+        std::fs::remove_dir(root.join("exports")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("exports")).unwrap();
+        assert!(matches!(
+            r.export_path("song", "wav"),
+            Err(StorageError::Escapes { .. })
+        ));
+    }
+
+    #[test]
+    fn an_export_path_needs_an_open_project() {
+        assert!(matches!(
+            repo().export_path("song", "wav"),
+            Err(StorageError::NoProject)
+        ));
     }
 }
