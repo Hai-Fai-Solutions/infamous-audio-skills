@@ -16,9 +16,9 @@ use std::process::Command as Process;
 use infamous_application::{Command, EffectParam, Event, PluginInfo, PluginOrigin, PluginStatus};
 use infamous_desktop::bootstrap::{Options, Runtime, build};
 use infamous_desktop::model::AppModel;
-use infamous_desktop::rack::available_effects;
 use infamous_desktop::paths::Paths;
 use infamous_desktop::pump::{Pump, SystemClock};
+use infamous_desktop::rack::available_effects;
 use infamous_domain::{ChainTarget, EffectKind, PluginId, ProjectName, SlotId};
 use infamous_units::SampleRate;
 
@@ -303,11 +303,7 @@ fn the_app_asks_the_catalogue_for_its_plugins_and_the_rack_offers_the_enabled_on
         writer: None,
     })
     .unwrap();
-    let mut pump = Pump::new(
-        rt,
-        AppModel::new(Default::default()),
-        Box::new(SystemClock),
-    );
+    let mut pump = Pump::new(rt, AppModel::new(Default::default()), Box::new(SystemClock));
 
     // The model starts without plugins: it has not asked the catalogue yet.
     assert!(

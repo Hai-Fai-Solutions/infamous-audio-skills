@@ -588,10 +588,14 @@ struct Root {
 
 impl Root {
     /// The action the key press means, if any.
+    ///
+    /// While a text field is being edited, the keyboard belongs to the field: the
+    /// app-level shortcuts do not act.
     fn action_for(&self, code: Code, modifiers: Modifiers) -> Option<UiAction> {
         let chord = chord(code, modifiers)?;
+        let editing = self.signals.editing_text.get();
         self.ui
-            .with_model(|model| shortcuts::action_for(chord, model))
+            .with_model(|model| shortcuts::action_for(chord, model, editing))
     }
 
     /// Runs an action that may throw the open project away.
@@ -761,8 +765,15 @@ impl Model for Root {
         // theme event, so it says so here.
         let mut theme: Option<ThemeId> = None;
 
+        // A dialog of the platform takes the keyboard with it: the button that
+        // opened it must not stay focused, or the next Space press would open the
+        // dialog again and the import would run a second time.
+        let mut opened_a_dialog = false;
         event.map(|shell_event: &ShellEvent, _| match shell_event {
-            ShellEvent::Action(action) => run_action(&self.ui, &self.signals, action.clone()),
+            ShellEvent::Action(action) => {
+                opened_a_dialog = action.opens_a_dialog();
+                run_action(&self.ui, &self.signals, action.clone());
+            }
             ShellEvent::DismissStatus => self.ui.dismiss_status(),
             ShellEvent::SelectStem(stem) => self.ui.select_stem(*stem),
             ShellEvent::SelectSlot(slot) => self.ui.select_slot(*slot),
@@ -799,6 +810,7 @@ impl Model for Root {
                 self.signals.draft_name.set(text.clone());
             }
             ShellEvent::ChooseProjectFolder => {
+                opened_a_dialog = true;
                 let start = self
                     .ui
                     .with_model(|model| model.settings.projects_dir.clone());
@@ -814,6 +826,7 @@ impl Model for Root {
                 self.create_project();
             }
             ShellEvent::ChooseProjectToOpen => {
+                opened_a_dialog = true;
                 let start = self.ui.with_model(projects_dir);
                 if let Some(folder) = self
                     .ui
@@ -856,6 +869,7 @@ impl Model for Root {
                 self.signals.locked.set(None);
             }
             ShellEvent::ChooseLegacySource => {
+                opened_a_dialog = true;
                 // The chooser starts in the folder the old Python version kept its
                 // projects in.
                 let start = legacy_projects_dir(self.ui.home());
@@ -864,6 +878,7 @@ impl Model for Root {
                 }
             }
             ShellEvent::ChooseLegacyParent => {
+                opened_a_dialog = true;
                 // The chooser starts in the projects folder of the settings, or in the
                 // home folder of the user.
                 let settings_dir = self
@@ -917,6 +932,7 @@ impl Model for Root {
                 }
             }
             ShellEvent::ChooseProjectsFolder => {
+                opened_a_dialog = true;
                 // The chooser starts in the folder the settings name, or in the home
                 // folder of the user.
                 let start = self
@@ -938,6 +954,14 @@ impl Model for Root {
             if let gui::ThemeEvent::Select(theme) = theme_event {
                 self.ui.set_theme_light(*theme == ThemeId::Light);
             }
+        });
+
+        // A text field that has the keyboard says so: the app-level shortcuts must
+        // not act while the user types.
+        event.map(|text_event: &TextEvent, _| match text_event {
+            TextEvent::StartEdit => self.signals.editing_text.set(true),
+            TextEvent::EndEdit => self.signals.editing_text.set(false),
+            _ => {}
         });
 
         event.map(|window_event: &WindowEvent, meta| {
@@ -972,6 +996,12 @@ impl Model for Root {
                 }
             }
         });
+
+        if opened_a_dialog {
+            // The focus goes back to the window itself: no button stays focused, so
+            // no key press can re-run the action that opened the dialog.
+            cx.with_current(Entity::root(), |cx| cx.focus());
+        }
 
         if close_now {
             // The window closes for real: the project is saved or closed already, so the

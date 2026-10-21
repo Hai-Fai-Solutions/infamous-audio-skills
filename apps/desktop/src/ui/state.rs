@@ -477,6 +477,11 @@ pub struct Signals {
     /// It changes only when the draft really changes, so the panel's texts are
     /// rewritten when the user edits something and not thirty times a second.
     pub settings: Signal<SettingsView>,
+    /// Whether a text field of the window is being edited.
+    ///
+    /// While it is, the keyboard belongs to the field: the app-level shortcuts do
+    /// not act, so that typing a name with a space does not start the transport.
+    pub editing_text: Signal<bool>,
 }
 
 impl Signals {
@@ -521,6 +526,7 @@ impl Signals {
             legacy_report: Signal::new(None),
             has_legacy_report: Signal::new(false),
             settings: Signal::new(SettingsView::default()),
+            editing_text: Signal::new(false),
         }
     }
 }
