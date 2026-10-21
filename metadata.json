@@ -1,0 +1,30 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5G5B0MDFX5DT8XWQPVR1AG3",
+  "strategy": "manual-commit",
+  "branch": "fix/app-shell-followups-b",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/adapters/engine/src/clap/effect.rs",
+    "crates/adapters/engine/src/live.rs",
+    "crates/adapters/engine/src/live_changes_tests.rs",
+    "crates/adapters/engine/tests/clap_effect.rs",
+    "crates/adapters/engine/tests/clap_realtime.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  }
+}
