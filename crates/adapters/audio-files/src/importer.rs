@@ -223,7 +223,7 @@ impl FileStemImporter {
         cancel: &CancelToken,
         progress: &mut dyn FnMut(f32),
     ) -> Result<ImportedStem, PrepareError> {
-        let hash = Self::content_hash(&request.cache_dir, target).map_err(|e| named(e, target))?;
+        let hash = Self::content_hash(&request.cache_dir, target).map_err(|e| e.named(target))?;
         let prepared = self
             .run_prepare(
                 target,
@@ -233,7 +233,7 @@ impl FileStemImporter {
                 0.3,
                 progress,
             )
-            .map_err(|e| named(e, target))?;
+            .map_err(|e| e.named(target))?;
         Ok(ImportedStem {
             audio_file: format!("audio/{name}"),
             content_hash: hash,
@@ -245,21 +245,6 @@ impl FileStemImporter {
                 .to_owned(),
             prepared,
         })
-    }
-}
-
-/// Names the file in an error, so that a failed job says which file failed.
-fn named(error: PrepareError, file: &Path) -> PrepareError {
-    match error {
-        PrepareError::Port(port) => {
-            let name = file
-                .file_name()
-                .unwrap_or(file.as_os_str())
-                .to_string_lossy()
-                .into_owned();
-            PrepareError::Port(PortError(format!("{name}: {port}")))
-        }
-        other => other,
     }
 }
 
@@ -348,7 +333,8 @@ fn copy_atomically(
         let mut done = 0_u64;
         loop {
             if cancel.is_cancelled() {
-                return Err(PrepareError::Cancelled);
+                // The copy of this file was cancelled: the error names the file.
+                return Err(PrepareError::cancelled(source));
             }
             let n = input.read(&mut buffer).map_err(|e| port(e, source))?;
             if n == 0 {
@@ -383,16 +369,18 @@ impl StemImporter for FileStemImporter {
         progress: &mut dyn FnMut(f32),
     ) -> Result<ImportedStem, PrepareError> {
         if cancel.is_cancelled() {
-            return Err(PrepareError::Cancelled);
+            // The import of this file was cancelled before it began: the error names it.
+            return Err(PrepareError::cancelled(&request.source));
         }
         // The name is reserved, not merely checked: two imports of files with the same
         // name never share a file.
-        let (name, claim) = reserve_audio_name(&request.audio_dir, &request.source)?;
+        let (name, claim) = reserve_audio_name(&request.audio_dir, &request.source)
+            .map_err(|e| e.named(&request.source))?;
         let target = request.audio_dir.join(&name);
         // The folders of the project are checked before anything is written: a symlink is
         // never written through.
-        check_folder(&request.audio_dir).map_err(|e| named(e, &target))?;
-        check_folder(&request.cache_dir).map_err(|e| named(e, &target))?;
+        check_folder(&request.audio_dir).map_err(|e| e.named(&target))?;
+        check_folder(&request.cache_dir).map_err(|e| e.named(&target))?;
         let published = match copy_atomically(&request.source, &target, cancel, progress) {
             Ok(identity) => identity,
             Err(error) => {
@@ -423,8 +411,9 @@ impl StemImporter for FileStemImporter {
     ) -> Result<PreparedSource, PrepareError> {
         // The cache folder is checked before anything is written: a symlink is never written
         // through.
-        check_folder(cache_dir).map_err(|e| named(e, audio_file))?;
+        check_folder(cache_dir).map_err(|e| e.named(audio_file))?;
         self.run_prepare(audio_file, cache_dir, rate, cancel, 0.0, progress)
+            .map_err(|e| e.named(audio_file))
     }
 }
 

@@ -22,17 +22,63 @@ pub struct PreparedSource {
 }
 
 /// Why preparation failed.
+///
+/// Every error names the file it is about: a consumer that shows only the message must
+/// still be able to say which file failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PrepareError {
     /// An adapter failed (decode error, unsupported layout, disk).
     #[error("{0}")]
     Port(#[from] PortError),
     /// The job was cancelled; no cache entry was left behind.
-    #[error("preparation was cancelled")]
-    Cancelled,
+    #[error("the preparation of {file} was cancelled")]
+    Cancelled {
+        /// The file that was being prepared.
+        file: String,
+    },
     /// The file decoded to zero frames.
-    #[error("the file contains no audio")]
-    Empty,
+    #[error("the file {file} contains no audio")]
+    Empty {
+        /// The file that decoded to nothing.
+        file: String,
+    },
+}
+
+impl PrepareError {
+    /// The job was cancelled while `file` was being prepared.
+    pub fn cancelled(file: &Path) -> Self {
+        Self::Cancelled {
+            file: file_name(file),
+        }
+    }
+
+    /// The file `file` decoded to zero frames.
+    pub fn empty(file: &Path) -> Self {
+        Self::Empty {
+            file: file_name(file),
+        }
+    }
+
+    /// The error, with the name of `file` in it.
+    ///
+    /// A [`Port`](Self::Port) error carries the name in its message; the other two carry it
+    /// in a field of their own, so the name travels with the error wherever it goes.
+    pub fn named(self, file: &Path) -> Self {
+        let name = file_name(file);
+        match self {
+            Self::Port(port) => Self::Port(PortError(format!("{name}: {port}"))),
+            Self::Cancelled { .. } => Self::Cancelled { file: name },
+            Self::Empty { .. } => Self::Empty { file: name },
+        }
+    }
+}
+
+/// The name a file is known by in a message: its file name, never its whole path.
+fn file_name(file: &Path) -> String {
+    file.file_name()
+        .unwrap_or(file.as_os_str())
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// Cache key: content hash, project rate and the decoder/resampler versions.
@@ -103,7 +149,7 @@ impl<'a> PrepareSource<'a> {
         let mut written_frames = 0_u64;
         loop {
             if cancel.is_cancelled() {
-                return Err(PrepareError::Cancelled);
+                return Err(PrepareError::cancelled(path));
             }
             decoded.clear();
             if !stream.next_chunk(&mut decoded)? {
@@ -117,7 +163,7 @@ impl<'a> PrepareSource<'a> {
             input_frames += (decoded.len() / channels) as u64;
             progress(input_frames);
             if cancel.is_cancelled() {
-                return Err(PrepareError::Cancelled);
+                return Err(PrepareError::cancelled(path));
             }
             match resampler.as_mut() {
                 Some(r) => {
@@ -139,7 +185,7 @@ impl<'a> PrepareSource<'a> {
             writer.write(&converted)?;
         }
         if written_frames == 0 {
-            return Err(PrepareError::Empty);
+            return Err(PrepareError::empty(path));
         }
         let info = writer.commit()?;
         Ok(PreparedSource {
@@ -246,7 +292,7 @@ mod tests {
                 }
             },
         );
-        assert_eq!(result, Err(PrepareError::Cancelled));
+        assert_eq!(result, Err(PrepareError::cancelled(&path())));
         assert_eq!(cache.entry_count(), 0);
     }
 
@@ -256,7 +302,7 @@ mod tests {
         let cache = FakeSourceCache::default();
         assert_eq!(
             prepare(&decoder, &cache, RATE, &CancelToken::new()),
-            Err(PrepareError::Empty)
+            Err(PrepareError::empty(&path()))
         );
         assert_eq!(cache.entry_count(), 0);
     }

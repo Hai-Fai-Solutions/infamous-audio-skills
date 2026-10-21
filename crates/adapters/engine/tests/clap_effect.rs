@@ -158,7 +158,7 @@ fn the_control_reports_the_plugin_name_and_latency() {
 /// same path returns early, so a too-large block is still never handed over truncated.
 #[cfg(debug_assertions)]
 #[test]
-#[should_panic(expected = "the engine must never hand a hosted plugin more than")]
+#[should_panic(expected = "the engine must never hand a hosted plugin more frames than")]
 fn a_block_larger_than_the_plugin_limit_is_a_bug_not_a_truncation() {
     let slot = slot(COMPRESSOR_ID);
     let mut hosted = resolver().create(&request(&slot, 2)).unwrap().effect;

@@ -29,6 +29,18 @@ fn tone(path: &Path, rate: u32, frames: u32) {
     w.finalize().unwrap();
 }
 
+/// A WAV with a valid header and not a single sample.
+fn silence(path: &Path) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 44_100,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let w = hound::WavWriter::create(path, spec).unwrap();
+    w.finalize().unwrap();
+}
+
 struct Setup {
     root: tempfile::TempDir,
     inputs: PathBuf,
@@ -149,6 +161,51 @@ fn a_failed_import_says_which_file_failed() {
     );
 }
 
+/// A file that decodes to nothing has to say which file it was: the message alone must
+/// name it, because a consumer that shows only the message has nothing else to go by.
+#[test]
+fn an_empty_file_names_the_file_that_failed() {
+    let s = setup();
+    silence(&s.inputs.join("silent.wav"));
+    let err = s
+        .importer
+        .import(&request(&s, "silent.wav"), &CancelToken::new(), &mut |_| {})
+        .unwrap_err();
+    let message = err.to_string();
+    assert!(message.contains("silent.wav"), "{message}");
+    assert!(files_in(&s.audio).is_empty(), "{:?}", files_in(&s.audio));
+}
+
+/// The same for a file whose import was cancelled.
+#[test]
+fn a_cancelled_import_names_the_file() {
+    let s = setup();
+    tone(&s.inputs.join("kick.wav"), 44_100, 44_100);
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let err = s
+        .importer
+        .import(&request(&s, "kick.wav"), &cancel, &mut |_| {})
+        .unwrap_err();
+    let message = err.to_string();
+    assert!(message.contains("kick.wav"), "{message}");
+}
+
+/// And for a file whose copy was cancelled half way through.
+#[test]
+fn a_cancelled_copy_names_the_file() {
+    let s = setup();
+    tone(&s.inputs.join("kick.wav"), 44_100, 44_100);
+    let cancel = CancelToken::new();
+    let token = cancel.clone();
+    let err = s
+        .importer
+        .import(&request(&s, "kick.wav"), &cancel, &mut |_| token.cancel())
+        .unwrap_err();
+    let message = err.to_string();
+    assert!(message.contains("kick.wav"), "{message}");
+}
+
 #[test]
 fn a_cancelled_import_leaves_nothing_behind() {
     let s = setup();
@@ -159,7 +216,12 @@ fn a_cancelled_import_leaves_nothing_behind() {
         .importer
         .import(&request(&s, "kick.wav"), &cancel, &mut |_| {})
         .unwrap_err();
-    assert_eq!(err, PrepareError::Cancelled);
+    assert_eq!(
+        err,
+        PrepareError::Cancelled {
+            file: "kick.wav".into()
+        }
+    );
     assert!(files_in(&s.audio).is_empty());
 }
 
@@ -232,7 +294,12 @@ fn a_cancelled_copy_leaves_no_temporary_file_behind() {
         .importer
         .import(&request(&s, "kick.wav"), &cancel, &mut |_| token.cancel())
         .unwrap_err();
-    assert_eq!(err, PrepareError::Cancelled);
+    assert_eq!(
+        err,
+        PrepareError::Cancelled {
+            file: "kick.wav".into()
+        }
+    );
     assert!(files_in(&s.audio).is_empty(), "{:?}", files_in(&s.audio));
 }
 
@@ -251,7 +318,12 @@ fn a_cancelled_prepare_removes_the_copied_file() {
             }
         })
         .unwrap_err();
-    assert_eq!(err, PrepareError::Cancelled);
+    assert_eq!(
+        err,
+        PrepareError::Cancelled {
+            file: "kick.wav".into()
+        }
+    );
     assert!(files_in(&s.audio).is_empty(), "{:?}", files_in(&s.audio));
     assert!(
         files_in(&s.cache).is_empty(),

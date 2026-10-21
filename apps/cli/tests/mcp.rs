@@ -6,6 +6,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -205,6 +206,60 @@ fn the_server_leaves_the_plugin_crash_ledger_untouched() {
         std::fs::read_dir(&home).unwrap().next().is_none(),
         "the server wrote to the home directory"
     );
+}
+
+/// A client that only probes the binary closes stdin without saying anything:
+/// that is a client that left, not a broken server, and the server says so by
+/// exiting cleanly (D3).
+#[test]
+fn closing_stdin_before_the_handshake_exits_cleanly() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = start(dir.path());
+    // The client closes its end of stdin at once.
+    drop(child.stdin.take().unwrap());
+    let status = child.wait().unwrap();
+    assert!(
+        status.success(),
+        "the server exits cleanly when the client leaves: {status}"
+    );
+}
+
+/// The client may close its read end of stdout while stdin stays open: the reply
+/// cannot be written any more, and the server must end instead of lingering
+/// until the (still open) stdin closes (D2).
+#[test]
+fn the_server_ends_when_the_client_closes_its_read_end_of_stdout() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut child = start(dir.path());
+    let mut stdin = child.stdin.take().unwrap();
+    let mut stdout = BufReader::new(child.stdout.take().unwrap());
+    // The handshake, so the server is really serving.
+    writeln!(stdin, "{}", handshake()[0]).unwrap();
+    let mut answer = String::new();
+    stdout.read_line(&mut answer).unwrap();
+    assert!(
+        answer.contains("\"id\":1"),
+        "the handshake was answered: {answer}"
+    );
+    // The client closes its read end of stdout: the next reply cannot be written.
+    drop(stdout);
+    writeln!(stdin, "{}", call(2, "app_status", json!({}))).unwrap();
+    // The server must end by itself: the client is gone.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(
+                status.success(),
+                "the server ends cleanly when its output breaks: {status}"
+            );
+            return;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!("the server did not end after its output broke");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
