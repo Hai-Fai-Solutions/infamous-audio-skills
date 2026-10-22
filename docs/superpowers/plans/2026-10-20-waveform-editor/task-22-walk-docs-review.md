@@ -15,6 +15,12 @@ a file whose name **and** header name sub-project 5 (project rule).
   `Arc` (`crates/application/src/session/peaks.rs:39-41`). The UI still receives an
   `Arc<PeakPyramid>` in `Event::PeaksReady`, so the spec's intent — no locks and no copies
   downstream — holds; Task 22's spec reconciliation must correct that sentence.
+- **Review note (round 7):** pre-existing known follow-up, out of round-7 scope:
+  `crates/adapters/audio-files/src/wav.rs:77-96` leaves a `…wav.part` behind when `finalize()`
+  (and with it the rename) fails, because the `writer` was already `take()`n and cannot be
+  dropped/removed on the error path. `export_mix` is affected exactly as much as region export;
+  it was not introduced this round and needs its own fix (keep the writer until the rename
+  succeeded, or remove the `.part` on the error path).
 
 **Files:**
 - Modify: `apps/desktop/tests/headless.rs` (new test)

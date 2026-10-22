@@ -1561,7 +1561,7 @@ impl FakeMixExporter {
         Self::default()
     }
 
-    /// Jobs exported so far; the n-th export counted from 1.
+    /// Jobs exported so far.
     pub fn jobs(&self) -> Vec<ExportJob> {
         locked(&self.jobs).clone()
     }

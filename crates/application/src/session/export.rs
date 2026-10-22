@@ -196,18 +196,27 @@ impl<E: AudioEngine> SessionHandler<E> {
                 jobs.push(self.export_job(full, start, end, looped, path, &settings)?);
             }
             RegionExportKind::Stems => {
-                // Two stems whose names slugify the same get the stem id appended, so
-                // the job never writes one file twice.
+                // Two stems whose names slugify the same get the stem id appended, and a
+                // counter appended to that until the name is truly free — the suffix can
+                // itself land on a slug another stem already owns (`"chorus 3"` next to a
+                // second `"chorus"` slugs to the same `…-chorus-3`), so the job never
+                // writes one file twice (round 7 review).
                 let mut slugs = BTreeSet::new();
                 for stem in full
                     .stems
                     .iter()
                     .filter(|s| region.stems.is_empty() || region.stems.contains(&s.id))
                 {
-                    let mut slug = export_slug(&format!("{base} {}", stem.name));
-                    if !slugs.insert(slug.clone()) {
-                        slug = format!("{slug}-{}", stem.id.0);
-                        slugs.insert(slug.clone());
+                    let natural = export_slug(&format!("{base} {}", stem.name));
+                    let mut slug = natural.clone();
+                    let mut n = 0_u32;
+                    while !slugs.insert(slug.clone()) {
+                        n += 1;
+                        slug = if n == 1 {
+                            format!("{natural}-{}", stem.id.0)
+                        } else {
+                            format!("{natural}-{}-{n}", stem.id.0)
+                        };
                     }
                     let path = self.repository.export_path(&slug, "wav")?;
                     // One graph per stem: only that stem, its own chain and fader, and
@@ -268,14 +277,14 @@ impl<E: AudioEngine> SessionHandler<E> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
     use std::sync::Arc;
 
     use infamous_domain::{
-        BusId, CacheKey, Channels, ExportFormat, ExportMode, GraphSpec, RegionId, StemId, StemMix,
-        StemSpec, TimeMap,
+        BusId, CacheKey, Channels, EffectKind, EffectSlot, ExportFormat, ExportMode, GraphSpec,
+        RegionId, SlotId, StemId, StemMix, StemSpec, TimeMap,
     };
     use infamous_dsp::FinalizeMode;
     use infamous_units::{FrameCount, SampleRate};
@@ -312,8 +321,23 @@ mod tests {
         }
     }
 
+    /// A stem called `name` (there is no stem-name uniqueness rule).
+    fn named(id: u32, name: &str) -> StemSpec {
+        StemSpec {
+            name: name.to_owned(),
+            ..stem(id, 500)
+        }
+    }
+
     /// Two stems (1 000 and 500 frames) and one region over frames 100..300.
     fn rig() -> Rig {
+        rig_with(vec![stem(1, 1_000), stem(2, 500)])
+    }
+
+    /// `stems` in the graph and one region over frames 100..300. The master chain holds
+    /// one effect, so "the mixdown renders through the master, the stems do not" is
+    /// observable (round 7 review).
+    fn rig_with(stems: Vec<StemSpec>) -> Rig {
         let runner = FakeJobRunner::new();
         let exporter = FakeMixExporter::new();
         let repo = FakeProjectRepository::new();
@@ -322,7 +346,14 @@ mod tests {
             .with_jobs(Rc::new(runner.clone()), Arc::new(FakeStemImporter::new()))
             .with_exporter(Arc::new(exporter.clone()));
         let mut spec = GraphSpec::new(SampleRate(48_000));
-        spec.stems = vec![stem(1, 1_000), stem(2, 500)];
+        spec.stems = stems;
+        spec.master.slots = vec![EffectSlot {
+            id: SlotId(90),
+            kind: EffectKind("gain".into()),
+            bypassed: false,
+            params: BTreeMap::new(),
+            state: None,
+        }];
         run(&mut h, Command::LoadGraph(spec)).unwrap();
         run(
             &mut h,
@@ -382,6 +413,14 @@ mod tests {
         assert_eq!(jobs[0].loop_region, None);
         assert_eq!(jobs[0].mode, FinalizeMode::Loudness);
         assert_eq!(jobs[0].spec.stems.len(), 2);
+        // The mixdown renders through the master chain, safety limiter included (spec §7).
+        // A copy of the stems branch (clear the slots, drop the limiter) must fail here.
+        assert_eq!(
+            jobs[0].spec.master.slots.len(),
+            1,
+            "the master chain must survive into a mixdown"
+        );
+        assert!(jobs[0].spec.master.safety_limiter);
         assert!(names(&[jobs[0].path.clone()])[0].ends_with("region-1.wav"));
         assert!(events.iter().any(|e| matches!(e, Event::RegionExported { region: RegionId(1), paths } if paths.len() == 1)));
     }
@@ -433,6 +472,29 @@ mod tests {
         );
     }
 
+    /// Legal data (there is no stem-name uniqueness rule): `"chorus 3"` slugs to
+    /// `…-chorus-3`, exactly the suffix the second `"chorus"` earns for its stem id —
+    /// and the suffixed slug is kept even though the first stem already owns it. Two
+    /// stems handed the same path would both claim it exclusively and fail the whole
+    /// export (round 7 review).
+    #[test]
+    fn stems_whose_names_collide_all_get_distinct_paths() {
+        let mut rig = rig_with(vec![
+            named(1, "chorus 3"),
+            named(2, "chorus"),
+            named(3, "chorus"),
+        ]);
+        export(&mut rig, RegionExportKind::Stems, 1);
+        let jobs = rig.exporter.jobs();
+        assert_eq!(jobs.len(), 3);
+        let paths: BTreeSet<PathBuf> = jobs.iter().map(|j| j.path.clone()).collect();
+        assert_eq!(
+            paths.len(),
+            3,
+            "two stems were handed the same path: {paths:?}"
+        );
+    }
+
     #[test]
     fn a_failed_stem_removes_the_files_already_written() {
         let mut rig = rig();
@@ -473,6 +535,19 @@ mod tests {
         let mut rig = rig();
         export(&mut rig, RegionExportKind::Mixdown, 1);
         assert!(rig.exporter.jobs()[0].create_exclusive);
+    }
+
+    /// An export renders in the background and records no undo step of its own:
+    /// undo goes straight past it to the region edit (round 7 review).
+    #[test]
+    fn an_export_records_no_undo_step() {
+        let mut rig = rig();
+        export(&mut rig, RegionExportKind::Mixdown, 1);
+        run(&mut rig.h, Command::Undo).unwrap();
+        assert!(matches!(
+            run(&mut rig.h, request(RegionExportKind::Mixdown, 1)),
+            Err(AppError::Project(_))
+        ));
     }
 
     /// The export folder is not writable: `export_path` fails and the command reports it

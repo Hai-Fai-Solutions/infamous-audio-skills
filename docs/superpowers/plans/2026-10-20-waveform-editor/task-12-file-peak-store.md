@@ -515,6 +515,13 @@ because Rust resolves the methods of `dyn CacheWriter` through the receiver type
 > constructing the `Vec<PeakPair>` levels — as the `decode_stored` above does — rather than relying on
 > `from_levels` to refuse an over-large header.
 
+> **Review note (round 7)** — `decode_stored` (`crates/adapters/audio-files/src/peaks.rs:94-96`)
+> accepts any non-zero `base` and never inspects the reserved field, but spec §4 fixes the base
+> bucket at 128 and reserved = 0. No crash follows: a hand-edited `base = 7` yields a
+> non-conforming zoom ladder (buckets of 7, 28, 112, … frames) that is still shape-checked. A
+> decision is needed: either require `base == PEAK_BASE_FRAMES` (and reserved == 0) as part of
+> what "version 1" means, or document that foreign bases are deliberately tolerated.
+
 - [ ] **Step 4: Run the tests**
 
 Run: `cargo test -p infamous-adapter-audio-files`

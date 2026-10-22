@@ -406,6 +406,15 @@ call **without** recording the job (it was not written). `discard` pushes the pa
 >   `session::export::tests::an_unwritable_exports_folder_is_reported_before_a_job_starts`
 >   (the command fails naming the path before any job starts).
 
+> **Review note (round 7)** — The repetition span `end = start + N · len`
+> (`crates/application/src/session/export.rs:165-169`) is computed with
+> `saturating_mul`/`saturating_add`, so a hand-edited `project.json` region with
+> `end = u64::MAX` renders 16 repetitions until the disk fills or the user cancels. The
+> blast is bounded: a hound write error fails the job naming the path, the `.part` file
+> and the exclusive claim are cleaned, and `CancelJob` works. **Decision needed (low
+> urgency):** reject the overflow with a typed error at command time, or clamp region
+> spans when the project is loaded.
+
 - [ ] **Step 4: Run the tests**
 
 Run: `cargo test -p infamous-application --features fakes && cargo test -p infamous-desktop --no-default-features`

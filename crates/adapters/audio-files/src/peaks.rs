@@ -224,7 +224,7 @@ mod tests {
 
     use infamous_application::{CancelToken, PeakStore, SourceCache};
     use infamous_domain::{CacheKey, Channels};
-    use infamous_dsp::{PeakBuilder, PeakPyramid};
+    use infamous_dsp::{PEAK_BASE_FRAMES, PeakBuilder, PeakPyramid};
     use infamous_units::SampleRate;
 
     use super::*;
@@ -329,6 +329,40 @@ mod tests {
         let mut over_cap = encode(&expected(&samples), 2);
         over_cap[8..16].copy_from_slice(&(128_u64 * 20_000_000).to_le_bytes());
         assert_eq!(decode(&over_cap), None, "refused by the cap, not by luck");
+    }
+
+    /// A **self-consistent** file that is over the 64 MiB cap: every count in the header
+    /// matches the bytes that follow, so each other check passes and only the cap can
+    /// turn it away (round 7 review).
+    #[test]
+    fn a_self_consistent_file_over_the_cap_is_missing() {
+        // 2 billion frames at the fixed base of 128: a pyramid of about 79 MiB.
+        let frames = 2_000_000_000_u64;
+        let mut header = Vec::new();
+        header.extend_from_slice(&MAGIC);
+        header.extend_from_slice(&VERSION.to_le_bytes());
+        header.extend_from_slice(&2_u16.to_le_bytes());
+        header.extend_from_slice(&frames.to_le_bytes());
+        header.extend_from_slice(&PEAK_BASE_FRAMES.to_le_bytes());
+        // The per-level counts exactly as `decode_stored` reads them back.
+        let mut counts = Vec::new();
+        let mut bucket = u64::from(PEAK_BASE_FRAMES);
+        while frames.div_ceil(bucket) > 1 {
+            counts.push(frames.div_ceil(bucket));
+            bucket *= 4;
+        }
+        counts.push(1);
+        header.extend_from_slice(&(counts.len() as u16).to_le_bytes());
+        header.extend_from_slice(&0_u16.to_le_bytes());
+        let total = HEADER_LEN as u64 + counts.iter().sum::<u64>() * 4;
+        assert!(total > MAX_PEAK_FILE, "the fixture must be over the cap");
+        let mut bytes = header;
+        bytes.resize(total as usize, 0); // Zero pairs: every min and max is 0.
+        assert_eq!(
+            decode(&bytes),
+            None,
+            "refused by the cap, not by another check"
+        );
     }
 
     #[test]
