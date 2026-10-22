@@ -1,6 +1,9 @@
-//! The serde shapes of `project.json`, format version 1.
+//! The serde shapes of `project.json`, format version 2.
 //!
-//! The shapes mirror the project's file format field for field. Two rules hold for every shape:
+//! Format version 2 adds the regions of the project (`regions`) and the counter that hands
+//! out their ids (`next_region_id`); a format version 1 file is read as a project without
+//! regions, and this build always writes version 2. The shapes mirror the project's file
+//! format field for field. Two rules hold for every shape:
 //!
 //! * a **missing optional field takes its default** (a missing `mono_pan_compensation` means
 //!   `true`, a missing `loop` means no loop, a missing `params` means no parameter);
@@ -15,11 +18,18 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 /// The only format version this build reads and writes.
-pub const FORMAT_VERSION: u32 = 1;
+///
+/// Version 2 adds the regions; version 1 files (without regions) are still read.
+pub const FORMAT_VERSION: u32 = 2;
 
 /// The value of a flag that is on unless the file says otherwise.
 fn yes() -> bool {
     true
+}
+
+/// The value of a counter a file that does not name it starts from.
+fn one() -> u32 {
+    1
 }
 
 /// `project.json`: the whole project.
@@ -41,6 +51,15 @@ pub struct ProjectFile {
     pub next_stem_id: u32,
     /// The next effect slot id to hand out; above every slot id in use.
     pub next_slot_id: u32,
+    /// The next region id to hand out; above every region id in use.
+    ///
+    /// A version 1 file has no such field and is read with the counter at one; a version 2
+    /// file always carries it.
+    #[serde(default = "one")]
+    pub next_region_id: u32,
+    /// The regions, sorted by start then id; empty for a version 1 file.
+    #[serde(default)]
+    pub regions: Vec<RegionDto>,
     /// The loop region, in project frames.
     #[serde(default, rename = "loop")]
     pub r#loop: Option<LoopDto>,
@@ -57,6 +76,33 @@ pub struct LoopDto {
     pub start: u64,
     /// The frame after the last frame of the loop.
     pub end: u64,
+}
+
+/// One region of a project (format 2; a version 1 file has none).
+///
+/// JSON shape of one region:
+///
+/// ```json
+/// { "id": 3, "name": "Chorus", "colour": 1, "start": 480000, "end": 960000, "looping": true, "stems": [1, 4] }
+/// ```
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RegionDto {
+    /// The id of the region; never reused.
+    pub id: u32,
+    /// The display name of the region.
+    pub name: String,
+    /// The palette colour of the region, 0…7.
+    pub colour: u8,
+    /// The first frame of the region.
+    pub start: u64,
+    /// The frame after the last frame of the region; above `start`.
+    pub end: u64,
+    /// Whether its export offers repetitions by default.
+    #[serde(default)]
+    pub looping: bool,
+    /// The stems its export renders; empty means all stems.
+    #[serde(default)]
+    pub stems: Vec<u32>,
 }
 
 /// The master section of a project.

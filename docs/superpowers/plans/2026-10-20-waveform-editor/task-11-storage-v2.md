@@ -11,7 +11,10 @@ writes 2.
 
 **Files:**
 - Modify: `crates/adapters/storage/src/format.rs` (`FORMAT_VERSION = 2`, `RegionDto`, two fields)
-- Modify: `crates/adapters/storage/src/convert.rs` (`to_file`, `from_file`, tests)
+- Modify: `crates/adapters/storage/src/convert.rs` (`to_file`, `parts_of`, tests)
+- Modify: `crates/adapters/storage/src/repository.rs` (tests only: two `NewerFormat` assertions
+  that hard-code `supported: 1` become `supported: 2`)
+- Modify: `crates/adapters/storage/src/lib.rs` (module doc: the format is version 2 now)
 
 **Interfaces:**
 - Consumes: Task 2 (`ProjectParts.regions`, `next_region_id`, `Region`, `RegionId`, `RegionName`,
@@ -102,9 +105,13 @@ In `convert.rs` tests (the module has `project()`, `round_trip(&Project)` and a 
     }
 ```
 
-(`project()` of the module must have at least one stem for `with_regions`; if it has none, add one
-with `p.add_stem("kick".into(), StemSource::default())`. Import `RegionColour, RegionSpan` from
-`infamous_domain`. The existing test that asserts `v["format_version"] == 1` changes to `2`.)
+(`project()` of the module already has two stems, so `with_regions` needs no extra one. Import
+`RegionColour, RegionSpan` from `infamous_domain`. Besides the test that asserts
+`v["format_version"] == 1` (it changes to `2`), four more existing assertions hard-code version
+1 and change to `2`: the `supported: 1` in `a_newer_format_is_reported_with_its_version_before_anything_else_is_read`
+and `a_newer_format_is_refused_before_any_state_is_read`, the `supported: 1` and the
+`contains("1")` in `a_format_version_of_zero_is_refused`, and the two `supported: 1` in
+`repository.rs`'s `a_newer_format_is_rejected_with_its_version` and `a_format_version_of_zero_is_rejected`.)
 
 - [ ] **Step 2: Run the tests to see them fail**
 
@@ -135,13 +142,17 @@ Expected: FAIL to compile — `ProjectFile.regions` and `RegionDto` do not exist
             .collect(),
 ```
 
-`from_file`, before `Project::restore`:
+`convert.rs` `parts_of` (the plan said `from_file`, but the real code builds the project's
+parts in the private `parts_of`, which `from_file` calls twice — first with a dummy loader to
+check the shape before any state is read — so the regions are rebuilt there, before they reach
+`ProjectParts`):
 
 ```rust
+    // where the stems have just been built, `known_stems` is collected in that same loop
     let invalid = |e: &dyn std::fmt::Display| FormatError::Invalid(e.to_string());
     let mut regions = Vec::with_capacity(file.regions.len().min(MAX_REGIONS));
-    for dto in file.regions {
-        let stems: BTreeSet<StemId> = dto.stems.into_iter().map(StemId).collect();
+    for dto in &file.regions {
+        let stems: BTreeSet<StemId> = dto.stems.iter().copied().map(StemId).collect();
         if let Some(unknown) = stems.iter().find(|s| !known_stems.contains(s)) {
             return Err(FormatError::Invalid(format!("region {} names unknown stem {}", dto.id, unknown.0)));
         }
@@ -156,9 +167,10 @@ Expected: FAIL to compile — `ProjectFile.regions` and `RegionDto` do not exist
     }
 ```
 
-where `known_stems: BTreeSet<StemId>` is collected from `stems` before they move into the parts;
-then `regions` and `next_region_id: file.next_region_id` go into `ProjectParts` (replacing Task 2's
-placeholders). Order, duplicates and the counter are checked by `Project::restore`.
+where `known_stems: BTreeSet<StemId>` is collected from the stems as they are built (the file
+is borrowed there, so nothing moves yet); then `regions` and `next_region_id: file.next_region_id`
+go into `ProjectParts` (replacing Task 2's placeholders). Order, duplicates and the counter are
+checked by `Project::restore`.
 
 - [ ] **Step 4: Run the tests**
 
