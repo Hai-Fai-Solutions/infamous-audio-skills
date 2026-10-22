@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_012iSkYFHXCrtxPUy3JCh5r4",
+  "agent_id": "afea1860be3432000",
+  "subagent_type": "general-purpose",
+  "task_description": "Task 1 golden fixtures",
+  "token_usage": {
+    "input_tokens": 58,
+    "cache_creation_tokens": 79679,
+    "cache_read_tokens": 1729528,
+    "output_tokens": 1119,
+    "api_call_count": 28
+  },
+  "started_at": "2026-10-22T09:51:44.872417057+02:00",
+  "completed_at": "2026-10-22T10:01:02.823342646+02:00"
+}
