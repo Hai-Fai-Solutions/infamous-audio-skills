@@ -310,6 +310,7 @@ impl<E: AudioEngine> SessionHandler<E> {
             }
             Command::BeginGesture => self.begin_gesture(),
             Command::EndGesture => self.end_gesture(),
+            Command::CancelGesture => self.cancel_gesture(),
             Command::Undo => self.undo(),
             Command::Redo => self.redo(),
             Command::GetEngineHealth => Ok(vec![Event::EngineHealthReported(self.engine.health())]),
