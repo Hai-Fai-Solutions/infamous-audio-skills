@@ -7,7 +7,9 @@
 use std::path::PathBuf;
 
 use infamous_application::{Peak, PluginInfo, PluginStatus};
-use infamous_domain::{CLAP_KIND_PREFIX, EffectSlot, LoopRegion, SlotId, StemId, StemMix};
+use infamous_domain::{
+    CLAP_KIND_PREFIX, CacheKey, EffectSlot, LoopRegion, SlotId, StemId, StemMix,
+};
 use infamous_units::{FrameCount, SampleRate};
 
 /// The open project, as the window shows it.
@@ -34,6 +36,11 @@ pub struct StemView {
     pub mix: StemMix,
     /// Whether its audio is decoded and ready to play.
     pub ready: bool,
+    /// The cache entry its waveform is keyed by; `None` while the stem is not prepared.
+    ///
+    /// The key is the cache entry, not the stem: an undo that brings the stem back finds
+    /// its waveform in [`super::AppModel::waveforms`] at once (review focus 1).
+    pub cache_key: Option<CacheKey>,
     /// Its peak since the last snapshot.
     pub peak: Peak,
     /// The effects before the inserts.

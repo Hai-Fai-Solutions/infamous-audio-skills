@@ -20,7 +20,9 @@ events; the views only read it). Three parts:
 - Modify: `apps/desktop/src/model/project.rs` (`StemView.cache_key`)
 - Modify: `apps/desktop/src/lib.rs` (`pub mod editor;`)
 - Modify: `apps/desktop/src/bootstrap.rs` (`.with_peaks(Arc::new(FilePeakStore::new()))`)
-- Modify: `apps/desktop/Cargo.toml` (`infamous-dsp.workspace = true` if missing)
+- Modify: `apps/desktop/Cargo.toml` (`infamous-dsp.workspace = true` — it was only a
+  **dev**-dependency and has to become a regular one: `AppModel::waveforms` holds
+  `Arc<PeakPyramid>` in non-test code)
 
 **Interfaces:**
 - Consumes: the commands and events of Tasks 5–10, `infamous_ui_kit::timeline::{Viewport, PeakLevels, DragOutcome}`, `infamous_ui_kit::gui::TimelineEvent` (feature `gui` only — see below), `FilePeakStore` (Task 12).
@@ -77,7 +79,7 @@ events; the views only read it). Three parts:
   lossy one. No behaviour change until a human decides. (Same note in
   [`task-06-cancel-gesture.md`](task-06-cancel-gesture.md).)
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `apps/desktop/src/editor.rs` tests:
 
@@ -264,12 +266,13 @@ mod tests {
 (Adjust the field names `status.text` / `ProjectView` to what `model/status.rs` has. Use the
 fixture's own import list; add `RegionSpan`, `RegionId`, `CacheKey`, `Arc`, `PathBuf` as needed.)
 
-- [ ] **Step 2: Run the tests to see them fail**
+- [x] **Step 2: Run the tests to see them fail**
 
-Run: `cargo test -p infamous-desktop --no-default-features editor model::`
+Run: `cargo test -p infamous-desktop --no-default-features -- editor model::`
+(the `--` is required: cargo takes only one positional TESTNAME, libtest takes the two filters)
 Expected: FAIL to compile — `EditorState`, `Gesture`, `RegionView`, `waveforms` not found.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `model/editor.rs`: `RegionView` and `fn region_view(r: &Region) -> RegionView`.
 
@@ -331,12 +334,12 @@ level is the closest zoom, spec section 4).
 The `gui`-only pieces (`TryFrom<TimelineEvent>`, `region_labels`) sit behind
 `#[cfg(feature = "gui")]`; the headless tests do not need them.
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `cargo test -p infamous-desktop --no-default-features` and `cargo build -p infamous-desktop`
 Expected: PASS; the GUI build compiles.
 
-- [ ] **Step 5: Gate and commit**
+- [x] **Step 5: Gate and commit**
 
 ```sh
 mise run rs-check

@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
 use anyhow::Context as _;
-use infamous_adapter_audio_files::{FileStemImporter, SwitchableSourceStore};
+use infamous_adapter_audio_files::{FilePeakStore, FileStemImporter, SwitchableSourceStore};
 use infamous_adapter_engine::{
     AudioBackend, ClapEffectResolver, CpalBackend, EffectRegistry, EngineConfig,
     EngineTelemetryHandle, FakeBackend, NativeEngine,
@@ -396,6 +396,9 @@ fn assemble<B: AudioBackend + 'static>(
         .with_cache_location(Arc::new(parts.store.clone()))
         .with_jobs(Rc::clone(&parts.jobs), Arc::clone(&parts.importer))
         .with_exporter(Arc::clone(&parts.exporter))
+        // The waveform peaks are built and stored by the store on the job's worker
+        // threads; it receives the open project's `cache/` folder with every call.
+        .with_peaks(Arc::new(FilePeakStore::new()))
         .with_legacy(Box::new(FolderLegacyScanner::new()));
     // One metrics port for the whole runtime: the middleware counts the commands, and the
     // pump records the engine's health on the same instruments.

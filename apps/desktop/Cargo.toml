@@ -37,6 +37,8 @@ infamous-adapter-settings.workspace = true
 infamous-adapter-storage.workspace = true
 infamous-application.workspace = true
 infamous-domain.workspace = true
+# The waveform pyramids the model keys by cache entry (`AppModel.waveforms`).
+infamous-dsp.workspace = true
 infamous-ui-kit = { workspace = true, default-features = false }
 infamous-units.workspace = true
 thiserror.workspace = true
@@ -52,7 +54,6 @@ hound.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 infamous-application = { workspace = true, features = ["fakes"] }
-infamous-dsp.workspace = true
 
 [lints]
 workspace = true
