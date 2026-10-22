@@ -28,6 +28,8 @@ pub enum KeyName {
     E,
     /// The comma.
     Comma,
+    /// The Delete key: with a region selected, it removes that region (spec section 6).
+    Delete,
 }
 
 /// A key with its modifiers. `ctrl_or_cmd` is Ctrl on Linux and Cmd on macOS.
@@ -100,6 +102,9 @@ pub fn action_for(chord: Chord, model: &AppModel, editing_text: bool) -> Option<
         (KeyName::N, true, false) => Some(UiAction::NewProject),
         (KeyName::E, true, false) => Some(UiAction::ExportMix),
         (KeyName::Comma, true, false) => Some(UiAction::OpenSettings),
+        (KeyName::Delete, false, false) => model
+            .selected_region
+            .map(|region| UiAction::Run(Command::RemoveRegion(region))),
         _ => None,
     }
 }
@@ -251,6 +256,27 @@ mod tests {
         }
     }
 
+    /// **Delete with a region selected removes that region (spec section 6); without a
+    /// selection it does nothing** — a Delete that removes *something anyway* would
+    /// delete work the user never pointed at.
+    #[test]
+    fn delete_with_a_region_selected_removes_it_and_without_one_does_nothing() {
+        let mut m = AppModel::new(Default::default());
+        assert_eq!(action_for(plain(KeyName::Delete), &m, false), None);
+        m.apply(&Event::RegionAdded(infamous_domain::RegionId(4)));
+        assert_eq!(
+            action_for(plain(KeyName::Delete), &m, false),
+            Some(UiAction::Run(Command::RemoveRegion(
+                infamous_domain::RegionId(4)
+            )))
+        );
+        assert_eq!(
+            action_for(ctrl(KeyName::Delete), &m, false),
+            None,
+            "Delete has no modifier chord"
+        );
+    }
+
     /// The actions that open a dialog of the platform are the two that ask the user
     /// for files.
     #[test]
@@ -272,7 +298,9 @@ mod tests {
     /// The chords the window binds and nothing else.
     #[test]
     fn the_table_binds_exactly_the_documented_chords() {
-        let m = AppModel::new(Default::default());
+        let mut m = AppModel::new(Default::default());
+        // Delete acts on the selected region, so the model has one for the table walk.
+        m.selected_region = Some(infamous_domain::RegionId(1));
         let bound = [
             (KeyName::Space, false, false),
             (KeyName::Z, true, false),
@@ -284,6 +312,7 @@ mod tests {
             (KeyName::N, true, false),
             (KeyName::E, true, false),
             (KeyName::Comma, true, false),
+            (KeyName::Delete, false, false),
         ];
         for code in [
             KeyName::Space,
@@ -295,6 +324,7 @@ mod tests {
             KeyName::N,
             KeyName::E,
             KeyName::Comma,
+            KeyName::Delete,
         ] {
             for ctrl_or_cmd in [false, true] {
                 for shift in [false, true] {

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use infamous_application::{AppError, Command, Event, ImportReport, Peak};
-use infamous_domain::{AppSettings, SlotId, StemId, StemMix};
+use infamous_domain::{AppSettings, RegionId, SlotId, StemId, StemMix};
 use vizia::prelude::Signal;
 
 use crate::bindings::{SessionIo, StripKey};
@@ -248,6 +248,15 @@ impl Ui {
         let model = pump.model_mut();
         model.select_stem(Some(stem));
         model.select_slot(None);
+    }
+
+    /// Picks the region the user clicked in the timeline.
+    ///
+    /// The selection is the model's (the region bar draws it, and Delete acts on it);
+    /// the timeline's clicks arrive at the window's root as `TimelineEvent`s and land
+    /// here.
+    pub fn select_region(&self, region: Option<RegionId>) {
+        self.pump.borrow_mut().model_mut().select_region(region);
     }
 
     /// Picks the effect slot the user selected and asks for its parameters.
@@ -502,6 +511,32 @@ pub struct Signals {
     /// While it is, the keyboard belongs to the field: the app-level shortcuts do
     /// not act, so that typing a name with a space does not start the transport.
     pub editing_text: Signal<bool>,
+    /// Which part of the project the timeline shows (the Editor tab's viewport).
+    ///
+    /// Written by the heartbeat from [`crate::editor::EditorState::viewport`]; the
+    /// ruler, the region bar, the waveforms and the playhead all read it, so one
+    /// zoom or scroll moves the whole timeline together.
+    pub viewport: Signal<infamous_ui_kit::timeline::Viewport>,
+    /// One lane per stem: the name, whether it is heard and its waveform's state.
+    ///
+    /// Written by the heartbeat from [`crate::editor::lane_views`]; the lanes area
+    /// rebuilds its rows when the list really changed.
+    pub lanes: Signal<Vec<crate::editor::LaneView>>,
+    /// The regions as the region bar draws them.
+    ///
+    /// Written by the heartbeat from [`crate::editor::region_labels`].
+    pub region_labels: Signal<Vec<infamous_ui_kit::gui::RegionLabel>>,
+    /// The playhead's position in frames.
+    pub playhead: Signal<u64>,
+    /// The transport's loop, if there is one, as its frame span.
+    pub loop_range: Signal<Option<(u64, u64)>>,
+    /// How tall every lane is, in logical pixels ([`crate::editor::LaneHeight::px`]).
+    pub lane_px: Signal<f32>,
+    /// Whether the view pages along with the playhead while the transport plays.
+    pub follow: Signal<bool>,
+    /// The project's sample rate: the ruler's labels are seconds, and only the rate
+    /// turns frames into them. The ruler is rebuilt when it changes.
+    pub rate: Signal<u32>,
 }
 
 impl Signals {
@@ -549,6 +584,21 @@ impl Signals {
             has_legacy_report: Signal::new(false),
             settings: Signal::new(SettingsView::default()),
             editing_text: Signal::new(false),
+            // The timeline: a viewport that holds one frame until the first heartbeat
+            // syncs it, no lanes, no regions, no playhead, normal lane height, follow
+            // on, and the rate the model's transport starts with.
+            viewport: Signal::new(infamous_ui_kit::timeline::Viewport::new(
+                1,
+                1.0,
+                f64::from(infamous_dsp::PEAK_BASE_FRAMES),
+            )),
+            lanes: Signal::new(Vec::new()),
+            region_labels: Signal::new(Vec::new()),
+            playhead: Signal::new(0),
+            loop_range: Signal::new(None),
+            lane_px: Signal::new(crate::editor::LaneHeight::Normal.px()),
+            follow: Signal::new(true),
+            rate: Signal::new(48_000),
         }
     }
 }

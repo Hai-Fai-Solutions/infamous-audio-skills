@@ -476,6 +476,121 @@
 }
 
 
+/* The editor's own area (Task 20 fills it): the toolbar, the ruler, the region bar
+   and the lanes with the playhead over them. The timeline's own width is the
+   waveform column — the lane area minus the 120 px name column — so the ruler and
+   the region bar take the same margin and the playhead the same offset. */
+.editor-panel {
+    background-color: var(--ui-panel);
+}
+.editor-header {
+    layout-type: row;
+    gap: 4px;
+    height: 26px;
+    width: 1s;
+    alignment: center;
+    padding-left: 4px;
+    padding-right: 4px;
+}
+/* One toolbar button: zoom − + Fit, Follow, and the lane heights S M L. The one that
+   is on or matches the lanes carries the `active` class. */
+.editor-tool {
+    layout-type: row;
+    alignment: center;
+    height: 20px;
+    width: auto;
+    padding-left: 8px;
+    padding-right: 8px;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 4px;
+    font-size: 12px;
+}
+.editor-tool.active {
+    background-color: var(--ui-accent-dim);
+    color: var(--ui-text);
+}
+/* The ruler and the region bar start where the waveforms start: after the lane names
+   (the same 120 px `ui/editor.rs`'s LANE_NAME_PX reports as the timeline's offset). */
+.editor-ruler {
+    margin-left: 120px;
+    width: 1s;
+}
+.editor-regions {
+    margin-left: 120px;
+    width: 1s;
+}
+/* The lanes area: the scroll view holds the lanes and its own wheel handling. */
+.editor-lanes-wrap {
+    width: 1s;
+    height: 1s;
+}
+.editor-lanes {
+    width: 1s;
+    height: 1s;
+    overflow: hidden;
+}
+/* What the scrolling region holds is as wide as the region and as tall as its lanes:
+   the height is the content's, or the lanes would never overflow and never scroll. */
+.editor-lanes > scroll-content {
+    width: 1s;
+    height: auto;
+}
+.lane-area {
+    layout-type: column;
+    width: 1s;
+    height: auto;
+}
+/* One lane: the name and the waveform, with the grip at the bottom. The height comes
+   from the editor's lane height (set by the views, not by the stylesheet). */
+.lane-row {
+    layout-type: column;
+    width: 1s;
+}
+.lane {
+    layout-type: row;
+    width: 1s;
+    height: 1s;
+}
+.lane-name {
+    width: 120px;
+    color: var(--ui-text);
+    font-size: 12px;
+    text-align: left;
+    padding-left: 4px;
+}
+/* A lane that is not heard dims its name; the waveform dims through the ui-kit's own
+   `waveform.inaudible` rule. */
+.lane-name.inaudible {
+    color: var(--ui-text-dim);
+}
+.lane-wave {
+    width: 1s;
+    height: 1s;
+}
+/* The lane's bottom edge: a 4 px grip whose drag sets every lane's height. */
+.lane-grip {
+    height: 4px;
+    width: 1s;
+    background-color: var(--ui-track);
+}
+/* The rename field of a lane's name (double-click). */
+.lane-rename {
+    width: 116px;
+    height: 22px;
+}
+/* The playhead over the lanes, at the timeline's own x (after the lane names). */
+.editor-playhead {
+    position-type: absolute;
+    /* Decoration only: it overlays the lanes, so it must never take the pointer —
+       the wheel, the clicks and the drags all belong to what is under it. */
+    pointer-events: none;
+    left: 120px;
+    right: 0px;
+    top: 0px;
+    bottom: 0px;
+}
+
 /* The plugin manager: a modal panel over the shell. */
 /* The scrim: it dims the shell and takes its clicks while the panel is open. */
 .plugin-scrim {

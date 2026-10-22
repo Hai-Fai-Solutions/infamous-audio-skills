@@ -11,6 +11,7 @@
 //! `cx.add_timer`.
 
 pub mod bottom;
+pub mod editor;
 pub mod legacy;
 pub mod mixer;
 pub mod plugins;
@@ -29,17 +30,18 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use infamous_adapter_legacy_import::legacy_projects_dir;
-use infamous_application::Command;
-use infamous_domain::{PluginId, SlotId, StemId};
+use infamous_application::{Command, Event as AppEvent};
+use infamous_domain::{PluginId, RegionId, SlotId, StemId};
 use infamous_ui_kit::gui;
 use infamous_ui_kit::theme::ThemeId;
+use infamous_units::FrameCount;
 use vizia::prelude::*;
 
 use crate::bootstrap::Runtime;
 use crate::close_policy::{self, CloseDecision};
 use crate::controls::{Control, Controls};
 use crate::dialogs::{Dialogs, NativeDialogs};
-use crate::editor::BottomTab;
+use crate::editor::{BottomTab, Gesture};
 use crate::flows::{self, DropBatcher, Guarded, NewProjectDraft, PendingAction, UnsavedChoice};
 use crate::legacy::LegacyDraft;
 use crate::model::{AppModel, Severity};
@@ -166,6 +168,9 @@ pub enum ShellEvent {
     DeviceName(String),
     /// The settings screen wants the folder the projects are created in.
     ChooseProjectsFolder,
+    /// The Editor tab's own controls ask for something (zoom, fit, follow, lane
+    /// height, the wheel, the lanes area's width, a click on a waveform).
+    Editor(editor::EditorMsg),
 }
 
 /// Opens the window and runs the app until the window is closed.
@@ -526,6 +531,38 @@ impl Shell {
         // a tab button or a stem's effects in the mixer changed it — and the views
         // read it from the signal (spec W5).
         set_if_changed(&self.signals.bottom_tab, self.ui.editor().tab);
+        // The editor's own state: the viewport is synced with the model and the width
+        // the lanes area reported (`EditorMsg::Width` went into the editor state), and
+        // everything the timeline draws comes back as signals.
+        let width = self.ui.editor().width_px();
+        let (viewport, lanes, region_labels, playhead, loop_range, lane_px, follow, rate) =
+            self.ui.with_model(|model| {
+                self.ui.editor().sync(model, width);
+                let viewport = self.ui.editor().viewport;
+                let lane_px = self.ui.editor().lane.px();
+                let follow = self.ui.editor().follow;
+                (
+                    viewport,
+                    crate::editor::lane_views(model),
+                    crate::editor::region_labels(model),
+                    model.transport.position.0,
+                    model
+                        .transport
+                        .loop_region
+                        .map(|loop_region| (loop_region.start().0, loop_region.end().0)),
+                    lane_px,
+                    follow,
+                    model.transport.sample_rate.0,
+                )
+            });
+        changed |= set_if_changed(&self.signals.viewport, viewport);
+        changed |= set_if_changed(&self.signals.lanes, lanes);
+        changed |= set_if_changed(&self.signals.region_labels, region_labels);
+        changed |= set_if_changed(&self.signals.playhead, playhead);
+        changed |= set_if_changed(&self.signals.loop_range, loop_range);
+        changed |= set_if_changed(&self.signals.lane_px, lane_px);
+        changed |= set_if_changed(&self.signals.follow, follow);
+        changed |= set_if_changed(&self.signals.rate, rate);
         // The plugin list is written only when it really changed: the panel rebuilds
         // its rows when it does, and the heartbeat runs 30 times a second.
         set_if_changed(&self.signals.plugin_rows, plugin_rows);
@@ -796,6 +833,37 @@ impl Root {
             }
         }
     }
+
+    /// What the Editor tab's own controls ask for: zoom, fit, follow, the lane height,
+    /// the wheel, the lanes area's width and a click on a waveform.
+    ///
+    /// Every message lands in [`editor::EditorState`] — the editor's own headless
+    /// state — except the waveform click, which becomes a seek through the viewport
+    /// the state holds.
+    fn editor_msg(&self, msg: editor::EditorMsg, modifiers: &Modifiers) {
+        match msg {
+            editor::EditorMsg::ZoomIn => self.ui.editor().zoom_centre(editor::ZOOM_STEP),
+            editor::EditorMsg::ZoomOut => self.ui.editor().zoom_centre(1.0 / editor::ZOOM_STEP),
+            editor::EditorMsg::Fit => self.ui.editor().viewport.fit(),
+            editor::EditorMsg::ToggleFollow => self.ui.editor().toggle_follow(),
+            editor::EditorMsg::Lane(lane) => self.ui.editor().lane = lane,
+            editor::EditorMsg::Wheel { dx, dy, at_px } => {
+                let action = crate::editor::wheel_action(
+                    dx,
+                    dy,
+                    ctrl_or_cmd(modifiers),
+                    modifiers.shift(),
+                    at_px,
+                );
+                self.ui.editor().apply_wheel(action);
+            }
+            editor::EditorMsg::Width(px) => self.ui.editor().note_width(px),
+            editor::EditorMsg::SeekAt(px) => {
+                let frame = self.ui.editor().viewport.frame_at(px);
+                self.ui.send(Command::Seek(FrameCount(frame)));
+            }
+        }
+    }
 }
 
 impl Model for Root {
@@ -827,6 +895,7 @@ impl Model for Root {
                 self.ui.select_stem(*stem);
             }
             ShellEvent::ShowTab(tab) => self.ui.editor().show(*tab),
+            ShellEvent::Editor(msg) => self.editor_msg(*msg, &modifiers),
             ShellEvent::SelectSlot(slot) => self.ui.select_slot(*slot),
             ShellEvent::AddEffect(target, choice) => self.ui.add_effect(*target, choice),
             ShellEvent::ToggleBypass(row) => {
@@ -1018,6 +1087,33 @@ impl Model for Root {
             _ => {}
         });
 
+        // The timeline's gestures: the ruler and the region bar emit them upward and
+        // this is where they become commands (the round-4 review note: Task 18 owns
+        // `Gesture::try_from`, Task 20 — this handler — owns `TimelineEvent →
+        // Command`). A click selects first, then every command the gesture asks for is
+        // sent in order; the region a create drag added is noted back into the editor
+        // so the drags that follow resize *that* region.
+        event.map(|timeline: &gui::TimelineEvent, _| {
+            if let gui::TimelineEvent::RegionClicked(key) = timeline {
+                self.ui.select_region(Some(RegionId(*key)));
+            }
+            let Ok(gesture) = Gesture::try_from(timeline.clone()) else {
+                return;
+            };
+            let commands = self
+                .ui
+                .with_model(|model| self.ui.editor().commands_for(gesture, model));
+            for command in commands {
+                let adds = matches!(command, Command::AddRegion { .. });
+                if self.ui.send(command)
+                    && adds
+                    && let Some(id) = self.ui.with_model(|model| model.selected_region)
+                {
+                    self.ui.editor().note_event(&AppEvent::RegionAdded(id));
+                }
+            }
+        });
+
         event.map(|window_event: &WindowEvent, meta| {
             if let WindowEvent::KeyDown(code, _) = window_event
                 && let Some(action) = self.action_for(*code, modifiers)
@@ -1194,6 +1290,7 @@ fn key_name(code: Code) -> Option<KeyName> {
         Code::KeyN => Some(KeyName::N),
         Code::KeyE => Some(KeyName::E),
         Code::Comma => Some(KeyName::Comma),
+        Code::Delete => Some(KeyName::Delete),
         _ => None,
     }
 }
@@ -1275,6 +1372,7 @@ mod tests {
             (Code::KeyN, KeyName::N),
             (Code::KeyE, KeyName::E),
             (Code::Comma, KeyName::Comma),
+            (Code::Delete, KeyName::Delete),
         ];
         for (code, name) in bound {
             assert_eq!(key_name(code), Some(name), "{code:?}");
@@ -1309,6 +1407,8 @@ mod tests {
 
 #[cfg(all(test, feature = "gui-tests"))]
 mod gui_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -1359,6 +1459,142 @@ mod gui_tests {
             rebuilds.get(),
             2,
             "the view is rebuilt when the value changed"
+        );
+    }
+
+    /// The app the root talks to: a fake audio device and no project yet.
+    fn app(root: &std::path::Path) -> Ui {
+        let runtime = match crate::bootstrap::build(crate::bootstrap::Options {
+            paths: crate::paths::Paths::under(root),
+            fake_audio: true,
+            allow_third_party_override: None,
+            writer: None,
+        }) {
+            Ok(runtime) => runtime,
+            Err(error) => panic!("the app builds: {error}"),
+        };
+        Ui::new(
+            Pump::new(
+                runtime,
+                AppModel::new(Default::default()),
+                Box::new(SystemClock),
+            ),
+            std::rc::Rc::new(crate::dialogs::NativeDialogs::new()),
+            root.to_path_buf(),
+        )
+    }
+
+    /// A harness with the root model built on the window's root entity.
+    fn rooted(harness: &mut Harness, ui: &Ui) -> Signals {
+        let signals = Signals::new();
+        let drops = Rc::new(RefCell::new(DropBatcher::new(DROP_IDLE)));
+        harness.cx().with_current(Entity::root(), |cx| {
+            Root {
+                ui: ui.clone(),
+                signals,
+                drops,
+            }
+            .build(cx);
+        });
+        signals
+    }
+
+    /// **A cancelled drag through the Root's `TimelineEvent` handler records no undo
+    /// step** (round-10 review note): the two halves — `TimelineEvent → [BeginGesture,
+    /// CancelGesture]` in `editor.rs` and the history side in the application — are
+    /// glued by this handler, and only this test walks the glue with a real pump. The
+    /// contrast (a drag that ends normally *is* one step) makes the assertion mean
+    /// something.
+    #[test]
+    fn a_cancelled_drag_through_the_root_records_no_undo_step() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = app(root.path());
+        let projects = root.path().join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        assert!(ui.send(Command::NewProject {
+            name: infamous_domain::ProjectName::new("Song").unwrap(),
+            parent: projects,
+            sample_rate: infamous_units::SampleRate(48_000),
+        }));
+        let _signals = rooted(&mut harness, &ui);
+
+        // A drag that ends normally records one step and one region.
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureBegin);
+        harness.send(
+            Entity::root(),
+            gui::TimelineEvent::RegionDrag(infamous_ui_kit::timeline::DragOutcome::Create {
+                start: 0,
+                end: 24_000,
+            }),
+        );
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureEnd);
+        assert!(
+            ui.with_model(|model| model.history.can_undo),
+            "the committed drag is one undo step"
+        );
+        assert_eq!(ui.with_model(|model| model.regions.len()), 1);
+        ui.send(Command::Undo);
+        let before = ui.with_model(|model| (model.history, model.regions.len()));
+
+        // The same drag, cancelled mid-way: the history and the regions stay as they
+        // were — no undo step, no region.
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureBegin);
+        harness.send(
+            Entity::root(),
+            gui::TimelineEvent::RegionDrag(infamous_ui_kit::timeline::DragOutcome::Create {
+                start: 100,
+                end: 200,
+            }),
+        );
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureCancel);
+        let after = ui.with_model(|model| (model.history, model.regions.len()));
+        assert_eq!(
+            before, after,
+            "a cancelled drag leaves the undo history and the regions unchanged"
+        );
+    }
+
+    /// **Picking a stem reaches the Rack tab through the heartbeat** (round-11 review
+    /// note): `SelectStem` → `EditorState::stem_selected()` → `Shell::refresh` writes
+    /// `bottom_tab`, the signal the bottom area's `Binding` reads. Breaking any link
+    /// of that chain now fails here instead of hiding behind the disconnected pieces.
+    #[test]
+    fn picking_a_stem_opens_the_rack_tab_through_the_heartbeat() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = app(root.path());
+        let signals = rooted(&mut harness, &ui);
+        assert_eq!(signals.bottom_tab.get(), BottomTab::Editor);
+
+        harness.send(Entity::root(), ShellEvent::SelectStem(StemId(1)));
+        assert_eq!(
+            ui.editor().tab,
+            BottomTab::Rack,
+            "the root opened the Rack tab"
+        );
+
+        // The heartbeat writes what the editor decided into the signal the Binding
+        // reads. The status and transport entities the refresh would also touch were
+        // never built here, so the classes it would set are preset.
+        let shell = Shell {
+            ui: ui.clone(),
+            signals,
+            status_entity: Entity::null(),
+            transport_entity: Entity::null(),
+            pending_project: Rc::new(RefCell::new(None)),
+            title: Rc::new(RefCell::new(String::new())),
+            drops: Rc::new(RefCell::new(DropBatcher::new(DROP_IDLE))),
+            ticks: Rc::new(Cell::new(0)),
+            status_classes: Rc::new(Cell::new((true, false, false))),
+            transport_idle: Rc::new(Cell::new(Some(true))),
+        };
+        let mut cx = EventContext::new(harness.cx());
+        shell.refresh(&mut cx);
+        assert_eq!(
+            signals.bottom_tab.get(),
+            BottomTab::Rack,
+            "the heartbeat wrote the tab the bottom area's Binding reads"
         );
     }
 }

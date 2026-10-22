@@ -43,6 +43,8 @@ enum FieldMsg {
 
 /// The app's commit callback, as the view stores it.
 type CommitCallback = Box<dyn Fn(&mut EventContext, String)>;
+/// The app's cancel callback, as the view stores it.
+type CancelCallback = Box<dyn Fn(&mut EventContext)>;
 
 /// A one-line text field for names: a [`Textbox`](vizia_core::prelude::Textbox) over a
 /// [`TextDraft`], committing on Enter or focus loss and cancelling on Esc.
@@ -60,6 +62,8 @@ pub struct TextField {
     focused: bool,
     /// The app's commit callback, run from [`View::event`] where no `Send` is required.
     on_commit: Option<CommitCallback>,
+    /// The app's cancel callback (Esc), run beside the commit one.
+    on_cancel: Option<CancelCallback>,
 }
 
 impl TextField {
@@ -80,6 +84,7 @@ impl TextField {
             box_entity: Entity::null(),
             focused: false,
             on_commit: None,
+            on_cancel: None,
         }
         .build(cx, move |cx| {
             let box_entity = Textbox::new(cx, mirror)
@@ -142,6 +147,14 @@ pub trait TextFieldModifiers {
     fn on_commit<F>(self, callback: F) -> Self
     where
         F: Fn(&mut EventContext, String) + 'static;
+
+    /// The callback of a cancelled edit: runs when the user presses Esc (the draft is
+    /// back to the committed text by then). An app that opens the field on a gesture —
+    /// a double-click that starts a rename — closes it again here, because the field
+    /// itself stays open after a cancel.
+    fn on_cancel<F>(self, callback: F) -> Self
+    where
+        F: Fn(&mut EventContext) + 'static;
 }
 
 impl TextFieldModifiers for Handle<'_, TextField> {
@@ -150,6 +163,13 @@ impl TextFieldModifiers for Handle<'_, TextField> {
         F: Fn(&mut EventContext, String) + 'static,
     {
         self.modify(|field| field.on_commit = Some(Box::new(callback)))
+    }
+
+    fn on_cancel<F>(self, callback: F) -> Self
+    where
+        F: Fn(&mut EventContext) + 'static,
+    {
+        self.modify(|field| field.on_cancel = Some(Box::new(callback)))
     }
 }
 
@@ -178,6 +198,9 @@ impl View for TextField {
             FieldMsg::Cancelled => {
                 self.draft.cancel();
                 self.sync_mirror();
+                if let Some(callback) = &self.on_cancel {
+                    callback(cx);
+                }
             }
             FieldMsg::Reset(text) => {
                 self.draft = TextDraft::new(text, self.max_chars);
@@ -423,5 +446,51 @@ mod tests {
             &[true],
             "the field reported focus once and kept it"
         );
+    }
+
+    /// **Esc runs the app's cancel callback.** The field itself stays open after a
+    /// cancel — it only throws the draft away — so an app that *opens* the field on a
+    /// gesture (a double-click that starts a rename) needs this edge to close it
+    /// again, and a commit after a cancel must not resurrect the thrown-away text.
+    #[test]
+    fn escape_runs_the_cancel_callback_and_a_commit_still_works() {
+        let mut h = Harness::new();
+        let cancelled = Rc::new(RefCell::new(0));
+        let sink = Rc::clone(&cancelled);
+        let committed = Rc::new(RefCell::new(Vec::new()));
+        let commit_sink = Rc::clone(&committed);
+        let e = TextField::new(h.cx(), Signal::new("Verse".to_owned()), 64)
+            .on_commit(move |_, text| commit_sink.borrow_mut().push(text))
+            .on_cancel(move |_| *sink.borrow_mut() += 1)
+            .entity();
+        place(&mut h, e);
+        h.click_at(10.0, 10.0);
+        h.route(WindowEvent::CharInput('X'));
+        h.route(WindowEvent::KeyDown(Code::Escape, None));
+        assert_eq!(*cancelled.borrow(), 1, "Esc ran the cancel callback once");
+        assert!(
+            committed.borrow().is_empty(),
+            "a cancelled edit commits nothing: {:?}",
+            *committed.borrow()
+        );
+        assert_eq!(draft_text(&mut h, e), "Verse", "the draft is back");
+        // Enter on the unchanged draft commits nothing and cancels nothing.
+        h.route(WindowEvent::KeyDown(Code::Enter, None));
+        assert_eq!(*cancelled.borrow(), 1, "Enter is not a cancel");
+        assert!(
+            committed.borrow().is_empty(),
+            "unchanged text commits nothing"
+        );
+        // A real edit still commits after a cancel. (Where the restored cursor sits is
+        // the box's own business; the commit must simply carry the new character.)
+        h.route(WindowEvent::CharInput('Y'));
+        h.route(WindowEvent::KeyDown(Code::Enter, None));
+        let after: Vec<String> = committed.borrow().clone();
+        assert_eq!(after.len(), 1, "the edit after the cancel committed once");
+        assert!(
+            after[0].contains('Y'),
+            "the committed text carries the new character: {after:?}"
+        );
+        assert_eq!(*cancelled.borrow(), 1, "a commit is not a cancel");
     }
 }
