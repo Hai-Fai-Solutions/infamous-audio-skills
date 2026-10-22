@@ -1,0 +1,38 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5HDQ17E8CA9SNZX1X95RFZW",
+  "strategy": "manual-commit",
+  "branch": "feat/tempo-analysis-task-05",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "crates/mir/src/beats/analyse.rs",
+    "crates/mir/src/beats/mod.rs",
+    "crates/mir/src/beats/track.rs",
+    "crates/mir/tests/beat_goldens.rs",
+    "crates/mir/tests/common/mod.rs",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-05-beat-tracker.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 24,
+    "cache_creation_tokens": 14641,
+    "cache_read_tokens": 1673029,
+    "output_tokens": 4574,
+    "api_call_count": 8,
+    "subagent_tokens": {
+      "input_tokens": 122,
+      "cache_creation_tokens": 153420,
+      "cache_read_tokens": 4610236,
+      "output_tokens": 1317,
+      "api_call_count": 58
+    }
+  }
+}
