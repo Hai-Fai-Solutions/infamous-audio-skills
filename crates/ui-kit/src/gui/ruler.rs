@@ -69,13 +69,14 @@ impl Ruler {
         .navigable(true)
     }
 
-    /// The cursor relative to the ruler in logical px (`cx.mouse()` is physical).
+    /// The cursor relative to the ruler in logical px (`cx.mouse()` and `cx.bounds()`
+    /// share physical px, so the subtraction happens before the conversion).
     fn pointer(&self, cx: &EventContext) -> (f32, f32) {
         let scale = f64::from(cx.scale_factor());
         let bounds = cx.bounds();
         (
-            logical(cx.mouse().cursor_x, scale) - bounds.x,
-            logical(cx.mouse().cursor_y, scale) - bounds.y,
+            logical(cx.mouse().cursor_x - bounds.x, scale),
+            logical(cx.mouse().cursor_y - bounds.y, scale),
         )
     }
 
@@ -260,6 +261,28 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn a_click_at_a_scaled_offset_seeks_the_frame_under_the_cursor() {
+        // Bounds and cursor share physical pixels (V2): at scale 2 with the ruler's
+        // origin at physical x 100, the press at logical x 250 (frame 32 000) arrives
+        // as physical x 600. Converting the cursor before subtracting the bounds reads
+        // x 200 — frame 25 600 (round-4 coordinate bug).
+        let mut h = Harness::new();
+        let (e, seen) = ruler(&mut h, 128_000);
+        h.set_scale_factor(2.0);
+        h.set_bounds(
+            e,
+            BoundingBox {
+                x: 100.0,
+                y: 44.0,
+                w: 2_000.0,
+                h: 44.0,
+            },
+        );
+        h.click_at(600.0, 66.0);
+        assert_eq!(seen.borrow().as_slice(), &[TimelineEvent::Seek(32_000)]);
     }
 
     #[test]

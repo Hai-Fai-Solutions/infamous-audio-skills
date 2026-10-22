@@ -397,14 +397,23 @@ fn every_ui_class_selector_is_set_by_a_view_and_every_view_class_has_a_rule() {
 }
 
 /// (foreground, background) token pairs that must clear WCAG AA (4.5:1) in every theme:
-/// plain text, dimmed text, text on accent and warn fills, and accent used as small text.
-const TEXT_PAIRS: [(&str, &str); 6] = [
+/// plain text, dimmed text, text on accent and warn fills, accent used as small text, and
+/// the region-name foreground (`--ui-on-accent`) on each of the eight region fills.
+const TEXT_PAIRS: [(&str, &str); 14] = [
     ("--ui-text", "--ui-surface"),
     ("--ui-text", "--ui-panel"),
     ("--ui-text-dim", "--ui-panel"),
     ("--ui-on-accent", "--ui-accent"),
     ("--ui-on-warn", "--ui-warn"),
     ("--ui-accent-text", "--ui-surface"),
+    ("--ui-on-accent", "--ui-region-0"),
+    ("--ui-on-accent", "--ui-region-1"),
+    ("--ui-on-accent", "--ui-region-2"),
+    ("--ui-on-accent", "--ui-region-3"),
+    ("--ui-on-accent", "--ui-region-4"),
+    ("--ui-on-accent", "--ui-region-5"),
+    ("--ui-on-accent", "--ui-region-6"),
+    ("--ui-on-accent", "--ui-region-7"),
 ];
 
 #[test]

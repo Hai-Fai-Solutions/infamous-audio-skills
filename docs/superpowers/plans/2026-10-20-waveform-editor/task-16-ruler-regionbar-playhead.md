@@ -49,7 +49,10 @@ Gestures (spec section 6):
   (`--ui-accent` value of each theme). **Chosen light values** (Material dark variants of the
   same hues; ratios against the light `--ui-panel` `#ffffff`):
   `#c62828 #1565c0 #2e7d32 #ef6c00 #6a1b9a #00695c #ad1457 #5d4037` — 5.62, 5.75, 5.13, 3.08,
-  9.39, 6.61, 6.97, 9.32.
+  9.39, 6.61, 6.97, 9.32. **Round 4 correction:** light `--ui-region-3` is `#bf360c` (5.60 on
+  white), darkened from `#ef6c00` (3.08) because `.region-name` paints `--ui-on-accent` (white)
+  on it and 11 px text needs 4.5:1; `theme_contract`'s `TEXT_PAIRS` now pins
+  `--ui-on-accent` on all eight region fills in both themes.
 
 - [ ] **Step 1: Write the failing tests**
 

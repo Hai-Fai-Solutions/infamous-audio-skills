@@ -7,7 +7,10 @@
 Every region edit is a command with undo (W11, spec section 3). Region edits change only the
 project, never the graph, so they **do not reload the engine**: the handler edits a clone, installs
 it and records the step. A drag is a gesture (the existing `BeginGesture … EndGesture`), so it is
-one step.
+one step. Forward region commands never touch the engine, but `Undo`/`Redo` go through the shared
+`apply_project` path which calls `engine.load(&next.graph())` — a no-op `apply_diff` in the real
+engine, but `FakeEngine` counts a `Load`, so don't assert `loads()` stays flat across an undo
+(round 4 review).
 
 **Files:**
 - Create: `crates/application/src/session/regions.rs`

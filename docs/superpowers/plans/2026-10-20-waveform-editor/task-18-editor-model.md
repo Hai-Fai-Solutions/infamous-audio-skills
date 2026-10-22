@@ -55,6 +55,11 @@ events; the views only read it). Three parts:
 | `Clicked(key)` | none; `model.select_region(Some(key))` happens in the view; then `Seek(start of key)` |
 | `Loop(key)` | `SetLoop(Some(span of key))` |
 
+- **Review note (round 4):** `TimelineEvent` → `Command` is unwired by design this round (Task 18
+  owns `TryFrom<TimelineEvent> for Gesture`, Task 20 owns the Root handler), and
+  `RegionGestureCancel` has **no command counterpart until Task 6's `CancelGesture` lands** — so a
+  cancelled drag only stays out of the undo history once Task 6 is merged. Keep it visible.
+
 - [ ] **Step 1: Write the failing tests**
 
 `apps/desktop/src/editor.rs` tests:

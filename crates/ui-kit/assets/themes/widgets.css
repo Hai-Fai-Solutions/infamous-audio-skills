@@ -340,6 +340,9 @@ region-bar {
 }
 region-bar .region-box {
     corner-radius: 3px;
+    /* Region names are up to 64 chars in a box that can be 20 px wide: clip the name
+       at the box edge instead of painting over the neighbouring box (round 4). */
+    overflow: hidden;
 }
 region-bar .region-box.selected {
     border-width: 2px;

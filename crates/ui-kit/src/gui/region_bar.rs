@@ -73,13 +73,14 @@ impl RegionBar {
         .navigable(true)
     }
 
-    /// The cursor relative to the bar in logical px (`cx.mouse()` is physical).
+    /// The cursor relative to the bar in logical px (`cx.mouse()` and `cx.bounds()`
+    /// share physical px, so the subtraction happens before the conversion).
     fn pointer(&self, cx: &EventContext) -> (f32, f32) {
         let scale = f64::from(cx.scale_factor());
         let bounds = cx.bounds();
         (
-            logical(cx.mouse().cursor_x, scale) - bounds.x,
-            logical(cx.mouse().cursor_y, scale) - bounds.y,
+            logical(cx.mouse().cursor_x - bounds.x, scale),
+            logical(cx.mouse().cursor_y - bounds.y, scale),
         )
     }
 
@@ -356,6 +357,33 @@ mod tests {
         h.click_at(200.0, 5.0);
         h.click_at(200.0, 5.0);
         assert!(seen.borrow().contains(&TimelineEvent::RegionLoop(4)));
+    }
+
+    #[test]
+    fn a_click_at_a_scaled_offset_hits_the_row_under_the_cursor() {
+        // Bounds and cursor share physical pixels (V2): at scale 2 the bar's origin is
+        // physical (100, 100), so the press at logical (200, 25) — inside region 4,
+        // stacked in row 1 — arrives as physical (500, 150). Converting the cursor
+        // before subtracting the bounds reads that press as y −25: the cast saturates
+        // to row 0 and the click selects region 1 instead (round-4 coordinate bug).
+        let mut h = Harness::new();
+        let (e, seen) = bar(&mut h, vec![label(1, 0, 400), label(4, 100, 300)]);
+        h.set_scale_factor(2.0);
+        h.set_bounds(
+            e,
+            BoundingBox {
+                x: 100.0,
+                y: 100.0,
+                w: 2_000.0,
+                h: 108.0,
+            },
+        );
+        h.click_at(500.0, 150.0);
+        assert_eq!(
+            seen.borrow().as_slice(),
+            &[TimelineEvent::RegionClicked(4)],
+            "the press is inside region 4 in row 1"
+        );
     }
 
     #[test]
