@@ -66,8 +66,8 @@ pub fn build(cx: &mut Context, signals: Signals, ui: Ui) -> Handle<'_, VStack> {
     .class("mixer")
 }
 
-/// One strip of a stem: its name, its meter, its fader, its pan, its trim, its mute, its
-/// solo and the effects on its inserts.
+/// One strip of a stem: its name, the `M ▾` button that opens its effects, its meter,
+/// its fader, its pan, its trim, its mute, its solo and the effects on its inserts.
 ///
 /// A stem that is not ready yet shows its name and "Preparing…" and nothing else: there
 /// is nothing to mix yet.
@@ -85,6 +85,12 @@ fn strip_view(cx: &mut Context, strip: StripKey, ui: &Ui, selected: Signal<Optio
         // The name; clicking it picks the stem.
         let label = Label::new(cx, name.clone()).class("strip-name");
         label.on_press(move |cx| {
+            cx.emit(ShellEvent::SelectStem(id));
+        });
+        // The `M ▾` control: it opens the stem's effects — the Rack tab shows the
+        // stem's chain (spec W5).
+        let open = Button::new(cx, |cx| Label::new(cx, "M ▾")).class("strip-effects-open");
+        open.on_press(move |cx| {
             cx.emit(ShellEvent::SelectStem(id));
         });
         if !ready {
@@ -117,7 +123,8 @@ fn strip_view(cx: &mut Context, strip: StripKey, ui: &Ui, selected: Signal<Optio
         }
         // The button that takes the stem out of the project.
         remove(cx, id);
-        // The effects on the inserts; the rack comes in a later task.
+        // The effects on the inserts; the rack itself is the bottom area's Rack tab
+        // (spec W5), which the `M ▾` button above opens.
         effects(cx, inserts);
     })
     .class("strip");

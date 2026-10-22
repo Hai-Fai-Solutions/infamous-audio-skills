@@ -177,6 +177,17 @@ impl EditorState {
         }
     }
 
+    /// Opens one tab of the bottom area (spec W5): the tab buttons ask for it.
+    pub fn show(&mut self, tab: BottomTab) {
+        self.tab = tab;
+    }
+
+    /// Picking a stem's effects in the mixer opens the Rack tab, whose chain is
+    /// that stem's (spec W5, the `M ▾` control).
+    pub fn stem_selected(&mut self) {
+        self.tab = BottomTab::Rack;
+    }
+
     /// Keeps the viewport in step with the model and the window.
     ///
     /// The timeline covers the whole project: the transport's length, or the end of the
@@ -621,6 +632,19 @@ mod tests {
         m.transport.playing = true;
         e.sync(&m, 100.0);
         assert!(e.viewport.start() > 0.0);
+    }
+
+    /// Picking a stem's effects opens the Rack tab, and the Editor tab can be shown
+    /// again (spec W5: the bottom area has the two tabs, and opening a stem's effects
+    /// — the `M ▾` control in the mixer — switches to the Rack tab).
+    #[test]
+    fn picking_a_stems_effects_shows_the_rack() {
+        let mut e = EditorState::new();
+        assert_eq!(e.tab, BottomTab::Editor, "the editor is the default tab");
+        e.stem_selected();
+        assert_eq!(e.tab, BottomTab::Rack);
+        e.show(BottomTab::Editor);
+        assert_eq!(e.tab, BottomTab::Editor);
     }
 
     #[test]

@@ -39,10 +39,51 @@
     opacity: 0.4;
 }
 
-/* The three regions the transport, the mixer and the rack come into. */
-.shell-regions {
+/* The two areas of the window: the top one holds the transport and the mixer, the
+   bottom one the Editor and Rack tabs (spec W5). The splitter between them is fixed
+   in v1 — the bottom area takes 45 % of the height (0.82s against 1s), at least
+   220 px; follow-up G7 makes it draggable. */
+.shell-top {
     layout-type: row;
     gap: 8px;
+    width: 1s;
+    height: 1s;
+    min-height: 200px;
+}
+.shell-bottom {
+    layout-type: column;
+    width: 1s;
+    height: 0.82s;
+    min-height: 220px;
+    background-color: var(--ui-panel);
+}
+/* The row of the two tabs above the content of the open one. */
+.bottom-tabs {
+    layout-type: row;
+    gap: 4px;
+    width: 1s;
+    height: 28px;
+    background-color: var(--ui-surface);
+}
+.bottom-tab {
+    layout-type: row;
+    alignment: center;
+    height: 22px;
+    width: auto;
+    padding-left: 12px;
+    padding-right: 12px;
+    background-color: var(--ui-surface);
+    color: var(--ui-text-dim);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+/* The tab that is open. */
+.bottom-tab.active {
+    background-color: var(--ui-panel);
+    color: var(--ui-text);
+}
+/* The editor's own area; Task 20 fills it. */
+.editor-panel {
     width: 1s;
     height: 1s;
 }
@@ -301,6 +342,18 @@
     font-size: 10px;
     width: 1s;
     text-align: center;
+}
+/* The `M ▾` button: it opens the stem's effects — the bottom area's Rack tab shows
+   the stem's chain (spec W5). */
+.strip-effects-open {
+    layout-type: row;
+    alignment: center;
+    height: 20px;
+    width: 1s;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 6px;
+    font-size: 11px;
 }
 /* The master strip is a little wider than the stems. */
 .strip-master {

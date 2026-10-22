@@ -4,7 +4,7 @@
 //! model through the signals. The heartbeat (the window's 30 Hz ticker) writes the
 //! model into the signals, so a view never has to know that a pump exists.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, RefMut};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -15,6 +15,7 @@ use vizia::prelude::Signal;
 use crate::bindings::{SessionIo, StripKey};
 use crate::controls::Controls;
 use crate::dialogs::Dialogs;
+use crate::editor::{BottomTab, EditorState};
 use crate::flows::PendingAction;
 use crate::legacy::ReportLine;
 use crate::model::{AppModel, Severity};
@@ -46,6 +47,12 @@ pub struct Ui {
     /// Cancel goes back to it: the light/dark switch takes effect at once, so it has
     /// to be undone when the user throws the draft away.
     theme_at_open: Rc<Cell<bool>>,
+    /// What the Editor tab decides: the viewport, the lane height, the follow mode and
+    /// which of the bottom area's tabs is open (spec W5).
+    ///
+    /// The window's views share it like they share the dialogs: it belongs to the
+    /// window, not to the model, so it lives beside the pump and not inside it.
+    editor: Rc<RefCell<EditorState>>,
 }
 
 impl Ui {
@@ -69,7 +76,18 @@ impl Ui {
             draft: Rc::new(RefCell::new(None)),
             theme_light: Rc::new(Cell::new(theme_light)),
             theme_at_open: Rc::new(Cell::new(theme_light)),
+            editor: Rc::new(RefCell::new(EditorState::new())),
         }
+    }
+
+    /// The Editor tab's own state: the viewport, the lane height, the follow mode and
+    /// which of the bottom area's tabs is open (spec W5).
+    ///
+    /// The window's views and the root model share it: a tab button or a stem's
+    /// effects in the mixer change it, and the heartbeat writes the open tab into
+    /// [`Signals::bottom_tab`].
+    pub fn editor(&self) -> RefMut<'_, EditorState> {
+        self.editor.borrow_mut()
     }
 
     /// The settings the app started with.
@@ -426,6 +444,12 @@ pub struct Signals {
     pub rack_selected: Signal<Option<SlotId>>,
     /// What the rack's parameter panel shows.
     pub rack_panel: Signal<Option<RackPanel>>,
+    /// Which tab of the bottom area is open (spec W5).
+    ///
+    /// Written by the heartbeat from [`crate::editor::EditorState::tab`]: the tab
+    /// buttons and a stem's effects in the mixer change the editor's own state, and
+    /// the views read it from here.
+    pub bottom_tab: Signal<BottomTab>,
     /// The screen the window shows over the shell.
     ///
     /// The shell itself is [`Screen::None`]; the other screens are the modal panels
@@ -504,6 +528,7 @@ impl Signals {
             rack_rows: Signal::new(Vec::new()),
             rack_selected: Signal::new(None),
             rack_panel: Signal::new(None),
+            bottom_tab: Signal::new(BottomTab::Editor),
             screen: Signal::new(Screen::None),
             plugin_rows: Signal::new(Vec::new()),
             plugin_confirm: Signal::new(None),
