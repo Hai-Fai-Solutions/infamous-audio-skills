@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01XpfALhK8hrfXuTtRkvojWj",
+  "agent_id": "a0eada69e4ad0caeb",
+  "subagent_type": "general-purpose",
+  "task_description": "Task 2 STFT and mel",
+  "token_usage": {
+    "input_tokens": 30,
+    "cache_creation_tokens": 57199,
+    "cache_read_tokens": 932408,
+    "output_tokens": 384,
+    "api_call_count": 15
+  },
+  "started_at": "2026-10-22T10:05:59.158898817+02:00",
+  "completed_at": "2026-10-22T10:13:29.898355661+02:00"
+}
