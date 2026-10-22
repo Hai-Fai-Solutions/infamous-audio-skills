@@ -37,7 +37,10 @@ pub fn build(cx: &mut Context, signals: Signals, ui: Ui) -> Handle<'_, VStack> {
         Binding::new(cx, signals.bottom_tab, move |cx| {
             match signals.bottom_tab.get() {
                 BottomTab::Editor => {
-                    VStack::new(cx, |_| {}).class("editor-panel");
+                    // The editor's own panel: ruler, region bar, lanes and playhead
+                    // (Task 20).
+                    let editor_ui = ui.clone();
+                    super::editor::build(cx, signals, editor_ui);
                 }
                 BottomTab::Rack => {
                     rack::build(cx, signals, ui.clone());
@@ -138,8 +141,14 @@ mod tests {
 
         let tabs = with_class(&mut harness, bottom, "bottom-tab");
         assert_eq!(tabs.len(), 2, "the row offers the Editor and the Rack tab");
-        let active = with_class(&mut harness, bottom, "active");
-        assert_eq!(active.len(), 1, "exactly one tab is open");
+        // Exactly one *tab* is open. (The open Editor panel carries `active` on its
+        // own toolbar buttons — Follow, and the lane height that matches — so the
+        // tabs themselves are asked, not the whole subtree.)
+        let open = tabs
+            .iter()
+            .filter(|tab| with_class(&mut harness, **tab, "active").contains(tab))
+            .count();
+        assert_eq!(open, 1, "exactly one tab is open");
         assert!(
             with_class(&mut harness, tabs[0], "active").contains(&tabs[0]),
             "the Editor tab is the open one at the start"

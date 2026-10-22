@@ -13,12 +13,12 @@
 use std::sync::Arc;
 
 use infamous_application::{Command, Event};
-use infamous_domain::{LoopRegion, RegionId};
+use infamous_domain::{LoopRegion, RegionId, StemId};
 use infamous_dsp::{PEAK_BASE_FRAMES, PeakPyramid};
 use infamous_ui_kit::timeline::{DragOutcome, PeakLevels, Viewport};
 use infamous_units::FrameCount;
 
-use crate::model::{AppModel, RegionView};
+use crate::model::{AppModel, RegionView, StemView};
 
 /// The waveform of one cache entry, as the timeline model reads it.
 ///
@@ -93,6 +93,45 @@ impl LaneHeight {
     }
 }
 
+/// What a wheel notch does in the editor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum WheelAction {
+    /// Scroll the timeline by this many logical pixels.
+    ScrollX(f32),
+    /// Zoom around a pixel.
+    Zoom {
+        /// Where the pointer is.
+        at_px: f32,
+        /// Above 1 zooms in.
+        factor: f64,
+    },
+    /// Not the timeline's: the lanes scroll vertically.
+    PassOn,
+}
+
+/// Logical pixels one wheel notch scrolls.
+pub const NOTCH_PX: f32 = 60.0;
+/// The zoom of one notch.
+const NOTCH_ZOOM: f64 = 1.25;
+
+/// The action of a wheel event (`dy` > 0 is "up", one unit per notch; Vizia hands the
+/// wheel through in lines, and a sideways wheel scrolls too).
+pub fn wheel_action(dx: f32, dy: f32, ctrl_or_cmd: bool, shift: bool, at_px: f32) -> WheelAction {
+    if shift {
+        return WheelAction::PassOn;
+    }
+    if ctrl_or_cmd {
+        let factor = if dy > 0.0 {
+            NOTCH_ZOOM
+        } else {
+            1.0 / NOTCH_ZOOM
+        };
+        return WheelAction::Zoom { at_px, factor };
+    }
+    let amount = if dx.abs() > dy.abs() { dx } else { -dy };
+    WheelAction::ScrollX(amount * NOTCH_PX)
+}
+
 /// Which tab of the bottom area is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BottomTab {
@@ -151,6 +190,9 @@ pub struct EditorState {
     creating: Option<RegionId>,
     /// Whether a region gesture is open.
     in_gesture: bool,
+    /// The width the timeline last reported (the waveform column's logical width, as
+    /// the lanes area lays it out); the ruler, the region bar and the playhead share it.
+    width_px: f32,
 }
 
 impl Default for EditorState {
@@ -174,6 +216,7 @@ impl EditorState {
             tab: BottomTab::Editor,
             creating: None,
             in_gesture: false,
+            width_px: 1.0,
         }
     }
 
@@ -204,18 +247,67 @@ impl EditorState {
             .unwrap_or(0);
         let total = model.transport.length.0.max(regions_end).max(1);
         if self.viewport.total_frames() != total {
-            let was_fitted = self.viewport.frames_per_px() * f64::from(self.viewport.width_px())
-                >= self.viewport.total_frames() as f64;
+            let was_fitted = self.fitted();
             self.viewport.set_total(total);
             if was_fitted {
                 self.viewport.fit();
             }
         }
         if (self.viewport.width_px() - width_px).abs() > 0.5 {
+            let was_fitted = self.fitted();
             self.viewport.set_width(width_px);
+            // A view that was showing everything keeps showing everything: without the
+            // re-fit the zoom stays where it was and a narrower window cuts the
+            // project in half (round-10 review note: `was_fitted` was only ever
+            // evaluated when the project's length changed).
+            if was_fitted {
+                self.viewport.fit();
+            }
         }
         if self.follow && model.transport.playing {
             self.viewport.follow(model.transport.position.0);
+        }
+    }
+
+    /// Whether the view currently shows the whole project.
+    fn fitted(&self) -> bool {
+        self.viewport.frames_per_px() * f64::from(self.viewport.width_px())
+            >= self.viewport.total_frames() as f64
+    }
+
+    /// Notes the width the lanes area really laid out (the waveform column's logical
+    /// width); the next [`EditorState::sync`] applies it to the viewport.
+    pub fn note_width(&mut self, width_px: f32) {
+        self.width_px = width_px;
+    }
+
+    /// The width the timeline last reported.
+    pub fn width_px(&self) -> f32 {
+        self.width_px
+    }
+
+    /// Zooms by `factor` around the middle of the view — the toolbar's `−` and `+`
+    /// (the wheel zooms around the pointer instead, through
+    /// [`EditorState::apply_wheel`]).
+    pub fn zoom_centre(&mut self, factor: f64) {
+        let centre = self.viewport.width_px() / 2.0;
+        self.viewport.zoom_at(centre, factor);
+    }
+
+    /// Follow on ↔ off (the toolbar's Follow).
+    pub fn toggle_follow(&mut self) {
+        self.follow = !self.follow;
+    }
+
+    /// Applies a wheel action the view routed to the timeline.
+    ///
+    /// [`WheelAction::PassOn`] changes nothing: it is the lanes' own scroll, which the
+    /// view passes on to the scrolling lanes area.
+    pub fn apply_wheel(&mut self, action: WheelAction) {
+        match action {
+            WheelAction::ScrollX(px) => self.viewport.scroll_px(px),
+            WheelAction::Zoom { at_px, factor } => self.viewport.zoom_at(at_px, factor),
+            WheelAction::PassOn => {}
         }
     }
 
@@ -332,6 +424,91 @@ fn loop_span(start: u64, end: u64) -> Option<LoopRegion> {
 /// The region the timeline's host key `key` names (the app uses the region id).
 fn region_of(model: &AppModel, key: u32) -> Option<&RegionView> {
     model.regions.iter().find(|region| region.id.0 == key)
+}
+
+/// One lane of the editor: a stem's name, whether it is heard, and its waveform's state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LaneView {
+    /// The stem the lane belongs to.
+    pub stem: StemId,
+    /// The stem's name, shown on the left of the lane.
+    pub name: String,
+    /// Whether the stem is heard: with no solo anywhere, everything but a muted stem;
+    /// with a solo, only the soloed stems (spec: "lane headers dim when the stem is not
+    /// audible").
+    pub audible: bool,
+    /// The waveform the lane draws.
+    pub wave: LaneWave,
+}
+
+/// The headless twin of the ui-kit's `WaveState`.
+///
+/// The view turns this into a `WaveState` for the drawing code; the timeline itself
+/// only reads frames, buckets and `(min, max)` pairs through [`Waveform`].
+#[derive(Debug, Clone)]
+pub enum LaneWave {
+    /// The peaks job for the lane has not finished yet.
+    Preparing,
+    /// The peaks are here; the lane draws them.
+    Ready(Arc<PeakPyramid>),
+    /// There is no waveform to draw (no peaks and no job).
+    Failed,
+}
+
+/// Two waveforms are the same picture when they hold the very same peaks.
+///
+/// The heartbeat compares the lanes thirty times a second, so the peaks compare by
+/// identity (`Arc::ptr_eq`) and never by value: a deep compare would walk every bucket
+/// of every stem on every tick, and a replaced pyramid is a new picture either way
+/// (the same rule the drawing view uses for its redraw key).
+impl PartialEq for LaneWave {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (LaneWave::Preparing, LaneWave::Preparing) => true,
+            (LaneWave::Failed, LaneWave::Failed) => true,
+            (LaneWave::Ready(one), LaneWave::Ready(other)) => Arc::ptr_eq(one, other),
+            _ => false,
+        }
+    }
+}
+
+/// One lane per stem, in the project's order (spec W12).
+///
+/// A lane is `Ready` when [`AppModel::waveforms`] holds its cache entry — the key the
+/// peaks job reported, so an undo that brings a stem back finds its waveform at once —
+/// `Failed` when that key's job failed or when the stem claims to be ready while no
+/// cache entry exists (nothing will arrive for it), and `Preparing` otherwise.
+pub fn lane_views(model: &AppModel) -> Vec<LaneView> {
+    let any_solo = model.stems.iter().any(|stem| stem.mix.solo);
+    model
+        .stems
+        .iter()
+        .map(|stem| LaneView {
+            stem: stem.id,
+            name: stem.name.clone(),
+            audible: stem.mix.audible(any_solo),
+            wave: wave_of(model, stem),
+        })
+        .collect()
+}
+
+/// The waveform state of one stem (the rule [`lane_views`] documents).
+fn wave_of(model: &AppModel, stem: &StemView) -> LaneWave {
+    let Some(key) = stem.cache_key.clone() else {
+        return if stem.ready {
+            LaneWave::Failed
+        } else {
+            LaneWave::Preparing
+        };
+    };
+    if let Some(peaks) = model.waveforms.get(&key) {
+        return LaneWave::Ready(Arc::clone(peaks));
+    }
+    if model.waveform_failed.contains(&key) {
+        LaneWave::Failed
+    } else {
+        LaneWave::Preparing
+    }
 }
 
 /// Converts one timeline event of the `gui` views into the headless [`Gesture`].
@@ -689,6 +866,207 @@ mod tests {
             w.pair(99, 0),
             (0, 0),
             "a level that does not exist is silence"
+        );
+    }
+
+    /// A project with two prepared stems: `kick` (key `k1`) and `bass` (key `k2`).
+    fn project_with_two_stems() -> infamous_domain::Project {
+        use infamous_domain::{CacheKey, Channels, PreparedStem, Project, ProjectName, StemSource};
+        use infamous_units::SampleRate;
+        let mut p = Project::new(ProjectName::new("Two").unwrap(), SampleRate(48_000));
+        let kick = p.add_stem("kick".into(), StemSource::default()).unwrap();
+        let bass = p.add_stem("bass".into(), StemSource::default()).unwrap();
+        for (stem, key) in [(kick, "k1"), (bass, "k2")] {
+            p.set_prepared(
+                stem,
+                PreparedStem {
+                    key: CacheKey(key.into()),
+                    channels: Channels::Stereo,
+                    frames: FrameCount(96_000),
+                },
+            )
+            .unwrap();
+        }
+        p
+    }
+
+    /// The wheel maps to exactly what the editor asks for: scroll, zoom around the
+    /// pointer, and the lanes' own vertical scroll is passed on (spec section 6: wheel
+    /// scrolls the timeline, Shift+wheel the lanes, Ctrl+wheel zooms).
+    #[test]
+    fn the_wheel_scrolls_shift_passes_on_and_ctrl_zooms() {
+        assert_eq!(
+            wheel_action(0.0, -1.0, false, false, 10.0),
+            WheelAction::ScrollX(60.0)
+        );
+        assert_eq!(
+            wheel_action(0.0, 1.0, false, false, 10.0),
+            WheelAction::ScrollX(-60.0)
+        );
+        assert_eq!(
+            wheel_action(0.0, 1.0, false, true, 10.0),
+            WheelAction::PassOn
+        );
+        assert_eq!(
+            wheel_action(0.0, 1.0, true, false, 10.0),
+            WheelAction::Zoom {
+                at_px: 10.0,
+                factor: 1.25
+            }
+        );
+        assert_eq!(
+            wheel_action(0.0, -1.0, true, false, 10.0),
+            WheelAction::Zoom {
+                at_px: 10.0,
+                factor: 0.8
+            },
+            "1.0 / 1.25 is exactly 0.8 in f64"
+        );
+        assert_eq!(
+            wheel_action(2.0, 0.0, false, false, 10.0),
+            WheelAction::ScrollX(120.0),
+            "a sideways wheel scrolls too"
+        );
+    }
+
+    /// Every stem gets a lane, with the waveform state its cache entry says and with
+    /// `Ready` carrying the very peaks the model holds (the round-10 note: `lane_views`
+    /// and `AppModel::waveforms` need a real caller; this is the view path they feed).
+    #[test]
+    fn every_stem_has_a_lane_with_its_waveform_state() {
+        let mut m = AppModel::new(AppSettings::default());
+        m.apply(&Event::ProjectChanged(Box::new(project_with_two_stems())));
+        let key = m.stems[0].cache_key.clone().unwrap();
+        m.apply(&Event::PeaksReady {
+            key,
+            peaks: Arc::new(infamous_dsp::PeakBuilder::new(1).finish()),
+        });
+        let lanes = lane_views(&m);
+        assert_eq!(lanes.len(), 2);
+        assert_eq!(lanes[0].name, "kick");
+        assert_eq!(lanes[1].name, "bass");
+        assert!(matches!(lanes[0].wave, LaneWave::Ready(_)));
+        assert!(matches!(lanes[1].wave, LaneWave::Preparing));
+    }
+
+    /// A key whose job failed shows no waveform, and a stem that claims to be ready
+    /// without a cache entry is `Failed` too: nothing will ever arrive for it.
+    #[test]
+    fn a_failed_key_or_a_ready_stem_without_one_is_failed() {
+        let mut m = AppModel::new(AppSettings::default());
+        m.apply(&Event::ProjectChanged(Box::new(project_with_two_stems())));
+        m.waveform_failed
+            .insert(m.stems[0].cache_key.clone().unwrap());
+        assert!(matches!(lane_views(&m)[0].wave, LaneWave::Failed));
+        m.stems[1].cache_key = None;
+        assert!(
+            matches!(lane_views(&m)[1].wave, LaneWave::Failed),
+            "ready with no cache entry: no waveform will arrive"
+        );
+    }
+
+    /// Mute dims the stem's lane; a solo dims every lane that is not soloed (spec:
+    /// "lane headers dim when the stem is not audible").
+    #[test]
+    fn a_muted_stem_has_a_dim_lane_and_solo_dims_the_others() {
+        let mut m = AppModel::new(AppSettings::default());
+        m.apply(&Event::ProjectChanged(Box::new(project_with_two_stems())));
+        m.stems[1].mix.mute = true;
+        assert_eq!(
+            lane_views(&m).iter().map(|l| l.audible).collect::<Vec<_>>(),
+            vec![true, false]
+        );
+        m.stems[1].mix.mute = false;
+        m.stems[0].mix.solo = true;
+        assert_eq!(
+            lane_views(&m).iter().map(|l| l.audible).collect::<Vec<_>>(),
+            vec![true, false],
+            "a solo lets only the soloed stem through"
+        );
+    }
+
+    /// A fitted view shows the whole project — and keeps showing it when the window
+    /// narrows, because the project's length did not change (the round-10 review note
+    /// warned that `was_fitted` was only re-evaluated when `total` moved). A zoom the
+    /// user asked for is theirs: a later width change must not undo it.
+    #[test]
+    fn a_fitted_view_keeps_fitting_when_the_window_narrows() {
+        let m = model_with_region();
+        let mut e = EditorState::new();
+        e.sync(&m, 1_000.0);
+        assert_eq!(e.viewport.visible(), (0, 480_000), "fitted to the window");
+        e.sync(&m, 400.0);
+        assert_eq!(
+            e.viewport.visible(),
+            (0, 480_000),
+            "a narrower window keeps showing everything"
+        );
+        e.viewport.zoom_at(200.0, 4.0);
+        let zoomed = e.viewport.frames_per_px();
+        e.sync(&m, 380.0);
+        assert_eq!(
+            e.viewport.frames_per_px(),
+            zoomed,
+            "a user zoom survives a width change"
+        );
+    }
+
+    /// The width the lanes area lays out reaches the viewport through the heartbeat's
+    /// `sync`, and the toolbar's zoom and follow act on the editor's own state.
+    #[test]
+    fn the_reported_width_reaches_the_viewport_and_the_toolbar_drives_the_state() {
+        let m = model_with_region();
+        let mut e = EditorState::new();
+        e.note_width(640.0);
+        assert_eq!(e.width_px(), 640.0);
+        let width = e.width_px();
+        e.sync(&m, width);
+        assert_eq!(e.viewport.width_px(), 640.0);
+        assert_eq!(
+            e.viewport.visible(),
+            (0, 480_000),
+            "and it fits the project"
+        );
+
+        let fitted = e.viewport.frames_per_px();
+        e.zoom_centre(1.5);
+        assert_eq!(
+            e.viewport.frames_per_px(),
+            fitted / 1.5,
+            "zoom in at the centre"
+        );
+        e.zoom_centre(1.0 / 1.5);
+        assert_eq!(e.viewport.frames_per_px(), fitted, "zoom back out");
+
+        assert!(e.follow, "follow is on at the start");
+        e.toggle_follow();
+        assert!(!e.follow);
+    }
+
+    /// A wheel action the view routed to the timeline scrolls or zooms; `PassOn` (the
+    /// lanes' own vertical scroll) leaves the timeline alone.
+    #[test]
+    fn a_wheel_action_scrolls_or_zooms_and_passes_on_does_nothing() {
+        let m = model_with_region();
+        let mut e = EditorState::new();
+        e.sync(&m, 1_000.0);
+        // Fitted: 480 frames per px; one zoom of ×2 lands at 240 (the finest level the
+        // peaks have is 128, so the wheel cannot go closer than that either).
+        e.viewport.zoom_at(0.0, 2.0);
+        let zoomed_in = e.viewport.frames_per_px();
+        let before = e.viewport;
+        e.apply_wheel(WheelAction::PassOn);
+        assert_eq!(e.viewport, before, "PassOn changes nothing");
+        e.apply_wheel(WheelAction::ScrollX(60.0));
+        assert_eq!(e.viewport.start(), 60.0 * zoomed_in);
+        e.apply_wheel(WheelAction::Zoom {
+            at_px: 500.0,
+            factor: 1.5,
+        });
+        assert_eq!(
+            e.viewport.frames_per_px(),
+            160.0,
+            "the wheel zooms in around the pointer"
         );
     }
 
