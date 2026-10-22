@@ -18,6 +18,7 @@ pub mod catalog;
 pub mod close_policy;
 pub mod controls;
 pub mod dialogs;
+pub mod editor;
 pub mod export;
 pub mod flows;
 pub mod legacy;
