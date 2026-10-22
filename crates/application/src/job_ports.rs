@@ -5,9 +5,10 @@
 //! (paths, a cancel token) and gets the result back as a [`JobEvent`].
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use infamous_domain::{GraphSpec, LoopRegion, StemId};
-use infamous_dsp::FinalizeMode;
+use infamous_domain::{CacheKey, GraphSpec, LoopRegion, StemId};
+use infamous_dsp::{FinalizeMode, PeakPyramid};
 use infamous_units::{FrameCount, SampleRate};
 
 use crate::prepare_source::{PrepareError, PreparedSource};
@@ -29,6 +30,8 @@ impl JobKind {
     pub const PREPARE_STEM: JobKind = JobKind("prepare-stem");
     /// Rendering the mix to a file.
     pub const EXPORT_MIX: JobKind = JobKind("export-mix");
+    /// Building the waveform peaks of a cache entry.
+    pub const PEAKS: JobKind = JobKind("peaks");
 }
 
 /// What a running job can see: its cancel token and a way to report progress.
@@ -80,6 +83,14 @@ pub enum JobOutput {
         path: PathBuf,
         /// What the render measured.
         outcome: RenderOutcome,
+    },
+    /// The waveform peaks of a cache entry were built.
+    Peaks {
+        /// The cache entry the peaks belong to; keyed by it, so an undo that brings a stem
+        /// back finds its peaks again.
+        key: CacheKey,
+        /// The peaks, built in the job thread.
+        peaks: Arc<PeakPyramid>,
     },
 }
 

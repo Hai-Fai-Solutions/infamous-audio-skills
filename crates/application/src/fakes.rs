@@ -19,6 +19,7 @@ use crate::job_ports::{
     JobRunner, JobSpec, MixExporter, StemImporter,
 };
 use crate::legacy_ports::{LegacyPlan, LegacyScanner};
+use crate::peak_ports::PeakStore;
 use crate::plugin_ports::{
     LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PluginStatus,
 };
@@ -38,6 +39,7 @@ use infamous_domain::{
     AppSettings, CacheKey, Channels, EffectState, GraphSpec, LoopRegion, PluginId, Project, SlotId,
     StemId, StemMix,
 };
+use infamous_dsp::{PeakBuilder, PeakPyramid};
 use infamous_units::{FrameCount, SampleRate};
 
 /// `LogControl` that stores settings in memory and records every successful apply.
@@ -1539,6 +1541,49 @@ impl MixExporter for FakeMixExporter {
             true_peak_db: -1.0,
             gain_db: 0.0,
         })
+    }
+}
+
+/// `PeakStore` handing out a fixed pyramid; clones share state.
+#[derive(Clone, Default)]
+pub struct FakePeakStore {
+    requested: Arc<Mutex<Vec<CacheKey>>>,
+    failing: Arc<Mutex<Option<String>>>,
+}
+
+impl FakePeakStore {
+    /// A store that succeeds.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Every request fails with `message`.
+    pub fn fail_with(&self, message: &str) {
+        *locked(&self.failing) = Some(message.to_owned());
+    }
+
+    /// The keys asked for so far.
+    pub fn requested(&self) -> Vec<CacheKey> {
+        locked(&self.requested).clone()
+    }
+}
+
+impl PeakStore for FakePeakStore {
+    fn peaks(
+        &self,
+        _cache_dir: &Path,
+        key: &CacheKey,
+        _cancel: &CancelToken,
+        progress: &mut dyn FnMut(f32),
+    ) -> Result<PeakPyramid, PortError> {
+        locked(&self.requested).push(key.clone());
+        if let Some(message) = locked(&self.failing).clone() {
+            return Err(PortError(message));
+        }
+        progress(1.0);
+        let mut builder = PeakBuilder::new(1);
+        builder.push(&[0.5; 1_000]);
+        Ok(builder.finish())
     }
 }
 

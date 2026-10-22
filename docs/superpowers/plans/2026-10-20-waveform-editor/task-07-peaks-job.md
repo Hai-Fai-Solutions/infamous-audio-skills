@@ -22,6 +22,8 @@ an undo that brings a stem back finds its peaks again.
   `StemReady`; the `Failed` arm adds `PeaksFailed`; `finish` handles `JobOutput::Peaks`)
 - Modify: `crates/application/src/session/lifecycle.rs` (clear `peaks_requested` wherever the epoch
   is bumped — open, create, close)
+- Modify: `crates/application/src/session/mix.rs` (clear `peaks_requested` when `LoadGraph` bumps
+  the epoch — the epoch lives in two files, not only in `lifecycle.rs`)
 - Modify: `crates/application/src/fakes.rs` (`FakePeakStore`)
 
 **Interfaces:**
@@ -62,7 +64,7 @@ mod tests {
     use crate::error::AppError;
     use crate::event::Event;
     use crate::fakes::{FakeEngine, FakeJobRunner, FakePeakStore, FakeProjectRepository, FakeStemImporter};
-    use crate::job_ports::{JobEvent, JobKind};
+    use crate::job_ports::JobKind;
     use crate::pipeline::CommandHandler;
     use crate::session::SessionHandler;
 
@@ -248,7 +250,7 @@ pub trait PeakStore: Send + Sync {
 ```rust
 use std::sync::Arc;
 
-use infamous_domain::{CacheKey, StemId};
+use infamous_domain::StemId;
 
 use super::SessionHandler;
 use crate::engine_ports::AudioEngine;
@@ -282,7 +284,7 @@ impl<E: AudioEngine> SessionHandler<E> {
                     .map_err(|e| JobFailure(e.0))
             }),
         };
-        match self.start_for_peaks(spec, key.clone()) {
+        match self.start_for(spec, None, Some(key.clone())) {
             Ok(event) => {
                 self.peaks_requested.insert(key);
                 Some(event)
@@ -296,19 +298,25 @@ impl<E: AudioEngine> SessionHandler<E> {
 }
 ```
 
-`start_for_peaks` is `start_for` with `InFlight { peaks: Some(key), stem: None, .. }` — add a
-`peaks: Option<CacheKey>` parameter to the private `start_for` instead of copying it, and keep
-`start(spec)` calling `start_for(spec, None, None)`.
+`start_for` (in `session/import.rs`) gains a `peaks: Option<CacheKey>` parameter instead of being
+copied: it becomes `pub(super)` — a plain `fn start_for` is private to `session/import.rs` and
+invisible to its sibling `session/peaks.rs` — and `request_peaks` calls
+`self.start_for(spec, None, Some(key))` directly (no `start_for_peaks` wrapper). Keep
+`start(spec)` calling `start_for(spec, None, None)` and the prepare jobs calling
+`start_for(spec, Some(stem), None)`.
 
 `session/import.rs`:
 - after `add_imported` succeeds (the `StemAdded { stem }` it reports) and after the `StemReady`
   branch of `StemPrepared`, `events.extend(self.request_peaks(stem));`
 - `finish` gets the arm
   `JobOutput::Peaks { key, peaks } => Ok(vec![Event::JobFinished(id), Event::PeaksReady { key: key.clone(), peaks: Arc::clone(peaks) }]),`
-- the `Failed` arm reads `info.peaks` (taken with the others before the `in_flight.remove`) and
+- the `Failed` arm reads `info.peaks` (taken with the others before the `in_flight.remove`; it is
+  cloned — `Option<CacheKey>` is not `Copy`, unlike `info.stem` and `info.kind`) and
   pushes `Event::PeaksFailed { key, reason: message.clone() }` when it is `Some`.
 
-`lifecycle.rs`: next to every `self.epoch += 1` add `self.peaks_requested.clear();`.
+`lifecycle.rs` and `mix.rs`: next to every `self.epoch += 1` add `self.peaks_requested.clear();` —
+in `install` (open/create), `detach` (close) **and** `load_graph`, which bumps the epoch in
+`mix.rs`.
 
 `fakes.rs`:
 

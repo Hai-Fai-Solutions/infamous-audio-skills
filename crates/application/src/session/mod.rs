@@ -11,14 +11,15 @@ mod import;
 mod legacy;
 mod lifecycle;
 mod mix;
+mod peaks;
 mod regions;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use infamous_domain::{Project, StemId};
+use infamous_domain::{CacheKey, Project, StemId};
 
 use crate::command::{Command, CommandId};
 use crate::engine_ports::AudioEngine;
@@ -27,6 +28,7 @@ use crate::event::Event;
 use crate::history::History;
 use crate::job_ports::{JobId, JobKind, JobRunner, MixExporter, StemImporter};
 use crate::legacy_ports::LegacyScanner;
+use crate::peak_ports::PeakStore;
 use crate::pipeline::CommandHandler;
 use crate::ports::PortError;
 use crate::storage_ports::{
@@ -56,6 +58,11 @@ pub struct SessionHandler<E> {
     importer: Option<Arc<dyn StemImporter>>,
     /// The exporter that renders the mix to a file.
     exporter: Option<Arc<dyn MixExporter>>,
+    /// The store that loads and builds the waveform peaks of a cache entry.
+    peaks: Option<Arc<dyn PeakStore>>,
+    /// The cache keys a peaks job was already started for, in the current epoch: one job
+    /// per cache entry, however many stems point at it.
+    peaks_requested: HashSet<CacheKey>,
     /// The scanner that looks at an old project folder.
     legacy: Option<Box<dyn LegacyScanner>>,
     /// Bumped by every open and close; a job result from an older epoch is dropped.
@@ -79,6 +86,8 @@ struct InFlight {
     kind: JobKind,
     /// The stem the job prepares; `None` for the jobs that do not prepare one.
     stem: Option<StemId>,
+    /// The cache entry whose peaks the job builds; `None` for the other jobs.
+    peaks: Option<CacheKey>,
 }
 
 /// The storage of a session that has none: every call fails.
@@ -168,6 +177,8 @@ impl<E: AudioEngine> SessionHandler<E> {
             jobs: None,
             importer: None,
             exporter: None,
+            peaks: None,
+            peaks_requested: HashSet::new(),
             legacy: None,
             epoch: 0,
             in_flight: HashMap::new(),
@@ -203,6 +214,15 @@ impl<E: AudioEngine> SessionHandler<E> {
     /// plugin instances of an export are never shared with the live engine.
     pub fn with_exporter(mut self, exporter: Arc<dyn MixExporter>) -> Self {
         self.exporter = Some(exporter);
+        self
+    }
+
+    /// A handler that loads and builds the waveform peaks with `store`.
+    ///
+    /// The store only ever runs inside peaks jobs on worker threads, so it is
+    /// `Send + Sync` and receives the project's `cache/` folder with every call.
+    pub fn with_peaks(mut self, store: Arc<dyn PeakStore>) -> Self {
+        self.peaks = Some(store);
         self
     }
 

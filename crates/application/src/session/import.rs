@@ -7,8 +7,9 @@
 
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
-use infamous_domain::{PreparedStem, StemId, StemSource};
+use infamous_domain::{CacheKey, PreparedStem, StemId, StemSource};
 
 use super::{InFlight, SessionHandler};
 use crate::command::Command;
@@ -83,13 +84,19 @@ impl<E: AudioEngine> SessionHandler<E> {
 
     /// Hands a job to the runner and remembers it as running.
     pub(super) fn start(&mut self, spec: JobSpec) -> Result<Event, AppError> {
-        self.start_for(spec, None)
+        self.start_for(spec, None, None)
     }
 
-    /// Hands a job to the runner and remembers it as running, and which stem it prepares.
+    /// Hands a job to the runner and remembers it as running, which stem it prepares and
+    /// which cache entry's peaks it builds.
     ///
     /// The jobs of an older epoch will never report: they are forgotten here.
-    fn start_for(&mut self, spec: JobSpec, stem: Option<StemId>) -> Result<Event, AppError> {
+    pub(super) fn start_for(
+        &mut self,
+        spec: JobSpec,
+        stem: Option<StemId>,
+        peaks: Option<CacheKey>,
+    ) -> Result<Event, AppError> {
         self.in_flight.retain(|_, info| info.epoch == self.epoch);
         let kind = spec.kind;
         let label = spec.label.clone();
@@ -101,6 +108,7 @@ impl<E: AudioEngine> SessionHandler<E> {
                 label: label.clone(),
                 kind,
                 stem,
+                peaks,
             },
         );
         Ok(Event::JobStarted { id, kind, label })
@@ -206,7 +214,7 @@ impl<E: AudioEngine> SessionHandler<E> {
                         .map_err(|e| JobFailure(e.to_string()))
                 }),
             };
-            match self.start_for(spec, Some(stem)) {
+            match self.start_for(spec, Some(stem), None) {
                 Ok(event) => events.push(event),
                 Err(error) => events.push(Event::StemUnavailable {
                     stem,
@@ -229,7 +237,13 @@ impl<E: AudioEngine> SessionHandler<E> {
             // A job the session does not know: it belongs to a project that is gone.
             return Ok(Vec::new());
         };
-        let (epoch, kind, label, stem) = (info.epoch, info.kind, info.label.clone(), info.stem);
+        let (epoch, kind, label, stem, peaks) = (
+            info.epoch,
+            info.kind,
+            info.label.clone(),
+            info.stem,
+            info.peaks.clone(),
+        );
         if epoch != self.epoch {
             // The project was closed or replaced while the job ran: its result belongs to a
             // project that is not open any more.
@@ -261,6 +275,14 @@ impl<E: AudioEngine> SessionHandler<E> {
                         reason: message.clone(),
                     });
                 }
+                if let Some(key) = peaks {
+                    // The failure names the cache entry that has no waveform, not the stem:
+                    // the key is what a later job for the same entry would be asked for.
+                    events.push(Event::PeaksFailed {
+                        key,
+                        reason: message.clone(),
+                    });
+                }
                 Ok(events)
             }
             JobEvent::Finished { output, .. } => {
@@ -280,7 +302,16 @@ impl<E: AudioEngine> SessionHandler<E> {
         match output {
             JobOutput::StemImported(imported) => match self.add_imported(imported) {
                 Ok(mut events) => {
+                    // The stem was added with its prepared audio: its cache entry can show
+                    // a waveform now (one job per key, so a duplicate file is not built twice).
+                    let stem = events.iter().find_map(|e| match e {
+                        Event::StemAdded { stem } => Some(*stem),
+                        _ => None,
+                    });
                     events.insert(0, Event::JobFinished(id));
+                    if let Some(stem) = stem {
+                        events.extend(self.request_peaks(stem));
+                    }
                     Ok(events)
                 }
                 Err(error) => Ok(vec![Event::JobFailed {
@@ -307,6 +338,8 @@ impl<E: AudioEngine> SessionHandler<E> {
                         let mut events =
                             vec![Event::JobFinished(id), Event::StemReady { stem: *stem }];
                         events.extend(self.project_changed());
+                        // The stem's audio is decoded: its cache entry can show a waveform.
+                        events.extend(self.request_peaks(*stem));
                         Ok(events)
                     }
                     Err(error) => {
@@ -338,6 +371,13 @@ impl<E: AudioEngine> SessionHandler<E> {
                 Event::ExportFinished {
                     path: path.clone(),
                     outcome: *outcome,
+                },
+            ]),
+            JobOutput::Peaks { key, peaks } => Ok(vec![
+                Event::JobFinished(id),
+                Event::PeaksReady {
+                    key: key.clone(),
+                    peaks: Arc::clone(peaks),
                 },
             ]),
         }
