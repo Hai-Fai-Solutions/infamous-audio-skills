@@ -1,0 +1,30 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5GGXY5PPBT7C6KXNGFF80BP",
+  "strategy": "manual-commit",
+  "branch": "feat/waveform-editor-task-05",
+  "checkpoints_count": 3,
+  "files_touched": [
+    "crates/application/src/command.rs",
+    "crates/application/src/error.rs",
+    "crates/application/src/event.rs",
+    "crates/application/src/session/mod.rs",
+    "crates/application/src/session/regions.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": ""
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  }
+}
