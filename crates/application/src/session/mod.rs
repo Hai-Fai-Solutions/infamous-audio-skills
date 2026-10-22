@@ -2841,6 +2841,68 @@ mod tests {
         assert!(h.project().is_none());
     }
 
+    /// A graph is a new project with new id counters: the old project's file-name claims
+    /// must not find a region in it — a same-named import would fill its stem into
+    /// whatever region shares the id.
+    #[test]
+    fn loading_a_graph_clears_the_legacy_region_and_import_file_state() {
+        let (mut h, _, _, _, _) = with_jobs();
+        h.legacy_region_stems
+            .insert("drums.wav".to_owned(), vec![RegionId(1)]);
+        h.import_files.insert(JobId(1), "drums.wav".to_owned());
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        assert!(
+            h.legacy_region_stems.is_empty(),
+            "a stale file name must not find a region in the new graph"
+        );
+        assert!(
+            h.import_files.is_empty(),
+            "the running imports of the replaced project never report"
+        );
+    }
+
+    /// A terminal report takes the file-name claim with it: no entry outlives its job.
+    #[test]
+    fn a_finished_import_job_takes_its_file_name_claim_with_it() {
+        let (mut h, _, _, runner, _) = with_jobs();
+        new_project(&mut h);
+        let events = import(&mut h, &["kick"]);
+        let &Event::JobStarted { id, .. } = &events[0] else {
+            panic!("expected a started job, got {events:?}");
+        };
+        assert_eq!(
+            h.import_files.get(&id).map(String::as_str),
+            Some("kick.wav")
+        );
+        finish_next(&mut h, &runner);
+        assert!(
+            !h.import_files.contains_key(&id),
+            "the finished job leaves no claim"
+        );
+    }
+
+    /// A progress report is not terminal: the finish that follows still needs the name.
+    #[test]
+    fn a_progress_report_keeps_the_file_name_claim_for_the_finish() {
+        let (mut h, _, _, runner, _) = with_jobs();
+        new_project(&mut h);
+        let events = import(&mut h, &["kick"]);
+        let &Event::JobStarted { id, .. } = &events[0] else {
+            panic!("expected a started job, got {events:?}");
+        };
+        run(
+            &mut h,
+            Command::JobUpdate(JobEvent::Progress { id, fraction: 0.5 }),
+        )
+        .unwrap();
+        assert_eq!(
+            h.import_files.get(&id).map(String::as_str),
+            Some("kick.wav")
+        );
+        finish_next(&mut h, &runner);
+        assert!(!h.import_files.contains_key(&id));
+    }
+
     #[test]
     fn polling_the_engine_reports_its_notices_once() {
         let (mut h, engine) = handler();

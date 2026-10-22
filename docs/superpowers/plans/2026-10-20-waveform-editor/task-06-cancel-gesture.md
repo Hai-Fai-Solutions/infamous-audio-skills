@@ -27,6 +27,13 @@ gesture touched the mix.
 > lossy one. No behaviour change until a human decides. (Same note in
 > [`task-18-editor-model.md`](task-18-editor-model.md).)
 >
+> **Review note (round 8):** The same destruction covers one more victim type: an import job
+> landing mid-gesture that **fills in a legacy region's stem set** (`legacy_region_stems`,
+> [`task-10-legacy-regions-session.md`](task-10-legacy-regions-session.md)) — Esc folds the fill-in
+> back out of the restored snapshot with no trace, and the copied file is orphaned the same way as
+> the imported stem. `EndGesture` is safe-ish: the fill-in folds into the drag's single step, so
+> undo/redo replay it.
+>
 > **Review note (round 5):** Cancelling a **region-only** drag still goes through the generic
 > `apply_project` → `engine.load`, so with a dead device Esc mid-region-drag returns `Port{…}` and
 > the region stays dragged. Deliberate: the generic `apply_project` is sanctioned above; the

@@ -65,6 +65,10 @@ impl<E: AudioEngine> SessionHandler<E> {
         // there is no length to keep them inside yet (spec section 8).
         let mut skipped = Vec::new();
         self.place_legacy_regions(&plan.regions, rate, &mut skipped);
+        // The UI is rebuilt from the event stream: the placed regions must be in it, even
+        // when no import job will ever land to carry the announcement (an old project whose
+        // audio was all skipped but whose `regions.json` survived).
+        events.extend(self.project_changed());
         if !plan.audio_files.is_empty() {
             // The audio is carried over by the ordinary import jobs: the copying happens
             // in the background, with progress and cancel.
@@ -176,13 +180,18 @@ mod tests {
     fn import(
         regions: Vec<LegacyRegion>,
     ) -> (SessionHandler<FakeEngine>, FakeJobRunner, Vec<Event>) {
+        import_audio(&["/old/stems/drums.wav", "/old/stems/bass.wav"], regions)
+    }
+
+    /// The same import with an explicit list of carried audio files.
+    fn import_audio(
+        audio_files: &[&str],
+        regions: Vec<LegacyRegion>,
+    ) -> (SessionHandler<FakeEngine>, FakeJobRunner, Vec<Event>) {
         let runner = FakeJobRunner::new();
         let plan = LegacyPlan {
             name: ProjectName::new("Old Song").unwrap(),
-            audio_files: vec![
-                PathBuf::from("/old/stems/drums.wav"),
-                PathBuf::from("/old/stems/bass.wav"),
-            ],
+            audio_files: audio_files.iter().map(PathBuf::from).collect(),
             report: ImportReport::default(),
             regions,
         };
@@ -274,6 +283,65 @@ mod tests {
         let (mut h, _, _) = import(vec![region("Verse", 0.0, 1.0, &[])]);
         let _ = h.handle(CommandId(3), &Command::Undo);
         assert_eq!(h.project().unwrap().regions().len(), 1);
+    }
+
+    /// The first `ProjectChanged` of the stream carries the placed regions: the desktop
+    /// model is a pure function of the events, rebuilt from `ProjectOpened`/`ProjectChanged`.
+    #[test]
+    fn the_placed_regions_are_announced_before_the_audio_lands() {
+        let (_, _, events) = import(vec![region("Verse", 0.0, 1.0, &["drums.wav"])]);
+        let announced = events
+            .iter()
+            .find_map(|e| match e {
+                Event::ProjectChanged(p) => Some(p.as_ref().clone()),
+                _ => None,
+            })
+            .expect("the placed regions must reach the event stream");
+        assert_eq!(announced.regions().len(), 1);
+        assert_eq!(announced.regions()[0].name.as_str(), "Verse");
+        assert!(
+            announced.regions()[0].stems.is_empty(),
+            "the fill-in waits for the import jobs"
+        );
+    }
+
+    /// An old project whose audio was all skipped but whose `regions.json` survived: no
+    /// import job will ever land to carry a `ProjectChanged`, so the announcement at
+    /// placement time is the only one the UI ever sees.
+    #[test]
+    fn the_placed_regions_are_announced_even_when_no_audio_is_carried() {
+        let (_, _, events) = import_audio(&[], vec![region("Verse", 0.0, 1.0, &[])]);
+        let announced = events
+            .iter()
+            .find_map(|e| match e {
+                Event::ProjectChanged(p) => Some(p.as_ref().clone()),
+                _ => None,
+            })
+            .expect("with no audio files the placement is the only announcement");
+        assert_eq!(announced.regions().len(), 1);
+        assert_eq!(announced.regions()[0].name.as_str(), "Verse");
+    }
+
+    /// The property `placing_the_regions_is_not_an_undo_step` cannot show: history is
+    /// cleared at `create_and_install`, so no later Undo bottoms out above the placed
+    /// regions — an edit, its undo and its redo leave them and their stem sets intact.
+    #[test]
+    fn placed_regions_survive_a_later_edit_undo_and_redo() {
+        let (mut h, runner, _) = import(vec![region("Verse", 0.0, 1.0, &["drums.wav"])]);
+        land_all(&mut h, &runner);
+        assert!(!h.project().unwrap().regions()[0].stems.is_empty());
+        h.handle(CommandId(3), &Command::Undo).unwrap();
+        h.handle(CommandId(4), &Command::Redo).unwrap();
+        let project = h.project().unwrap();
+        assert_eq!(project.regions().len(), 1, "the region survived");
+        assert_eq!(project.regions()[0].name.as_str(), "Verse");
+        let drums = project
+            .stems()
+            .iter()
+            .find(|s| s.name == "drums")
+            .unwrap()
+            .id;
+        assert_eq!(project.regions()[0].stems, BTreeSet::from([drums]));
     }
 
     #[test]

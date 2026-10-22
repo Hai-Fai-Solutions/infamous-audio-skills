@@ -462,3 +462,11 @@ mise run rs-check
 git add crates/adapters/legacy-import
 git commit -m "feat(legacy-import): old regions are read and converted from beats to seconds"
 ```
+
+> **Review note (round 8)** — This task and [`task-10-legacy-regions-session.md`](task-10-legacy-regions-session.md)
+> must not land apart. Task 10 (merged) already has the session place `plan.regions` and announce them
+> in the event stream, but the scanner still reports `regions.json` as left behind with "regions and
+> markers arrive with the waveform editor" (`scan.rs:55` `REGIONS_REASON`, matched at `scan.rs:322`)
+> and still plans `regions: Vec::new()` (`scan.rs:211`) — so no real old project brings its regions
+> across until this task flips both. Verified still true as of round 8 (`7f973c4` merge Task 10; no
+> Task 13 commit yet).

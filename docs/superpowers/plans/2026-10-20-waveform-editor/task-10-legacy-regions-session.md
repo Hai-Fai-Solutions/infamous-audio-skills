@@ -268,3 +268,26 @@ mise run rs-check
 git add crates/application crates/adapters/legacy-import
 git commit -m "feat(application): an old project's regions arrive with the import and find their stems as the audio lands"
 ```
+
+> **Review note (round 5 decision pending, round 8 addition)** — The mid-gesture `CancelGesture`
+> destruction parked as "decision needed" in [`task-06-cancel-gesture.md`](task-06-cancel-gesture.md)
+> (and [`task-18-editor-model.md`](task-18-editor-model.md)) additionally covers **`legacy_region_stems`
+> fill-in as a victim type**: an import job landing mid-gesture adds the new stem to the old regions'
+> sets, and Esc folds that fill-in back out of the restored snapshot — destroyed with no undo/redo —
+> and the copied file is orphaned. `EndGesture` is safe-ish: the fill-in folds into the drag's single
+> step, so undo/redo replay it.
+
+> **Review note (round 8)** — `placing_the_regions_is_not_an_undo_step` only shows that an Undo right
+> after the import is a no-op. The real property — no later Undo can lose the placed regions — holds
+> by construction (the history is cleared at `create_and_install`, so every undo bottoms out at the
+> created project) but nothing pinned it. Pinned now by
+> `placed_regions_survive_a_later_edit_undo_and_redo` (place → land the import → undo → redo → the
+> regions and their stem sets are intact).
+
+> **Review note (round 8)** — Two known residues, pre-existing shapes that the regions join:
+>
+> - (7) If `handle_import` errors after `create_and_install` + `place_legacy_regions`, the new
+>   project stays open and dirty — against "a failing command leaves the project untouched".
+> - (8) `legacy_region_stems` entries are never pruned after matching: a much later manual import of
+>   `drums.wav` can attach its stem to an old region, and two carried files with the same base name
+>   in different subfolders both fill the same region.
