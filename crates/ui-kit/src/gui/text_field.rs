@@ -17,6 +17,11 @@ use crate::input::TextDraft;
 /// Vizia delivers `FocusIn`/`FocusOut` straight to the focused view, so the parent sees
 /// focus as the inner box's bubbling [`TextEvent::StartEdit`]/[`TextEvent::EndEdit`];
 /// the field turns those into this report, once per transition.
+///
+/// A field **destroyed** while focused emits no closing `false`: Vizia queues the
+/// `FocusOut` at the very entity it is detaching, and the report is dropped with it (a
+/// `Destroyed` handler's own `cx.emit` is dropped the same way). What an app suspends on
+/// `true`, it must clear itself when the field disappears — round-3 review, task 21.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextFieldFocus(pub bool);
 
@@ -28,7 +33,7 @@ pub struct TextFieldFocus(pub bool);
 enum FieldMsg {
     /// The box text changed: keep it in the draft, capped at the maximum length.
     Edited(String),
-    /// The box submitted (Enter, or focus loss): edit, then commit if it changed.
+    /// The box submitted (Enter, or a press outside it): edit, then commit if it changed.
     Submitted(String),
     /// Esc: throw the edit away and show the committed text again.
     Cancelled,
@@ -80,8 +85,10 @@ impl TextField {
             let box_entity = Textbox::new(cx, mirror)
                 .class("text-field-box")
                 .on_edit(|cx, text| cx.emit(FieldMsg::Edited(text)))
-                // The value is the parsed `T` (`String` here) and `cx` comes first;
-                // Vizia submits on Enter *and* on focus loss, so both commit.
+                // The value is the parsed `T` (`String` here) and `cx` comes first.
+                // Vizia submits on Enter and on a press outside it (its `Blur` path);
+                // a plain focus loss arrives as `EndEdit` alone, which the field commits
+                // in its own `EndEdit` arm below.
                 .on_submit(|cx, text, _enter| cx.emit(FieldMsg::Submitted(text)))
                 .on_cancel(|cx| cx.emit(FieldMsg::Cancelled))
                 .entity();
@@ -188,6 +195,20 @@ impl View for TextField {
             }
             TextEvent::EndEdit => {
                 meta.consume();
+                // Focus loss commits too: Tab out (and any programmatic focus move with
+                // no mouse press) reaches the box as `FocusOut` → `EndEdit` **without** a
+                // `Submit`, so without this the box would keep showing text the model
+                // never got. Idempotent by construction: the click-away path runs
+                // `Blur` → `Submit` first (both are queued in that order, so the draft is
+                // already committed and `commit()` returns `None`), and Esc never gets
+                // here because Vizia's `Escape` arm calls `on_cancel` instead of the
+                // `EndEdit` it would otherwise emit — after a cancel the draft equals its
+                // own start again, so this commits nothing either.
+                if let Some(committed) = self.draft.commit()
+                    && let Some(callback) = &self.on_commit
+                {
+                    callback(cx, committed);
+                }
                 self.report_focus(cx, false);
             }
             _ => {}
@@ -291,6 +312,79 @@ mod tests {
             draft_text(&mut h, e),
             "X",
             "Esc restored the committed text"
+        );
+    }
+
+    #[test]
+    fn a_focus_out_without_a_submit_commits_the_edit() {
+        // Tab / Shift+Tab out, or any programmatic focus move with no mouse press: the
+        // box gets `FocusOut` and turns it into `TextEvent::EndEdit` alone — no `Submit`
+        // (vizia textbox.rs:1095-1097) — so the field itself has to commit what the box
+        // still shows, or the box and the model part ways.
+        let mut h = Harness::new();
+        let committed = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&committed);
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        Seen(Rc::clone(&seen)).build(h.cx());
+        let e = TextField::new(h.cx(), Signal::new("Verse".to_owned()), 64)
+            .on_commit(move |_, text| sink.borrow_mut().push(text))
+            .entity();
+        place(&mut h, e);
+        h.click_at(10.0, 10.0);
+        h.route(WindowEvent::CharInput('X'));
+        assert_eq!(
+            draft_text(&mut h, e),
+            "X",
+            "the edit stands before the focus moves"
+        );
+        let box_entity = h.cx().with_current(e, |cx| {
+            cx.try_data::<TextField>()
+                .expect("the field view is registered under its entity")
+                .box_entity
+        });
+        h.send(box_entity, WindowEvent::FocusOut);
+        assert_eq!(
+            committed.borrow().as_slice(),
+            &["X".to_owned()],
+            "focus loss alone must commit the edit"
+        );
+        assert_eq!(
+            seen.borrow().as_slice(),
+            &[true, false],
+            "the focus report ends the edit"
+        );
+    }
+
+    #[test]
+    fn a_cancelled_edit_is_not_committed_by_the_focus_loss_after_it() {
+        // The `EndEdit` commit must not resurrect an edit Esc threw away: the box stays
+        // in edit mode after `on_cancel`, so the focus loss that follows still emits
+        // `EndEdit`, and the draft — back at its start — must commit nothing.
+        let mut h = Harness::new();
+        let committed = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&committed);
+        let e = TextField::new(h.cx(), Signal::new("Verse".to_owned()), 64)
+            .on_commit(move |_, text| sink.borrow_mut().push(text))
+            .entity();
+        place(&mut h, e);
+        h.click_at(10.0, 10.0);
+        h.route(WindowEvent::CharInput('X'));
+        h.route(WindowEvent::KeyDown(Code::Escape, None));
+        assert_eq!(
+            draft_text(&mut h, e),
+            "Verse",
+            "Esc restored the committed text"
+        );
+        let box_entity = h.cx().with_current(e, |cx| {
+            cx.try_data::<TextField>()
+                .expect("the field view is registered under its entity")
+                .box_entity
+        });
+        h.send(box_entity, WindowEvent::FocusOut);
+        assert!(
+            committed.borrow().is_empty(),
+            "the cancelled edit commits nothing: {:?}",
+            *committed.borrow()
         );
     }
 

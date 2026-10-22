@@ -30,9 +30,15 @@ pub struct Waveform {
     note: Signal<String>,
     /// Column scratch buffer, reused every draw so a redraw allocates nothing.
     columns: RefCell<Vec<Column>>,
-    /// What was last requested for redraw: the peaks behind `Ready` (as a pointer, to
-    /// tell two peak sets apart) and the viewport. A change of either is a new picture.
-    drawn: (Option<usize>, Viewport),
+    /// What was last requested for redraw: the peaks behind `Ready` and the viewport; a
+    /// change of either is a new picture. The peaks are kept as the `Arc` itself rather
+    /// than as its address: holding the drawn payload pins its block, so `Arc::ptr_eq`
+    /// tells two payloads apart by identity while a bare address could be handed to the
+    /// next allocation once the old payload was dropped (`Ready(A)` drawn → `Preparing`
+    /// frees A → `Ready(B)` lands on A's address in the same 30 Hz tick → the key matched
+    /// and the lane kept A's pixels until the next viewport change). The price is that a
+    /// replaced payload lives one tick longer — until the tick re-keys the view.
+    drawn: (Option<Arc<dyn PeakLevels + Send + Sync>>, Viewport),
 }
 
 impl Waveform {
@@ -47,7 +53,7 @@ impl Waveform {
         viewport: Signal<Viewport>,
     ) -> Handle<'_, Self> {
         let note = Signal::new(note_text(&state.get()));
-        let drawn = (ready_key(&state.get()), viewport.get());
+        let drawn = (ready_payload(&state.get()), viewport.get());
         Self {
             state,
             viewport,
@@ -80,9 +86,13 @@ impl View for Waveform {
             if self.note.get() != text {
                 self.note.set(text);
             }
-            let key = (ready_key(&state), self.viewport.get());
-            if key != self.drawn {
-                self.drawn = key;
+            let peaks = ready_payload(&state);
+            let viewport = self.viewport.get();
+            // The peaks compare by identity (`Arc::ptr_eq`), the viewport by value:
+            // either changing is a new picture, and `Signal::set` has no equality
+            // short-circuit of its own to catch it.
+            if !same_peaks(&peaks, &self.drawn.0) || viewport != self.drawn.1 {
+                self.drawn = (peaks, viewport);
                 cx.needs_redraw();
             }
         });
@@ -133,13 +143,26 @@ fn note_text(state: &WaveState) -> String {
     }
 }
 
-/// A key that tells two `Ready` payloads apart (their `Arc` addresses): a redraw needs
-/// new peaks even when the note text stays empty. `Preparing` and `Failed` carry nothing.
-fn ready_key(state: &WaveState) -> Option<usize> {
+/// The peaks a state carries, for the redraw key; `Preparing` and `Failed` carry none.
+fn ready_payload(state: &WaveState) -> Option<Arc<dyn PeakLevels + Send + Sync>> {
     match state {
-        // The cast hops through a thin pointer: the payload is a trait object.
-        WaveState::Ready(data) => Some(Arc::as_ptr(data) as *const () as usize),
+        WaveState::Ready(data) => Some(Arc::clone(data)),
         _ => None,
+    }
+}
+
+/// Whether two keys name the same picture: the very same `Arc` (by address — `ptr_eq`
+/// reads the data address of the trait object, so no thin-pointer cast is needed), or
+/// neither state carrying peaks at all. Two different payloads never compare equal, even
+/// when a dropped payload's block was handed to the next allocation.
+fn same_peaks(
+    a: &Option<Arc<dyn PeakLevels + Send + Sync>>,
+    b: &Option<Arc<dyn PeakLevels + Send + Sync>>,
+) -> bool {
+    match (a, b) {
+        (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+        (None, None) => true,
+        _ => false,
     }
 }
 
@@ -175,6 +198,37 @@ mod tests {
     fn note_text_of(h: &mut Harness, entity: Entity) -> Option<String> {
         h.cx()
             .with_current(entity, |cx| cx.try_data::<Waveform>().map(|w| w.note.get()))
+    }
+
+    /// Forgets what the window was asked to redraw, so the next assertion is about a new
+    /// request (the same drain `a_viewport_change_requests_a_redraw` does).
+    fn clear_redraws(h: &mut Harness) {
+        if let Some(window) = h.cx().windows.get_mut(&Entity::root()) {
+            window.redraw_list.clear();
+        }
+    }
+
+    /// Whether the window was asked to redraw `entity` since the last [`clear_redraws`].
+    fn redraw_requested(h: &mut Harness, entity: Entity) -> bool {
+        h.cx()
+            .windows
+            .get(&Entity::root())
+            .is_some_and(|window| window.redraw_list.contains(&entity))
+    }
+
+    /// A payload that occupies `target`'s address when the allocator hands the block
+    /// straight back (same size, just released — the usual case), so a test can build the
+    /// ABA an address key would fall for. It never *requires* the match: a view that pins
+    /// the address cannot be handed it at all, and the last candidate is just as new.
+    fn reuse_address(target: usize) -> Arc<dyn PeakLevels + Send + Sync> {
+        let mut candidate = Arc::new(Flat);
+        for _ in 0..64 {
+            if Arc::as_ptr(&candidate) as *const () as usize == target {
+                break;
+            }
+            candidate = Arc::new(Flat);
+        }
+        candidate
     }
 
     #[test]
@@ -213,22 +267,80 @@ mod tests {
     }
 
     #[test]
+    fn a_new_peaks_payload_redraws_after_the_old_one_is_dropped() {
+        // The ABA the address key fell for: `Ready(A)` is drawn, the app sets
+        // `Preparing` (which drops A) and a cached `.peaks` file finishes before the next
+        // 30 Hz tick, so the tick only ever sees `Ready(B)` — at A's just-freed address,
+        // if the allocator hands the block back. An address key then matches and the lane
+        // keeps drawing A's pixels; the previous payload must be told apart by identity.
+        let mut h = Harness::new();
+        let state = Signal::new(WaveState::Preparing);
+        let viewport = Signal::new(Viewport::new(1_280, 10.0, 128.0));
+        let w = Waveform::new(h.cx(), state, viewport).entity();
+        h.sync();
+
+        let first = Arc::new(Flat);
+        let first_address = Arc::as_ptr(&first) as *const () as usize;
+        state.set(WaveState::Ready(first));
+        h.sync();
+        clear_redraws(&mut h);
+
+        // Between two ticks: the state passes through `Preparing` (freeing A's block)
+        // and the new payload arrives without the view ever being ticked in between.
+        state.set(WaveState::Preparing);
+        let second = reuse_address(first_address);
+        state.set(WaveState::Ready(second));
+        h.sync();
+
+        assert!(
+            redraw_requested(&mut h, w),
+            "new peaks are a new picture: the lane must be redrawn"
+        );
+    }
+
+    #[test]
+    fn the_drawn_payload_is_kept_alive_so_its_address_cannot_be_reused() {
+        // Why the redraw key compares `Arc`s instead of addresses: holding the payload
+        // that was last drawn pins its block, so no later `Ready` can ever land on the
+        // same address while it is still the key. Dropping it (the old `usize` key)
+        // leaves the address free — which is exactly the ABA above.
+        let mut h = Harness::new();
+        let state = Signal::new(WaveState::Preparing);
+        let viewport = Signal::new(Viewport::new(1_280, 10.0, 128.0));
+        let w = Waveform::new(h.cx(), state, viewport).entity();
+        h.sync();
+
+        let first = Arc::new(Flat);
+        let pinned = Arc::downgrade(&first);
+        state.set(WaveState::Ready(first));
+        h.sync();
+        clear_redraws(&mut h);
+        // The signal no longer holds it; only the view's redraw key can — read before the
+        // tick below, which is what finally lets go of the old payload.
+        state.set(WaveState::Preparing);
+        assert!(
+            pinned.upgrade().is_some(),
+            "the lane still draws this payload, so it must keep it (and its address) alive"
+        );
+        h.sync();
+        assert!(
+            redraw_requested(&mut h, w),
+            "preparing hides the peaks: a picture the lane no longer draws"
+        );
+    }
+
+    #[test]
     fn a_viewport_change_requests_a_redraw() {
         let mut h = Harness::new();
         let viewport = Signal::new(Viewport::new(1_280, 10.0, 128.0));
         let w = Waveform::new(h.cx(), Signal::new(WaveState::Preparing), viewport).entity();
         h.sync();
         // Drain what the first tick asked for, so the assertion below is about this change.
-        if let Some(window) = h.cx().windows.get_mut(&Entity::root()) {
-            window.redraw_list.clear();
-        }
+        clear_redraws(&mut h);
         viewport.set(Viewport::new(1_280, 20.0, 128.0));
         h.sync();
         assert!(
-            h.cx()
-                .windows
-                .get(&Entity::root())
-                .is_some_and(|window| window.redraw_list.contains(&w)),
+            redraw_requested(&mut h, w),
             "a new viewport is a new picture: the lane must be redrawn"
         );
     }

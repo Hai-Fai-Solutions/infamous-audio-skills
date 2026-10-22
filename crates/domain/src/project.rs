@@ -1238,10 +1238,19 @@ mod tests {
     #[test]
     fn removing_a_stem_takes_it_out_of_every_region() {
         let (mut p, stem) = with_audio();
-        let id = p.add_region(span(0, 100)).unwrap();
-        p.set_region_stems(id, BTreeSet::from([stem])).unwrap();
+        let first = p.add_region(span(0, 100)).unwrap();
+        let second = p.add_region(span(100, 200)).unwrap();
+        // The same stem in *both* regions: a removal that cleared only the first region
+        // would pass a one-region test and leave the second one rendering a stem that is
+        // gone (`remove_stem` promises "every region's stem set").
+        p.set_region_stems(first, BTreeSet::from([stem])).unwrap();
+        p.set_region_stems(second, BTreeSet::from([stem])).unwrap();
         p.remove_stem(stem).unwrap();
-        assert!(p.region(id).unwrap().stems.is_empty());
+        assert!(p.region(first).unwrap().stems.is_empty());
+        assert!(
+            p.region(second).unwrap().stems.is_empty(),
+            "the second region still holds the removed stem"
+        );
     }
 
     #[test]

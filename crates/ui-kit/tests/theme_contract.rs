@@ -316,11 +316,13 @@ fn each_token_file_declares_exactly_its_own_scope() {
     }
 }
 
-/// Classes `widgets.css` styles although no view sets them: the root theme classes come from
-/// `ThemeId::class()` at the window root. `ui-surface` is not here — `gui::install` sets it on the
-/// window root itself, so the view scan finds it like any other class. `inaudible` is here because
-/// the waveform's class is toggled by the *caller* (the desktop editor, Task 20) with
-/// `.toggle_class`, outside this crate, so the view scan cannot see it.
+/// Classes `widgets.css` styles although no *code* in this crate sets them: the root theme classes
+/// come from `ThemeId::class()` at the window root. `ui-surface` is not here — `gui::install` sets
+/// it on the window root itself, so the view scan finds it like any other class. `inaudible` is
+/// toggled by the *caller* (the desktop editor, Task 20) with `.toggle_class`, outside this crate;
+/// the scan reads `gui/waveform.rs`'s doc comment too and so *does* pick up its
+/// `.toggle_class("inaudible"` mention — the entry below is what keeps the contract honest if
+/// that comment is ever reworded.
 const STYLED_ELSEWHERE: [&str; 3] = ["ui-theme-dark", "ui-theme-light", "inaudible"];
 
 /// View classes deliberately without a v1 rule; each is documented where the view sets it.

@@ -284,6 +284,30 @@ the arm `(KeyName::Delete, false, false) => model.selected_region.map(|id| UiAct
 `.swatch.c7` with `background-color: var(--ui-region-N)` written out, `.swatch.active` with a
 `--ui-focus` border, the dialog's classes following the other screens.
 
+> **Review note (round 3)** — A field that is **destroyed while it has focus** never reports
+> focus loss, so Task 21 — not the widget — must clear the suspension:
+> - The sequence: a rename commits → the editor rebuilds the strip/lanes → the focused
+>   `TextField` entity is removed. Vizia then re-focuses the popped stack entry and queues
+>   `FocusOut` at the removed box (`Context::remove` in `vizia_core`), but the entity is
+>   detached before the queue drains, so no `TextEvent::EndEdit` — and no
+>   `TextFieldFocus(false)` — ever leaves the field: `model.text_focus` stays `true` and every
+>   shortcut stays suspended forever. (Harness run in `ui-kit`: after `cx.remove(field)` on a
+>   focused field the collected reports are `[true]`, never `[true, false]`.)
+> - **Task 21 must reset `text_focus` whenever a field disappears**, not only when
+>   `TextFieldFocus(false)` arrives: wherever an edit ends because the view went away — the
+>   strip or lanes rebuilt, the selected region changed, the lane header's `editing` signal
+>   went back to `None`. That reset is the reliable path; waiting for the widget's report waits
+>   for an event Vizia drops. Worth a test beside
+>   `shortcuts_are_suspended_while_a_field_has_focus`: suspend, take the field away, and assert
+>   a chord acts again.
+> - A widget-side `WindowEvent::Destroyed` arm in `TextField` cannot carry this on its own. Vizia
+>   *does* hand `Destroyed` to the view while it is still alive, but the
+>   `cx.emit(TextFieldFocus(false))` that arm can make is queued against the very entity
+>   `Context::remove` is detaching, and the report is dropped with it (verified: still `[true]`
+>   with such an arm in place). Only `emit_to(<living ancestor>, …)` would reach a receiver, and
+>   that stops at one entity instead of bubbling through the field's ancestors — a widget
+>   contract change to agree on first, never a substitute for the reset above.
+
 - [ ] **Step 5: Run the tests and walk through it**
 
 Run: `cargo test -p infamous-desktop --no-default-features && cargo test -p infamous-desktop --test css_contract && cargo build -p infamous-desktop`

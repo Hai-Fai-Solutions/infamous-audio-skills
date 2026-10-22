@@ -215,6 +215,27 @@ them) and become the bubbling `TextEvent::StartEdit`/`EndEdit` the box emits wit
 at the box) hands focus and `StartEdit` to the box — without it, a click anywhere but the box
 itself would do nothing (`MouseDown` on a non-focusable frame leaves focus where it was).
 
+> **Review note (round 3)** — Two things the focus handling above now carries, both verified
+> against the vendored `vizia` (rev `a644494`, `crates/vizia_core/src/views/textbox.rs`):
+> - **Focus loss commits as well as reports.** `FocusOut` becomes `TextEvent::EndEdit` and
+>   nothing else (`:1095-1097`); `Submit` comes only from a press outside (`:1074`), Enter
+>   (`:1166`) and the box's `Blur` path (`:1542-1543`). Tab / Shift+Tab and any programmatic
+>   focus move with no mouse press therefore arrive as `EndEdit` **without** a `Submit`, so the
+>   `EndEdit` arm commits the draft too — otherwise the box keeps text the model never got.
+>   Idempotent: `Blur` queues `Submit` before `EndEdit`, and Esc never reaches `EndEdit` because
+>   `on_cancel` is set (`:1288-1292` calls the callback instead), after which the draft equals
+>   its own start again. Tests: `a_focus_out_without_a_submit_commits_the_edit`,
+>   `a_cancelled_edit_is_not_committed_by_the_focus_loss_after_it`.
+> - **A field destroyed while focused reports nothing, and the widget cannot fix that alone.**
+>   Vizia queues `FocusOut` at the removed box and detaches the entity before the queue drains,
+>   so no `EndEdit` and no `TextFieldFocus(false)` leaves the field. A `WindowEvent::Destroyed`
+>   arm would run — `Context::remove` calls `view.event(…, Destroyed)` while the view is still
+>   alive — but the `cx.emit(TextFieldFocus(false))` it can make targets the entity being
+>   detached, and the report is dropped before it can bubble (harness: still `[true]` with such
+>   an arm in place). Reaching a live receiver would need `emit_to(<ancestor>, …)`, which no
+>   longer bubbles through the field's ancestors. The reliable reset is the app's when the field
+>   disappears — see the round-3 note in task 21.
+
 `widgets.css`:
 
 ```css
