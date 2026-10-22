@@ -2039,10 +2039,12 @@ dependencies = [
  "hound",
  "infamous-application",
  "infamous-domain",
+ "infamous-dsp",
  "infamous-units",
  "rubato",
  "symphonia",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]
