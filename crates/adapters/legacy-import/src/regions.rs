@@ -10,8 +10,11 @@
 //! 1. valid tempo data (`beats.json` with ≥ 2 finite, strictly increasing beats) **and** a
 //!    region with `0 ≤ start_beat < end_beat ≤ n − 1` → interpolate, like the old
 //!    `beat_position_seconds` of `v0.11.0:src/infamous_audio/domain/regions.py:27-49`;
-//! 2. else finite `anchor_start_seconds < anchor_end_seconds` → use the anchors;
-//! 3. else the region becomes a report line.
+//! 2. else finite `anchor_start_seconds < anchor_end_seconds` → use the anchors (also when
+//!    the beats are there but cannot place this region: the grid was re-analysed since the
+//!    region was written, which is what the anchors are for);
+//! 3. else the region becomes a report line — `OUTSIDE_BEATS` when tempo data exists but
+//!    cannot place it, `NO_TEMPO` when there is none.
 //!
 //! Both files are untrusted input: a size cap is refused before reading, a damaged file is
 //! one report line, a damaged region is one report line and the rest still import. Names
@@ -33,7 +36,8 @@ pub(crate) const MAX_BEATS_FILE: u64 = 4 * 1024 * 1024;
 pub(crate) const NO_TEMPO: &str = "no tempo data";
 
 /// Why a region is left behind when tempo data exists but the region reaches outside it
-/// (this includes a region that ends where it starts or before it).
+/// and it has no anchors to be placed with instead (this includes a region that ends
+/// where it starts or before it).
 pub(crate) const OUTSIDE_BEATS: &str = "its beats are outside the analysed beats";
 
 /// Why an oversized `regions.json` is not read.
@@ -233,14 +237,18 @@ pub(crate) fn read_regions(project: &Path, carried_files: &[String]) -> OldRegio
                 out.used_beats = true;
                 span
             }
-            (Some(None), _) => {
+            // Spec section 8, order 2: the beats come first, but when they cannot place
+            // this region (it reaches outside them — the grid was re-analysed after the
+            // region was written, which is what the anchors are for) the stored anchors
+            // place it. An out-of-range region is only left behind when it has none.
+            (_, Some(span)) => span,
+            (Some(None), None) => {
                 out.skipped.push(SkippedItem {
                     item: label,
                     reason: OUTSIDE_BEATS.into(),
                 });
                 continue;
             }
-            (None, Some(span)) => span,
             (None, None) => {
                 out.skipped.push(SkippedItem {
                     item: label,
@@ -396,6 +404,51 @@ mod tests {
         assert_eq!(old.skipped[0].reason, OUTSIDE_BEATS);
     }
 
+    /// Spec section 8, order 2: the beats come first, but when they cannot place the
+    /// region (`end_beat` reaches past the last one — the grid was re-analysed since the
+    /// region was written, which is what the anchors are for) the stored anchors place it.
+    /// Only a region with no usable anchors is left behind.
+    #[test]
+    fn a_region_the_beats_cannot_place_falls_back_to_its_anchors() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "beats.json", r#"{"beats":[0.5,1.0,1.5]}"#);
+        write(
+            dir.path(),
+            "regions.json",
+            r#"[{"id":"a","name":"Wide","start_beat":0,"end_beat":9,
+            "anchor_start_seconds":1.0,"anchor_end_seconds":2.0}]"#,
+        );
+        let old = read_regions(dir.path(), &carried());
+        assert!(
+            old.skipped.is_empty(),
+            "the anchors must place it: {:?}",
+            old.skipped
+        );
+        assert_eq!(old.regions.len(), 1);
+        assert_eq!(
+            (old.regions[0].start_seconds, old.regions[0].end_seconds),
+            (1.0, 2.0)
+        );
+        assert!(!old.used_beats, "the beats did not place anything");
+    }
+
+    /// With tempo data and no anchors there is nothing to fall back to: the same region
+    /// is still a report line with the beats' own reason.
+    #[test]
+    fn a_region_the_beats_cannot_place_without_anchors_is_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "beats.json", r#"{"beats":[0.5,1.0,1.5]}"#);
+        write(
+            dir.path(),
+            "regions.json",
+            r#"[{"id":"a","name":"Wide","start_beat":0,"end_beat":9}]"#,
+        );
+        let old = read_regions(dir.path(), &carried());
+        assert!(old.regions.is_empty());
+        assert_eq!(old.skipped.len(), 1);
+        assert_eq!(old.skipped[0].reason, OUTSIDE_BEATS);
+    }
+
     #[test]
     fn a_damaged_regions_file_is_one_report_line() {
         let dir = tempfile::tempdir().unwrap();
@@ -474,18 +527,32 @@ mod tests {
         assert!(old.regions.is_empty() && old.carried.is_none());
     }
 
-    /// The golden path: a v0.11.0 project's own `regions.json` and `beats.json`, in the exact
-    /// shape the old app wrote them.
+    /// The golden path: a v0.11.0 project's `regions.json` and `beats.json`, in the shape
+    /// the old app wrote them.
     ///
     /// - `beats.json` is **verbatim** the committed v0.11.0 fixture
     ///   `tests/fixtures/legacy_home/.infamous-audio/projects/Demo Session/beats.json`
     ///   (`git show v0.11.0:…`).
-    /// - `regions.json` did not exist as a fixture; it is reconstructed in the exact `_save`
-    ///   format of `v0.11.0:src/infamous_audio/ui/regions.py:158-160` —
-    ///   `json.dumps([r.model_dump() for r in regions], indent=2)` over the `Region` model
-    ///   (`regions.py:35-45`): field order as in the model, `anchor_*` as `null` unless the
-    ///   region was moved, `beats_fingerprint` a plain string, palette colours from
-    ///   `PALETTE` (`regions.py:14-23`).
+    /// - `regions.json` is **hand-written**: no `regions.json` fixture exists at
+    ///   `v0.11.0` (the file was only ever written by a running app), so this follows the
+    ///   `_save` shape of `v0.11.0:src/infamous_audio/ui/regions.py:158-160` —
+    ///   `json.dumps([r.model_dump() for r in regions], indent=2)` over the `Region`
+    ///   model (`regions.py:35-45`), field order as in the model, palette colours from
+    ///   `PALETTE` (`regions.py:14-23`) — but it is **not** what that writer produced: a
+    ///   real file carries an `anchor_*` pair on every region (`create_region` and
+    ///   `update_region` both go through `_validated(project, body)`, which always
+    ///   returns an `Anchor`, `waveform_routes.py:672-688,779,788`) and a 16-hex-digit
+    ///   `beats_fingerprint` (`sha1(…)[:16]`, `domain/regions.py:111-117`), while Verse
+    ///   and Chorus here hold `null` anchors and `""`. Reading them is unaffected: the
+    ///   anchors only matter when the beats cannot place a region, and both regions are
+    ///   inside this grid.
+    /// - Bridge's anchors (`3.25`/`9.75`) are not what `_save` would have written against
+    ///   *this* `beats.json` (beat 4 → 2.5 s, beat 5 → 3.0 s): only a **re-analysis of
+    ///   the grid after the region was created** explains them — the anchors still hold
+    ///   the times of the older grid, and the fingerprint (16 hex digits, the length the
+    ///   writer stores) is that older grid's, no longer the one in `beats.json`. That
+    ///   story is exactly what this test discriminates: the beats (2.5–3.0 s) beat the
+    ///   stored anchors (3.25–9.75 s), conversion path 1 beats path 2.
     #[test]
     fn a_real_v0_11_0_project_converts() {
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/demo-session");
@@ -512,7 +579,8 @@ mod tests {
                 LegacyRegion {
                     name: "Bridge".into(),
                     colour: 3, // #ffb74d, PALETTE[3], verbatim.
-                    // The beats win over the stored anchors: conversion path 1 beats path 2.
+                    // The beats win over the stored anchors — stale after a re-analysis
+                    // of the grid, see above: conversion path 1 beats path 2.
                     start_seconds: 2.5,
                     end_seconds: 3.0,
                     looping: false,

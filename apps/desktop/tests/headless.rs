@@ -232,6 +232,15 @@ fn an_old_project_is_imported_and_the_report_says_what_was_left_behind() {
     std::fs::create_dir_all(old.join("warped")).unwrap();
     tone(&old.join("stems/kick.wav"), 44_100, 4_410);
     std::fs::write(old.join("beats.json"), "{}").unwrap();
+    // A `regions.json` whose regions are placed by their anchors (`beats.json` above is
+    // not tempo data): its count line joins the carried list, and it must not be counted
+    // as an audio file in the summary.
+    std::fs::write(
+        old.join("regions.json"),
+        r#"[{"id":"a","name":"Groove","start_beat":0,"end_beat":1,"stems":["kick.wav"],
+        "anchor_start_seconds":0.0,"anchor_end_seconds":0.05}]"#,
+    )
+    .unwrap();
     std::fs::write(old.join("warped/kick.wav"), b"render").unwrap();
     let before = tree(&root.path().join("old"));
 
@@ -254,7 +263,13 @@ fn an_old_project_is_imported_and_the_report_says_what_was_left_behind() {
             _ => None,
         })
         .expect("the import reported what it carried over");
-    assert_eq!(report.carried, vec!["kick.wav".to_owned()]);
+    // The report says what came along and what stayed: the audio file, plus the count
+    // line of the converted regions — only the former is an audio file (the summary
+    // below must still count one).
+    assert_eq!(
+        report.carried,
+        vec!["kick.wav".to_owned(), "regions.json (1 region)".to_owned()]
+    );
     assert!(
         report.skipped.iter().any(|item| item.item == "beats.json"),
         "{:?}",

@@ -4,8 +4,9 @@
 >
 > **Depends on:** 10 · **Can run in parallel with:** none · **Shared files:** `crates/adapters/legacy-import/src/scan.rs`, `crates/adapters/legacy-import/Cargo.toml`
 >
-> **Corrections (Task 13 as built).** Four places below disagreed with the real `serde_json` /
-> code behaviour and were fixed here in the same commit as the code:
+> **Corrections (Task 13 as built).** The places below disagreed with the real `serde_json` /
+> code behaviour, with the spec, or were not pinned by a test; they were fixed here in the same
+> commit as the code (item 6 added in round 9):
 > 1. Step 3's `Vec<serde_json::Value>` top-level parse fails **wholesale** on one out-of-range
 >    number (`1e999` is a "number out of range" parse error, not infinity), losing every
 >    region — contradicting both the note under the block and the test
@@ -27,10 +28,28 @@
 >    fixtures under `crates/adapters/legacy-import/tests/fixtures/demo-session/`: `beats.json`
 >    is byte-verbatim the committed v0.11.0 fixture
 >    `tests/fixtures/legacy_home/.infamous-audio/projects/Demo Session/beats.json`, and
->    `regions.json` (no v0.11.0 fixture existed) is reconstructed in the exact `_save` shape
->    (`json.dumps([r.model_dump() …], indent=2)`, field order and `null` anchors of the
+>    `regions.json` (no v0.11.0 fixture existed) is **hand-written** in the `_save` shape
+>    (`json.dumps([r.model_dump() …], indent=2)`, field order and palette colours of the
 >    `Region` model). The golden run confirmed a moved region with valid beats is placed by
->    the beats, not its stored anchors: conversion path 1 beats path 2.
+>    the beats, not its stored anchors: conversion path 1 beats path 2. **Round 9:** the
+>    earlier wording of this note ("`null` anchors of the `Region` model") claimed a shape
+>    the old writer never produced — `_validated(project, body)` always returns an `Anchor`
+>    (`waveform_routes.py:672-688,779,788`), so a real file has anchors on every region and
+>    a 16-hex-digit `beats_fingerprint` (`sha1(…)[:16]`, `domain/regions.py:111-117`), never
+>    `null`/`""`. The fixture's `null`/`""` are the hand-written shortcut, its fingerprint
+>    length is corrected to 16, and Bridge's anchors `3.25`/`9.75` (nothing like what `_save`
+>    would write against this `beats.json`: `2.5`/`3.0`) are stated as a **re-analysis after
+>    creation** — the story the golden test's "beats beat anchors" discrimination rests on.
+> 6. The Order list above and Step 3's code block disagreed (round 9): the list follows spec
+>    §8 — beats first, **else the anchors**, else a report line — but the block's
+>    `(Some(None), _) => OUTSIDE_BEATS` arm short-circuited, so a region the beats could not
+>    place was left behind *even when it had usable anchors*. v0.11.0 enforced the beat range
+>    at write time (`waveform_routes.py:673-679` `_validated`), so an out-of-range region in a
+>    real file means the grid was re-analysed since — exactly what the stored anchors exist
+>    for (`resolve_region`, `waveform_routes.py:806-810`). The block now falls back to the
+>    anchors and reports `OUTSIDE_BEATS` only when there are none, with the new test
+>    `a_region_the_beats_cannot_place_falls_back_to_its_anchors` (the five specified tests are
+>    unchanged and still pass).
 
 The scanner reads the old project's regions and converts them to seconds (spec section 8). The old
 app defined a region by **beat positions** (`start_beat`, `end_beat`, fractional) and, on the
@@ -42,8 +61,11 @@ between the two neighbouring beats.
 Order (spec section 8):
 1. `beats.json` is valid tempo data (≥ 2 beats, all finite, strictly increasing) **and** the region
    satisfies `0 ≤ start_beat < end_beat ≤ n − 1` → interpolate;
-2. else the region has finite `anchor_start_seconds` < `anchor_end_seconds` → use them;
-3. else the region becomes a report line.
+2. else the region has finite `anchor_start_seconds` < `anchor_end_seconds` → use them (this
+   includes a region step 1 cannot place: the grid may have been re-analysed since the region was
+   written, which is what the anchors are for — see correction 6);
+3. else the region becomes a report line: `"its beats are outside the analysed beats"` when tempo
+   data exists but cannot place it and there are no anchors, `"no tempo data"` when there is none.
 
 **Files:**
 - Create: `crates/adapters/legacy-import/src/regions.rs`
@@ -247,7 +269,7 @@ In `scan.rs` tests, add:
         assert!(plan.report.carried.iter().any(|c| c == "regions.json (1 region)"));
         assert!(!plan.report.skipped.iter().any(|s| s.item == "regions.json"));
         let beats = plan.report.skipped.iter().find(|s| s.item == "beats.json").unwrap();
-        assert!(beats.reason.contains("converted to seconds"));
+        assert_eq!(beats.reason, CONVERTED_TEMPO_REASON);
     }
 ```
 
@@ -433,11 +455,14 @@ pub(crate) fn read_regions(project: &Path, carried_files: &[String]) -> OldRegio
                 out.used_beats = true;
                 span
             }
-            (Some(None), _) => {
+            // Spec section 8, order 2 — as built (correction 6): the anchors place the
+            // region also when tempo data exists but cannot reach it (the grid was
+            // re-analysed after the region was written).
+            (_, Some(span)) => span,
+            (Some(None), None) => {
                 out.skipped.push(SkippedItem { item: label, reason: OUTSIDE_BEATS.into() });
                 continue;
             }
-            (None, Some(span)) => span,
             (None, None) => {
                 out.skipped.push(SkippedItem { item: label, reason: NO_TEMPO.into() });
                 continue;
@@ -511,3 +536,24 @@ git commit -m "feat(legacy-import): old regions are read and converted from beat
 > and still plans `regions: Vec::new()` (`scan.rs:211`) — so no real old project brings its regions
 > across until this task flips both. Verified still true as of round 8 (`7f973c4` merge Task 10; no
 > Task 13 commit yet).
+
+> **Review note (round 9)** — Recorded here (and corrected in code where said):
+>
+> 1. **(review note 6 — done)** `regions_are_carried_and_beats_say_why_they_stay` asserted only
+>    `beats.reason.contains("converted to seconds")`, so a mutation losing the "tempo arrives with
+>    sub-project 6" half of `CONVERTED_TEMPO_REASON` passed: the assertion is now equality with the
+>    constant. The gating's other side was never exercised — `beats_keep_their_tempo_reason_when_
+>    the_regions_came_from_anchors` (round 9) pins that a `beats.json` which is present but is not
+>    tempo data keeps `TEMPO_REASON` when the regions were placed from their anchors
+>    (`used_beats == false`).
+> 2. **(review note 7 — recorded only)** `beat_seconds` (`regions.rs:98-101`) returns
+>    `Some(beats[0])` for a one-element slice, where Python's `beat_position_seconds` raises.
+>    Unreachable in production (`tempo()` demands ≥ 2 beats), but the module doc promises "exactly
+>    as `beat_position_seconds` did"; a `beats.len() < 2 → None` guard would make that literally
+>    true (recorded; no guard added in round 9). Also recorded: rejecting a whole
+>    `beats.json` over one duplicate or out-of-order pair is stricter than the old app.
+> 3. **(review note 8 — recorded only)** `read_small` (`regions.rs:138-155`) is check-then-open
+>    (TOCTOU): a file swapped for a symlink between `symlink_metadata` and `File::open` is
+>    followed — read-only, still capped at the size limit — while the doc says "without following
+>    a symbolic link" absolutely. `std` has no `O_NOFOLLOW`, so this is likely accepted as it
+>    stands; noted rather than changed.

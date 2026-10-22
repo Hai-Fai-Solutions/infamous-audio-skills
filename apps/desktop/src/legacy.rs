@@ -94,9 +94,23 @@ pub fn report_lines(report: &ImportReport) -> Vec<ReportLine> {
         .collect()
 }
 
+/// Whether a line of the carried list is the count of the converted regions, not a file.
+///
+/// The scanner carries the audio files by name and pushes one line about the regions it
+/// converted after them (`regions.json (3 regions)`, built by the `legacy-import`
+/// adapter's `regions.rs`): it is carried and listed, but it is not an audio file.
+fn is_regions_count(line: &str) -> bool {
+    line.strip_prefix("regions.json (")
+        .is_some_and(|rest| rest.ends_with("region)") || rest.ends_with("regions)"))
+}
+
 /// A one-sentence summary of the report.
 pub fn report_summary(report: &ImportReport) -> String {
-    let carried = report.carried.len();
+    let carried = report
+        .carried
+        .iter()
+        .filter(|line| !is_regions_count(line))
+        .count();
     let files = if carried == 1 {
         "1 audio file".to_owned()
     } else {
@@ -208,6 +222,33 @@ mod tests {
         assert_eq!(
             report_summary(&report(&[], &[])),
             "0 audio files imported, nothing was left behind"
+        );
+    }
+
+    /// The carried list holds the audio files **and** one line about the regions the
+    /// import converted (`regions.json (3 regions)`, pushed by the scanner). Only the
+    /// files are audio files: without the regions line counted out, a real import of
+    /// three files with regions would say "4 audio files".
+    #[test]
+    fn the_summary_does_not_count_the_regions_line_as_an_audio_file() {
+        assert_eq!(
+            report_summary(&report(
+                &["a.wav", "b.wav", "c.wav", "regions.json (3 regions)"],
+                &[("x", "r")]
+            )),
+            "3 audio files imported, 1 item left behind"
+        );
+        assert_eq!(
+            report_summary(&report(&["kick.wav", "regions.json (1 region)"], &[])),
+            "1 audio file imported, nothing was left behind"
+        );
+        // The line is still a carried line of the report: it is listed, not hidden.
+        let lines = report_lines(&report(&["kick.wav", "regions.json (1 region)"], &[]));
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.carried && line.text == "regions.json (1 region)"),
+            "{lines:?}"
         );
     }
 }

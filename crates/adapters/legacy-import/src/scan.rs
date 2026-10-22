@@ -695,6 +695,17 @@ mod tests {
         // The `touch`-made `regions.json` holds "x" and is damaged: it is now one report
         // line about the read error, not the walk's "waveform editor" line.
         assert!(skipped["regions.json"].contains("regions file cannot be read"));
+        // Exactly one `regions.json` line — counted in the `Vec`, because `skipped_of`'s
+        // map would collapse a duplicate (later insert wins) and the "exactly one line"
+        // contract (the walk's line is removed, `read_regions`' line stands alone) would
+        // be invisible there.
+        let regions_lines: Vec<&SkippedItem> = plan
+            .report
+            .skipped
+            .iter()
+            .filter(|s| s.item == "regions.json")
+            .collect();
+        assert_eq!(regions_lines.len(), 1, "{:?}", plan.report.skipped);
         assert!(skipped["locator.json"].contains("locator"));
         assert!(skipped["regions/ (1 file)"].contains("region exports"));
         assert!(skipped["mixdowns/ (1 file)"].contains("mixes"));
@@ -745,7 +756,42 @@ mod tests {
             .iter()
             .find(|s| s.item == "beats.json")
             .unwrap();
-        assert!(beats.reason.contains("converted to seconds"));
+        assert_eq!(beats.reason, CONVERTED_TEMPO_REASON);
+    }
+
+    /// The gating's other side: when `beats.json` did **not** place the regions (it is
+    /// there but is not tempo data, and the regions came from their anchors) the reason
+    /// is untouched — the tempo still arrives with sub-project 6, and nothing was
+    /// converted *with the beats*.
+    #[test]
+    fn beats_keep_their_tempo_reason_when_the_regions_came_from_anchors() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        fs::create_dir(p.join("stems")).unwrap();
+        touch(&p.join("stems/drums.wav"));
+        fs::write(p.join("beats.json"), r#"{"beats":[1.0,0.5]}"#).unwrap();
+        fs::write(
+            p.join("regions.json"),
+            r#"[{"id":"a","name":"A","start_beat":0,"end_beat":1,"stems":["drums.wav"],
+            "anchor_start_seconds":1.0,"anchor_end_seconds":2.0}]"#,
+        )
+        .unwrap();
+        let plan = FolderLegacyScanner::new().scan(p).unwrap();
+        assert_eq!(plan.regions.len(), 1, "{:?}", plan.regions);
+        assert!(
+            plan.report
+                .carried
+                .iter()
+                .any(|c| c == "regions.json (1 region)")
+        );
+        assert!(!plan.report.skipped.iter().any(|s| s.item == "regions.json"));
+        let beats = plan
+            .report
+            .skipped
+            .iter()
+            .find(|s| s.item == "beats.json")
+            .unwrap();
+        assert_eq!(beats.reason, TEMPO_REASON);
     }
 
     #[test]
@@ -833,6 +879,39 @@ mod tests {
                 .skipped
                 .iter()
                 .any(|s| s.item == "elsewhere" && s.reason.contains("symbolic link"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_regions_json_is_reported_exactly_once() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("regions.json"), "[]").unwrap();
+        let p = root.path().join("Linked");
+        touch(&p.join("real.wav"));
+        std::os::unix::fs::symlink(outside.path().join("regions.json"), p.join("regions.json"))
+            .unwrap();
+        let plan = FolderLegacyScanner::new().scan(&p).unwrap();
+        // The link keeps its walk line ("symbolic link; links are never followed") and
+        // gains no read line (`read_small` refuses to follow it): exactly one line, with
+        // the walk's reason. Counted in the `Vec`, so a duplicate would be visible.
+        let regions_lines: Vec<&SkippedItem> = plan
+            .report
+            .skipped
+            .iter()
+            .filter(|s| s.item == "regions.json")
+            .collect();
+        assert_eq!(regions_lines.len(), 1, "{:?}", plan.report.skipped);
+        assert_eq!(regions_lines[0].reason, SYMLINK_REASON);
+        assert!(
+            !plan
+                .report
+                .carried
+                .iter()
+                .any(|c| c.starts_with("regions.json")),
+            "{:?}",
+            plan.report.carried
         );
     }
 
