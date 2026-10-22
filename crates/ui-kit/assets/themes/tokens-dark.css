@@ -20,4 +20,13 @@
     --ui-meter-high: #e5484d;
     --ui-wave: #7cc4ff;
     --ui-wave-dim: #4a5a6a;
+    --ui-region-0: #e57373;
+    --ui-region-1: #64b5f6;
+    --ui-region-2: #81c784;
+    --ui-region-3: #ffb74d;
+    --ui-region-4: #ba68c8;
+    --ui-region-5: #4db6ac;
+    --ui-region-6: #f06292;
+    --ui-region-7: #a1887f;
+    --ui-playhead: #3ea6ff;
 }

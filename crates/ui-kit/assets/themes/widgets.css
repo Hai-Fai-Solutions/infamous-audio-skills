@@ -317,3 +317,67 @@ text-field .text-field-box {
 text-field .text-field-box:focus {
     border-color: var(--ui-focus);
 }
+
+/* Timeline: ruler, region bar, playhead. Their children are decoration (ticks, names,
+   the playhead line), so the stylesheet makes them pointer-transparent: the bar or the
+   ruler itself is the only hit target and the views act on events addressed to them. */
+ruler {
+    height: 22px;
+    background-color: var(--ui-surface);
+}
+ruler .ruler-tick {
+    color: var(--ui-text-dim);
+    font-size: 11px;
+}
+ruler .ruler-loop {
+    background-color: var(--ui-accent-dim);
+    height: 4px;
+    bottom: 0px;
+}
+region-bar {
+    height: 54px;
+    background-color: var(--ui-surface);
+}
+region-bar .region-box {
+    corner-radius: 3px;
+}
+region-bar .region-box.selected {
+    border-width: 2px;
+    border-color: var(--ui-focus);
+}
+/* "Hatched past the end" (spec section 9) is this opacity: Vizia CSS has no pattern
+   fill, so a region past the project end is dimmed instead. */
+region-bar .region-box.past-end {
+    opacity: 0.5;
+}
+region-bar .region-name {
+    color: var(--ui-on-accent);
+    font-size: 11px;
+    left: 4px;
+}
+region-bar .region-more {
+    color: var(--ui-text-dim);
+    font-size: 11px;
+    right: 4px;
+}
+region-bar .c0 { background-color: var(--ui-region-0); }
+region-bar .c1 { background-color: var(--ui-region-1); }
+region-bar .c2 { background-color: var(--ui-region-2); }
+region-bar .c3 { background-color: var(--ui-region-3); }
+region-bar .c4 { background-color: var(--ui-region-4); }
+region-bar .c5 { background-color: var(--ui-region-5); }
+region-bar .c6 { background-color: var(--ui-region-6); }
+region-bar .c7 { background-color: var(--ui-region-7); }
+region-bar .region-box,
+region-bar .region-name,
+region-bar .region-more,
+ruler .ruler-tick,
+ruler .ruler-loop,
+playhead .playhead-line {
+    pointer-events: none;
+}
+playhead .playhead-line {
+    width: 1px;
+    height: 100%;
+    background-color: var(--ui-playhead);
+}

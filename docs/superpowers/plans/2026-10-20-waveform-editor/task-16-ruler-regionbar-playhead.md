@@ -26,6 +26,10 @@ Gestures (spec section 6):
 **Files:**
 - Create: `crates/ui-kit/src/gui/timeline_event.rs`, `ruler.rs`, `region_bar.rs`, `playhead.rs`
 - Modify: `crates/ui-kit/src/gui/mod.rs` (modules and `pub use`)
+- Modify: `crates/ui-kit/tests/theme_contract.rs` — **correction:** its `view_classes()` file
+  list is hard-coded (the same reason Task 15 modified it); the four new view files must join
+  it or `every_ui_class_selector_is_set_by_a_view_and_every_view_class_has_a_rule` fails with
+  "styled by widgets.css but set by no view".
 - Modify: `crates/ui-kit/assets/themes/tokens-dark.css`, `tokens-light.css` (`--ui-region-0` … `-7`,
   `--ui-playhead`)
 - Modify: `crates/ui-kit/assets/themes/widgets.css` (the rules below)
@@ -35,14 +39,17 @@ Gestures (spec section 6):
 - Produces (in `infamous_ui_kit::gui`):
   - `pub enum TimelineEvent { Seek(u64), LoopPreview { start: u64, end: u64 }, LoopSet { start: u64, end: u64 }, RegionGestureBegin, RegionDrag(DragOutcome), RegionGestureEnd, RegionGestureCancel, RegionClicked(u32), RegionLoop(u32) }` — `Debug, Clone, PartialEq`
   - `pub struct RegionLabel { pub key: u32, pub start: u64, pub end: u64, pub name: String, pub colour: u8, pub selected: bool, pub past_end: bool }` — `Clone, PartialEq, Debug`
-  - `Ruler::new(cx, viewport: Signal<Viewport>, rate: u32, loop_range: Signal<Option<(u64, u64)>>) -> Handle<Ruler>` — element `ruler`
+  - `Ruler::new(cx, viewport: Signal<Viewport>, rate: u32, loop_range: Signal<Option<(u64, u64)>>) -> Handle<Ruler>` — element `ruler`; ticks from `ticks(viewport, rate, 80.0)` — the view passes a fixed **80 px** minimum label gap, the headless ruler tests' own convention (`ruler.rs` model tests measure against 80). **Correction:** the `the_ticks_are_labelled_in_seconds` viewport (10 s = 480 000 frames over 1 000 px) *fits* at 480 frames per px, not the assumed 128 — at 80 px the 1 s step (100 px apart) is the finest that fits, so the labels come out `0:00 0:01 0:02`; a larger minimum (e.g. 240) would coarsen real rulers for nothing.
   - `RegionBar::new(cx, viewport: Signal<Viewport>, regions: Signal<Vec<RegionLabel>>) -> Handle<RegionBar>` — element `region-bar`; rows of 18 logical px, at most 3, a `+N` label when hidden > 0
   - `Playhead::new(cx, viewport: Signal<Viewport>, position: Signal<u64>) -> Handle<Playhead>` — element `playhead`, a 1 px line at `px_of(position)`, hidden when outside the view
 - Tokens (both themes; values in the token files, never in Rust): `--ui-region-0` … `--ui-region-7`
   (dark: the v0.11.0 palette `#e57373 #64b5f6 #81c784 #ffb74d #ba68c8 #4db6ac #f06292 #a1887f`;
   light: the same hues darkened for contrast on a light panel — pick values with a contrast ratio
   ≥ 3:1 against `--ui-panel` of the light theme and note them in your report), `--ui-playhead`
-  (`--ui-accent` value of each theme).
+  (`--ui-accent` value of each theme). **Chosen light values** (Material dark variants of the
+  same hues; ratios against the light `--ui-panel` `#ffffff`):
+  `#c62828 #1565c0 #2e7d32 #ef6c00 #6a1b9a #00695c #ad1457 #5d4037` — 5.62, 5.75, 5.13, 3.08,
+  9.39, 6.61, 6.97, 9.32.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -71,7 +78,9 @@ pub(crate) mod recorder {
 ```
 
 (If the harness's root does not see events emitted by a child, build the view inside a
-`Recorder`-owning parent the way `api-inventory.md` section 2 says events bubble.)
+`Recorder`-owning parent the way `api-inventory.md` section 2 says events bubble. **Verified:**
+`cx.emit` targets the current entity with `Propagation::Up`, so a `Recorder` built into the
+harness's root — before the view — sees every event the view emits.)
 
 `region_bar.rs` tests:
 
@@ -158,7 +167,9 @@ mod tests {
 
 (The double-click test assumes two quick clicks reach Vizia's double-click detection in the
 harness, inventory section 2; if the harness cannot synthesise it, send the double-click event
-directly and say so.)
+directly and say so. **Verified:** `Harness::route` goes through the manager's
+`internal_state_updates`, which replaces the second press with `MouseDoubleClick` — the test
+works as written.)
 
 `ruler.rs` tests:
 
@@ -217,8 +228,11 @@ mod tests {
 }
 ```
 
-(`Ruler::labels(&self) -> Vec<String>` is a `#[cfg(test)]` accessor over the tick texts the ruler
-built; a view test reads state, not pixels.)
+(`Ruler::labels(&self) -> Vec<String>` is a test-only accessor over the tick texts the ruler
+built; a view test reads state, not pixels. **Correction:** it must sit *below* the code that
+sets classes — the `theme_contract` scanner reads each view file only up to its first literal
+`#[cfg(test)]`, so an accessor (or doc-comment mention) of that form above the classes makes
+every class look unset.)
 
 `playhead.rs` tests:
 
@@ -263,11 +277,17 @@ Expected: FAIL to compile — `RegionBar`, `Ruler`, `Playhead`, `TimelineEvent` 
 `RegionBar` (the pattern for all three):
 - fields: the two signals, `drag: Option<(Drag, (f32, f32), bool /*moved*/)>`,
   `last: Option<DragOutcome>`, `cancelled: bool`, and the last `RegionLayout`.
-- `new`: a `Binding` on `(viewport, regions)` rebuilds the children: for each `Placed`, an
-  `Element` with classes `region-box`, `c{colour}`, plus `selected` / `past-end`, positioned with
-  `left(Pixels(x0))`, `width(Pixels(x1 − x0))`, `top(Pixels(row · 18))`, `height(Pixels(16))`,
-  `position_type(PositionType::Absolute)` and a `Label` child with the name (class `region-name`);
-  a `+N` label when `hidden > 0`.
+- `new`: rebuilds the children from `(viewport, regions)`. **Correction:** this vizia rev has
+  no lens/`SignalGet` zip for tuples (`Binding::new` takes one `S: SignalGet<T>`), so the two
+  signals become **two nested `Binding`s** — the outer on the viewport re-subscribes the inner
+  on the regions. For each `Placed`, an `Element` with classes `region-box`, `c{colour}`, plus
+  `selected` / `past-end`, positioned with `left(Pixels(x0))`, `width(Pixels(x1 − x0))`,
+  `top(Pixels(row · 18))`, `height(Pixels(16))`, `position_type(PositionType::Absolute)` and a
+  `Label` child with the name (class `region-name`); a `+N` label (class `region-more`) when
+  `hidden > 0`. **Correction:** `Handle::class` takes `&str` (not a `String`), so the colour
+  class comes from a `const [&str; 8]` table indexed by `colour % 8`; the eight
+  `.class("c0")` … `.class("c7")` literals the contract scanner keys on live in a doc comment
+  next to the table — the precedent `waveform.rs` sets for `inaudible`.
 - `event`:
   - `MouseDown(Left)`: `x, y` relative to the bar's bounds (inventory section 2 says whether the
     event coordinates are absolute); `row = y / 18`; `hit(&layout, x, row)`; the original span from
@@ -279,30 +299,46 @@ Expected: FAIL to compile — `RegionBar`, `Ruler`, `Playhead`, `TimelineEvent` 
   - `MouseUp(Left)`: `cx.release()`; when cancelled: nothing; when moved: `RegionGestureEnd`;
     otherwise a click: `RegionClicked(key)` for a body or edge hit, nothing on empty space.
   - `KeyDown(Escape)` while pressed and moved: emit `RegionGestureCancel`, `cancelled = true`.
-  - `MouseDoubleClick(Left)` over a region: `RegionLoop(key)`.
-  - The bar takes keyboard focus on press (`cx.focus()`), so Esc reaches it.
+  - `MouseDoubleClick(Left)` over a region: `RegionLoop(key)` (hit-test freshly: Vizia
+    consumed the second `MouseDown`, so the layout from the first press may be stale).
+  - The bar takes keyboard focus on press — **correction:** `cx.focus_with_visibility(false)`,
+    the crate-wide convention (a plain `cx.focus()` also emits `FocusVisibility`), so Esc
+    reaches it.
+  - **Correction:** the children (boxes, names, ticks, the loop span, the playhead line) must
+    be pointer-transparent or a real (laid-out) app hover-targets the child and the
+    `meta.target != cx.current()` guard drops every press; the CSS below sets
+    `pointer-events: none` on them (vizia's `Label` is *not* pointer-transparent by default —
+    only `TextSpan` is).
 
 `Ruler`: children are tick `Label`s (`ruler-tick`) at `left(Pixels(px))` and an optional
 `ruler-loop` element spanning the loop range; press/move/release like the bar but simpler: no move
 → `Seek`, move → `LoopPreview`/`LoopSet` with the ordered range.
 
-`Playhead`: one `Element` (`playhead-line`) whose `left` and `display` are bound to
-`(viewport, position)`.
+`Playhead`: one `Element` (`playhead-line`) whose `left` and `display` follow
+`(viewport, position)` — again two nested `Binding`s (see the `RegionBar` correction), writing
+the resolved px into a `Signal<Option<f32>>` the element binds and `Playhead::line()` reads
+(compare-then-set: `Signal::set` has no equality short-circuit).
 
-CSS (`widgets.css`):
+CSS (`widgets.css`) — **corrections to the sketch:** the vizia property is `corner-radius`
+(there is no `border-radius`), a font size needs a unit (`11px`), the playhead line fills the
+bar with `height: 100%` (the proven form for an absolutely positioned child), and the
+pointer-transparency rule and the `region-more` rule are additions the sketch lacked:
 
 ```css
 ruler { height: 22px; background-color: var(--ui-surface); }
-ruler .ruler-tick { color: var(--ui-text-dim); font-size: 11; }
+ruler .ruler-tick { color: var(--ui-text-dim); font-size: 11px; }
 ruler .ruler-loop { background-color: var(--ui-accent-dim); height: 4px; bottom: 0px; }
 region-bar { height: 54px; background-color: var(--ui-surface); }
-region-bar .region-box { border-radius: 3px; }
+region-bar .region-box { corner-radius: 3px; }
 region-bar .region-box.selected { border-width: 2px; border-color: var(--ui-focus); }
 region-bar .region-box.past-end { opacity: 0.5; }
-region-bar .region-name { color: var(--ui-on-accent); font-size: 11; left: 4px; }
+region-bar .region-name { color: var(--ui-on-accent); font-size: 11px; left: 4px; }
+region-bar .region-more { color: var(--ui-text-dim); font-size: 11px; right: 4px; }
 region-bar .c0 { background-color: var(--ui-region-0); }
 /* … .c1 … .c7 the same way … */
-playhead .playhead-line { width: 1px; height: 1s; background-color: var(--ui-playhead); }
+region-bar .region-box, region-bar .region-name, region-bar .region-more,
+ruler .ruler-tick, ruler .ruler-loop, playhead .playhead-line { pointer-events: none; }
+playhead .playhead-line { width: 1px; height: 100%; background-color: var(--ui-playhead); }
 ```
 
 Write out `.c1` … `.c7` in full (no comment placeholder in the real file). "Hatched past the end"
@@ -318,6 +354,6 @@ Expected: PASS.
 
 ```sh
 mise run rs-check
-git add crates/ui-kit
+git add crates/ui-kit docs/superpowers/plans/2026-10-20-waveform-editor/task-16-ruler-regionbar-playhead.md
 git commit -m "feat(ui-kit): ruler, region bar and playhead views that turn pointer gestures into timeline events"
 ```
