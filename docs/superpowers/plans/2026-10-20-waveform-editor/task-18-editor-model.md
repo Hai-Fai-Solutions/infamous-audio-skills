@@ -78,6 +78,14 @@ events; the views only read it). Three parts:
   has `prepared == None` and its file is still in the folder), while the import case remains the
   lossy one. No behaviour change until a human decides. (Same note in
   [`task-06-cancel-gesture.md`](task-06-cancel-gesture.md).)
+- **Review note (round 10):** **A fitted view stops fitting when the window narrows —
+  behaviour left as the plan's snippet makes it; flagged, not redesigned.** In
+  `EditorState::sync` (`apps/desktop/src/editor.rs`), `was_fitted` is only evaluated inside the
+  `if self.viewport.total_frames() != total` branch, so a pure window-width change keeps the
+  old `frames_per_px` and the shown span shrinks below the project when the window gets
+  narrower. The fix is to re-fit on the width change too (re-evaluate `was_fitted` before
+  `set_width` and call `fit()` again when it holds); this note records the UX gap rather than
+  changing the plan's code.
 
 - [x] **Step 1: Write the failing tests**
 

@@ -45,6 +45,21 @@ Interactions (spec section 6, gestures of Task 16):
     `Preparing` otherwise; `audible` from `StemMix::audible(any_solo)`
   - `ShellEvent::Editor(EditorMsg)` with `EditorMsg::{ZoomIn, ZoomOut, Fit, ToggleFollow, Lane(LaneHeight), Wheel { dx, dy, at_px }, Width(f32), SeekAt(f32)}`
 
+- **Review note (round 10):** Task 18's headless pieces are **still unwired** —
+  `Gesture::try_from`, `EditorState::commands_for`, `EditorState::note_event`, `region_labels`,
+  `Waveform`, `AppModel::waveforms` and `StemView.cache_key` have **no non-test caller**; the
+  Root `TimelineEvent` handler below (the snippet at the `TimelineEvent` handler section) is what
+  finally wires them. The round-4 note's first half ("TimelineEvent → Command is unwired by
+  design this round; Task 18 owns `TryFrom<TimelineEvent>`, Task 20 owns the Root handler")
+  stays visible here until that handler lands.
+- **Review note (round 10):** "a cancelled drag records no undo step" is currently proven in
+  **two halves only**: `apps/desktop/src/editor.rs` (the `a_cancelled_timeline_event_becomes_a_cancelled_gesture_command`
+  test) proves `TimelineEvent → [BeginGesture, CancelGesture]`, and
+  `crates/application/src/session/regions.rs` (the `a_cancelled_gesture_restores_the_project_and_records_nothing`
+  test) proves the history side — but **nothing tests the glue** between them. Task 20 must add
+  an end-to-end `TimelineEvent → history` assertion (a real cancel through the Root handler
+  leaves the undo history unchanged).
+
 - [ ] **Step 1: Write the failing tests**
 
 `apps/desktop/src/editor.rs` tests:

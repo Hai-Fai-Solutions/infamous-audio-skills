@@ -756,9 +756,10 @@ mod tests {
     };
     use infamous_domain::{
         CacheKey, ChainSection, ChainTarget, EffectKind, PluginId, PreparedStem, Project,
-        ProjectName, RegionId, RegionSpan, StemMix, StemSource,
+        ProjectName, RegionColour, RegionId, RegionSpan, StemId, StemMix, StemSource,
     };
     use infamous_units::{Db, FrameCount, SampleRate};
+    use std::collections::BTreeSet;
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -1471,7 +1472,9 @@ mod tests {
 
     /// `RegionAdded` selects the new region, and the `RegionsChanged` that follows keeps
     /// the selection because the region is in the list; a region that leaves the list is
-    /// not selected any more.
+    /// not selected any more. The view carries every field of the domain region: a
+    /// swapped span, a wrong colour index or a dropped `looping`/`stems` must fail here
+    /// (the round-10 review: this is the only place `region_view` sees a real `Region`).
     #[test]
     fn regions_follow_the_events_and_a_new_region_is_selected() {
         let mut m = AppModel::new(AppSettings::default());
@@ -1479,10 +1482,34 @@ mod tests {
         let id = p
             .add_region(RegionSpan::new(FrameCount(0), FrameCount(10)).unwrap())
             .unwrap();
+        // Non-default fields, so a swapped or dropped mapping cannot pass by accident.
+        p.rename_region(id, "Chorus").unwrap();
+        p.set_region_colour(id, RegionColour::new(5).unwrap())
+            .unwrap();
+        p.set_region_looping(id, true).unwrap();
+        p.set_region_stems(id, BTreeSet::from([StemId(1)])).unwrap();
         m.apply(&Event::RegionAdded(id));
         m.apply(&Event::RegionsChanged(p.regions().to_vec()));
         assert_eq!(m.regions.len(), 1);
         assert_eq!(m.selected_region, Some(id));
+        let view = &m.regions[0];
+        assert_eq!(
+            (
+                view.id,
+                view.name.as_str(),
+                view.colour,
+                view.start,
+                view.end,
+                view.looping
+            ),
+            (id, "Chorus", 5, FrameCount(0), FrameCount(10), true),
+            "region_view maps every field of the domain region"
+        );
+        assert_eq!(
+            view.stems,
+            BTreeSet::from([StemId(1)]),
+            "the stems the region renders come over too"
+        );
         m.apply(&Event::RegionsChanged(Vec::new()));
         assert_eq!(
             m.selected_region, None,
@@ -1505,8 +1532,13 @@ mod tests {
     }
 
     /// **Review focus 1:** the waveforms are keyed by `CacheKey`, not by `StemId`, and a
-    /// project rebuild does not touch them — an undo that brings a stem back finds its
-    /// peaks again without a new job. Closing the project forgets them.
+    /// project rebuild does not touch them — not even when the project holds no stem with
+    /// that key any more. That is the real scenario (the round-10 review: a prune to the
+    /// keys the current project references would pass the old test but break this one):
+    /// an undo removes the prepared stem, no stem holds the key, and when the undo is
+    /// taken back the stem returns **without** a new `PeaksReady` — `request_peaks`
+    /// de-dupes per epoch (`crates/application/src/session/peaks.rs`), so the retained
+    /// map is the only source of the waveform. Closing the project forgets them.
     #[test]
     fn peaks_survive_a_project_rebuild() {
         let mut m = AppModel::new(AppSettings::default());
@@ -1516,6 +1548,16 @@ mod tests {
             key: key.clone(),
             peaks,
         });
+        // The prepared stem leaves the project (an undo removed it): no stem holds the
+        // key any more, and the rebuild must keep the waveform anyway.
+        let mut without = project();
+        without.remove_stem(StemId(1)).unwrap();
+        m.apply(&Event::ProjectChanged(Box::new(without)));
+        assert!(
+            m.waveforms.contains_key(&key),
+            "no stem holds the key any more; the waveform must survive the rebuild"
+        );
+        // The undo is taken back: the stem returns, still without a new PeaksReady.
         m.apply(&Event::ProjectChanged(Box::new(project())));
         assert!(m.waveforms.contains_key(&key));
         m.apply(&Event::ProjectClosed);

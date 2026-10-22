@@ -253,8 +253,17 @@ impl EditorState {
     /// The region a create drag asked for only exists a moment later, reported as
     /// [`Event::RegionAdded`]; the editor remembers its id so the drags that follow
     /// resize *that* region instead of asking for another one. An event outside a
-    /// gesture changes nothing.
+    /// gesture changes nothing. [`Event::ProjectClosed`] closes the gesture: the
+    /// state belongs to the project that is gone.
     pub fn note_event(&mut self, event: &Event) {
+        if let Event::ProjectClosed = event {
+            // A project closed mid-drag takes the gesture state with it: `in_gesture`
+            // and `creating` would survive into the next project, where a
+            // `RegionAdded` from an unrelated source could be absorbed as "the region
+            // this gesture created".
+            self.close_gesture();
+            return;
+        }
         if let Event::RegionAdded(id) = event
             && self.in_gesture
         {
@@ -428,6 +437,53 @@ mod tests {
         ));
     }
 
+    /// Every gesture maps to exactly its own command (the round-10 review: the suite
+    /// exercised `Create`, `Cancel`, `Clicked`, `Loop` and `LoopSet`, but never fed
+    /// `Move`, `Resize`, `Nothing` or a bare `Seek` — a swapped start/end, a wrong
+    /// region field, or a `Nothing` that returns a command would have passed).
+    #[test]
+    fn every_drag_outcome_and_a_seek_map_to_their_own_command() {
+        let m = model_with_region();
+        let mut e = EditorState::new();
+        let cases = [
+            (Gesture::Seek(42), vec![Command::Seek(FrameCount(42))]),
+            (
+                Gesture::Drag(DragOutcome::Create { start: 10, end: 20 }),
+                vec![Command::AddRegion {
+                    start: FrameCount(10),
+                    end: FrameCount(20),
+                }],
+            ),
+            (
+                Gesture::Drag(DragOutcome::Move { key: 3, start: 7 }),
+                vec![Command::MoveRegion {
+                    region: RegionId(3),
+                    start: FrameCount(7),
+                }],
+            ),
+            (
+                Gesture::Drag(DragOutcome::Resize {
+                    key: 3,
+                    start: 7,
+                    end: 11,
+                }),
+                vec![Command::ResizeRegion {
+                    region: RegionId(3),
+                    start: FrameCount(7),
+                    end: FrameCount(11),
+                }],
+            ),
+            (Gesture::Drag(DragOutcome::Nothing), Vec::new()),
+        ];
+        for (gesture, expected) in cases {
+            assert_eq!(
+                e.commands_for(gesture.clone(), &m),
+                expected,
+                "{gesture:?} must ask for exactly its own command"
+            );
+        }
+    }
+
     /// Esc mid-drag is a cancelled gesture: [`Command::CancelGesture`] restores the
     /// project to where the gesture began and records **no** undo step — the review note
     /// of round 4 named exactly this chain (`RegionGestureCancel` → `Cancel` →
@@ -488,6 +544,28 @@ mod tests {
             e.commands_for(Gesture::Clicked(99), &m).is_empty(),
             "an unknown key does nothing"
         );
+    }
+
+    /// A project closed mid-drag takes the gesture state with it: `in_gesture`/`creating`
+    /// would otherwise survive into the next project, where a `RegionAdded` from an
+    /// unrelated source could be absorbed as "the region this gesture created" (the
+    /// round-10 review note).
+    #[test]
+    fn a_closed_project_forgets_the_open_gesture() {
+        let m = model_with_region();
+        let mut e = EditorState::new();
+        e.commands_for(Gesture::Begin, &m);
+        e.note_event(&Event::RegionAdded(RegionId(8)));
+        e.note_event(&Event::ProjectClosed);
+        // No gesture is open now: a RegionAdded from an unrelated source is not absorbed.
+        e.note_event(&Event::RegionAdded(RegionId(9)));
+        e.commands_for(Gesture::Begin, &m);
+        // The new gesture's create drag adds a region again (its `creating` was cleared).
+        assert!(matches!(
+            e.commands_for(Gesture::Drag(DragOutcome::Create { start: 1, end: 2 }), &m)
+                .as_slice(),
+            [Command::AddRegion { .. }]
+        ));
     }
 
     /// The ruler can release a loop drag that ends where it started (it moved past the
