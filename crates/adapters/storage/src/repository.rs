@@ -969,7 +969,7 @@ mod tests {
         .unwrap();
         let err = repo().open(&path, OpenMode::ReadWrite, false).unwrap_err();
         assert!(
-            matches!(err, StorageError::NewerFormat { found: 9, supported: 1, written_by: Some(ref v) } if v == "2.0.0"),
+            matches!(err, StorageError::NewerFormat { found: 9, supported: 2, written_by: Some(ref v) } if v == "2.0.0"),
             "{err:?}"
         );
     }
@@ -988,7 +988,7 @@ mod tests {
         .unwrap();
         let err = repo().open(&path, OpenMode::ReadWrite, false).unwrap_err();
         assert!(
-            matches!(err, StorageError::NewerFormat { found: 0, supported: 1, written_by: Some(ref v) } if v == "0.10.0"),
+            matches!(err, StorageError::NewerFormat { found: 0, supported: 2, written_by: Some(ref v) } if v == "0.10.0"),
             "{err:?}"
         );
     }

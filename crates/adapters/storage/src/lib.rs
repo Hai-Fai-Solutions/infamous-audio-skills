@@ -2,7 +2,8 @@
 //!
 //! This crate owns three things:
 //!
-//! 1. the **format** of `project.json` (version 1, the shape of the project's file format);
+//! 1. the **format** of `project.json` (version 2, the shape of the project's file format;
+//!    version 1 files still open, as projects without regions);
 //! 2. the pure **mapping** between that file and the domain's [`infamous_domain::Project`];
 //! 3. the **repository**: the folder that holds a project, its audio and its plugin state.
 //!
