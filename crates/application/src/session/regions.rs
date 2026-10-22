@@ -65,7 +65,7 @@ mod tests {
         BusId, CacheKey, Channels, GraphSpec, ProjectError, RegionColour, RegionError, RegionId,
         StemId, StemMix, StemSpec, TimeMap,
     };
-    use infamous_units::{FrameCount, SampleRate};
+    use infamous_units::{Db, FrameCount, SampleRate};
 
     use crate::command::{Command, CommandId};
     use crate::error::AppError;
@@ -248,6 +248,67 @@ mod tests {
             FrameCount(0),
             "one undo goes back to before the drag"
         );
+    }
+
+    #[test]
+    fn a_cancelled_gesture_restores_the_project_and_records_nothing() {
+        let (mut h, _) = session();
+        let id = add(&mut h, 0, 100);
+        run(&mut h, Command::BeginGesture).unwrap();
+        run(
+            &mut h,
+            Command::MoveRegion {
+                region: id,
+                start: FrameCount(300),
+            },
+        )
+        .unwrap();
+        let events = run(&mut h, Command::CancelGesture).unwrap();
+        assert_eq!(
+            h.project().unwrap().region(id).unwrap().span.start(),
+            FrameCount(0)
+        );
+        assert!(events.iter().any(|e| matches!(e, Event::ProjectChanged(_))));
+        run(&mut h, Command::Undo).unwrap();
+        assert!(
+            h.project().unwrap().regions().is_empty(),
+            "the next undo removes the add, not the drag"
+        );
+    }
+
+    #[test]
+    fn cancel_without_a_gesture_changes_nothing() {
+        let (mut h, _) = session();
+        add(&mut h, 0, 100);
+        let before = h.project().unwrap().clone();
+        let events = run(&mut h, Command::CancelGesture).unwrap();
+        assert_eq!(h.project().unwrap(), &before);
+        assert!(matches!(events.as_slice(), [Event::HistoryChanged { .. }]));
+    }
+
+    #[test]
+    fn a_cancelled_fader_drag_puts_the_engine_back() {
+        let (mut h, engine) = session();
+        run(&mut h, Command::BeginGesture).unwrap();
+        run(
+            &mut h,
+            Command::SetGain {
+                stem: StemId(1),
+                fader: Db(-12.0),
+            },
+        )
+        .unwrap();
+        run(&mut h, Command::CancelGesture).unwrap();
+        let last_load = engine
+            .calls()
+            .into_iter()
+            .rev()
+            .find_map(|c| match c {
+                EngineCall::Load(spec) => Some(spec),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(last_load.stems[0].mix.fader, Db(0.0));
     }
 
     #[test]

@@ -129,6 +129,9 @@ pub enum Command {
     BeginGesture,
     /// Finish the open gesture.
     EndGesture,
+    /// Abandon the open gesture and put the project back where the gesture began; no undo
+    /// step is recorded.
+    CancelGesture,
     /// Undo the last step.
     Undo,
     /// Redo the last undone step.
@@ -319,6 +322,7 @@ impl Command {
             Self::SetPluginEnabled { .. } => "SetPluginEnabled",
             Self::BeginGesture => "BeginGesture",
             Self::EndGesture => "EndGesture",
+            Self::CancelGesture => "CancelGesture",
             Self::Undo => "Undo",
             Self::Redo => "Redo",
             Self::AddEffect { .. } => "AddEffect",

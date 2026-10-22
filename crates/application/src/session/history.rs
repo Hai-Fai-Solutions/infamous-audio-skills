@@ -24,6 +24,29 @@ impl<E: AudioEngine> SessionHandler<E> {
         Ok(vec![self.history_event()])
     }
 
+    /// Puts the project back as it was when the gesture began; no step is recorded.
+    ///
+    /// The restore goes through [`Self::apply_project`], so the engine follows even when the
+    /// gesture edited the mix. When the engine refuses the restore the gesture is reopened
+    /// with its start snapshot, so an `EndGesture` after it still records the drag.
+    pub(super) fn cancel_gesture(&mut self) -> Result<Vec<Event>, AppError> {
+        let Some(start) = self.history.cancel_gesture() else {
+            return Ok(vec![self.history_event()]);
+        };
+        if self.project.as_ref() == Some(&start) {
+            return Ok(vec![self.history_event()]);
+        }
+        if let Err(error) = self.apply_project(start.clone()) {
+            // The engine refused: keep the gesture open, so EndGesture still records it.
+            self.history.begin_gesture(&start);
+            return Err(error);
+        }
+        let mut events = Vec::new();
+        events.extend(self.project_changed());
+        events.push(self.history_event());
+        Ok(events)
+    }
+
     /// Restores the project of the last step.
     pub(super) fn undo(&mut self) -> Result<Vec<Event>, AppError> {
         self.end_open_gesture();
