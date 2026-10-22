@@ -10,6 +10,7 @@
 //! the 30 Hz heartbeat is scheduled on the ui-kit's [`gui::Ticker`] and never on
 //! `cx.add_timer`.
 
+pub mod bottom;
 pub mod legacy;
 pub mod mixer;
 pub mod plugins;
@@ -38,6 +39,7 @@ use crate::bootstrap::Runtime;
 use crate::close_policy::{self, CloseDecision};
 use crate::controls::{Control, Controls};
 use crate::dialogs::{Dialogs, NativeDialogs};
+use crate::editor::BottomTab;
 use crate::flows::{self, DropBatcher, Guarded, NewProjectDraft, PendingAction, UnsavedChoice};
 use crate::legacy::LegacyDraft;
 use crate::model::{AppModel, Severity};
@@ -103,6 +105,8 @@ pub enum ShellEvent {
     DismissStatus,
     /// Pick the stem the user clicked.
     SelectStem(StemId),
+    /// Show one tab of the bottom area (spec W5): the tab buttons ask for it.
+    ShowTab(BottomTab),
     /// Pick the effect slot the user clicked and ask for its parameters.
     SelectSlot(SlotId),
     /// Add an effect to the rack's chain.
@@ -269,10 +273,12 @@ fn build(
     Ok(())
 }
 
-/// The window's tree: the toolbar, the three regions and the status bar.
+/// The window's tree: the toolbar, the top area, the bottom area and the status bar.
 ///
-/// The transport is one of the three regions (the mixer and the rack are still
-/// placeholders); the transport's own view lives in [`transport`].
+/// The top area holds the transport and the mixer; the bottom area holds the Editor
+/// and Rack tabs (spec W5). The splitter between the two areas is fixed in v1 — the
+/// bottom area takes 45 % of the height, at least 220 px (follow-up G7 makes it
+/// draggable). The transport's own view lives in [`transport`].
 fn build_tree(cx: &mut Context, signals: &Signals, ui: &Ui) -> (Entity, Entity) {
     let status_entity = Rc::new(Cell::new(Entity::null()));
     let capture = Rc::clone(&status_entity);
@@ -285,12 +291,13 @@ fn build_tree(cx: &mut Context, signals: &Signals, ui: &Ui) -> (Entity, Entity) 
 
     gui::column(cx, move |cx| {
         toolbar::build(cx, signals);
+        let top_ui = ui.clone();
         gui::row(cx, move |cx| {
-            capture_transport.set(transport::build(cx, signals, ui.clone()).entity());
-            mixer::build(cx, signals, ui.clone()).class("shell-region");
-            rack::build(cx, signals, ui.clone()).class("shell-region");
+            capture_transport.set(transport::build(cx, signals, top_ui.clone()).entity());
+            mixer::build(cx, signals, top_ui.clone()).class("shell-region");
         })
-        .class("shell-regions");
+        .class("shell-top");
+        bottom::build(cx, signals, ui.clone()).class("shell-bottom");
         capture.set(statusbar::build(cx, signals));
     })
     .class("shell-window")
@@ -515,6 +522,10 @@ impl Shell {
         set_if_changed(&self.signals.rack_rows, rack_rows);
         set_if_changed(&self.signals.rack_selected, rack_selected);
         set_if_changed(&self.signals.rack_panel, rack_panel);
+        // Which of the bottom area's tabs is open. It is the editor's own decision —
+        // a tab button or a stem's effects in the mixer changed it — and the views
+        // read it from the signal (spec W5).
+        set_if_changed(&self.signals.bottom_tab, self.ui.editor().tab);
         // The plugin list is written only when it really changed: the panel rebuilds
         // its rows when it does, and the heartbeat runs 30 times a second.
         set_if_changed(&self.signals.plugin_rows, plugin_rows);
@@ -809,7 +820,13 @@ impl Model for Root {
                 run_action(&self.ui, &self.signals, action.clone());
             }
             ShellEvent::DismissStatus => self.ui.dismiss_status(),
-            ShellEvent::SelectStem(stem) => self.ui.select_stem(*stem),
+            ShellEvent::SelectStem(stem) => {
+                // Picking a stem's effects (the `M ▾` control, or the strip's name)
+                // shows the Rack tab: its chain is that stem's now (spec W5).
+                self.ui.editor().stem_selected();
+                self.ui.select_stem(*stem);
+            }
+            ShellEvent::ShowTab(tab) => self.ui.editor().show(*tab),
             ShellEvent::SelectSlot(slot) => self.ui.select_slot(*slot),
             ShellEvent::AddEffect(target, choice) => self.ui.add_effect(*target, choice),
             ShellEvent::ToggleBypass(row) => {
