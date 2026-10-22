@@ -52,6 +52,10 @@ Interactions (spec section 6, gestures of Task 16):
   finally wires them. The round-4 note's first half ("TimelineEvent → Command is unwired by
   design this round; Task 18 owns `TryFrom<TimelineEvent>`, Task 20 owns the Root handler")
   stays visible here until that handler lands.
+- **Review note (round 11):** the round-10 list above is **still open** — `Gesture::try_from`,
+  `commands_for`, `note_event`, `region_labels`, `Waveform`, `AppModel::waveforms` and
+  `StemView::cache_key` still have **zero non-test callers**; Task 20's Root handler is what
+  wires them.
 - **Review note (round 10):** "a cancelled drag records no undo step" is currently proven in
   **two halves only**: `apps/desktop/src/editor.rs` (the `a_cancelled_timeline_event_becomes_a_cancelled_gesture_command`
   test) proves `TimelineEvent → [BeginGesture, CancelGesture]`, and
@@ -59,6 +63,22 @@ Interactions (spec section 6, gestures of Task 16):
   test) proves the history side — but **nothing tests the glue** between them. Task 20 must add
   an end-to-end `TimelineEvent → history` assertion (a real cancel through the Root handler
   leaves the undo history unchanged).
+- **Review note (round 11):** the `M ▾` → Rack chain is **untested in both directions** (finding 2).
+  Round 11 pinned the first hop only (`ui/mixer.rs`'s `pressing_the_effects_opener_picks_the_stem`
+  proves the button emits `ShellEvent::SelectStem`), but the rest of the chain
+  `SelectStem → stem_selected() → heartbeat → bottom_tab signal → Binding → Rack tab` is covered
+  as **disconnected pieces**: breaking any of these three one-liners keeps every round-11 test green —
+  `ui/mod.rs:823-829` (`SelectStem` arm's `stem_selected()`, `ShowTab` arm's `show()`), and
+  `ui/mod.rs:528` (`set_if_changed(&self.signals.bottom_tab, self.ui.editor().tab)`).
+  Task 20 should add at least a `Shell::refresh`-writes-`bottom_tab` assertion after
+  `ui.editor().stem_selected()`, so the root glue is pinned end to end.
+- **Review note (round 11):** clicking a stem's **name** in the mixer also switches to the Rack
+  tab (finding 3): the `strip-name` label's press and the `M ▾` button share the same
+  `ShellEvent::SelectStem` arm, so selecting a stem for mixing yanks the user out of the Editor
+  tab. Spec W5 only mandates the tab switch for `M ▾`, and this plan sanctioned the shared
+  behaviour — but no test pins either variant. Task 20 should **record the decision**: keep as-is
+  (both switch) vs give `M ▾` a distinct event that selects *and* opens the Rack while a plain
+  name click only selects.
 
 - [ ] **Step 1: Write the failing tests**
 

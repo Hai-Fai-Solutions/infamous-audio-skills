@@ -21,6 +21,18 @@ a file whose name **and** header name sub-project 5 (project rule).
   dropped/removed on the error path. `export_mix` is affected exactly as much as region export;
   it was not introduced this round and needs its own fix (keep the writer until the rename
   succeeded, or remove the `.part` on the error path).
+- **Review note (round 11):** two findings for Task 22's walk of the docs:
+  - **Finding 4:** `task-19-bottom-tabs.md:181` says Step 4 runs
+    `cargo test -p infamous-desktop --no-default-features`, but that SKIPS the `gui-tests`-gated
+    modules (the `ui/bottom.rs` and `ui/mixer.rs` gui tests only run under
+    `--all-features`); only `cargo test --workspace --all-features` (the gate) runs them. The
+    Step 4 text should say `--all-features`. *(Recorded rather than fixed in task-19: the fix
+    belongs to Task 22's docs pass.)*
+  - **Finding 5:** `css_contract`'s stripper (`apps/desktop/tests/css_contract.rs:39`) cuts at
+    the literal `#[cfg(test)]`, so feature-gated test modules like
+    `#[cfg(all(test, feature = "gui-tests"))]` in `bottom.rs` are still scanned. Harmless today
+    (no `.class("…")` literals there), but a future probe class in a gated module would
+    spuriously demand a CSS rule. The scanner fix belongs in Task 22.
 
 **Files:**
 - Modify: `apps/desktop/tests/headless.rs` (new test)

@@ -263,6 +263,7 @@ fn report(failure: &BindingFailure) {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+    use std::cell::RefCell;
     use std::path::Path;
     use std::rc::Rc;
 
@@ -313,6 +314,20 @@ mod tests {
     /// Every entity in the subtree of `entity` that carries `class`.
     fn with_class(harness: &mut Harness, entity: Entity, class: &str) -> Vec<Entity> {
         EventContext::new_with_current(harness.cx(), entity).get_entities_by_class(class)
+    }
+
+    /// Records the shell events the views send.
+    struct Recorder {
+        /// What was sent, in order.
+        seen: Rc<RefCell<Vec<ShellEvent>>>,
+    }
+
+    impl Model for Recorder {
+        fn event(&mut self, _cx: &mut EventContext, event: &mut Event) {
+            event.map(|shell_event: &ShellEvent, _| {
+                self.seen.borrow_mut().push(shell_event.clone());
+            });
+        }
     }
 
     /// The strips of `count` stems.
@@ -408,6 +423,41 @@ mod tests {
             row.w > region.w,
             "the strips ({row:?}) must be wider than the region that shows them ({region:?}): \
              a strip that does not fit has to be scrollable to"
+        );
+    }
+
+    /// **Pressing `M ▾` picks the stem, which opens the Rack tab (spec W5).**
+    ///
+    /// The button only emits `ShellEvent::SelectStem`; the window's root turns it into
+    /// [`EditorState::stem_selected`](crate::editor::EditorState::stem_selected) and the
+    /// heartbeat writes the tab signal back — so the event the button sends is the one
+    /// thing the view itself has to get right.
+    #[test]
+    fn pressing_the_effects_opener_picks_the_stem() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = shell();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let recorder = Recorder {
+            seen: Rc::clone(&seen),
+        };
+        harness.cx().with_current(Entity::root(), |cx| {
+            recorder.build(cx);
+        });
+
+        let mixer = mixer(&mut harness, root.path(), 1);
+        let open = with_class(&mut harness, mixer, "strip-effects-open");
+        assert_eq!(
+            open.len(),
+            1,
+            "the strip has the button that opens its effects"
+        );
+        harness.set_bounds(open[0], BoundingBox::from_min_max(0.0, 0.0, 60.0, 24.0));
+
+        harness.click_at(30.0, 12.0);
+        assert_eq!(
+            *seen.borrow(),
+            vec![ShellEvent::SelectStem(StemId(1))],
+            "the M ▾ button asks for its stem, which the root turns into the Rack tab"
         );
     }
 }
