@@ -11,6 +11,7 @@ mod import;
 mod legacy;
 mod lifecycle;
 mod mix;
+mod regions;
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -350,6 +351,14 @@ impl<E: AudioEngine> SessionHandler<E> {
             | Command::JobUpdate(_)
             | Command::CancelJob(_) => self.handle_import(command),
             Command::ImportLegacyProject { .. } => self.import_legacy(command),
+            Command::AddRegion { .. }
+            | Command::RenameRegion { .. }
+            | Command::SetRegionColour { .. }
+            | Command::SetRegionLooping { .. }
+            | Command::SetRegionStems { .. }
+            | Command::MoveRegion { .. }
+            | Command::ResizeRegion { .. }
+            | Command::RemoveRegion(_) => self.handle_region(command),
             Command::ExportMix(request) => self.export_mix(request),
             other => Err(AppError::Port {
                 port: "SessionHandler",

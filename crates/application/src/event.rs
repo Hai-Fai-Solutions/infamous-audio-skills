@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 
 use infamous_domain::{
-    AppSettings, ChainTarget, LoopRegion, PluginId, Project, SettingsWarning, SlotId, StemId,
-    StemMix,
+    AppSettings, ChainTarget, LoopRegion, PluginId, Project, Region, RegionId, SettingsWarning,
+    SlotId, StemId, StemMix,
 };
 use infamous_units::FrameCount;
 
@@ -217,4 +217,8 @@ pub enum Event {
         /// What was carried over and what was left behind.
         report: ImportReport,
     },
+    /// A region was created; the list follows in `RegionsChanged`.
+    RegionAdded(RegionId),
+    /// The regions as they now stand, sorted by start.
+    RegionsChanged(Vec<Region>),
 }
