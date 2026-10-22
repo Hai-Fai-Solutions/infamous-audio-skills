@@ -1,6 +1,6 @@
 //! Errors returned by `Application::execute`. A failed command changes nothing.
 
-use infamous_domain::{GraphError, ProjectError, StemId};
+use infamous_domain::{GraphError, ProjectError, RegionError, StemId};
 
 use crate::diagnostics::{QueryError, SettingsError};
 use crate::storage_ports::StorageError;
@@ -31,6 +31,9 @@ pub enum AppError {
     /// An edit of the project was refused.
     #[error("{0}")]
     Project(ProjectError),
+    /// A region value was refused.
+    #[error("{0}")]
+    InvalidRegion(#[from] RegionError),
     /// The command needs an open project.
     #[error("no project is open")]
     NoProject,

@@ -1,10 +1,11 @@
 //! Commands: the single way to ask the application to do something (spec section 2).
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use infamous_domain::{
     AppSettings, ChainTarget, EffectKind, ExportFormat, ExportMode, GraphSpec, LoopRegion,
-    PluginId, ProjectName, SlotId, StemId,
+    PluginId, ProjectName, RegionColour, RegionId, SlotId, StemId,
 };
 use infamous_units::{Db, FrameCount, SampleRate};
 
@@ -226,6 +227,59 @@ pub enum Command {
     CancelJob(JobId),
     /// Render the mix to a file; the render runs as a background job.
     ExportMix(Box<ExportRequest>),
+    /// Create a region over a span of the timeline.
+    AddRegion {
+        /// Where it starts.
+        start: FrameCount,
+        /// Where it ends, after `start`.
+        end: FrameCount,
+    },
+    /// Give a region another name.
+    RenameRegion {
+        /// The region to rename.
+        region: RegionId,
+        /// Its new name.
+        name: String,
+    },
+    /// Give a region another colour.
+    SetRegionColour {
+        /// The region to recolour.
+        region: RegionId,
+        /// Its new palette colour.
+        colour: RegionColour,
+    },
+    /// Set whether a region's export offers repetitions by default.
+    SetRegionLooping {
+        /// The region to switch.
+        region: RegionId,
+        /// Its new looping flag.
+        looping: bool,
+    },
+    /// Set the stems a region's export renders; empty means all stems.
+    SetRegionStems {
+        /// The region to switch.
+        region: RegionId,
+        /// The stems its export renders.
+        stems: BTreeSet<StemId>,
+    },
+    /// Move a region, keeping its length.
+    MoveRegion {
+        /// The region to move.
+        region: RegionId,
+        /// Its new start.
+        start: FrameCount,
+    },
+    /// Give a region a new span.
+    ResizeRegion {
+        /// The region to resize.
+        region: RegionId,
+        /// Its new start.
+        start: FrameCount,
+        /// Its new end, after `start`.
+        end: FrameCount,
+    },
+    /// Take a region out of the project.
+    RemoveRegion(RegionId),
     /// Import an old Python project into a new project.
     ImportLegacyProject {
         /// The old project folder that is read.
@@ -289,6 +343,14 @@ impl Command {
             Self::JobUpdate(_) => "JobUpdate",
             Self::CancelJob(_) => "CancelJob",
             Self::ExportMix(_) => "ExportMix",
+            Self::AddRegion { .. } => "AddRegion",
+            Self::RenameRegion { .. } => "RenameRegion",
+            Self::SetRegionColour { .. } => "SetRegionColour",
+            Self::SetRegionLooping { .. } => "SetRegionLooping",
+            Self::SetRegionStems { .. } => "SetRegionStems",
+            Self::MoveRegion { .. } => "MoveRegion",
+            Self::ResizeRegion { .. } => "ResizeRegion",
+            Self::RemoveRegion(_) => "RemoveRegion",
             Self::ImportLegacyProject { .. } => "ImportLegacyProject",
         }
     }
