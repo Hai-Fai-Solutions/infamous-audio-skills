@@ -44,6 +44,10 @@ state, and the exporter renders it on a worker thread with its own offline engin
   - `Event::RegionExported { region: RegionId, paths: Vec<PathBuf> }` (after `JobFinished`)
   - `MixExporter::discard(&self, path: &Path)` — removes a file this exporter wrote; errors are logged, not returned
   - `FakeMixExporter::fail_on_call(&self, n: usize)` (the n-th export, counting from 1, fails) and `discarded(&self) -> Vec<PathBuf>`
+  - **(added, round 2)** `ExportJob.create_exclusive: bool` — the mechanism of the
+    round-2 review note below. `export_region` sets it `true`; `export_mix` keeps `false`
+    (the mix export overwrites the path the user chose in the save dialog, so it must
+    keep working on an existing file).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -354,8 +358,9 @@ re-exported from `lib.rs` with the types.
 ```
 
 `clippy::too_many_arguments` fires on `export_job`: pass a small private struct
-`JobSettings { format, mode, target_lufs, ceiling_db }` instead of four of the arguments, or allow
-the lint on that one function with a comment saying why.
+`JobSettings { format, mode, target_lufs, ceiling_db, create_exclusive }` instead of four of
+the arguments (the `create_exclusive` flag rides along to keep the argument count inside the
+lint's limit), or allow the lint on that one function with a comment saying why.
 
 `session/import.rs` `finish`:
 `JobOutput::RegionExported { region, paths } => Ok(vec![Event::JobFinished(id), Event::RegionExported { region: *region, paths: paths.clone() }]),`
@@ -385,6 +390,21 @@ call **without** recording the job (it was not written). `discard` pushes the pa
 >   export folder is not writable" cannot be tested through it as written. Task 9 must either make
 >   the fake's `export_path` consult `self.failure` (like the other repository methods) or add its
 >   own failing-repository wrapper around the port to cover that case.
+>
+> **Resolved in the same commit.**
+> - The exclusive claim rides on the new `ExportJob.create_exclusive` flag: `export_region`
+>   sets it, and `OfflineMixExporter` (the only real `MixExporter`) claims the **final**
+>   path with `OpenOptions::create_new(true)` before the render, releasing the claim again
+>   when the render fails or is cancelled (the `WavFileFactory`'s temp+rename still
+>   publishes atomically *over the name this job owns*). `ExportMix` keeps `false` and its
+>   old overwrite behaviour. Tests: `session::export::tests::
+>   a_region_export_claims_its_file_exclusively` and
+>   `a_file_that_appeared_at_an_exclusive_export_path_is_not_clobbered` (desktop adapter,
+>   with a real file on disk).
+> - The fake's `export_path` now consults `self.failure`, still recording no call. Tests:
+>   `fakes::export_path_tests::a_failing_repository_hands_out_no_export_path` and
+>   `session::export::tests::an_unwritable_exports_folder_is_reported_before_a_job_starts`
+>   (the command fails naming the path before any job starts).
 
 - [ ] **Step 4: Run the tests**
 

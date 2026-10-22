@@ -381,6 +381,13 @@ impl<E: AudioEngine> SessionHandler<E> {
                     outcome: *outcome,
                 },
             ]),
+            JobOutput::RegionExported { region, paths } => Ok(vec![
+                Event::JobFinished(id),
+                Event::RegionExported {
+                    region: *region,
+                    paths: paths.clone(),
+                },
+            ]),
             JobOutput::Peaks { key, peaks } => Ok(vec![
                 Event::JobFinished(id),
                 Event::PeaksReady {

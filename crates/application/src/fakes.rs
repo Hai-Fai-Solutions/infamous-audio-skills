@@ -989,7 +989,12 @@ impl ProjectRepository for FakeProjectRepository {
 
     fn export_path(&self, stem: &str, extension: &str) -> Result<PathBuf, StorageError> {
         // Like the real repository: the name itself, then `-2`, `-3`, … over the names a
-        // test marked taken. No file system, and nothing recorded in `calls`.
+        // test marked taken. No file system, and nothing recorded in `calls` — but the
+        // failure lever applies, so "the export folder is not writable" is testable
+        // through this port (review focus 5).
+        if let Some(error) = self.failure.borrow().clone() {
+            return Err(error);
+        }
         let taken = self.taken.borrow();
         for n in 1..1_000_u32 {
             let name = if n == 1 {
@@ -1026,6 +1031,25 @@ mod export_path_tests {
         assert_eq!(
             repo.export_path("song", "wav").unwrap(),
             PathBuf::from("/project/exports/song-3.wav")
+        );
+        assert!(repo.calls().is_empty());
+    }
+
+    /// The failure lever applies to `export_path` as well: an export folder that cannot
+    /// be written is refused at hand-out time (review focus 5). Still no recorded call.
+    #[test]
+    fn a_failing_repository_hands_out_no_export_path() {
+        let repo = FakeProjectRepository::new();
+        repo.fail_with(StorageError::Io {
+            path: PathBuf::from("/project/exports"),
+            reason: "permission denied".into(),
+        });
+        assert_eq!(
+            repo.export_path("song", "wav"),
+            Err(StorageError::Io {
+                path: PathBuf::from("/project/exports"),
+                reason: "permission denied".into(),
+            })
         );
         assert!(repo.calls().is_empty());
     }
@@ -1523,6 +1547,12 @@ impl StemImporter for FakeStemImporter {
 pub struct FakeMixExporter {
     jobs: Arc<Mutex<Vec<ExportJob>>>,
     failing: Arc<Mutex<Option<String>>>,
+    /// The 1-based call number that fails, when set.
+    fail_on: Arc<Mutex<Option<usize>>>,
+    /// How many exports were attempted, counting the failing ones.
+    calls: Arc<AtomicUsize>,
+    /// The files `discard` was asked to remove.
+    discarded: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 impl FakeMixExporter {
@@ -1531,7 +1561,7 @@ impl FakeMixExporter {
         Self::default()
     }
 
-    /// Jobs exported so far.
+    /// Jobs exported so far; the n-th export counted from 1.
     pub fn jobs(&self) -> Vec<ExportJob> {
         locked(&self.jobs).clone()
     }
@@ -1539,6 +1569,17 @@ impl FakeMixExporter {
     /// Every export fails with `message`.
     pub fn fail_with(&self, message: &str) {
         *locked(&self.failing) = Some(message.to_owned());
+    }
+
+    /// The n-th export (counting from 1) fails; the others succeed. The failing export
+    /// is not recorded in `jobs`: it was never written.
+    pub fn fail_on_call(&self, n: usize) {
+        *locked(&self.fail_on) = Some(n);
+    }
+
+    /// The files `discard` was asked to remove, in order.
+    pub fn discarded(&self) -> Vec<PathBuf> {
+        locked(&self.discarded).clone()
     }
 }
 
@@ -1549,8 +1590,14 @@ impl MixExporter for FakeMixExporter {
         _cancel: &CancelToken,
         progress: &mut dyn FnMut(f32),
     ) -> Result<RenderOutcome, RenderError> {
+        let n = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
         if let Some(message) = locked(&self.failing).clone() {
             return Err(RenderError::Port(PortError(message)));
+        }
+        if *locked(&self.fail_on) == Some(n) {
+            return Err(RenderError::Port(PortError(format!(
+                "fake export call {n} failed"
+            ))));
         }
         progress(1.0);
         locked(&self.jobs).push(job.clone());
@@ -1560,6 +1607,10 @@ impl MixExporter for FakeMixExporter {
             true_peak_db: -1.0,
             gain_db: 0.0,
         })
+    }
+
+    fn discard(&self, path: &Path) {
+        locked(&self.discarded).push(path.to_path_buf());
     }
 }
 

@@ -381,6 +381,7 @@ impl<E: AudioEngine> SessionHandler<E> {
             | Command::ResizeRegion { .. }
             | Command::RemoveRegion(_) => self.handle_region(command),
             Command::ExportMix(request) => self.export_mix(request),
+            Command::ExportRegion(request) => self.export_region(request),
             other => Err(AppError::Port {
                 port: "SessionHandler",
                 message: format!("not a session command: {}", other.kind()),
@@ -2300,6 +2301,9 @@ mod tests {
         assert_eq!(job.format, crate::OutputFormat::Pcm24);
         assert_eq!(job.mode, infamous_dsp::FinalizeMode::Peak);
         assert_eq!((job.start, job.end), (FrameCount(0), FrameCount(1_000)));
+        // A plain mix export overwrites the path the user chose in the save dialog; only
+        // region exports claim their name exclusively (round-2 review note).
+        assert!(!job.create_exclusive);
         let events = run(&mut h, Command::JobUpdate(done)).unwrap();
         assert!(events.iter().any(|e| matches!(e, Event::ExportFinished { path, .. } if path == &PathBuf::from("/out/mix.wav"))));
     }
