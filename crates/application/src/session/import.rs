@@ -135,6 +135,13 @@ impl<E: AudioEngine> SessionHandler<E> {
         for source in paths {
             let importer = importer.clone();
             let folders = folders.clone();
+            // The old regions ask for their stems by file name (`drums.wav`): remember
+            // which file this job copies, so a finished import can fill the stem id into
+            // the regions that asked for it.
+            let file_name = source
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_owned);
             let source = source.clone();
             let spec = JobSpec {
                 kind: JobKind::IMPORT_STEM,
@@ -160,7 +167,13 @@ impl<E: AudioEngine> SessionHandler<E> {
                         .map_err(|e| JobFailure(e.to_string()))
                 }),
             };
-            events.push(self.start(spec)?);
+            let event = self.start(spec)?;
+            if let Event::JobStarted { id, .. } = &event
+                && let Some(name) = file_name.as_ref()
+            {
+                self.import_files.insert(*id, name.to_owned());
+            }
+            events.push(event);
         }
         Ok(events)
     }
@@ -250,6 +263,14 @@ impl<E: AudioEngine> SessionHandler<E> {
             self.in_flight.remove(&id);
             return Ok(Vec::new());
         }
+        // The file an import job copies: a terminal event takes the claim with it, so
+        // failed and cancelled jobs do not leak their entry; a progress report leaves the
+        // name for the finish that needs it.
+        let file = if matches!(event, JobEvent::Progress { .. }) {
+            self.import_files.get(&id).cloned()
+        } else {
+            self.import_files.remove(&id)
+        };
         match event {
             JobEvent::Progress { fraction, .. } => Ok(vec![Event::JobProgress {
                 id,
@@ -295,20 +316,24 @@ impl<E: AudioEngine> SessionHandler<E> {
             }
             JobEvent::Finished { output, .. } => {
                 self.in_flight.remove(&id);
-                self.finish(id, &label, output)
+                self.finish(id, &label, output, file.as_deref())
             }
         }
     }
 
     /// Applies what a finished job produced.
+    ///
+    /// `file` is the file name an import job copied; it is how the old regions find their
+    /// stems (`None` for the jobs that import nothing).
     fn finish(
         &mut self,
         id: JobId,
         label: &str,
         output: &JobOutput,
+        file: Option<&str>,
     ) -> Result<Vec<Event>, AppError> {
         match output {
-            JobOutput::StemImported(imported) => match self.add_imported(imported) {
+            JobOutput::StemImported(imported) => match self.add_imported(imported, file) {
                 Ok(mut events) => {
                     // The stem was added with its prepared audio: its cache entry can show
                     // a waveform now (one job per key, so a duplicate file is not built twice).
@@ -399,7 +424,15 @@ impl<E: AudioEngine> SessionHandler<E> {
     }
 
     /// Adds an imported stem to the project; the stem is prepared before it is in the graph.
-    fn add_imported(&mut self, imported: &ImportedStem) -> Result<Vec<Event>, AppError> {
+    ///
+    /// When the job copied the file an old region asked for (`file` is that file name), the
+    /// new stem joins those regions' sets — in this same edit, so the import and the region
+    /// sets are one undo step.
+    fn add_imported(
+        &mut self,
+        imported: &ImportedStem,
+        file: Option<&str>,
+    ) -> Result<Vec<Event>, AppError> {
         let before = self.snapshot();
         let mut next = self.project.clone().ok_or(AppError::NoProject)?;
         let stem = next.add_stem(
@@ -410,6 +443,19 @@ impl<E: AudioEngine> SessionHandler<E> {
             },
         )?;
         next.set_prepared(stem, prepared_stem(&imported.prepared))?;
+        if let Some(file) = file
+            && let Some(wanted) = self.legacy_region_stems.get(file)
+        {
+            for id in wanted.clone() {
+                if let Some(region) = next.region(id) {
+                    let mut stems = region.stems.clone();
+                    stems.insert(stem);
+                    // The set only grows with the stem just added: every id in it is in
+                    // the project, so the region never refuses it.
+                    let _ = next.set_region_stems(id, stems);
+                }
+            }
+        }
         self.apply_project(next)?;
         let mut events = vec![Event::StemAdded { stem }];
         events.extend(self.project_changed());

@@ -175,6 +175,8 @@ impl<E: AudioEngine> SessionHandler<E> {
         self.epoch += 1;
         self.peaks_requested.clear();
         self.removed_audio.clear();
+        self.legacy_region_stems.clear();
+        self.import_files.clear();
         self.project = Some(project.clone());
         self.path = Some(path.clone());
         self.saved = saved;
@@ -211,6 +213,8 @@ impl<E: AudioEngine> SessionHandler<E> {
         self.epoch += 1;
         self.peaks_requested.clear();
         self.removed_audio.clear();
+        self.legacy_region_stems.clear();
+        self.import_files.clear();
     }
 
     /// Releases the open folder, if there is one; the project that replaces it has no folder.

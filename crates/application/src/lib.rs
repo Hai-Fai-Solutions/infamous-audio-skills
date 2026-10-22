@@ -53,7 +53,7 @@ pub use job_ports::{
     ExportJob, ImportRequest, ImportedStem, JobContext, JobEvent, JobFailure, JobId, JobKind,
     JobOutput, JobRun, JobRunner, JobSpec, MixExporter, StemImporter,
 };
-pub use legacy_ports::{ImportReport, LegacyPlan, LegacyScanner, SkippedItem};
+pub use legacy_ports::{ImportReport, LegacyPlan, LegacyRegion, LegacyScanner, SkippedItem};
 pub use middleware::{MetricsMiddleware, TracingMiddleware};
 pub use peak_ports::PeakStore;
 pub use pipeline::{CommandHandler, Middleware, Next, Pipeline};

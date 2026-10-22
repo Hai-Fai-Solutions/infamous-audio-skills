@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use infamous_domain::{CacheKey, Project, StemId};
+use infamous_domain::{CacheKey, Project, RegionId, StemId};
 
 use crate::command::{Command, CommandId};
 use crate::engine_ports::AudioEngine;
@@ -69,6 +69,10 @@ pub struct SessionHandler<E> {
     epoch: u64,
     /// The jobs that are running, and the epoch they belong to.
     in_flight: HashMap<JobId, InFlight>,
+    /// The regions of a legacy import that wait for a stem, by the old file name.
+    legacy_region_stems: HashMap<String, Vec<RegionId>>,
+    /// The file name each running import job copies.
+    import_files: HashMap<JobId, String>,
     /// The audio files of the stems that were removed from the open project.
     ///
     /// The files stay in the project folder as long as an undo can bring the stem back.
@@ -182,6 +186,8 @@ impl<E: AudioEngine> SessionHandler<E> {
             legacy: None,
             epoch: 0,
             in_flight: HashMap::new(),
+            legacy_region_stems: HashMap::new(),
+            import_files: HashMap::new(),
             removed_audio: BTreeSet::new(),
         }
     }
@@ -2729,6 +2735,7 @@ mod tests {
                     reason: "tempo data waits for the tempo sub-project".into(),
                 }],
             },
+            regions: Vec::new(),
         }
     }
 
