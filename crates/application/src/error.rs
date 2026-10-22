@@ -40,6 +40,9 @@ pub enum AppError {
     /// There is nothing to export: no stem has audio yet.
     #[error("there is nothing to export: no stem has audio yet")]
     NothingToExport,
+    /// A region export asked for repetitions outside 1…16.
+    #[error("repetitions must be between 1 and 16, not {0}")]
+    InvalidRepetitions(u8),
     /// The project has unsaved changes; save them or discard them first.
     #[error("the project has unsaved changes")]
     UnsavedChanges,

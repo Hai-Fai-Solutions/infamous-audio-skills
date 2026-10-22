@@ -34,7 +34,10 @@ mod telemetry_ports;
 pub mod fakes;
 
 pub use app::Application;
-pub use command::{Command, CommandId, CommandTarget, ExportRequest};
+pub use command::{
+    Command, CommandId, CommandTarget, ExportRequest, MAX_REPETITIONS, RegionExportKind,
+    RegionExportRequest,
+};
 pub use diagnostics::{
     LogLevel, LogQuery, LogQueryResult, LogRecord, LogSettings, QueryError, SettingsError,
 };

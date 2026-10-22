@@ -227,6 +227,13 @@ pub enum Event {
         /// What the render measured.
         outcome: RenderOutcome,
     },
+    /// A region was written to one file (mixdown) or one file per stem.
+    RegionExported {
+        /// The region that was exported.
+        region: RegionId,
+        /// The files that were written.
+        paths: Vec<PathBuf>,
+    },
     /// An old project was imported: what was carried over and what was left behind.
     LegacyReport {
         /// The old project folder that was read.

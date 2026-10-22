@@ -52,6 +52,7 @@ hound.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true
 infamous-application = { workspace = true, features = ["fakes"] }
+infamous-dsp.workspace = true
 
 [lints]
 workspace = true

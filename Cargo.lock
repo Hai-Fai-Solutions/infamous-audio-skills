@@ -2218,6 +2218,7 @@ dependencies = [
  "infamous-adapter-storage",
  "infamous-application",
  "infamous-domain",
+ "infamous-dsp",
  "infamous-ui-kit",
  "infamous-units",
  "rfd",

@@ -31,6 +31,41 @@ pub struct ExportRequest {
     pub ceiling_db: f64,
 }
 
+/// How often a region export may repeat its region.
+pub const MAX_REPETITIONS: u8 = 16;
+
+/// What a region export renders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionExportKind {
+    /// One file: the whole graph, master chain and limiter, in the requested finalise
+    /// mode.
+    Mixdown,
+    /// One file per stem in the region's set (empty means every prepared stem, W10),
+    /// each through its own chain and fader, without the master section and finalised
+    /// at unity gain so the files line up when stacked.
+    Stems,
+}
+
+/// What the user asks for when a region is exported.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RegionExportRequest {
+    /// The region to export.
+    pub region: RegionId,
+    /// Whether the export is one mixdown or one file per stem.
+    pub kind: RegionExportKind,
+    /// How often the region is rendered in one continuous render; 1…
+    /// [`MAX_REPETITIONS`].
+    pub repetitions: u8,
+    /// The file format.
+    pub format: ExportFormat,
+    /// How the mix is finalised (the mixdown only; stems are finalised at unity).
+    pub mode: ExportMode,
+    /// The loudness target in LUFS (loudness mode).
+    pub target_lufs: f64,
+    /// The true-peak ceiling in dBFS.
+    pub ceiling_db: f64,
+}
+
 /// Which handler executes a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandTarget {
@@ -230,6 +265,9 @@ pub enum Command {
     CancelJob(JobId),
     /// Render the mix to a file; the render runs as a background job.
     ExportMix(Box<ExportRequest>),
+    /// Export a region as a mixdown or as one file per stem, repeated 1…16 times; the
+    /// render runs as a background job and records no undo step.
+    ExportRegion(Box<RegionExportRequest>),
     /// Create a region over a span of the timeline.
     AddRegion {
         /// Where it starts.
@@ -347,6 +385,7 @@ impl Command {
             Self::JobUpdate(_) => "JobUpdate",
             Self::CancelJob(_) => "CancelJob",
             Self::ExportMix(_) => "ExportMix",
+            Self::ExportRegion(_) => "ExportRegion",
             Self::AddRegion { .. } => "AddRegion",
             Self::RenameRegion { .. } => "RenameRegion",
             Self::SetRegionColour { .. } => "SetRegionColour",
