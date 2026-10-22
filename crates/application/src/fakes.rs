@@ -1417,6 +1417,8 @@ impl JobRunner for FakeJobRunner {
 pub struct FakeStemImporter {
     imported: Arc<Mutex<Vec<PathBuf>>>,
     failing: Arc<Mutex<Option<String>>>,
+    /// File name → cache key, for the files a test maps onto one cache entry.
+    shared_keys: Arc<Mutex<HashMap<String, CacheKey>>>,
 }
 
 impl FakeStemImporter {
@@ -1435,6 +1437,12 @@ impl FakeStemImporter {
         *locked(&self.failing) = None;
     }
 
+    /// Prepares `file_name` under `key` instead of `key-<file_name>`, so two files can
+    /// share one cache entry — the "two stems, one file" case, with different names.
+    pub fn key_for(&self, file_name: &str, key: &str) {
+        locked(&self.shared_keys).insert(file_name.to_owned(), CacheKey(key.to_owned()));
+    }
+
     /// Source paths imported so far.
     pub fn imported(&self) -> Vec<PathBuf> {
         locked(&self.imported).clone()
@@ -1451,6 +1459,17 @@ impl FakeStemImporter {
             },
             from_cache: false,
         }
+    }
+
+    /// The prepared source of `name`: [`prepared`], with the key the test mapped it to.
+    ///
+    /// [`prepared`]: FakeStemImporter::prepared
+    fn prepared_for(&self, name: &str) -> PreparedSource {
+        let mut prepared = Self::prepared(name);
+        if let Some(key) = locked(&self.shared_keys).get(name) {
+            prepared.key = key.clone();
+        }
+        prepared
     }
 }
 
@@ -1475,7 +1494,7 @@ impl StemImporter for FakeStemImporter {
         Ok(ImportedStem {
             audio_file: format!("audio/{name}.wav"),
             content_hash: format!("hash-{name}"),
-            prepared: Self::prepared(&name),
+            prepared: self.prepared_for(&name),
             display_name: name,
         })
     }
@@ -1495,7 +1514,7 @@ impl StemImporter for FakeStemImporter {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("stem");
-        Ok(Self::prepared(name))
+        Ok(self.prepared_for(name))
     }
 }
 

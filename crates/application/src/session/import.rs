@@ -257,6 +257,10 @@ impl<E: AudioEngine> SessionHandler<E> {
             }]),
             JobEvent::Cancelled { .. } => {
                 self.in_flight.remove(&id);
+                // A cancelled peaks job leaves its key requested for this epoch as well:
+                // nothing asks for it again until the project is closed, reopened or
+                // replaced (that bumps the epoch and clears the set), so the lane shows
+                // "no waveform".
                 Ok(vec![Event::JobCancelled(id)])
             }
             JobEvent::Failed { message, .. } => {
@@ -276,8 +280,12 @@ impl<E: AudioEngine> SessionHandler<E> {
                     });
                 }
                 if let Some(key) = peaks {
-                    // The failure names the cache entry that has no waveform, not the stem:
-                    // the key is what a later job for the same entry would be asked for.
+                    // The failure names the cache entry that has no waveform, not the stem.
+                    // The key stays requested for this epoch even though the job failed:
+                    // nothing calls `request_peaks` again (it runs from `StemAdded` and
+                    // `StemReady` only), so the lane shows "no waveform" until the project
+                    // is closed, reopened or replaced — that bumps the epoch and clears
+                    // the set.
                     events.push(Event::PeaksFailed {
                         key,
                         reason: message.clone(),

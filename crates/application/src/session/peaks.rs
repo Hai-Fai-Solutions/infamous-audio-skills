@@ -82,14 +82,18 @@ mod tests {
         h: SessionHandler<FakeEngine>,
         runner: FakeJobRunner,
         store: FakePeakStore,
+        repo: FakeProjectRepository,
+        importer: FakeStemImporter,
     }
 
     fn rig() -> Rig {
         let runner = FakeJobRunner::new();
         let store = FakePeakStore::new();
+        let repo = FakeProjectRepository::new();
+        let importer = FakeStemImporter::new();
         let mut h = SessionHandler::new(FakeEngine::new())
-            .with_repository(Box::new(FakeProjectRepository::new()))
-            .with_jobs(Rc::new(runner.clone()), Arc::new(FakeStemImporter::new()))
+            .with_repository(Box::new(repo.clone()))
+            .with_jobs(Rc::new(runner.clone()), Arc::new(importer.clone()))
             .with_peaks(Arc::new(store.clone()));
         run(
             &mut h,
@@ -100,7 +104,13 @@ mod tests {
             },
         )
         .unwrap();
-        Rig { h, runner, store }
+        Rig {
+            h,
+            runner,
+            store,
+            repo,
+            importer,
+        }
     }
 
     fn run(h: &mut SessionHandler<FakeEngine>, c: Command) -> Result<Vec<Event>, AppError> {
@@ -173,6 +183,9 @@ mod tests {
             },
         )
         .unwrap();
+        // Closing bumps the epoch: the keys the closed project asked for must go with it,
+        // or the next project in this session would be denied them.
+        assert!(rig.h.peaks_requested.is_empty());
         let events = finish_next(&mut rig);
         assert!(
             events.is_empty(),
@@ -242,5 +255,91 @@ mod tests {
         let prepared = runner.run_next().unwrap();
         run(&mut h, Command::JobUpdate(prepared)).unwrap();
         assert_eq!(runner.pending_kinds(), vec![JobKind::PEAKS]);
+    }
+
+    /// Opening bumps the epoch, so the keys the previous project asked for go with it.
+    /// Without that clear the opened project's stem — whose audio decodes to a key the
+    /// predecessor already used — would be denied its peaks job in silence: no waveform,
+    /// no error, no failing test.
+    #[test]
+    fn an_unprepared_stem_of_a_newly_opened_project_gets_its_peaks_job() {
+        let mut rig = rig();
+        // The session already asked for key-kick: one import of kick.wav into the project
+        // that is open now, and its peaks job ran.
+        import(&mut rig, "kick");
+        assert_eq!(rig.runner.pending_kinds(), vec![JobKind::PEAKS]);
+        finish_next(&mut rig);
+        run(&mut rig.h, Command::SaveProject).unwrap();
+        // The project that opens next holds the same file, unprepared: preparing it asks
+        // for the same cache key the previous project already asked for.
+        let mut project = Project::new(ProjectName::new("Old").unwrap(), SampleRate(48_000));
+        project
+            .add_stem(
+                "kick".into(),
+                StemSource {
+                    audio_file: Some("audio/kick.wav".into()),
+                    content_hash: None,
+                },
+            )
+            .unwrap();
+        rig.repo.will_open(OpenedProject {
+            project,
+            path: PathBuf::from("/music/Old.infamous"),
+            read_only: false,
+            autosave_newer: false,
+        });
+        run(
+            &mut rig.h,
+            Command::OpenProject {
+                path: PathBuf::from("/music/Old.infamous"),
+                read_only: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(rig.runner.pending_kinds(), vec![JobKind::PREPARE_STEM]);
+        let prepared = rig.runner.run_next().unwrap();
+        run(&mut rig.h, Command::JobUpdate(prepared)).unwrap();
+        assert_eq!(
+            rig.runner.pending_kinds(),
+            vec![JobKind::PEAKS],
+            "the key the previous project asked for must not deny this one"
+        );
+    }
+
+    /// `LoadGraph` bumps the epoch too: the keys of the project it replaces go with it,
+    /// or the graph project would silently never get a waveform for a key it shares with
+    /// its predecessor.
+    #[test]
+    fn load_graph_forgets_the_peaks_keys_of_the_project_it_replaces() {
+        let mut rig = rig();
+        import(&mut rig, "kick");
+        finish_next(&mut rig); // key-kick was requested for the project that is open now
+        run(&mut rig.h, Command::SaveProject).unwrap(); // the import made it dirty
+        let spec = rig.h.project().unwrap().graph();
+        run(&mut rig.h, Command::LoadGraph(spec)).unwrap();
+        // The graph plays key-kick as well; the same file imports into it again.
+        import(&mut rig, "kick");
+        assert_eq!(
+            rig.runner.pending_kinds(),
+            vec![JobKind::PEAKS],
+            "the replaced project's key must not deny the graph project's peaks"
+        );
+    }
+
+    /// One job per cache entry, not per stem: two files that prepare to the same key get
+    /// one peaks job, even though their display names differ.
+    #[test]
+    fn two_names_sharing_one_cache_key_get_one_peaks_job() {
+        let mut rig = rig();
+        rig.importer.key_for("kick", "key-shared");
+        rig.importer.key_for("snare", "key-shared");
+        import(&mut rig, "kick");
+        assert_eq!(rig.runner.pending_kinds(), vec![JobKind::PEAKS]);
+        finish_next(&mut rig); // the peaks of key-shared are built
+        import(&mut rig, "snare");
+        assert!(
+            rig.runner.pending_kinds().is_empty(),
+            "a second name for the same cache entry must not start a second job"
+        );
     }
 }

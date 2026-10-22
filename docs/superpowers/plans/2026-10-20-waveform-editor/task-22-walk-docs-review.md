@@ -10,6 +10,12 @@ Four deliverables: one headless test that drives the whole feature through the r
 window smoke test opening the Editor tab, the documentation, and an independent review written into
 a file whose name **and** header name sub-project 5 (project rule).
 
+- **Review note (round 6):** spec §4 says "`PeakStore::load` returns `Arc<PeakPyramid>`", but the
+  implemented port is named `peaks` and returns an owned `PeakPyramid` that the peaks job wraps in
+  `Arc` (`crates/application/src/session/peaks.rs:39-41`). The UI still receives an
+  `Arc<PeakPyramid>` in `Event::PeaksReady`, so the spec's intent — no locks and no copies
+  downstream — holds; Task 22's spec reconciliation must correct that sentence.
+
 **Files:**
 - Modify: `apps/desktop/tests/headless.rs` (new test)
 - Modify: `scripts/desktop-smoke.sh` (or the smoke test it runs) — the Editor tab is shown
