@@ -283,12 +283,20 @@ mod tests {
         let before = h.project().unwrap().clone();
         let events = run(&mut h, Command::CancelGesture).unwrap();
         assert_eq!(h.project().unwrap(), &before);
-        assert!(matches!(events.as_slice(), [Event::HistoryChanged { .. }]));
+        assert_eq!(
+            events,
+            vec![Event::HistoryChanged {
+                can_undo: true,
+                can_redo: false
+            }],
+            "the add is still undoable and there is nothing to redo"
+        );
     }
 
     #[test]
     fn a_cancelled_fader_drag_puts_the_engine_back() {
         let (mut h, engine) = session();
+        let loads_before = loads(&engine);
         run(&mut h, Command::BeginGesture).unwrap();
         run(
             &mut h,
@@ -299,16 +307,24 @@ mod tests {
         )
         .unwrap();
         run(&mut h, Command::CancelGesture).unwrap();
-        let last_load = engine
-            .calls()
-            .into_iter()
-            .rev()
-            .find_map(|c| match c {
-                EngineCall::Load(spec) => Some(spec),
-                _ => None,
-            })
-            .unwrap();
-        assert_eq!(last_load.stems[0].mix.fader, Db(0.0));
+        // The last call **overall** must be the resync load: the last `Load` alone is
+        // satisfied by the initial load of `session()` (fader 0) even when the cancel never
+        // reached the engine — the SetMix(-12) of the drag would then be the real last call.
+        let calls = engine.calls();
+        match calls.last() {
+            Some(EngineCall::Load(spec)) => assert_eq!(spec.stems[0].mix.fader, Db(0.0)),
+            other => panic!("the last engine call is {other:?}, not the resync Load"),
+        }
+        assert_eq!(
+            loads(&engine),
+            loads_before + 1,
+            "exactly one resync load, no more"
+        );
+        assert_eq!(
+            h.project().unwrap().stem(StemId(1)).unwrap().mix.fader,
+            Db(0.0),
+            "the project is back at the gesture start"
+        );
     }
 
     #[test]

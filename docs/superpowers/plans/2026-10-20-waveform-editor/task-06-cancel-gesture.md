@@ -9,6 +9,29 @@ The command is generic: it restores the project from the start of the open gestu
 gesture changed (a region, a fader), through `apply_project` so the engine follows when the
 gesture touched the mix.
 
+> **Review note (round 5)** — **A job result that lands mid-gesture is destroyed by Esc without a
+> trace — decision needed; behaviour left as the spec makes it.** The interleaving: the user opens
+> a gesture (`BeginGesture`) → an import/prepare job finishes while the drag is open and is applied
+> (`add_imported` / `StemPrepared`) → the user presses Esc. Inside a gesture `snapshot()` is `None`
+> (`session/mod.rs`), so `add_imported` (`crates/application/src/session/import.rs:347-359`)
+> records **no step**, and `StemPrepared` never records by design
+> (`crates/application/src/session/import.rs:292-313`); `CancelGesture` then restores the
+> gesture-start snapshot, so the imported stem — or the stem's prepared flag — is **silently
+> destroyed with no undo and no redo entry** (unrecoverable in session). For the import the audio
+> file has already been copied into the project folder and is left **orphaned**: `stale_audio` only
+> sweeps `removed_audio` (`crates/application/src/session/import.rs:405`), which a cancelled import
+> never entered. Options to decide between: **(a)** defer applying job results while
+> `history.in_gesture()` (hold the finished result until the gesture closes), vs **(b)** accept the
+> spec-literal behaviour and document it — prepare then simply re-runs on reopen (the reverted stem
+> has `prepared == None` and its file is still in the folder), while the import case remains the
+> lossy one. No behaviour change until a human decides. (Same note in
+> [`task-18-editor-model.md`](task-18-editor-model.md).)
+>
+> **Review note (round 5):** Cancelling a **region-only** drag still goes through the generic
+> `apply_project` → `engine.load`, so with a dead device Esc mid-region-drag returns `Port{…}` and
+> the region stays dragged. Deliberate: the generic `apply_project` is sanctioned above; the
+> alternative would be skipping the engine round-trip when `start.graph() == current.graph()`.
+
 **Files:**
 - Modify: `crates/application/src/history.rs` (`cancel_gesture`)
 - Modify: `crates/application/src/session/history.rs` (`cancel_gesture`)

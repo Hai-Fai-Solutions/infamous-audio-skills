@@ -59,6 +59,23 @@ events; the views only read it). Three parts:
   owns `TryFrom<TimelineEvent> for Gesture`, Task 20 owns the Root handler), and
   `RegionGestureCancel` has **no command counterpart until Task 6's `CancelGesture` lands** — so a
   cancelled drag only stays out of the undo history once Task 6 is merged. Keep it visible.
+- **Review note (round 5):** **A job result that lands mid-gesture is destroyed by Esc without a
+  trace — decision needed; behaviour left as the spec makes it.** The interleaving: the user opens
+  a gesture (`BeginGesture`) → an import/prepare job finishes while the drag is open and is applied
+  (`add_imported` / `StemPrepared`) → the user presses Esc. Inside a gesture `snapshot()` is `None`
+  (`session/mod.rs`), so `add_imported` (`crates/application/src/session/import.rs:347-359`)
+  records **no step**, and `StemPrepared` never records by design
+  (`crates/application/src/session/import.rs:292-313`); `CancelGesture` then restores the
+  gesture-start snapshot, so the imported stem — or the stem's prepared flag — is **silently
+  destroyed with no undo and no redo entry** (unrecoverable in session). For the import the audio
+  file has already been copied into the project folder and is left **orphaned**: `stale_audio` only
+  sweeps `removed_audio` (`crates/application/src/session/import.rs:405`), which a cancelled import
+  never entered. Options to decide between: **(a)** defer applying job results while
+  `history.in_gesture()` (hold the finished result until the gesture closes), vs **(b)** accept the
+  spec-literal behaviour and document it — prepare then simply re-runs on reopen (the reverted stem
+  has `prepared == None` and its file is still in the folder), while the import case remains the
+  lossy one. No behaviour change until a human decides. (Same note in
+  [`task-06-cancel-gesture.md`](task-06-cancel-gesture.md).)
 
 - [ ] **Step 1: Write the failing tests**
 

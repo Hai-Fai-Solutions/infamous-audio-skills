@@ -859,6 +859,78 @@ mod tests {
         assert_eq!(fader(&h, 1), Db(0.0));
     }
 
+    /// The only place history is touched on an error path: when the engine refuses the
+    /// restore, `cancel_gesture` re-opens the gesture **at its start snapshot**. Anchoring
+    /// it at the mid-drag project instead would make a later `EndGesture` record nothing
+    /// (start == current then) and leave the drag with no undo entry at all.
+    #[test]
+    fn a_failed_cancel_keeps_the_gesture_open_and_records_nothing() {
+        let (mut h, engine) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        run(&mut h, Command::BeginGesture).unwrap();
+        set_gain(&mut h, -12.0);
+        engine.fail_with("device lost");
+        // The restore is refused: the error is reported and the project stays mid-drag.
+        assert_eq!(
+            run(&mut h, Command::CancelGesture).unwrap_err(),
+            AppError::Port {
+                port: "AudioEngine",
+                message: "device lost".into()
+            }
+        );
+        assert_eq!(fader(&h, 1), Db(-12.0), "nothing was restored");
+        assert!(
+            h.history.in_gesture(),
+            "the gesture is reopened at its start"
+        );
+        // A second refused cancel still records nothing.
+        assert!(matches!(
+            run(&mut h, Command::CancelGesture),
+            Err(AppError::Port { .. })
+        ));
+        assert_eq!(fader(&h, 1), Db(-12.0));
+        // Recovery: one step, anchored at the gesture start — not at the mid-drag state.
+        engine.clear_failure();
+        let ended = run(&mut h, Command::EndGesture).unwrap();
+        assert!(ended.contains(&Event::HistoryChanged {
+            can_undo: true,
+            can_redo: false
+        }));
+        run(&mut h, Command::Undo).unwrap();
+        assert_eq!(
+            fader(&h, 1),
+            Db(0.0),
+            "the undo goes back past the drag, not to its middle"
+        );
+        assert_eq!(
+            run(&mut h, Command::Undo).unwrap(),
+            vec![Event::HistoryChanged {
+                can_undo: false,
+                can_redo: true
+            }],
+            "exactly one step was consumed"
+        );
+    }
+
+    #[test]
+    fn ending_a_gesture_that_was_cancelled_records_nothing() {
+        let (mut h, _) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        run(&mut h, Command::BeginGesture).unwrap();
+        set_gain(&mut h, -12.0);
+        run(&mut h, Command::CancelGesture).unwrap();
+        assert_eq!(
+            run(&mut h, Command::EndGesture).unwrap(),
+            vec![Event::HistoryChanged {
+                can_undo: false,
+                can_redo: false
+            }],
+            "the cancelled drag leaves nothing behind for a later end to record"
+        );
+        run(&mut h, Command::Undo).unwrap();
+        assert_eq!(fader(&h, 1), Db(0.0), "there is nothing to undo");
+    }
+
     #[test]
     fn loading_a_graph_resets_history_and_gesture() {
         let (mut h, _) = handler();
