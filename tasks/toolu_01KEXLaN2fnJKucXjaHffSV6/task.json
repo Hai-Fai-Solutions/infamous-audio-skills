@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01KEXLaN2fnJKucXjaHffSV6",
+  "agent_id": "a48617fd6e6be0b7e",
+  "subagent_type": "general-purpose",
+  "task_description": "Task 3 onset envelope",
+  "token_usage": {
+    "input_tokens": 68,
+    "cache_creation_tokens": 152133,
+    "cache_read_tokens": 2127447,
+    "output_tokens": 808,
+    "api_call_count": 32
+  },
+  "started_at": "2026-10-22T10:17:08.891831874+02:00",
+  "completed_at": "2026-10-22T10:22:16.509742617+02:00"
+}
