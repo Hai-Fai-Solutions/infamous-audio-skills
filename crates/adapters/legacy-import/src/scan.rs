@@ -206,6 +206,9 @@ impl LegacyScanner for FolderLegacyScanner {
                 skipped,
             },
             audio_files,
+            // The old regions in seconds (spec section 8); the scanner does not convert
+            // them yet.
+            regions: Vec::new(),
         })
     }
 }
