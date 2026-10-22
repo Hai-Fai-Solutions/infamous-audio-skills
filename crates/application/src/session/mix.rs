@@ -41,6 +41,7 @@ impl<E: AudioEngine> SessionHandler<E> {
         // results are dropped, so a late import cannot add a stem to this graph. The epoch
         // is the only guard: the running jobs are forgotten when the next job starts.
         self.epoch += 1;
+        self.peaks_requested.clear();
         Ok(vec![Event::GraphLoaded {
             stems: spec.stems.len(),
         }])

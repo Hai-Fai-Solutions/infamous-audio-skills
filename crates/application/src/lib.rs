@@ -15,6 +15,7 @@ mod history;
 mod job_ports;
 mod legacy_ports;
 mod middleware;
+mod peak_ports;
 mod pipeline;
 mod plugin_handler;
 mod plugin_ports;
@@ -51,6 +52,7 @@ pub use job_ports::{
 };
 pub use legacy_ports::{ImportReport, LegacyPlan, LegacyScanner, SkippedItem};
 pub use middleware::{MetricsMiddleware, TracingMiddleware};
+pub use peak_ports::PeakStore;
 pub use pipeline::{CommandHandler, Middleware, Next, Pipeline};
 pub use plugin_handler::PluginHandler;
 pub use plugin_ports::{
