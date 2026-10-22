@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01LZmnNkwe72pxazCbkQgHbi",
+  "agent_id": "aef4bbe963a9e5a1c",
+  "subagent_type": "general-purpose",
+  "task_description": "Task 6 tempo domain types",
+  "token_usage": {
+    "input_tokens": 30,
+    "cache_creation_tokens": 83201,
+    "cache_read_tokens": 961812,
+    "output_tokens": 395,
+    "api_call_count": 15
+  },
+  "started_at": "2026-10-22T09:51:44.871842189+02:00",
+  "completed_at": "2026-10-22T09:58:43.907561903+02:00"
+}

@@ -1,0 +1,39 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5HA10B7AE92CEYYB60RFK1H",
+  "strategy": "manual-commit",
+  "branch": "feat/tempo-analysis-task-01",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/mir/tests/fixtures/README.md",
+    "crates/mir/tests/fixtures/capture.py",
+    "crates/mir/tests/fixtures/click_120.golden.json",
+    "crates/mir/tests/fixtures/drums_100.golden.json",
+    "crates/mir/tests/fixtures/mel_48000.bin",
+    "crates/mir/tests/fixtures/ramp_100_130.golden.json",
+    "crates/mir/tests/fixtures/stft_sine.json"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 8638,
+    "cache_read_tokens": 722598,
+    "output_tokens": 2383,
+    "api_call_count": 5,
+    "subagent_tokens": {
+      "input_tokens": 28,
+      "cache_creation_tokens": 74835,
+      "cache_read_tokens": 867289,
+      "output_tokens": 190,
+      "api_call_count": 14
+    }
+  }
+}
