@@ -247,12 +247,13 @@ mod tests {
             strip_command(&StripMsg::Delete, &r, &ALL),
             Some(Command::RemoveRegion(RegionId(2)))
         );
-        assert!(
-            matches!(
-                strip_command(&StripMsg::Colour(5), &r, &ALL),
-                Some(Command::SetRegionColour { .. })
-            ),
-            "a palette slot becomes SetRegionColour"
+        assert_eq!(
+            strip_command(&StripMsg::Colour(5), &r, &ALL),
+            Some(Command::SetRegionColour {
+                region: RegionId(2),
+                colour: RegionColour::new(5).unwrap(),
+            }),
+            "a palette slot becomes SetRegionColour for that region and that slot"
         );
         assert_eq!(
             strip_command(&StripMsg::Colour(9), &r, &ALL),
@@ -299,6 +300,18 @@ mod tests {
             (request.format, request.mode),
             (settings.format, settings.mode)
         );
+        assert_eq!(
+            (request.target_lufs, request.ceiling_db),
+            (settings.target_lufs, settings.ceiling_db),
+            "the loudness target and the ceiling come from the settings too"
+        );
+
+        // A stray zero renders nothing: the clamp brings it back to one.
+        draft.repetitions = 0;
+        let Command::ExportRegion(request) = draft.request(&settings) else {
+            panic!("not an export")
+        };
+        assert_eq!(request.repetitions, 1);
 
         // The format the dialog itself picked wins over the setting it started on.
         draft.format = ExportFormat::Pcm24;

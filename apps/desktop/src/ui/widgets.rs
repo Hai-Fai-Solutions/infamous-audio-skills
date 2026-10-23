@@ -159,6 +159,26 @@ pub fn rename_commit(
     }
 }
 
+/// Hands the keyboard to a field that just opened: the same move
+/// [`infamous_ui_kit::gui::TextField`] makes for a click on its own frame — the inner
+/// box focused (invisibly: the gesture opened the field, so there is no focus ring to
+/// show) and editing from the first keystroke.
+///
+/// The lane headers' rename field and the mixer strips' own share it (round-12 and
+/// round-13 reviews): a field that opens *without* it appears while the app-level
+/// shortcuts stay armed — the first Space plays the song and the first Delete removes
+/// a region with the rename box visibly open — and the characters typed before the
+/// next click into the box are lost.
+pub fn focus_open_field(cx: &mut Context, field: Entity) {
+    let Some(box_entity) = EventContext::new_with_current(cx, field).nth_child(0) else {
+        return;
+    };
+    cx.with_current(box_entity, |cx| {
+        cx.focus_with_visibility(false);
+        cx.emit(TextEvent::StartEdit);
+    });
+}
+
 #[cfg(all(test, feature = "gui-tests"))]
 mod tests {
     use infamous_ui_kit::gui::testing::Harness;

@@ -26,7 +26,7 @@ use crate::editor::{LaneHeight, LaneView, LaneWave, NOTCH_PX, wheel_action};
 use super::ShellEvent;
 use super::region_strip;
 use super::state::Signals;
-use super::widgets::rename_commit;
+use super::widgets::{focus_open_field, rename_commit};
 
 /// What the Editor tab's own controls ask the window for.
 ///
@@ -372,20 +372,6 @@ fn lane_name(
                 renaming.set(Some(stem));
             });
         }
-    });
-}
-
-/// Hands the keyboard to a field that just opened: the same move
-/// [`infamous_ui_kit::gui::TextField`] makes for a click on its own frame — the inner
-/// box focused (invisibly: the gesture opened the field, so there is no focus ring to
-/// show) and editing from the first keystroke.
-fn focus_open_field(cx: &mut Context, field: Entity) {
-    let Some(box_entity) = EventContext::new_with_current(cx, field).nth_child(0) else {
-        return;
-    };
-    cx.with_current(box_entity, |cx| {
-        cx.focus_with_visibility(false);
-        cx.emit(TextEvent::StartEdit);
     });
 }
 

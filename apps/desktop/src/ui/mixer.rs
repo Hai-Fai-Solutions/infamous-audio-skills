@@ -33,7 +33,7 @@ use crate::shortcuts::UiAction;
 
 use super::ShellEvent;
 use super::state::{Signals, Ui};
-use super::widgets::rename_commit;
+use super::widgets::{focus_open_field, rename_commit};
 
 /// Builds the mixer panel.
 ///
@@ -101,10 +101,18 @@ fn strip_view(
         Binding::new(cx, renaming, move |cx| {
             if renaming.get() == Some(id) {
                 let value = Signal::new(label_name.clone());
-                TextField::new(cx, value, 64)
+                let opened = TextField::new(cx, value, 64)
                     .class("strip-rename")
                     .on_commit(rename_commit(renaming, id))
-                    .on_cancel(move |_| renaming.set(None));
+                    .on_cancel(move |_| renaming.set(None))
+                    .entity();
+                // The field that is open is the field the next keystroke goes to: it
+                // takes the keyboard the moment the double-click opens it (round-13
+                // review, the same move the lane headers' own field makes: while the
+                // field opened unfocused, typing went nowhere while Space played the
+                // song, Delete removed the region and Ctrl+Z undid, with the rename
+                // box visibly open).
+                focus_open_field(cx, opened);
             } else {
                 Label::new(cx, label_name.clone())
                     .class("strip-name")
@@ -302,6 +310,7 @@ mod tests {
     use crate::model::AppModel;
     use crate::paths::Paths;
     use crate::pump::{Pump, SystemClock};
+    use crate::ui::gui_tests;
 
     /// The stylesheet of the shell.
     const SHELL_CSS: &str = include_str!("../../assets/shell.css");
@@ -371,9 +380,15 @@ mod tests {
 
     /// The mixer, with `count` stems in it.
     fn mixer(harness: &mut Harness, root: &Path, count: usize) -> Entity {
+        mixer_of(harness, &app(root), count)
+    }
+
+    /// The mixer over `ui` — the app the window's root talks to, so a test that reads
+    /// the model builds the strips over that very app.
+    fn mixer_of(harness: &mut Harness, ui: &Ui, count: usize) -> Entity {
         let signals = Signals::new();
         signals.strips.set(strips(count));
-        build(harness.cx(), signals, app(root)).entity()
+        build(harness.cx(), signals, ui.clone()).entity()
     }
 
     /// **Every stem of the mixer has a strip, and every strip can be reached.**
@@ -488,16 +503,26 @@ mod tests {
         );
     }
 
-    /// **A double-click on a strip's name opens the rename field** (spec section 6,
-    /// follow-up F7: the mixer strip's name → `TextField` → `RenameStem`), and the
-    /// first click has already picked the stem. The commit the field runs is the
-    /// shared `widgets::rename_commit` (pinned in the editor's suite on a plain
-    /// field, because a field nested in a binding ignores keystrokes headlessly);
-    /// Esc closes this field through the ui-kit's own cancel callback.
+    /// **A double-click on a strip's name opens the rename field and hands it the
+    /// keyboard** (spec section 6, follow-up F7: the mixer strip's name → `TextField` →
+    /// `RenameStem`), and the first click has already picked the stem. The field that
+    /// is open is the field the next keystroke goes to: without that (round 13 review)
+    /// the box appeared unfocused — typing went nowhere while Space played the song,
+    /// Delete removed the region and Ctrl+Z undid, with the rename box visibly open —
+    /// so this asserts `model.text_focus` under the real root, the same way
+    /// `editor::tests::a_lane_name_double_click_opens_the_rename_field_focused` does
+    /// for the lanes. The commit the field runs is the shared `widgets::rename_commit`
+    /// (pinned in the editor's suite on a plain field, because a field nested in a
+    /// binding ignores keystrokes headlessly); Esc closes this field through the
+    /// ui-kit's own cancel callback.
     #[test]
-    fn double_clicking_a_strips_name_opens_the_rename_field() {
+    fn double_clicking_a_strips_name_opens_the_rename_field_focused() {
         let root = tempfile::tempdir().unwrap();
         let mut harness = shell();
+        let ui = app(root.path());
+        // The real root: only it turns the field's focus report into
+        // `model.text_focus`, which is what suspends the shortcuts (review focus 7).
+        let _ = gui_tests::rooted(&mut harness, &ui);
         let seen = Rc::new(RefCell::new(Vec::new()));
         let recorder = Recorder {
             seen: Rc::clone(&seen),
@@ -505,7 +530,7 @@ mod tests {
         harness.cx().with_current(Entity::root(), |cx| {
             recorder.build(cx);
         });
-        let mixer = mixer(&mut harness, root.path(), 1);
+        let mixer = mixer_of(&mut harness, &ui, 1);
 
         // The master strip shows a name too; the one to rename is the stem's.
         let names = with_class(&mut harness, mixer, "strip-name");
@@ -536,6 +561,10 @@ mod tests {
             with_class(&mut harness, mixer, "strip-rename").len(),
             1,
             "the double-click opened the rename field"
+        );
+        assert!(
+            ui.with_model(|model| model.text_focus),
+            "the field that opened has the keyboard: the shortcuts stand down"
         );
         assert_eq!(
             *seen.borrow(),

@@ -195,6 +195,7 @@ All generic: frame numbers, slices of `(i16, i16)`, colours from theme tokens; n
 | anywhere | Ctrl/Cmd+wheel | zoom around the pointer |
 | lane header | double-click name | `TextField` → `RenameStem` |
 | region strip | name field, colour, loop, stems, Export…, delete | the matching command |
+| export dialog | kind (Mixdown \| Stems), repetitions 1–16, file format | the export runs with these; mode, loudness target and ceiling stay the export settings' |
 | keyboard | Delete with a region selected | `RemoveRegion` |
 
 Lane headers dim when the stem is not audible. **Follow**: when the playhead leaves the view, the view
@@ -211,8 +212,11 @@ on a worker thread):
 - **Repetitions**: the range is rendered N times in one continuous render, so effect tails carry
   across the joins like a played loop.
 - Names: `exports/<project>-<region-slug>.wav` or `…-<region-slug>-<stem-slug>.wav`; an existing file
-  gets `-2`, `-3`, … instead of being overwritten (`ProjectRepository::export_path`). Format and,
-  for the mixdown, finalise mode = the export settings (32-bit float or 24-bit PCM WAV).
+  gets `-2`, `-3`, … instead of being overwritten (`ProjectRepository::export_path`). The finalise
+  mode — and, for the mixdown, the loudness target and the ceiling — = the export settings (32-bit
+  float or 24-bit PCM WAV). The file format starts on the export settings' one too, and the dialog
+  may override it for the single export (§6's dialog row; amended round 13, which also corrected
+  the plan's citation of §6 for it).
 - The repetitions use the offline engine's loop: the render runs from `start` for N × length frames
   with the loop set to the region.
 - The part of a region beyond the current project length renders as silence.

@@ -351,9 +351,12 @@ git commit -m "feat(desktop): the region strip, region export dialog and stem re
 >   nothing would emit is dead API, and the reset cannot be a *view's* obligation for the very
 >   reason the round-3 note gives: the field's own report is dropped with the detached entity.
 > - **`RegionExportDraft::for_region` takes the export settings as well** (`for_region(&RegionView,
->   &ExportSettings)`): the dialog offers the *format* (spec section 6's last rows), so the draft
->   carries it, opened from the settings' format; `request()` takes format from the draft and mode,
->   target and ceiling from the settings. The plan's snippet had no format field.
+>   &ExportSettings)`): the dialog offers the *format* (round 13 review: the citation of "spec
+>   section 6's last rows" this note used was **wrong** — §6 named no format control; the format
+>   selector is now in the spec, §6's dialog row and §7, by the round-13 decision recorded at the
+>   end of this file), so the draft carries it, opened from the settings' format; `request()` takes
+>   format from the draft and mode, target and ceiling from the settings. The plan's snippet had no
+>   format field.
 > - **Repetitions use the plan's `− / value / +` row** (Step 4's allowed alternative), with the
 >   clamp in the headless `step_repetitions` and again in `RegionExportDraft::request`.
 > - The dialog's kind/format/repetition edits live in **panel-local signals** the panel writes
@@ -374,3 +377,35 @@ git commit -m "feat(desktop): the region strip, region export dialog and stem re
 > aftermath safe (the keyboard is released, no shortcut stays suspended), but keeping
 > an in-flight edit alive across a rebuild — e.g. a lane-row key that reuses the open
 > field — is deliberately not part of round 12 and is recorded here as a follow-up.
+
+> **Review note (round 13) — decision: the export dialog keeps its format selector, and
+> the spec now says so.** Step 2's "Format, mode, target and ceiling come from the export
+> settings" and spec §7's "Format and, for the mixdown, finalise mode = the export
+> settings" were both exceeded by the implementation: the dialog offers a `32-bit float |
+> 24-bit PCM` selector (`ui/region_export.rs`), and the worker justified it by citing
+> "spec section 6's last rows" — a citation the round-13 review checked and found **empty**:
+> §6 contains no format control at all. Not a runtime bug (`RegionExportDraft::request`
+> fills every field, the draft's format is clamped by nothing because it is a two-value
+> enum, and the application re-validates the repetitions at command time), but scope the
+> plan and the spec did not grant. The decision, on the record:
+>
+> - **The selector stays.** The format is the one export value a user reasonably wants
+>   per export — a 24-bit PCM deliverable for a client next to a 32-bit float archive —
+>   and without it every such export is a round trip through the settings screen that
+>   then has to be undone. The dialog's note line already says exactly which values come
+>   from the settings ("Mode, loudness target and ceiling come from the export
+>   settings."), so the override is honest about what it is.
+> - **The spec is amended, not the code**: §6 gains the export-dialog row (kind,
+>   repetitions 1–16, file format; mode, target and ceiling stay the settings') and §7's
+>   sentence now names the format as the settings' *default* with a per-export override.
+>   The implementation was right; its justification was not, and the fix for that is the
+>   spec, not a regression of a working, tested control
+>   (`ui::region_export::tests::the_selectors_map_their_choice_onto_the_draft`,
+>   `region_strip::tests::the_request_takes_the_export_settings_and_clamps_the_repetitions`).
+> - **Round 13's other Task-21 findings** are fixed in the same round: the mixer's rename
+>   field took the keyboard on the double-click like the lanes' own (`focus_open_field`
+>   moved into `ui/widgets.rs`, beside the shared `rename_commit`; the mixer suite now
+>   asserts `model.text_focus`), and the Root's region-strip/export glue — the join over
+>   `selected_region_view` and `model.strips`, the draft written before the screen, and
+>   `draft.request(&model.settings.export)` handed to the pump — is pinned by gui tests
+>   through the real `Root`.

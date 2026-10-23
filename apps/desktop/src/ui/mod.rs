@@ -1598,8 +1598,92 @@ mod gui_tests {
         )
     }
 
+    /// A 440 Hz stereo tone as a WAV file: the fixture the imports of the region
+    /// strip's glue need (`hound` is the workspace's test WAV writer, the same one
+    /// `tests/headless.rs` builds its tones with).
+    fn tone(path: &std::path::Path, rate: u32, frames: u32) {
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        for n in 0..frames {
+            let v = ((2.0 * std::f32::consts::PI * 440.0 * n as f32 / rate as f32).sin()
+                * 0.5
+                * 32_767.0) as i16;
+            writer.write_sample(v).unwrap();
+            writer.write_sample(v).unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+
+    /// A project with **two imported stems** — the fixture the region strip's glue
+    /// needs (the join over `model.selected_region_view` and `model.strips`). The
+    /// imports run as the real jobs they are; nothing here waits on the model
+    /// directly, only on the heartbeat that carries the results.
+    fn a_project_with_two_stems(root: &std::path::Path) -> Ui {
+        let ui = app(root);
+        let projects = root.join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        assert!(ui.send(Command::NewProject {
+            name: infamous_domain::ProjectName::new("Song").unwrap(),
+            parent: projects,
+            sample_rate: infamous_units::SampleRate(48_000),
+        }));
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        let kick = root.join("in/kick.wav");
+        let snare = root.join("in/snare.wav");
+        // Half a second each: the region the tests drag (0…24 000) reaches exactly the
+        // project's end, which is as far as `Project::add_region` lets a region go.
+        tone(&kick, 48_000, 24_000);
+        tone(&snare, 48_000, 24_000);
+        assert!(ui.send(Command::ImportStems(vec![kick, snare])));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ui.with_model(|model| model.stems.len()) < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "the import did not produce two stems: {:?}",
+                ui.with_model(|model| model.stems.clone())
+            );
+            ui.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        ui
+    }
+
+    /// A region over `start…end` with the selection, through the Root's own
+    /// `TimelineEvent` handler (the same gesture the round-10 review test walks).
+    fn a_selected_region(
+        harness: &mut Harness,
+        ui: &Ui,
+        start: u64,
+        end: u64,
+    ) -> infamous_domain::RegionId {
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureBegin);
+        harness.send(
+            Entity::root(),
+            gui::TimelineEvent::RegionDrag(infamous_ui_kit::timeline::DragOutcome::Create {
+                start,
+                end,
+            }),
+        );
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureEnd);
+        ui.with_model(|model| {
+            model
+                .selected_region_view()
+                .expect("the new region is the selected one")
+                .id
+        })
+    }
+
     /// A harness with the root model built on the window's root entity.
-    fn rooted(harness: &mut Harness, ui: &Ui) -> Signals {
+    ///
+    /// `pub(super)` so the panels' own suites (`ui::mixer`, …) can build the same root:
+    /// a field only reports focus through it, so a test that asserts `model.text_focus`
+    /// has to run under the real [`Root`].
+    pub(super) fn rooted(harness: &mut Harness, ui: &Ui) -> Signals {
         let signals = Signals::new();
         let drops = Rc::new(RefCell::new(DropBatcher::new(DROP_IDLE)));
         harness.cx().with_current(Entity::root(), |cx| {
@@ -1958,6 +2042,210 @@ mod gui_tests {
             ui.with_model(|model| model.transport.position),
             FrameCount(ui.editor().viewport.frame_at(380.0)),
             "the click's pixel became a seek through the viewport"
+        );
+    }
+
+    /// **The Root turns the region strip's messages into commands about the model**
+    /// (round-13 review): [`Root::region_strip`] — the join over
+    /// `model.selected_region_view` and `model.strips` — was glued and reached the
+    /// pump in **no test at all**, `Command::RenameRegion` most of all. The messages
+    /// act on the *region* and leave the stems of the project alone; a stem's own
+    /// rename (the mixer's `rename_commit`) is the mirror and leaves the regions
+    /// alone.
+    #[test]
+    fn the_region_strips_messages_reach_the_pump_through_the_root() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = a_project_with_two_stems(root.path());
+        let _signals = rooted(&mut harness, &ui);
+        let region = a_selected_region(&mut harness, &ui, 0, 24_000);
+        let stems: Vec<StemId> =
+            ui.with_model(|model| model.stems.iter().map(|stem| stem.id).collect());
+        assert_eq!(stems.len(), 2, "the fixture has two stems");
+        let first_name = ui.with_model(|model| model.stems[0].name.clone());
+
+        // A stem's toggle in the strip: the region's own stem set, through the pump.
+        harness.send(
+            Entity::root(),
+            ShellEvent::RegionStrip(StripMsg::ToggleStem(stems[0])),
+        );
+        assert_eq!(
+            ui.with_model(|model| model.regions[0].stems.clone()),
+            std::collections::BTreeSet::from([stems[1]]),
+            "the toggle reached the pump: the region heard exactly the other stem"
+        );
+        assert_eq!(
+            ui.with_model(|model| model.stems[0].name.clone()),
+            first_name,
+            "the toggle leaves the stem names alone"
+        );
+
+        // The rename: the region's name changes and no stem's does.
+        harness.send(
+            Entity::root(),
+            ShellEvent::RegionStrip(StripMsg::Rename("X".to_owned())),
+        );
+        assert_eq!(
+            ui.with_model(|model| model.regions[0].id),
+            region,
+            "the renamed region is the selected one"
+        );
+        assert_eq!(
+            ui.with_model(|model| model.regions[0].name.clone()),
+            "X",
+            "the rename reached the pump"
+        );
+        assert_eq!(
+            ui.with_model(|model| model.stems[0].name.clone()),
+            first_name,
+            "a region rename leaves the stem names alone"
+        );
+
+        // The mirror: a stem's rename (the mixer's own commit closure) leaves the
+        // regions alone.
+        harness.send(
+            Entity::root(),
+            ShellEvent::Action(UiAction::Run(Command::RenameStem {
+                stem: stems[0],
+                name: "kick".to_owned(),
+            })),
+        );
+        assert_eq!(
+            ui.with_model(|model| model.stems[0].name.clone()),
+            "kick",
+            "the stem rename reached the pump"
+        );
+        assert_eq!(
+            ui.with_model(|model| model.regions[0].name.clone()),
+            "X",
+            "a stem rename leaves the region names alone"
+        );
+    }
+
+    /// **The strip's `Export…` opens the dialog on a draft of the selected region**
+    /// (round-13 review): the draft is written into the signal **before** the screen,
+    /// so the dialog's panel — built when the screen signal changes — finds it there.
+    #[test]
+    fn the_exports_button_opens_the_dialog_on_a_draft_of_the_selected_region() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = a_project_with_two_stems(root.path());
+        let signals = rooted(&mut harness, &ui);
+        let region = a_selected_region(&mut harness, &ui, 0, 24_000);
+
+        harness.send(
+            Entity::root(),
+            ShellEvent::RegionStrip(StripMsg::OpenExport),
+        );
+
+        let draft = signals
+            .region_export
+            .get()
+            .expect("the strip wrote the draft the dialog is built from");
+        assert_eq!(
+            draft,
+            ui.with_model(|model| RegionExportDraft::for_region(
+                model
+                    .selected_region_view()
+                    .expect("the region is still selected"),
+                &model.settings.export,
+            )),
+            "the draft is the dialog's start for the selected region and the settings"
+        );
+        assert_eq!(draft.region, region, "the draft is about that region");
+        assert_eq!(
+            signals.screen.get(),
+            Screen::RegionExport,
+            "the dialog opens over the draft"
+        );
+    }
+
+    /// **The dialog's draft runs the export and closes the screen** (round-13
+    /// review): `ShellEvent::ExportRegion` → `draft.request(&model.settings.export)`
+    /// → the pump → the render job, and the screen goes with it. The dialog's own
+    /// half — that Export sends the draft it holds — is
+    /// `region_export::tests::the_dialog_sends_its_draft_and_cancel_closes_the_screen`.
+    #[test]
+    fn the_export_dialogs_draft_runs_the_export_and_closes_the_screen() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = a_project_with_two_stems(root.path());
+        let signals = rooted(&mut harness, &ui);
+        a_selected_region(&mut harness, &ui, 0, 24_000);
+
+        // The dialog, opened by the strip with a draft of its own: two repetitions of
+        // the half-second region, so the render is exactly one second long.
+        let draft = ui.with_model(|model| RegionExportDraft {
+            repetitions: 2,
+            ..RegionExportDraft::for_region(
+                model
+                    .selected_region_view()
+                    .expect("the region is selected"),
+                &model.settings.export,
+            )
+        });
+        signals.region_export.set(Some(draft));
+        signals.screen.set(Screen::RegionExport);
+
+        harness.send(Entity::root(), ShellEvent::ExportRegion(draft));
+        assert_eq!(
+            signals.screen.get(),
+            Screen::None,
+            "the export closes the screen it came from"
+        );
+
+        // The render happens on a worker thread; the heartbeat takes its result.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ui.with_model(|model| {
+            model
+                .status
+                .as_ref()
+                .is_some_and(|status| status.text.starts_with("Exported"))
+        }) {
+            assert!(
+                Instant::now() < deadline,
+                "the export never finished: {:?}",
+                ui.with_model(|model| model.status.clone())
+            );
+            ui.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // The command ran: one mixdown of 2 × 24 000 frames is in the project's
+        // exports folder.
+        let exports = root.path().join("projects/Song.infamous/exports");
+        let files: Vec<std::path::PathBuf> = std::fs::read_dir(&exports)
+            .unwrap_or_else(|error| panic!("no exports folder at {}: {error}", exports.display()))
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1, "one file: {files:?}");
+        let reader = hound::WavReader::open(&files[0]).unwrap();
+        assert!(
+            (i64::from(reader.duration()) - 48_000).abs() < 100,
+            "{} frames — two repetitions of the region",
+            reader.duration()
+        );
+    }
+
+    /// **A plain `Textbox` reports its keyboard through the bubbling `TextEvent`**
+    /// (review focus 7's other half): the ui-kit's `TextField` answers as its own
+    /// `TextFieldFocus`, but the window's own fields — the project name
+    /// (`ui/projects.rs`) and the audio device (`ui/settings.rs`) — are raw
+    /// `Textbox`es, and the Root listens for both reports so the shortcuts stand
+    /// down for either.
+    #[test]
+    fn a_plain_textbox_under_the_root_reports_the_keyboard() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = app(root.path());
+        let _signals = rooted(&mut harness, &ui);
+
+        let field = Textbox::new(harness.cx(), Signal::new("Song".to_owned())).entity();
+        harness.set_bounds(field, BoundingBox::from_min_max(0.0, 0.0, 200.0, 24.0));
+        harness.click_at(10.0, 12.0);
+        assert!(
+            ui.with_model(|model| model.text_focus),
+            "the plain Textbox started editing: the shortcuts stand down for it too"
         );
     }
 }

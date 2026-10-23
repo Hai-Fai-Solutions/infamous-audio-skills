@@ -211,3 +211,12 @@ git commit -m "docs(waveform-editor): architecture notes, user guide and the sub
   for unconsumed wheels is a possible follow-up, but a wheel over the region strip's own
   controls must never become a timeline scroll, so the fallback needs a target
   allow-list rather than a blanket panel handler.
+- **Review note (round 13):** pre-existing, for Step 3's docs pass rather than a fix:
+  **Space plays with a modal screen open.** With any modal screen up (settings, the
+  export dialog, the confirm panels) and no field focused, `WindowEvent::KeyDown` still
+  reaches `action_for` → Play, because the suspension it consults is only
+  `model.text_focus` (`apps/desktop/src/shortcuts.rs:93`) and the screen lives in
+  `Signals.screen`, which `action_for` never sees: the scrim swallows the *clicks* of
+  the shell but not its chords. Deciding it needs a window-level guard — e.g. the Root's
+  key arm asking `signals.screen == Screen::None` before mapping a chord, plus a test
+  through `rooted()` — so it is recorded here as a follow-up, not done in round 13.
