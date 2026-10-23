@@ -1,0 +1,40 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5MGRYZW47D5HA3QXCMBFNT9",
+  "strategy": "manual-commit",
+  "branch": "feat/live-warp-task-02",
+  "checkpoints_count": 6,
+  "files_touched": [
+    "crates/beat-smoothing/tests/fixtures/README.md",
+    "crates/beat-smoothing/tests/fixtures/capture_smoothing.py",
+    "crates/beat-smoothing/tests/fixtures/click_120.smooth.json",
+    "crates/beat-smoothing/tests/fixtures/drums_100.smooth.json",
+    "crates/beat-smoothing/tests/fixtures/ramp_100_130.smooth.json",
+    "crates/beat-smoothing/tests/fixtures/synthetic_drift.smooth.json",
+    "crates/beat-smoothing/tests/fixtures/synthetic_slips.smooth.json",
+    "crates/beat-smoothing/tests/fixtures/tes_old.smooth.json"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 38,
+    "cache_creation_tokens": 28323,
+    "cache_read_tokens": 3180119,
+    "output_tokens": 11624,
+    "api_call_count": 15,
+    "subagent_tokens": {
+      "input_tokens": 206,
+      "cache_creation_tokens": 1216756,
+      "cache_read_tokens": 13519883,
+      "output_tokens": 1115,
+      "api_call_count": 101
+    }
+  }
+}
