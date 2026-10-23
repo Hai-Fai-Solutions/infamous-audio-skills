@@ -1,0 +1,42 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5M9PSGHWSVW9PP8KEKN5Y3M",
+  "strategy": "manual-commit",
+  "branch": "feat/live-warp-task-15",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/adapters/stretch-ffi/src/raw.rs",
+    "crates/adapters/stretch-ffi/tests/planar.rs",
+    "crates/adapters/stretch/Cargo.toml",
+    "crates/adapters/stretch/src/lib.rs",
+    "crates/adapters/stretch/src/signalsmith.rs",
+    "crates/adapters/stretch/tests/signalsmith.rs",
+    "crates/application/src/lib.rs",
+    "crates/application/src/stretch_ports.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0,
+    "subagent_tokens": {
+      "input_tokens": 36,
+      "cache_creation_tokens": 31159,
+      "cache_read_tokens": 2453796,
+      "output_tokens": 121,
+      "api_call_count": 18
+    }
+  }
+}
