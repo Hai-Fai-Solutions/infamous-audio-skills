@@ -178,8 +178,11 @@ same event the name sends:
 
 - [x] **Step 4: Run the tests and look at it**
 
-Run: `cargo test -p infamous-desktop --no-default-features && cargo test -p infamous-desktop --test css_contract`
-Expected: PASS.
+Run: `cargo test -p infamous-desktop --all-features`
+Expected: PASS. *(Round-11 review note, Finding 4, amended by Task 22: the earlier text
+ran `--no-default-features` plus `css_contract`, which skipped the `gui-tests`-gated
+modules — the `ui/bottom.rs` and `ui/mixer.rs` gui tests only run under `--all-features`,
+the same gate `mise run rs-check` uses.)*
 
 Manual walkthrough — **observed 2026-10-22** while implementing this task. The window ran
 on the developer's Wayland session as

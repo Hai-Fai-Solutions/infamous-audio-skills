@@ -205,16 +205,18 @@ A project is a folder `Name.infamous/`:
 
 ```
 Song.infamous/
-  project.json      the project itself: format_version 1
+  project.json      the project itself: format_version 2 (v1 is still read)
   project.lock      held while the project is open for writing
   audio/            the imported originals, copied in
-  cache/            the decoded audio at the project rate (derived)
+  cache/            the decoded audio at the project rate, and the .peaks waveforms (derived)
   plugin-state/     the state of every effect, one file per slot
-  exports/          the exported mixes
+  exports/          the exported mixes and region exports
   autosave/         the layout above, only while unsaved work exists
 ```
 
-`project.json` carries `format_version: 1`. A file of a **newer** format is refused before any
+`project.json` carries `format_version: 2` (sub-project 5 added `regions` and
+`next_region_id`; a v1 file reads fine and is written back as v2). A file of a **newer**
+format is refused before any
 other field of it is read, with a typed error that names the version; a missing optional field
 takes its default. Every path a project file names is resolved inside the folder: a `..`, an
 absolute path or a symlink that leaves the folder is a typed error, and nothing outside is read
@@ -223,7 +225,8 @@ same way: a folder that points out of the project is refused, and a folder that 
 never followed, not even one that points inside the project. A folder that is not there yet is
 created inside the project.
 
-`cache/` is derived data: it may be deleted (the stems are decoded again in the background) and
+`cache/` is derived data: it may be deleted (the stems are decoded again in the background, the
+waveforms are rebuilt from it) and
 left out of a backup. Everything else belongs to the project, so **copying a project folder
 carries its decoded audio along** — the copy opens instantly and is complete on its own.
 
@@ -252,3 +255,89 @@ and the installed plugins stay where the platform says, because the CLI shares t
 app — a plugin that was enabled must still be enabled after a restart, and both binaries must
 see the same crash suspects. The bundled first-party plugins live next to the executable, in
 `plugins/`.
+
+## Waveform editor
+
+Milestone "Edit it", first half (sub-project 5): every stem shows as a waveform, named
+regions mark sections of the timeline, a region loops for practice and exports as a
+mixdown or as stems. **The audio itself is never edited** — regions are markers over the
+timeline. Design: `docs/superpowers/specs/2026-10-20-waveform-editor-design.md`; the
+review: `docs/superpowers/reviews/2026-10-20-subproject-5-waveform-editor-review.md`.
+
+### The waveform pipeline
+
+```
+stem ready (import / prepare / open)
+  └─ peaks job (worker thread): PeakStore::peaks(cache_dir, key)
+        ├─ file valid? load it : decode cache/<key> → PeakBuilder → write cache/<key>.peaks
+        └─ Event::PeaksReady { key: CacheKey, peaks: Arc<PeakPyramid> }
+pump (30 Hz): events → AppModel (waveforms keyed by CacheKey) → the lane's Waveform view
+```
+
+- A peaks job starts whenever a stem becomes ready — after an import, a prepare (reopen) —
+  and builds only on job threads; it owns its store, folder and key, so nothing touches the
+  audio thread. `Arc<PeakPyramid>` is immutable and crosses threads without a lock.
+- `PeakStore::peaks` returns an owned `PeakPyramid`; the peaks job wraps it in the `Arc`
+  that `Event::PeaksReady` hands to the UI, so downstream there are no locks and no copies.
+  (Spec section 4's sentence "`PeakStore::load` returns `Arc<PeakPyramid>`" describes that
+  end state; the port itself is named `peaks` and returns the owned pyramid — reconciled by
+  the sub-project 5 review.)
+- **The UI keys waveforms by `CacheKey`, not by `StemId`.** The waveform is a property of
+  the decoded cache entry (the audio content at the project rate), not of the mixer slot:
+  two stems that share a file share one cache entry and one peaks file, and one job
+  (deduplicated by key). And because the key — not the slot — is the identity, an **undo
+  that brings a stem back finds its waveform again** in the model, and a rebuilt project
+  reloads from `cache/<key>.peaks` without decoding the audio. Keyed by `StemId`, every
+  remove/undo or rebuild would show "preparing…" again, or worse, a stale waveform under a
+  reused slot.
+- A missing, truncated or foreign `.peaks` file is treated as **missing** and rebuilt in
+  the background — never an error dialog (the header's lengths and counts are checked with
+  checked arithmetic before anything is allocated; files over 64 MiB are refused).
+
+### Regions
+
+Regions are **project data that never reach the engine**: playback always follows the
+mixer; a region's stem set selects stems for export only. Every region change is a
+`Command` with undo, through the same clone-edit-commit path as the mixer (a failed
+command leaves project, history, engine and dirty flag untouched). A drag is one gesture —
+`BeginGesture … EndGesture` — and therefore **one undo step**; Esc mid-drag sends
+`CancelGesture`, which restores the project from before the gesture and records nothing.
+Region ids come from the project's counter, only ever grow, and are never reused. Regions
+may overlap (sorted by start, then id); a region past the end of the project is kept, drawn
+dimmed, and exports silence there. The region *selection* and the *viewport* are UI state
+in the desktop `AppModel` — never saved, never undone.
+
+### `ui-kit::timeline` versus `ui-kit::gui`
+
+The timeline comes in the same split as the rest of the kit:
+
+- `crates/ui-kit/src/timeline/` — the **headless** model: `Viewport` (zoom, scroll, fit,
+  clamps), the level choice for the waveform, ruler tick steps, region hit testing and row
+  stacking, the timeline's input state machines. Pure functions and values, tested without
+  Vizia (`cargo test -p infamous-ui-kit --no-default-features`).
+- `crates/ui-kit/src/gui/` — the Vizia **views**: `Waveform`, `Ruler`, `RegionBar`,
+  `Playhead`, `TextField`, drawn from that model and tested with
+  `infamous_ui_kit::gui::testing::Harness`.
+
+The rule that keeps ui-kit reusable (spec W8, layer table above): **ui-kit takes frames,
+slices and closures — plain keys, never domain types.** No `Region`, no `StemId`, no
+`CacheKey`, no `PeakPyramid` crosses into the kit; the desktop app maps domain values to
+frame ranges, `(i16, i16)` peak slices and plain string/u32 keys and back. Colours come
+from theme tokens only (`--ui-wave`, `--ui-wave-dim`, the region palette
+`--ui-region-0` … `--ui-region-7`).
+
+### The project folder (sub-project 5 additions)
+
+- `project.json` is **format 2**: it adds `regions` and `next_region_id`; v1 files still
+  read (with no regions) and are written back as v2. A region that breaks a rule on load
+  (end ≤ start, duplicate id, counter not above the ids) makes the file damaged, as for
+  stems.
+- `cache/` now also holds **`<key>.peaks`** files — derived data like the decoded audio
+  beside them: safe to delete, rebuilt in the background, fine to leave out of a backup.
+- `exports/` receives the **region exports** (`<project>-<region-slug>.wav`, plus
+  `…-<stem-slug>.wav` for stem exports; a taken name gets `-2`, `-3`, … — names come from
+  `ProjectRepository::export_path` only, a slug of user text, so an old project's names are
+  data and never paths).
+- Legacy import converts the old `regions.json` against `beats.json` (or the regions'
+  anchor seconds) into regions in frames; a region with no tempo data at all is left behind
+  with a report line.

@@ -1,6 +1,6 @@
 # Waveform Editor — waveform lanes, regions, region export (sub-project 5)
 
-**Date:** 2026-10-20 · **Branch:** `design/waveform-editor` (from `design/rust-rewrite`) · **Status:** approved 2026-10-20; plan written
+**Date:** 2026-10-20 · **Branch:** `design/waveform-editor` (from `design/rust-rewrite`) · **Status:** implemented; see the review (`docs/superpowers/reviews/2026-10-20-subproject-5-waveform-editor-review.md`, 2026-10-23)
 **Depends on:** sub-project 3 (`ui-kit`, merged), sub-project 4 (app shell, `feat/app-shell`, **must be
 merged before this plan starts**)
 **Plan:** [`plans/2026-10-20-waveform-editor/`](../plans/2026-10-20-waveform-editor/README.md)
@@ -148,7 +148,11 @@ stem ready (import / prepare / open) ── peaks job: PeakStore::peaks(cache_di
 pump (30 Hz) ── events → AppModel ── Editor redraws that lane
 ```
 
-`PeakStore::load` returns `Arc<PeakPyramid>`; the UI reads it without locks or copies. Peak building
+`PeakStore::peaks` returns an owned `PeakPyramid`; the peaks job wraps it in the
+`Arc<PeakPyramid>` that `Event::PeaksReady` hands to the UI, so the UI reads it without
+locks or copies. *(Reconciled by the sub-project 5 review, round 6: the port is named
+`peaks`, not `load`, and returns the owned pyramid — the no-locks-no-copies intent above is
+what holds.)* Peak building
 runs only on job threads; nothing touches the audio thread.
 
 ## 5. ui-kit views
@@ -191,8 +195,8 @@ All generic: frame numbers, slices of `(i16, i16)`, colours from theme tokens; n
 | region bar | click | select and seek to start |
 | region bar | double-click a region | `SetLoop(Some(span))` (the region strip's ⟲ does the same) |
 | waveform | click | seek |
-| anywhere | wheel / Shift+wheel | horizontal / vertical scroll |
-| anywhere | Ctrl/Cmd+wheel | zoom around the pointer |
+| timeline area | wheel / Shift+wheel | horizontal / vertical scroll |
+| timeline area | Ctrl/Cmd+wheel | zoom around the pointer |
 | lane header | double-click name | `TextField` → `RenameStem` |
 | region strip | name field, colour, loop, stems, Export…, delete | the matching command |
 | export dialog | kind (Mixdown \| Stems), repetitions 1–16, file format | the export runs with these; mode, loudness target and ceiling stay the export settings' |
@@ -200,6 +204,14 @@ All generic: frame numbers, slices of `(i16, i16)`, colours from theme tokens; n
 
 Lane headers dim when the stem is not audible. **Follow**: when the playhead leaves the view, the view
 pages so the playhead is at the left edge. The mixer strip names become editable the same way.
+
+*(Reconciled by the sub-project 5 review, round 12: the wheel rows above said "anywhere",
+but the implemented behaviour is the **timeline area** — only the lanes area handles
+`MouseScroll`; a wheel over the ruler, the region bar, the editor header or the blank
+space below a short lane list does nothing. A panel-level fallback for unconsumed wheels is
+a possible follow-up, but a wheel over the region strip's own controls must never become a
+timeline scroll, so such a fallback needs a target allow-list rather than a blanket panel
+handler.)*
 
 ## 7. Region export
 
