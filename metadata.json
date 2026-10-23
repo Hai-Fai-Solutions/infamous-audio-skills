@@ -1,0 +1,34 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5MR3TD90CAZ3MWVEX0MZJVS",
+  "strategy": "manual-commit",
+  "branch": "feat/waveform-editor-task-22",
+  "checkpoints_count": 1,
+  "files_touched": [
+    "README.md",
+    "docs/superpowers/reviews/2026-10-20-subproject-5-waveform-editor-review.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 3829,
+    "cache_read_tokens": 707468,
+    "output_tokens": 688,
+    "api_call_count": 3,
+    "subagent_tokens": {
+      "input_tokens": 40,
+      "cache_creation_tokens": 190387,
+      "cache_read_tokens": 2511520,
+      "output_tokens": 352,
+      "api_call_count": 21
+    }
+  }
+}
