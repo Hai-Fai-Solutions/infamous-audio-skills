@@ -1,0 +1,44 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5M9G4GB99PTK92C9WKY4P9A",
+  "strategy": "manual-commit",
+  "branch": "feat/live-warp-task-15",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/adapters/stretch-ffi/Cargo.toml",
+    "crates/adapters/stretch-ffi/build.rs",
+    "crates/adapters/stretch-ffi/src/lib.rs",
+    "crates/adapters/stretch-ffi/src/raw.rs",
+    "crates/adapters/stretch-ffi/tests/no_c_allocations.rs",
+    "crates/adapters/stretch-ffi/tests/planar.rs",
+    "xtask/src/arch.rs",
+    "xtask/src/lints.rs",
+    "xtask/src/main.rs",
+    "xtask/src/unsafe_scan.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 36,
+    "cache_creation_tokens": 19617,
+    "cache_read_tokens": 2308306,
+    "output_tokens": 6580,
+    "api_call_count": 14,
+    "subagent_tokens": {
+      "input_tokens": 84,
+      "cache_creation_tokens": 232832,
+      "cache_read_tokens": 3095268,
+      "output_tokens": 746,
+      "api_call_count": 41
+    }
+  }
+}
