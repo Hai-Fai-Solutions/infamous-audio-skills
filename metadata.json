@@ -1,0 +1,36 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5MKFBFX11RFB0WT6A8683BY",
+  "strategy": "manual-commit",
+  "branch": "feat/live-warp-task-07",
+  "checkpoints_count": 8,
+  "files_touched": [
+    "crates/beat-smoothing/src/lib.rs",
+    "crates/beat-smoothing/src/savgol.rs",
+    "crates/beat-smoothing/tests/suite.rs",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-07-savitzky-golay.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 52,
+    "cache_creation_tokens": 41046,
+    "cache_read_tokens": 4910122,
+    "output_tokens": 14307,
+    "api_call_count": 20,
+    "subagent_tokens": {
+      "input_tokens": 252,
+      "cache_creation_tokens": 756318,
+      "cache_read_tokens": 10583081,
+      "output_tokens": 1912,
+      "api_call_count": 122
+    }
+  }
+}
