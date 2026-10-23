@@ -369,3 +369,14 @@ renames and window-resize checks could not be exercised by hand; they rest on th
 headless/gui-harness suites. Two incidental pre-existing observations: the opened
 project is marked dirty ("Song *") without any edit, and both the unsaved-changes
 dialog and the autosave-recovery dialog are mouse-only (no Escape binding).
+
+> **Review note (round 12)** — `EditorState::note_event`'s `Event::ProjectClosed` arm
+> (close the open gesture when the project goes away) has **no production caller**:
+> the window only calls `note_event` for `Event::RegionAdded` (the create-drag chain in
+> `Root`'s `TimelineEvent` handler), and no code pumps the application's other events
+> into the editor state — a project closed mid-drag therefore still leaves
+> `in_gesture`/`creating` behind, exactly the leak the arm was written for. Recorded
+> rather than wired: forwarding the pumped `AppEvent`s into `note_event` is a window
+> plumbing change (the pump discards events after applying them) that deserves its own
+> task with its own test; the arm itself is exercised headlessly by
+> `a_closed_project_forgets_the_open_gesture`.

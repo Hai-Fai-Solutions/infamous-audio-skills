@@ -364,3 +364,13 @@ git commit -m "feat(desktop): the region strip, region export dialog and stem re
 > hand-edited region) is an application-layer decision this dialog does not touch: the repetitions
 > are bounded to 1…16 here and clamped again by the application at command time; rejecting an
 > overflowing span at command time remains Task 9's open decision.
+
+> **Review note (round 12)** — A rename that is **mid-edit is silently reset** by any
+> lane-list change: the rows are rebuilt from the model (`Binding` over `signals.lanes`),
+> so when a peaks job finishes or a mute/solo toggle rebuilds the row, the open
+> `TextField` is destroyed and the label with the *model's* name appears in its place —
+> the characters typed so far are lost and the edit ends without a commit. The
+> round-12 fix (`focus_open_field` + `Root::release_stale_text_focus`) makes the
+> aftermath safe (the keyboard is released, no shortcut stays suspended), but keeping
+> an in-flight edit alive across a rebuild — e.g. a lane-row key that reuses the open
+> field — is deliberately not part of round 12 and is recorded here as a follow-up.

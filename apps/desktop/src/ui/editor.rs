@@ -163,11 +163,25 @@ fn vertical_step(dy: f32, inner: f64, outer: f64, scale: f64) -> Option<f32> {
     (negative > 0.0).then(|| (-f64::from(dy) * f64::from(NOTCH_PX) * scale / negative) as f32)
 }
 
+/// Emitted upward by a grip when it is grabbed: the lanes area takes the drag from
+/// here (see [`LaneGrip`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct GripGrab;
+
 /// The lanes inside the scroll view: one row per stem, the wheel, and the width the
 /// ruler and the playhead follow.
 struct LaneArea {
     /// The scroll view the lanes live in, for the vertical wheel's arithmetic.
     container: Rc<Cell<Entity>>,
+    /// The height all lanes share, for the grip drag's start point.
+    lane_px: Signal<f32>,
+    /// The grip drag in progress as `(lane_px at the grab, cursor y in physical px)`;
+    /// `None` while no drag is open. The grip itself is rebuilt mid-drag (a height
+    /// change rebuilds the rows), so the drag — anchor *and* capture — lives here, on
+    /// the area the rebuild never touches (round-12 review: a drag held by the grip
+    /// died after one step, because Vizia clears the capture when the captured entity
+    /// is removed).
+    grip: Cell<Option<(f32, f32)>>,
 }
 
 impl LaneArea {
@@ -178,30 +192,34 @@ impl LaneArea {
         signals: Signals,
         renaming: Signal<Option<StemId>>,
     ) -> Handle<'_, Self> {
-        Self { container }
-            .build(cx, move |cx| {
-                // The rows are rebuilt when the lanes change **or** when their height
-                // changes, so the two bindings nest (this vizia rev cannot zip two
-                // signals into one binding).
-                Binding::new(cx, signals.lane_px, move |cx| {
-                    Binding::new(cx, signals.lanes, move |cx| {
-                        let lane_px = signals.lane_px.get();
-                        for lane in signals.lanes.get() {
-                            lane_row(cx, lane, lane_px, signals, renaming);
-                        }
-                    });
+        Self {
+            container,
+            lane_px: signals.lane_px,
+            grip: Cell::new(None),
+        }
+        .build(cx, move |cx| {
+            // The rows are rebuilt when the lanes change **or** when their height
+            // changes, so the two bindings nest (this vizia rev cannot zip two
+            // signals into one binding).
+            Binding::new(cx, signals.lane_px, move |cx| {
+                Binding::new(cx, signals.lanes, move |cx| {
+                    let lane_px = signals.lane_px.get();
+                    for lane in signals.lanes.get() {
+                        lane_row(cx, lane, lane_px, signals, renaming);
+                    }
                 });
-            })
-            .class("lane-area")
-            // The waveform column's width is the lanes area's width minus the name column:
-            // it becomes the viewport's width, so the ruler and the playhead line up with
-            // the waveforms. The headless harness runs no layout, so a real window is the
-            // only place this fires; the message itself is a one-liner.
-            .on_geo_changed(move |cx, _| {
-                let logical = f64::from(cx.bounds().w) / f64::from(cx.scale_factor());
-                let width = (logical - f64::from(LANE_NAME_PX)).max(1.0);
-                cx.emit(ShellEvent::Editor(EditorMsg::Width(width as f32)));
-            })
+            });
+        })
+        .class("lane-area")
+        // The waveform column's width is the lanes area's width minus the name column:
+        // it becomes the viewport's width, so the ruler and the playhead line up with
+        // the waveforms. The headless harness runs no layout, so a real window is the
+        // only place this fires; the message itself is a one-liner.
+        .on_geo_changed(move |cx, _| {
+            let logical = f64::from(cx.bounds().w) / f64::from(cx.scale_factor());
+            let width = (logical - f64::from(LANE_NAME_PX)).max(1.0);
+            cx.emit(ShellEvent::Editor(EditorMsg::Width(width as f32)));
+        })
     }
 }
 
@@ -211,46 +229,75 @@ impl View for LaneArea {
     }
 
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
-        event.map(|window_event: &WindowEvent, meta| {
-            let WindowEvent::MouseScroll(dx, dy) = window_event else {
-                return;
-            };
-            let ctrl_or_cmd = if cfg!(target_os = "macos") {
-                cx.modifiers().logo()
-            } else {
-                cx.modifiers().ctrl()
-            };
-            let shift = cx.modifiers().shift();
-            let scale = f64::from(cx.scale_factor());
-            // The timeline starts after the lane names: the lanes area itself begins
-            // at the name column's left edge, so the pointer's timeline x is its x
-            // inside the area minus the name column.
-            let at_px = (f64::from(cx.mouse().cursor_x - cx.bounds().x) / scale
-                - f64::from(LANE_NAME_PX)) as f32;
-            match wheel_action(*dx, *dy, ctrl_or_cmd, shift, at_px) {
-                crate::editor::WheelAction::PassOn => {
-                    // The lanes' own vertical scroll. Vizia's scroll view swaps the
-                    // axes of a shifted wheel ("scroll the other way"), which over a
-                    // region with no sideways overflow does nothing at all — so the
-                    // scroll is passed on in the dialect the scroll view understands:
-                    // a progress step of its own `ScrollY`, one notch the 60 px the
-                    // headless rule allots it.
-                    let inner = f64::from(cx.bounds().h);
-                    let outer = f64::from(cx.cache.get_bounds(self.container.get()).h);
-                    if let Some(progress) = vertical_step(*dy, inner, outer, scale) {
-                        cx.emit(ScrollEvent::ScrollY(progress));
-                    }
-                    meta.consume();
+        // A grip was grabbed: the area takes the drag over, because the grip itself
+        // does not survive the first step (see [`GripGrab`]). The capture goes to the
+        // area too, so the later moves reach the drag wherever the pointer goes.
+        event.map(|_: &GripGrab, _| {
+            self.grip
+                .set(Some((self.lane_px.get(), cx.mouse().cursor_y)));
+            cx.capture();
+        });
+        event.map(|window_event: &WindowEvent, meta| match window_event {
+            WindowEvent::MouseMove(..) if self.grip.get().is_some() => {
+                // A release the drag never got ends it (the same recovery rule the
+                // dial and the ruler follow).
+                if cx.mouse().left.state != MouseButtonState::Pressed {
+                    self.grip.set(None);
+                    cx.release();
+                    return;
                 }
-                _ => {
-                    cx.emit(ShellEvent::Editor(EditorMsg::Wheel {
-                        dx: *dx,
-                        dy: *dy,
-                        at_px,
-                    }));
-                    meta.consume();
+                let Some((at_px, at_y)) = self.grip.get() else {
+                    return;
+                };
+                let scale = f64::from(cx.scale_factor());
+                let dragged = (cx.mouse().cursor_y - at_y) / scale as f32;
+                cx.emit(ShellEvent::Editor(EditorMsg::Lane(LaneHeight::Custom(
+                    at_px + dragged,
+                ))));
+            }
+            WindowEvent::MouseUp(MouseButton::Left) if self.grip.get().is_some() => {
+                self.grip.set(None);
+                cx.release();
+            }
+            WindowEvent::MouseScroll(dx, dy) => {
+                let ctrl_or_cmd = if cfg!(target_os = "macos") {
+                    cx.modifiers().logo()
+                } else {
+                    cx.modifiers().ctrl()
+                };
+                let shift = cx.modifiers().shift();
+                let scale = f64::from(cx.scale_factor());
+                // The timeline starts after the lane names: the lanes area itself begins
+                // at the name column's left edge, so the pointer's timeline x is its x
+                // inside the area minus the name column.
+                let at_px = (f64::from(cx.mouse().cursor_x - cx.bounds().x) / scale
+                    - f64::from(LANE_NAME_PX)) as f32;
+                match wheel_action(*dx, *dy, ctrl_or_cmd, shift, at_px) {
+                    crate::editor::WheelAction::PassOn => {
+                        // The lanes' own vertical scroll. Vizia's scroll view swaps the
+                        // axes of a shifted wheel ("scroll the other way"), which over a
+                        // region with no sideways overflow does nothing at all — so the
+                        // scroll is passed on in the dialect the scroll view understands:
+                        // a progress step of its own `ScrollY`, one notch the 60 px the
+                        // headless rule allots it.
+                        let inner = f64::from(cx.bounds().h);
+                        let outer = f64::from(cx.cache.get_bounds(self.container.get()).h);
+                        if let Some(progress) = vertical_step(*dy, inner, outer, scale) {
+                            cx.emit(ScrollEvent::ScrollY(progress));
+                        }
+                        meta.consume();
+                    }
+                    _ => {
+                        cx.emit(ShellEvent::Editor(EditorMsg::Wheel {
+                            dx: *dx,
+                            dy: *dy,
+                            at_px,
+                        }));
+                        meta.consume();
+                    }
                 }
             }
+            _ => {}
         });
     }
 }
@@ -284,7 +331,7 @@ fn lane_row(
             });
         })
         .class("lane");
-        LaneGrip::new(cx, signals.lane_px).class("lane-grip");
+        LaneGrip::new(cx).class("lane-grip");
     })
     .height(Pixels(lane_px))
     .class("lane-row");
@@ -304,10 +351,18 @@ fn lane_name(
     Binding::new(cx, renaming, move |cx| {
         if renaming.get() == Some(stem) {
             let value = Signal::new(name.clone());
-            TextField::new(cx, value, 64)
+            let opened = TextField::new(cx, value, 64)
                 .class("lane-rename")
                 .on_commit(rename_commit(renaming, stem))
-                .on_cancel(move |_| renaming.set(None));
+                .on_cancel(move |_| renaming.set(None))
+                .entity();
+            // The field that is open is the field the next keystroke goes to: it takes
+            // the keyboard the moment the double-click opens it (round-12 review: while
+            // the field opened unfocused, the selection was still set — the first Space
+            // played the song and the first Delete removed a region with the rename box
+            // visibly open, and the characters typed before the click into the box were
+            // lost).
+            focus_open_field(cx, opened);
         } else {
             let mut label = Label::new(cx, label_name.clone()).class("lane-name");
             if !audible {
@@ -320,23 +375,35 @@ fn lane_name(
     });
 }
 
-/// The lane's bottom edge: a 4 px grip whose drag sets every lane's height (spec
-/// section 6: "drag on a lane's bottom edge → `LaneHeight::Custom(px)` for all lanes").
-struct LaneGrip {
-    /// The height all lanes share: the drag's start point.
-    lane_px: Signal<f32>,
-    /// The drag's anchor as `(height at the grab, cursor y in physical px)`; `None`
-    /// while no drag is open. The grip itself is rebuilt mid-drag (a height change
-    /// rebuilds the rows), so the anchor lives in a signal shared by the whole panel
-    /// and not in the view.
-    anchor: Signal<Option<(f32, f32)>>,
+/// Hands the keyboard to a field that just opened: the same move
+/// [`infamous_ui_kit::gui::TextField`] makes for a click on its own frame — the inner
+/// box focused (invisibly: the gesture opened the field, so there is no focus ring to
+/// show) and editing from the first keystroke.
+fn focus_open_field(cx: &mut Context, field: Entity) {
+    let Some(box_entity) = EventContext::new_with_current(cx, field).nth_child(0) else {
+        return;
+    };
+    cx.with_current(box_entity, |cx| {
+        cx.focus_with_visibility(false);
+        cx.emit(TextEvent::StartEdit);
+    });
 }
 
+/// The lane's bottom edge: a 4 px grip that starts the drag setting every lane's
+/// height (spec section 6: "drag on a lane's bottom edge → `LaneHeight::Custom(px)`
+/// for all lanes").
+///
+/// The drag itself belongs to the [`LaneArea`]: the grip is rebuilt mid-drag (a
+/// height change rebuilds the rows), and Vizia clears the capture when the captured
+/// entity is removed — a drag held by the grip itself froze after one step
+/// (round-12 review). So the press only announces the grab; the area anchors, moves
+/// and releases it.
+struct LaneGrip;
+
 impl LaneGrip {
-    /// The grip at the bottom of every lane, driving the shared `lane_px`.
-    fn new(cx: &mut Context, lane_px: Signal<f32>) -> Handle<'_, Self> {
-        let anchor = Signal::new(None);
-        Self { lane_px, anchor }.build(cx, |_| {})
+    /// The grip at the bottom of every lane.
+    fn new(cx: &mut Context) -> Handle<'_, Self> {
+        Self.build(cx, |_| {})
     }
 }
 
@@ -346,33 +413,13 @@ impl View for LaneGrip {
     }
 
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
-        event.map(|window_event: &WindowEvent, meta| match window_event {
-            WindowEvent::MouseDown(MouseButton::Left) if meta.target == cx.current() => {
-                self.anchor
-                    .set(Some((self.lane_px.get(), cx.mouse().cursor_y)));
-                cx.capture();
+        event.map(|window_event: &WindowEvent, meta| {
+            if matches!(window_event, WindowEvent::MouseDown(MouseButton::Left))
+                && meta.target == cx.current()
+            {
+                cx.emit(GripGrab);
+                meta.consume();
             }
-            WindowEvent::MouseMove(..) if self.anchor.get().is_some() => {
-                // A release the grip never got ends the drag (the same recovery rule
-                // the dial and the ruler follow).
-                if cx.mouse().left.state != MouseButtonState::Pressed {
-                    self.anchor.set(None);
-                    cx.release();
-                    return;
-                }
-                let Some((at_px, at_y)) = self.anchor.get() else {
-                    return;
-                };
-                let scale = f64::from(cx.scale_factor());
-                let dragged = (cx.mouse().cursor_y - at_y) / scale as f32;
-                let px = at_px + dragged;
-                cx.emit(ShellEvent::Editor(EditorMsg::Lane(LaneHeight::Custom(px))));
-            }
-            WindowEvent::MouseUp(MouseButton::Left) if self.anchor.get().is_some() => {
-                self.anchor.set(None);
-                cx.release();
-            }
-            _ => {}
         });
     }
 }
@@ -654,13 +701,17 @@ mod tests {
         );
     }
 
-    /// **A double-click on a lane's name opens the rename field** (spec section 6:
-    /// "lane header | double-click name | `TextField` → `RenameStem`") and the click
-    /// hands the keyboard to the field's text box. The commit cycle of the field
-    /// itself is the ui-kit's own contract (its `text_field` suite); the commit below
-    /// pins the editor's half — the production commit closure.
+    /// **A double-click on a lane's name opens the rename field and hands it the
+    /// keyboard** (spec section 6: "lane header | double-click name | `TextField` →
+    /// `RenameStem`"): the field that is open is the field the next keystroke goes to,
+    /// so the first Space types instead of playing and the first Delete deletes a
+    /// character instead of the region (round-12 review: the field used to open
+    /// unfocused and needed a third click). The commit cycle of the field itself is
+    /// the ui-kit's own contract (its `text_field` suite); the rename the commit
+    /// sends through the Root is `ui::mod::gui_tests::a_rename_committed_with_enter_
+    /// gives_the_shortcuts_back`.
     #[test]
-    fn a_lane_name_double_click_opens_the_rename_field() {
+    fn a_lane_name_double_click_opens_the_rename_field_focused() {
         let root = tempfile::tempdir().unwrap();
         let mut harness = shell();
         let (panel, _, seen) = editor(&mut harness, root.path(), lanes(1));
@@ -672,15 +723,13 @@ mod tests {
         harness.click_at(60.0, 50.0);
         let fields = with_class(&mut harness, panel, "lane-rename");
         assert_eq!(fields.len(), 1, "the double-click opened the rename field");
-        harness.set_bounds(fields[0], BoundingBox::from_min_max(0.0, 26.0, 120.0, 90.0));
-        harness.click_at(10.0, 40.0);
         let focused = EventContext::new_with_current(harness.cx(), Entity::root()).focused();
         let box_entity = EventContext::new_with_current(harness.cx(), fields[0])
             .nth_child(0)
             .expect("the field builds its text box");
         assert_eq!(
             focused, box_entity,
-            "the click moved the keyboard focus to the field's box"
+            "the field that opened has the keyboard: no third click is needed"
         );
         assert!(
             seen.borrow().is_empty(),
@@ -737,7 +786,8 @@ mod tests {
     }
 
     /// **Esc closes the rename field without renaming** — the cancel callback is the
-    /// ui-kit's own edge this task added for exactly this gesture.
+    /// ui-kit's own edge this task added for exactly this gesture. The field has the
+    /// keyboard from the moment it opens, so Esc works before any click.
     #[test]
     fn escape_closes_the_rename_field_without_a_command() {
         let root = tempfile::tempdir().unwrap();
@@ -750,8 +800,6 @@ mod tests {
         harness.click_at(60.0, 50.0);
         let fields = with_class(&mut harness, panel, "lane-rename");
         assert_eq!(fields.len(), 1);
-        harness.set_bounds(fields[0], BoundingBox::from_min_max(0.0, 26.0, 120.0, 90.0));
-        harness.click_at(10.0, 40.0);
         harness.route(WindowEvent::KeyDown(Code::Escape, None));
         harness.sync();
         assert!(
@@ -806,6 +854,65 @@ mod tests {
             count,
             "after the release the grip asks for nothing"
         );
+    }
+
+    /// **The lane grip's drag survives a rebuild of the rows** (round-12 review): the
+    /// first step asks for a height, the heartbeat writes it ≤ 33 ms later, the rows
+    /// rebuild and the grip the drag started on is removed — Vizia clears the capture
+    /// with it (`context/mod.rs`), so a drag held by the grip froze after one step.
+    /// The drag therefore lives on the lanes area, which the rebuild never touches.
+    /// The harness runs no heartbeat, so the test writes the height itself between
+    /// the two moves — exactly what the heartbeat would do.
+    #[test]
+    fn the_lane_grip_drag_survives_a_rebuild_of_the_rows() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = shell();
+        let (panel, signals, seen) = editor(&mut harness, root.path(), lanes(2));
+
+        let grips = with_class(&mut harness, panel, "lane-grip");
+        assert_eq!(grips.len(), 2, "every lane has its grip");
+        harness.set_bounds(
+            grips[0],
+            BoundingBox::from_min_max(120.0, 86.0, 920.0, 90.0),
+        );
+
+        harness.press_at(400.0, 88.0);
+        harness.move_to(400.0, 150.0);
+        assert_eq!(
+            seen.borrow().last().cloned(),
+            Some(ShellEvent::Editor(EditorMsg::Lane(LaneHeight::Custom(
+                64.0 + (150.0 - 88.0)
+            )))),
+            "the first step: the height grew by the drag"
+        );
+
+        // The heartbeat writes the height the drag asked for: the rows rebuild and
+        // the grip the drag started on is gone. A real window lays the rebuilt rows
+        // out again, so the rebuilt grip gets bounds of its own.
+        signals.lane_px.set(64.0 + (150.0 - 88.0));
+        harness.sync();
+        let rebuilt = with_class(&mut harness, panel, "lane-grip");
+        assert_eq!(rebuilt.len(), 2, "the rows rebuilt");
+        assert!(
+            !rebuilt.contains(&grips[0]),
+            "the grip the drag started on was removed with its row"
+        );
+        harness.set_bounds(
+            rebuilt[0],
+            BoundingBox::from_min_max(120.0, 148.0, 920.0, 152.0),
+        );
+
+        // The drag keeps stepping from where the grab started: the rebuild took
+        // neither the anchor nor the capture with it.
+        harness.move_to(400.0, 200.0);
+        assert_eq!(
+            seen.borrow().last().cloned(),
+            Some(ShellEvent::Editor(EditorMsg::Lane(LaneHeight::Custom(
+                64.0 + (200.0 - 88.0)
+            )))),
+            "the drag continues after the rows rebuilt, measured from the original grab"
+        );
+        harness.release();
     }
 
     /// **The region strip builds in the editor panel, below the lanes** (spec

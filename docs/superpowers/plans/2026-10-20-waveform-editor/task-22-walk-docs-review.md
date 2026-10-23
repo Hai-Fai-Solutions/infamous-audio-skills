@@ -201,3 +201,13 @@ mise run desktop-headless
 git add -A ARCHITECTURE.md README.md docs apps/desktop/tests scripts
 git commit -m "docs(waveform-editor): architecture notes, user guide and the sub-project 5 review"
 ```
+
+- **Review note (round 12):** spec §6 says "`anywhere | wheel": scroll/zoom the
+  timeline", but only `LaneArea` handles `MouseScroll` — a wheel over the ruler, the
+  region bar, the editor header or the blank space below a short lane list does nothing
+  (the lanes area consumes its own wheels, including the vertical pass-on). Decision:
+  the implemented behaviour is **the timeline area only**, not literally "anywhere" —
+  recorded here as a spec reconciliation for Step 3's docs pass; a panel-level fallback
+  for unconsumed wheels is a possible follow-up, but a wheel over the region strip's own
+  controls must never become a timeline scroll, so the fallback needs a target
+  allow-list rather than a blanket panel handler.

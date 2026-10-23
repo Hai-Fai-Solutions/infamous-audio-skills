@@ -1614,6 +1614,11 @@ mod gui_tests {
         signals
     }
 
+    /// Every entity in the subtree of `entity` that carries `class`.
+    fn with_class(harness: &mut Harness, entity: Entity, class: &str) -> Vec<Entity> {
+        EventContext::new_with_current(harness.cx(), entity).get_entities_by_class(class)
+    }
+
     /// **A cancelled drag through the Root's `TimelineEvent` handler records no undo
     /// step** (round-10 review note): the two halves — `TimelineEvent → [BeginGesture,
     /// CancelGesture]` in `editor.rs` and the history side in the application — are
@@ -1777,6 +1782,182 @@ mod gui_tests {
             ui.with_model(|model| model.regions.len()),
             0,
             "Delete removes the selected region once the field is gone"
+        );
+    }
+
+    /// **A rename committed with Enter through the real Root gives every shortcut
+    /// back** (round-12 review): the field takes the keyboard the moment the
+    /// double-click opens it
+    /// (`editor::tests::a_lane_name_double_click_opens_the_rename_field_focused`), so
+    /// Space and Delete stand down; the commit destroys the focused field, which
+    /// never reports focus loss — the root itself releases the suspension when it
+    /// sees the keyboard on an entity that is not the field that claimed it, and
+    /// Delete removes the selected region again. (The headless half is
+    /// `shortcuts::tests::taking_the_focused_field_away_releases_the_shortcuts`.)
+    #[test]
+    fn a_rename_committed_with_enter_gives_the_shortcuts_back() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = app(root.path());
+        let projects = root.path().join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        assert!(ui.send(Command::NewProject {
+            name: infamous_domain::ProjectName::new("Song").unwrap(),
+            parent: projects,
+            sample_rate: infamous_units::SampleRate(48_000),
+        }));
+        let signals = rooted(&mut harness, &ui);
+        // A region with the selection, so Delete has something to remove.
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureBegin);
+        harness.send(
+            Entity::root(),
+            gui::TimelineEvent::RegionDrag(infamous_ui_kit::timeline::DragOutcome::Create {
+                start: 0,
+                end: 24_000,
+            }),
+        );
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureEnd);
+        assert_eq!(ui.with_model(|model| model.regions.len()), 1);
+        // One lane to rename: the panel is the real one, over the root's own signals.
+        signals.lanes.set(vec![crate::editor::LaneView {
+            stem: StemId(1),
+            name: "stem 0".to_owned(),
+            audible: true,
+            wave: crate::editor::LaneWave::Preparing,
+        }]);
+        let panel = editor::build(harness.cx(), signals, ui.clone()).entity();
+
+        // The double-click opens the rename field and hands it the keyboard.
+        let name = with_class(&mut harness, panel, "lane-name");
+        assert_eq!(name.len(), 1, "the lane shows its name as a label");
+        harness.set_bounds(name[0], BoundingBox::from_min_max(0.0, 26.0, 120.0, 90.0));
+        harness.click_at(60.0, 50.0);
+        harness.click_at(60.0, 50.0);
+        assert_eq!(
+            with_class(&mut harness, panel, "lane-rename").len(),
+            1,
+            "the double-click opened the rename field"
+        );
+        assert!(
+            ui.with_model(|model| model.text_focus),
+            "the field that opened has the keyboard: the shortcuts stand down"
+        );
+
+        // Delete belongs to the field: it must not remove the region.
+        harness.send(Entity::root(), WindowEvent::KeyDown(Code::Delete, None));
+        assert_eq!(
+            ui.with_model(|model| model.regions.len()),
+            1,
+            "Delete while renaming must not remove the region"
+        );
+
+        // The commit: the field closes and the rename goes out.
+        harness.route(WindowEvent::CharInput('X'));
+        harness.route(WindowEvent::KeyDown(Code::Enter, None));
+        harness.sync();
+        assert!(
+            with_class(&mut harness, panel, "lane-rename").is_empty(),
+            "the commit closed the field"
+        );
+
+        // The field that had the keyboard is gone and never reported the loss: the
+        // next event through the root releases the suspension, and chords act again.
+        harness.send(Entity::root(), WindowEvent::MouseMove(0.0, 0.0));
+        assert!(
+            !ui.with_model(|model| model.text_focus),
+            "the field that had the keyboard is gone: the suspension ends with it"
+        );
+        harness.send(Entity::root(), WindowEvent::KeyDown(Code::Delete, None));
+        assert_eq!(
+            ui.with_model(|model| model.regions.len()),
+            0,
+            "Delete removes the selected region once the rename is committed"
+        );
+    }
+
+    /// **The editor messages reach the viewport and the transport through the Root**
+    /// (round-12 review): the panel only emits `ShellEvent::Editor(EditorMsg)` — the
+    /// wheel carries the modifiers the root reads (Ctrl zooms, plain scrolls), the
+    /// waveform click becomes a seek through the viewport the root's editor state
+    /// holds — and without this test the two halves of that chain were never glued
+    /// (the same hole round 10 condemned for the `TimelineEvent` chain). The panel's
+    /// own half is
+    /// `editor::tests::the_wheel_scrolls_the_timeline_and_the_shifted_wheel_scrolls_the_lanes`.
+    #[test]
+    fn the_editor_messages_reach_the_viewport_and_the_transport_through_the_root() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = app(root.path());
+        let projects = root.path().join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        assert!(ui.send(Command::NewProject {
+            name: infamous_domain::ProjectName::new("Song").unwrap(),
+            parent: projects,
+            sample_rate: infamous_units::SampleRate(48_000),
+        }));
+        let _signals = rooted(&mut harness, &ui);
+
+        // A timeline the viewport can move: fitted to 480 000 frames over 800 px, so
+        // one pixel is 600 frames and a zoom leaves room to scroll.
+        {
+            let mut editor = ui.editor();
+            editor.viewport.set_total(480_000);
+            editor.viewport.set_width(800.0);
+            editor.viewport.fit();
+        }
+        assert_eq!(ui.editor().viewport.frames_per_px(), 600.0);
+
+        // A Ctrl notch zooms instead of scrolling — the root reads the modifiers and
+        // zooms around the pointer (400 px into the timeline).
+        *harness.backend.modifiers() = Modifiers::CTRL;
+        harness.send(
+            Entity::root(),
+            ShellEvent::Editor(editor::EditorMsg::Wheel {
+                dx: 0.0,
+                dy: 1.0,
+                at_px: 400.0,
+            }),
+        );
+        *harness.backend.modifiers() = Modifiers::empty();
+        {
+            let viewport = ui.editor().viewport;
+            assert_eq!(
+                viewport.frames_per_px(),
+                600.0 / 1.25,
+                "the Ctrl notch zoomed in by one step"
+            );
+            assert_eq!(
+                viewport.start(),
+                240_000.0 - 400.0 * (600.0 / 1.25),
+                "the zoom kept the pointer's frame at the pointer"
+            );
+        }
+
+        // A plain notch scrolls the timeline by one notch (60 px) at the pointer.
+        harness.send(
+            Entity::root(),
+            ShellEvent::Editor(editor::EditorMsg::Wheel {
+                dx: 0.0,
+                dy: -1.0,
+                at_px: 400.0,
+            }),
+        );
+        assert_eq!(
+            ui.editor().viewport.start(),
+            48_000.0 + 60.0 * 480.0,
+            "one notch scrolls 60 px of timeline"
+        );
+
+        // A click on a waveform becomes a seek at the frame the viewport maps the px
+        // to — and the transport goes there.
+        harness.send(
+            Entity::root(),
+            ShellEvent::Editor(editor::EditorMsg::SeekAt(380.0)),
+        );
+        assert_eq!(
+            ui.with_model(|model| model.transport.position),
+            FrameCount(ui.editor().viewport.frame_at(380.0)),
+            "the click's pixel became a seek through the viewport"
         );
     }
 }

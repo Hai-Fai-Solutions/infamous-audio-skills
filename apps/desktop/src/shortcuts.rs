@@ -244,6 +244,7 @@ mod tests {
             ctrl(KeyName::S),
             ctrl(KeyName::N),
             ctrl(KeyName::Comma),
+            plain(KeyName::Delete),
         ] {
             assert_eq!(
                 action_for(chord, &m),
