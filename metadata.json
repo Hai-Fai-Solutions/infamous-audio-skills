@@ -1,0 +1,42 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5MGZJTPDBJ27HJSVT5YJKWT",
+  "strategy": "manual-commit",
+  "branch": "feat/live-warp-task-03",
+  "checkpoints_count": 6,
+  "files_touched": [
+    "Cargo.lock",
+    "Cargo.toml",
+    "crates/beat-smoothing/Cargo.toml",
+    "crates/beat-smoothing/src/calibrate.rs",
+    "crates/beat-smoothing/src/every_beat.rs",
+    "crates/beat-smoothing/src/lib.rs",
+    "crates/beat-smoothing/src/moving_line.rs",
+    "crates/beat-smoothing/tests/common/mod.rs",
+    "crates/beat-smoothing/tests/suite.rs",
+    "xtask/src/arch.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 6,
+    "cache_creation_tokens": 1607,
+    "cache_read_tokens": 456783,
+    "output_tokens": 1311,
+    "api_call_count": 2,
+    "subagent_tokens": {
+      "input_tokens": 8,
+      "cache_creation_tokens": 7225,
+      "cache_read_tokens": 297580,
+      "output_tokens": 74,
+      "api_call_count": 4
+    }
+  }
+}
