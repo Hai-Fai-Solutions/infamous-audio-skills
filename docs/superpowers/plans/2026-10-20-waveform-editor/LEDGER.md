@@ -14,29 +14,29 @@ table (task, status, commit, note); the table is the initial state only.
 
 | Task | Round | Status | Commit | Note |
 |---|---|---|---|---|
-| 0 | 1 | pending | | |
-| 1 | 2 | pending | | |
-| 3 | 2 | pending | | |
-| 8 | 2 | pending | | |
-| 14 | 2 | pending | | |
-| 2 | 3 | pending | | |
-| 4 | 3 | pending | | |
-| 15 | 3 | pending | | |
-| 17 | 3 | pending | | |
-| 5 | 4 | pending | | |
-| 11 | 4 | pending | | |
-| 16 | 4 | pending | | |
-| 6 | 5 | pending | | |
-| 7 | 6 | pending | | |
-| 9 | 7 | pending | | |
-| 12 | 7 | pending | | |
-| 10 | 8 | pending | | |
-| 13 | 9 | pending | | |
-| 18 | 10 | pending | | |
-| 19 | 11 | pending | | |
-| 20 | 12 | pending | | |
-| 21 | 13 | pending | | |
-| 22 | 14 | pending | | |
+| 0 | 1 | done |
+| 1 | 2 | done |
+| 3 | 2 | done |
+| 8 | 2 | done |
+| 14 | 2 | done |
+| 2 | 3 | done |
+| 4 | 3 | done |
+| 15 | 3 | done |
+| 17 | 3 | done |
+| 5 | 4 | done |
+| 11 | 4 | done |
+| 16 | 4 | done |
+| 6 | 5 | done |
+| 7 | 6 | done |
+| 9 | 7 | done |
+| 12 | 7 | done |
+| 10 | 8 | done |
+| 13 | 9 | done |
+| 18 | 10 | done |
+| 19 | 11 | done |
+| 20 | 12 | done |
+| 21 | 13 | pending |
+| 22 | 14 | pending |
 
 ## Log
 
