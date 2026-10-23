@@ -97,7 +97,9 @@ rebuilt in the background the next time the project opens.
 export with repetitions, save/reopen — is driven through the real adapters by the headless
 walk test `a_region_is_marked_looped_exported_and_survives_a_reopen`
 (`apps/desktop/tests/headless.rs`); the gesture wiring is covered by the `gui-tests`
-suites; and the window itself was looked at on a live Wayland session in both themes. No
+suites; and the window itself was looked at on a live Wayland session in both themes
+(Tasks 19–21) and re-checked once in Task 22 — Editor tab the default, clean exit on
+Wayland, dark theme. No
 pointer-injection tool exists in the review environment, so no manual click-through of the
 drags happened — what a hand could not click was verified through those test suites.)*
 
