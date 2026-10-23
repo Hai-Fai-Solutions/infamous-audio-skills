@@ -35,7 +35,7 @@ table (task, status, commit, note); the table is the initial state only.
 | 18 | 10 | done |
 | 19 | 11 | done |
 | 20 | 12 | done |
-| 21 | 13 | pending |
+| 21 | 13 | done |
 | 22 | 14 | pending |
 
 ## Log
