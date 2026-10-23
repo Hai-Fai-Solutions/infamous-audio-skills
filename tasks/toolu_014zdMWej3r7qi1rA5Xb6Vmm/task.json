@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_014zdMWej3r7qi1rA5Xb6Vmm",
+  "agent_id": "a5c7155126c1c3098",
+  "task_description": "Opus review Task 5",
+  "token_usage": {
+    "input_tokens": 74,
+    "cache_creation_tokens": 113294,
+    "cache_read_tokens": 3432376,
+    "output_tokens": 437,
+    "api_call_count": 37
+  },
+  "started_at": "2026-10-23T16:44:48.548333982+02:00",
+  "completed_at": "2026-10-23T16:54:09.250406119+02:00"
+}
