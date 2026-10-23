@@ -1,0 +1,36 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5MNPCWDD77MHDTKFWG72CEC",
+  "strategy": "manual-commit",
+  "branch": "feat/live-warp-task-06",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/beat-smoothing/src/lowess.rs",
+    "crates/beat-smoothing/tests/lowess_tempo.rs",
+    "docs/superpowers/plans/2026-10-21-live-warp/task-06-lowess.md",
+    "docs/superpowers/specs/2026-10-21-live-warp-design.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 16,
+    "cache_creation_tokens": 12209,
+    "cache_read_tokens": 2068502,
+    "output_tokens": 4496,
+    "api_call_count": 6,
+    "subagent_tokens": {
+      "input_tokens": 88,
+      "cache_creation_tokens": 247720,
+      "cache_read_tokens": 5184732,
+      "output_tokens": 373,
+      "api_call_count": 43
+    }
+  }
+}
