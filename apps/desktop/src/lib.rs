@@ -28,6 +28,7 @@ pub mod paths;
 pub mod plugin_rows;
 pub mod pump;
 pub mod rack;
+pub mod region_strip;
 pub mod settings_draft;
 pub mod shortcuts;
 pub mod transport;

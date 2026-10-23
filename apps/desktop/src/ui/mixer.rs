@@ -17,7 +17,9 @@ use std::rc::Rc;
 use infamous_application::Command;
 use infamous_domain::StemId;
 use infamous_ui_kit::binding::BindingFailure;
-use infamous_ui_kit::gui::{self, Dial, Meter, SliderSignals, SliderTrack, Toggle};
+use infamous_ui_kit::gui::{
+    self, Dial, Meter, SliderSignals, SliderTrack, TextField, TextFieldModifiers, Toggle,
+};
 use infamous_ui_kit::input::{Controller, ErrorHandler, SliderModel};
 use infamous_ui_kit::model::MeterKind;
 use vizia::prelude::*;
@@ -31,6 +33,7 @@ use crate::shortcuts::UiAction;
 
 use super::ShellEvent;
 use super::state::{Signals, Ui};
+use super::widgets::rename_commit;
 
 /// Builds the mixer panel.
 ///
@@ -39,6 +42,9 @@ use super::state::{Signals, Ui};
 /// stem the user cannot mix. The master strip stands beside that region, so it is always
 /// in sight.
 pub fn build(cx: &mut Context, signals: Signals, ui: Ui) -> Handle<'_, VStack> {
+    // Which stem's strip name is being renamed (double-click), if any — one signal
+    // for the whole mixer, exactly like the lane headers' own.
+    let renaming: Signal<Option<StemId>> = Signal::new(None);
     gui::panel(cx, "Mixer", move |cx| {
         // The master strip is always there; it does not belong to the strips of the stems.
         let master = ui.clone();
@@ -52,7 +58,7 @@ pub fn build(cx: &mut Context, signals: Signals, ui: Ui) -> Handle<'_, VStack> {
                     let ui = strips_ui.clone();
                     gui::row(cx, move |cx| {
                         for strip in strips {
-                            strip_view(cx, strip, &ui, signals.selected_stem);
+                            strip_view(cx, strip, &ui, signals.selected_stem, renaming);
                         }
                     })
                     .class("mixer-strips");
@@ -71,7 +77,13 @@ pub fn build(cx: &mut Context, signals: Signals, ui: Ui) -> Handle<'_, VStack> {
 ///
 /// A stem that is not ready yet shows its name and "Preparing…" and nothing else: there
 /// is nothing to mix yet.
-fn strip_view(cx: &mut Context, strip: StripKey, ui: &Ui, selected: Signal<Option<StemId>>) {
+fn strip_view(
+    cx: &mut Context,
+    strip: StripKey,
+    ui: &Ui,
+    selected: Signal<Option<StemId>>,
+    renaming: Signal<Option<StemId>>,
+) {
     let io: Rc<dyn SessionIo> = Rc::new(ui.clone());
     let id = strip.id;
     let name = strip.name.clone();
@@ -82,10 +94,25 @@ fn strip_view(cx: &mut Context, strip: StripKey, ui: &Ui, selected: Signal<Optio
 
     gui::column(cx, move |cx| {
         cx.toggle_class("selected", is_selected);
-        // The name; clicking it picks the stem.
-        let label = Label::new(cx, name.clone()).class("strip-name");
-        label.on_press(move |cx| {
-            cx.emit(ShellEvent::SelectStem(id));
+        // The name: a click picks the stem; a double-click renames it (spec section
+        // 6 — follow-up F7: the mixer strip's name opens a `TextField` →
+        // `RenameStem`). The commit and the cancel are the shared `rename_commit`.
+        let label_name = name.clone();
+        Binding::new(cx, renaming, move |cx| {
+            if renaming.get() == Some(id) {
+                let value = Signal::new(label_name.clone());
+                TextField::new(cx, value, 64)
+                    .class("strip-rename")
+                    .on_commit(rename_commit(renaming, id))
+                    .on_cancel(move |_| renaming.set(None));
+            } else {
+                Label::new(cx, label_name.clone())
+                    .class("strip-name")
+                    .on_press(move |cx| {
+                        cx.emit(ShellEvent::SelectStem(id));
+                    })
+                    .on_double_click(move |_cx, _button| renaming.set(Some(id)));
+            }
         });
         // The `M ▾` control: it opens the stem's effects — the Rack tab shows the
         // stem's chain (spec W5).
@@ -458,6 +485,62 @@ mod tests {
             *seen.borrow(),
             vec![ShellEvent::SelectStem(StemId(1))],
             "the M ▾ button asks for its stem, which the root turns into the Rack tab"
+        );
+    }
+
+    /// **A double-click on a strip's name opens the rename field** (spec section 6,
+    /// follow-up F7: the mixer strip's name → `TextField` → `RenameStem`), and the
+    /// first click has already picked the stem. The commit the field runs is the
+    /// shared `widgets::rename_commit` (pinned in the editor's suite on a plain
+    /// field, because a field nested in a binding ignores keystrokes headlessly);
+    /// Esc closes this field through the ui-kit's own cancel callback.
+    #[test]
+    fn double_clicking_a_strips_name_opens_the_rename_field() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = shell();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let recorder = Recorder {
+            seen: Rc::clone(&seen),
+        };
+        harness.cx().with_current(Entity::root(), |cx| {
+            recorder.build(cx);
+        });
+        let mixer = mixer(&mut harness, root.path(), 1);
+
+        // The master strip shows a name too; the one to rename is the stem's.
+        let names = with_class(&mut harness, mixer, "strip-name");
+        let master = with_class(&mut harness, mixer, "strip-master");
+        assert_eq!(master.len(), 1, "the mixer has its master strip");
+        assert_eq!(
+            names.len(),
+            2,
+            "the stem's strip and the master both show a name"
+        );
+        let master_names = with_class(&mut harness, master[0], "strip-name");
+        let stem_names: Vec<Entity> = names
+            .into_iter()
+            .filter(|entity| !master_names.contains(entity))
+            .collect();
+        assert_eq!(
+            stem_names.len(),
+            1,
+            "exactly one name belongs to the stem's strip"
+        );
+        harness.set_bounds(
+            stem_names[0],
+            BoundingBox::from_min_max(0.0, 0.0, 80.0, 24.0),
+        );
+        harness.click_at(40.0, 12.0);
+        harness.click_at(40.0, 12.0);
+        assert_eq!(
+            with_class(&mut harness, mixer, "strip-rename").len(),
+            1,
+            "the double-click opened the rename field"
+        );
+        assert_eq!(
+            *seen.borrow(),
+            vec![ShellEvent::SelectStem(StemId(1))],
+            "the first click of the double click picked the stem"
         );
     }
 }

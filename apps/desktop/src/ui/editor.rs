@@ -15,7 +15,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use infamous_application::Command;
 use infamous_domain::StemId;
 use infamous_ui_kit::gui::{
     Playhead, RegionBar, Ruler, TextField, TextFieldModifiers, WaveState, Waveform,
@@ -23,10 +22,11 @@ use infamous_ui_kit::gui::{
 use vizia::prelude::*;
 
 use crate::editor::{LaneHeight, LaneView, LaneWave, NOTCH_PX, wheel_action};
-use crate::shortcuts::UiAction;
 
 use super::ShellEvent;
+use super::region_strip;
 use super::state::Signals;
+use super::widgets::rename_commit;
 
 /// What the Editor tab's own controls ask the window for.
 ///
@@ -107,6 +107,9 @@ pub fn build(cx: &mut Context, signals: Signals, _ui: super::state::Ui) -> Handl
             Playhead::new(cx, signals.viewport, signals.playhead).class("editor-playhead");
         })
         .class("editor-lanes-wrap");
+        // The strip under the lanes: the selected region's own controls (spec
+        // section 6). It is bound to the selection, so without one there is no strip.
+        region_strip::build(cx, signals);
     })
     .class("editor-panel")
 }
@@ -317,22 +320,6 @@ fn lane_name(
     });
 }
 
-/// What the rename field does when its text is committed: the lane shows the label
-/// again (the field would otherwise stay open over the lane forever) and the rename
-/// becomes a command.
-fn rename_commit(
-    renaming: Signal<Option<StemId>>,
-    stem: StemId,
-) -> impl Fn(&mut EventContext, String) {
-    move |cx, text| {
-        renaming.set(None);
-        cx.emit(ShellEvent::Action(UiAction::Run(Command::RenameStem {
-            stem,
-            name: text,
-        })));
-    }
-}
-
 /// The lane's bottom edge: a 4 px grip whose drag sets every lane's height (spec
 /// section 6: "drag on a lane's bottom edge → `LaneHeight::Custom(px)` for all lanes").
 struct LaneGrip {
@@ -411,6 +398,7 @@ mod tests {
     use std::path::Path;
     use std::rc::Rc;
 
+    use infamous_application::Command;
     use infamous_ui_kit::gui::testing::Harness;
 
     use super::*;
@@ -419,6 +407,7 @@ mod tests {
     use crate::model::AppModel;
     use crate::paths::Paths;
     use crate::pump::{Pump, SystemClock};
+    use crate::shortcuts::UiAction;
 
     /// The stylesheet of the shell: the editor's rules live in it.
     const SHELL_CSS: &str = include_str!("../../assets/shell.css");
@@ -497,6 +486,16 @@ mod tests {
         });
         let signals = Signals::new();
         signals.lanes.set(lanes);
+        // The strip under the lanes binds to this; with a selection it is built.
+        signals.selected_region.set(Some(crate::model::RegionView {
+            id: infamous_domain::RegionId(1),
+            name: "Verse".to_owned(),
+            colour: 0,
+            start: infamous_units::FrameCount(0),
+            end: infamous_units::FrameCount(96_000),
+            looping: false,
+            stems: std::collections::BTreeSet::new(),
+        }));
         let panel = build(harness.cx(), signals, app(root)).entity();
         (panel, signals, seen)
     }
@@ -806,6 +805,29 @@ mod tests {
             seen.borrow().len(),
             count,
             "after the release the grip asks for nothing"
+        );
+    }
+
+    /// **The region strip builds in the editor panel, below the lanes** (spec
+    /// section 6): the panel's column ends with the strip of the selected region —
+    /// name field, swatches, loop flags, stem toggles, `Export…` and delete. The
+    /// strip's own controls are its module's suite; this pins that the editor builds
+    /// it at all, with a selection (without one there is no strip).
+    #[test]
+    fn the_region_strip_builds_in_the_editor_panel() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = shell();
+        let (panel, _, _) = editor(&mut harness, root.path(), lanes(1));
+
+        assert_eq!(
+            with_class(&mut harness, panel, "region-strip").len(),
+            1,
+            "the selected region's strip is part of the panel"
+        );
+        assert_eq!(
+            with_class(&mut harness, panel, "region-name").len(),
+            1,
+            "its name is a text field"
         );
     }
 }

@@ -40,7 +40,7 @@ The last UI pieces (spec section 6, W13):
 then sets the set to "all stems but *s*". Ticking the last unticked stem gives the empty set
 again (all). Unticking the only ticked stem is refused (`None`): a region always exports something.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 `apps/desktop/src/region_strip.rs`:
 
@@ -162,12 +162,12 @@ mod tests {
 (The module's `the_bound_keys_are_the_ones_the_shortcut_table_names` test in `ui/mod.rs` lists
 the bound keys: add `Delete` there and to `key_name`.)
 
-- [ ] **Step 2: Run the tests to see them fail**
+- [x] **Step 2: Run the tests to see them fail**
 
 Run: `cargo test -p infamous-desktop --no-default-features region_strip shortcuts`
 Expected: FAIL to compile — `StripMsg`, `RegionExportDraft`, `KeyName::Delete`, `text_focus` not found.
 
-- [ ] **Step 3: Implement the headless part**
+- [x] **Step 3: Implement the headless part**
 
 ```rust
 use std::collections::BTreeSet;
@@ -261,7 +261,7 @@ impl RegionExportDraft {
 `shortcuts.rs`: `KeyName::Delete`; at the top of `action_for`: `if model.text_focus { return None; }`;
 the arm `(KeyName::Delete, false, false) => model.selected_region.map(|id| UiAction::Run(Command::RemoveRegion(id))),`.
 
-- [ ] **Step 4: Implement the views**
+- [x] **Step 4: Implement the views**
 
 - `ui/region_strip.rs`: an `HStack` (class `region-strip`) bound to the selected region: a
   `TextField` (max 64) whose commit emits `ShellEvent::RegionStrip(StripMsg::Rename(text))`; eight
@@ -308,7 +308,7 @@ the arm `(KeyName::Delete, false, false) => model.selected_region.map(|id| UiAct
 >   that stops at one entity instead of bubbling through the field's ancestors — a widget
 >   contract change to agree on first, never a substitute for the reset above.
 
-- [ ] **Step 5: Run the tests and walk through it**
+- [x] **Step 5: Run the tests and walk through it**
 
 Run: `cargo test -p infamous-desktop --no-default-features && cargo test -p infamous-desktop --test css_contract && cargo build -p infamous-desktop`
 Expected: PASS.
@@ -321,10 +321,46 @@ stem, each four times the region long; export twice → the second file is `-2`;
 region selected → gone, Undo → back; double-click a lane name → rename the stem → the mixer strip
 shows the new name; Undo → the old name.
 
-- [ ] **Step 6: Gate and commit**
+- [x] **Step 6: Gate and commit**
 
 ```sh
 mise run rs-check
 git add apps/desktop
 git commit -m "feat(desktop): the region strip, region export dialog and stem rename, with shortcuts paused while typing"
 ```
+
+> **Where the task met the code** (the shared constraints' rule: where the task file and the real
+> code disagree, the task file is wrong — corrected here in the same commit):
+>
+> - **`KeyName::Delete` already existed** — Task 20 added the key, its `key_name` mapping, the
+>   `Run(RemoveRegion(id))` arm and the bound-keys test. This task did not duplicate any of it; it
+>   only had to keep Delete suspended while a field has the keyboard, which
+>   `shortcuts_are_suspended_while_a_field_has_focus` now pins together with Space and Ctrl+Z.
+> - **The lane-header rename already existed** in `ui/editor.rs` (double-click → `TextField` →
+>   `RenameStem`). This task kept it and moved its commit closure into `ui/widgets.rs` as the shared
+>   `rename_commit`, which the mixer strip's name (double-click → `TextField` → `RenameStem`) now
+>   uses as well.
+> - **`action_for` already took a third `editing_text: bool`** (api-inventory §4, sub-project 4).
+>   This task moved that flag into the model — `AppModel.text_focus`, two-argument `action_for`, as
+>   the Interfaces above say — and updated api-inventory §4 to match.
+> - **No `ShellEvent::TextFocus(bool)`.** The plan's `TextFieldFocus → TextFocus` mapping became the
+>   root's own bookkeeping instead: `Root` maps the ui-kit's `TextFieldFocus` (and the plain
+>   `TextEvent` of a `Textbox`) straight into `AppModel::set_text_focus`, remembers the entity that
+>   claimed the keyboard, and releases the suspension whenever that entity is no longer the one that
+>   has the keyboard — the round-3 reset, at the single place chords are decided. A shell event
+>   nothing would emit is dead API, and the reset cannot be a *view's* obligation for the very
+>   reason the round-3 note gives: the field's own report is dropped with the detached entity.
+> - **`RegionExportDraft::for_region` takes the export settings as well** (`for_region(&RegionView,
+>   &ExportSettings)`): the dialog offers the *format* (spec section 6's last rows), so the draft
+>   carries it, opened from the settings' format; `request()` takes format from the draft and mode,
+>   target and ceiling from the settings. The plan's snippet had no format field.
+> - **Repetitions use the plan's `− / value / +` row** (Step 4's allowed alternative), with the
+>   clamp in the headless `step_repetitions` and again in `RegionExportDraft::request`.
+> - The dialog's kind/format/repetition edits live in **panel-local signals** the panel writes
+>   itself; only `ExportRegion(draft)` and `CloseScreen` reach the root as events (the plan lists no
+>   message for the dialog's own edits either way).
+>
+> **Round-7's note in `task-09-region-export.md`** (the `end = start + N · len` span overflow of a
+> hand-edited region) is an application-layer decision this dialog does not touch: the repetitions
+> are bounded to 1…16 here and clamped again by the application at command time; rejecting an
+> overflowing span at command time remains Task 9's open decision.
