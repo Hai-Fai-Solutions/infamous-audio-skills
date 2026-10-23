@@ -1,0 +1,14 @@
+{
+  "tool_use_id": "toolu_01LxmsSTDeohK9YJtJbxd9VQ",
+  "agent_id": "aefce42abf6cf40d2",
+  "task_description": "Task 2 smoothing goldens",
+  "token_usage": {
+    "input_tokens": 38,
+    "cache_creation_tokens": 74909,
+    "cache_read_tokens": 1011581,
+    "output_tokens": 364,
+    "api_call_count": 17
+  },
+  "started_at": "2026-10-23T15:53:53.371328373+02:00",
+  "completed_at": "2026-10-23T16:04:26.693017626+02:00"
+}
