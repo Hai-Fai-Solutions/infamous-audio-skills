@@ -259,6 +259,19 @@ impl Ui {
         self.pump.borrow_mut().model_mut().select_region(region);
     }
 
+    /// Gives the keyboard of the window to a text field, or takes it back.
+    ///
+    /// While a field has it the app-level shortcuts stand down (review focus 7:
+    /// typing a name must not play the song), and the window clears it itself when
+    /// the focused field disappears (round 3: a field destroyed while focused never
+    /// reports focus loss). See [`AppModel::set_text_focus`].
+    pub fn set_text_focus(&self, text_focus: bool) {
+        self.pump
+            .borrow_mut()
+            .model_mut()
+            .set_text_focus(text_focus);
+    }
+
     /// Picks the effect slot the user selected and asks for its parameters.
     ///
     /// The answer lands in the model's `effect_params`; a slot the engine cannot answer
@@ -506,11 +519,17 @@ pub struct Signals {
     /// It changes only when the draft really changes, so the panel's texts are
     /// rewritten when the user edits something and not thirty times a second.
     pub settings: Signal<SettingsView>,
-    /// Whether a text field of the window is being edited.
+    /// The region the strip under the lanes shows: the timeline's selection.
     ///
-    /// While it is, the keyboard belongs to the field: the app-level shortcuts do
-    /// not act, so that typing a name with a space does not start the transport.
-    pub editing_text: Signal<bool>,
+    /// Written by the heartbeat from
+    /// [`crate::model::AppModel::selected_region_view`]: the strip binds to it, and
+    /// without a selection it is `None` and no strip is built at all.
+    pub selected_region: Signal<Option<crate::model::RegionView>>,
+    /// The draft the region export dialog opens on.
+    ///
+    /// The strip's `Export…` writes it (before the screen), the dialog's panel reads
+    /// it when the screen opens, and the panel's buttons send it back to the window.
+    pub region_export: Signal<Option<crate::region_strip::RegionExportDraft>>,
     /// Which part of the project the timeline shows (the Editor tab's viewport).
     ///
     /// Written by the heartbeat from [`crate::editor::EditorState::viewport`]; the
@@ -583,7 +602,8 @@ impl Signals {
             legacy_report: Signal::new(None),
             has_legacy_report: Signal::new(false),
             settings: Signal::new(SettingsView::default()),
-            editing_text: Signal::new(false),
+            selected_region: Signal::new(None),
+            region_export: Signal::new(None),
             // The timeline: a viewport that holds one frame until the first heartbeat
             // syncs it, no lanes, no regions, no playhead, normal lane height, follow
             // on, and the rate the model's transport starts with.

@@ -84,6 +84,15 @@ pub struct AppModel {
     pub selected_slot: Option<SlotId>,
     /// The region the user picked.
     pub selected_region: Option<RegionId>,
+    /// Whether a text field of the window has the keyboard right now.
+    ///
+    /// While it does, the app-level shortcuts stand down (review focus 7: typing a
+    /// name must not play the song — Space types, Delete deletes, Ctrl+Z belongs to
+    /// the field). The window keeps this in step with the field's focus report **and**
+    /// clears it itself when the focused field entity disappears: a field destroyed
+    /// while focused never reports focus loss, so the suspension must not outlive the
+    /// field that asked for it (round-3 review).
+    pub text_focus: bool,
     /// An autosave that is newer than the stored project, waiting to be taken.
     pub recovery_offer: Option<PathBuf>,
     /// What the last import of an old project carried over, and what it left behind.
@@ -149,6 +158,7 @@ impl AppModel {
             waveforms: HashMap::new(),
             waveform_failed: HashSet::new(),
             selected_region: None,
+            text_focus: false,
         }
     }
 
@@ -441,6 +451,26 @@ impl AppModel {
     /// Picks the region the user selected, or none.
     pub fn select_region(&mut self, region: Option<RegionId>) {
         self.selected_region = region;
+    }
+
+    /// The region the timeline selected, as the window shows it.
+    ///
+    /// The strip under the lanes and its messages are about this region; with no
+    /// selection there is none.
+    pub fn selected_region_view(&self) -> Option<&RegionView> {
+        let selected = self.selected_region?;
+        self.regions.iter().find(|region| region.id == selected)
+    }
+
+    /// Gives the keyboard to a text field, or takes it back.
+    ///
+    /// The window calls this from the field's focus report **and** from its own
+    /// check: a field destroyed while focused never reports focus loss (Vizia queues
+    /// the `FocusOut` at the entity it is detaching, and the report is dropped with
+    /// it — round-3 review), so the window clears the suspension itself when the
+    /// keyboard is no longer on the field that claimed it.
+    pub fn set_text_focus(&mut self, text_focus: bool) {
+        self.text_focus = text_focus;
     }
 
     /// Clears the status line.

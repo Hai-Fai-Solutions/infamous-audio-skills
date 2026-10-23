@@ -1125,6 +1125,255 @@
 }
 
 
+/* The region strip under the lanes: the selected region's own controls (Task 21).
+   One row: the name field, the eight swatches, the loop flag, loop playback, one
+   toggle per stem, Export… and delete. Without a selected region no strip is built. */
+.region-strip {
+    layout-type: row;
+    gap: 6px;
+    width: 1s;
+    height: auto;
+    alignment: center;
+    padding: 4px;
+    background-color: var(--ui-surface);
+}
+/* The region's name, as a text field. */
+.region-name {
+    width: 160px;
+    height: 22px;
+}
+/* One colour swatch of the palette: a 16 px round button (spec section 6). */
+.swatch {
+    width: 16px;
+    height: 16px;
+    corner-radius: 8px;
+    background-color: var(--ui-track);
+    border-width: 1px;
+    border-color: var(--ui-panel);
+}
+.swatch.c0 {
+    background-color: var(--ui-region-0);
+}
+.swatch.c1 {
+    background-color: var(--ui-region-1);
+}
+.swatch.c2 {
+    background-color: var(--ui-region-2);
+}
+.swatch.c3 {
+    background-color: var(--ui-region-3);
+}
+.swatch.c4 {
+    background-color: var(--ui-region-4);
+}
+.swatch.c5 {
+    background-color: var(--ui-region-5);
+}
+.swatch.c6 {
+    background-color: var(--ui-region-6);
+}
+.swatch.c7 {
+    background-color: var(--ui-region-7);
+}
+/* The swatch of the region's own colour is ringed in the focus colour. */
+.swatch.active {
+    border-width: 2px;
+    border-color: var(--ui-focus);
+}
+/* The loop flag: the export default (a looping region presets four repetitions),
+   and ⟲, which loops playback over the region. */
+.region-loop {
+    layout-type: row;
+    alignment: center;
+    height: 20px;
+    width: auto;
+    padding-left: 8px;
+    padding-right: 8px;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 4px;
+    font-size: 12px;
+}
+.region-loop.active {
+    background-color: var(--ui-accent-dim);
+    color: var(--ui-text);
+}
+.region-loop-play {
+    layout-type: row;
+    alignment: center;
+    height: 20px;
+    width: 24px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 4px;
+    font-size: 12px;
+}
+/* One toggle per stem: its name, active while the region exports it (an empty set
+   ticks every stem — W10). */
+.region-stem {
+    layout-type: row;
+    alignment: center;
+    height: 20px;
+    width: auto;
+    padding-left: 8px;
+    padding-right: 8px;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 4px;
+    font-size: 11px;
+}
+.region-stem.active {
+    background-color: var(--ui-accent-dim);
+    color: var(--ui-text);
+}
+/* Export… of the strip. */
+.region-export-button {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+/* The delete button: the row's only control that removes work. */
+.region-delete {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: 28px;
+    background-color: var(--ui-track);
+    color: var(--ui-danger);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+/* The rename field of a mixer strip (double-click on its name). */
+.strip-rename {
+    width: 1s;
+    height: 22px;
+}
+
+/* The region export dialog: a modal panel over the shell (Task 21), like the other
+   screens of the window. */
+/* The scrim: it dims the shell and takes its clicks while the dialog is open. */
+.region-export-scrim {
+    display: none;
+    pointer-events: none;
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    background-color: var(--ui-surface);
+    opacity: 0.6;
+}
+/* The layer: it centres the dialog over the window. It takes no click itself, so
+   the shell stays usable while the dialog is closed. */
+.region-export-layer {
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    alignment: center;
+    pointer-events: none;
+}
+/* The column inside the layer: the panel is centred in it. */
+.region-export-layer-inner {
+    layout-type: column;
+    alignment: center;
+    width: 1s;
+    height: auto;
+}
+/* The panel itself. */
+.region-export-panel {
+    layout-type: column;
+    gap: 8px;
+    width: 420px;
+    height: auto;
+    padding: 12px;
+    background-color: var(--ui-panel);
+    corner-radius: 8px;
+    pointer-events: auto;
+    /* The panel's own children are lined up on the left; the layer centred them. */
+    alignment: top-left;
+}
+.region-export-title {
+    color: var(--ui-text);
+    font-size: 14px;
+    width: auto;
+    text-align: left;
+}
+/* The label of the repetitions row. */
+.region-export-label {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: auto;
+    text-align: left;
+}
+/* The repetitions stepper: −, the count and + — always 1…16. */
+.region-export-repetitions {
+    layout-type: row;
+    gap: 6px;
+    width: 1s;
+    height: auto;
+    alignment: center;
+}
+.region-export-value {
+    color: var(--ui-text);
+    font-size: 12px;
+    width: 24px;
+    text-align: center;
+}
+.region-export-step {
+    layout-type: row;
+    alignment: center;
+    height: 20px;
+    width: 24px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 4px;
+    font-size: 12px;
+}
+/* Where the rest of the export's settings come from. */
+.region-export-note {
+    color: var(--ui-text-dim);
+    font-size: 11px;
+    width: 1s;
+    text-align: left;
+}
+/* Cancel and Export. */
+.region-export-actions {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: auto;
+}
+.region-export-cancel {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+/* Export is the dialog's primary action. */
+.region-export-primary {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-accent-dim);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+
 /* The scrim of an open modal panel: it is drawn over the shell and it takes
    the clicks, so that the shell behind it cannot be used. The class is set
    while the panel is open; the rules above hide the scrim and let the

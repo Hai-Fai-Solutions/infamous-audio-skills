@@ -17,6 +17,8 @@ pub mod mixer;
 pub mod plugins;
 pub mod projects;
 pub mod rack;
+pub mod region_export;
+pub mod region_strip;
 pub mod settings;
 pub mod state;
 pub mod statusbar;
@@ -49,6 +51,7 @@ use crate::options::Cli;
 use crate::plugin_rows::{PluginAction, PluginClick, plugin_click};
 use crate::pump::{Pump, SystemClock};
 use crate::rack::{EffectChoice, RackTarget, SlotRow};
+use crate::region_strip::{RegionExportDraft, StripMsg, strip_command};
 use crate::shortcuts::{self, Chord, KeyName, UiAction};
 
 use state::{LegacyReportView, RackPanel, Signals, Ui};
@@ -96,6 +99,9 @@ pub enum Screen {
     ConfirmUnsaved,
     /// The recovery of a newer autosave.
     Recovery,
+    /// The export dialog of the selected region (spec section 6): kind,
+    /// repetitions and format, run with the export settings.
+    RegionExport,
 }
 
 /// The events the shell's own views send to the window.
@@ -171,6 +177,12 @@ pub enum ShellEvent {
     /// The Editor tab's own controls ask for something (zoom, fit, follow, lane
     /// height, the wheel, the lanes area's width, a click on a waveform).
     Editor(editor::EditorMsg),
+    /// The region strip's controls ask for something about the selected region
+    /// (rename, colour, loop flag, loop playback, a stem toggle, delete, and the
+    /// export dialog, which opens itself).
+    RegionStrip(StripMsg),
+    /// The export dialog's Export button: run this draft (spec section 6).
+    ExportRegion(RegionExportDraft),
 }
 
 /// Opens the window and runs the app until the window is closed.
@@ -259,6 +271,7 @@ fn build(
             ui: ui.clone(),
             signals,
             drops,
+            text_field: Rc::new(Cell::new(Entity::null())),
         }
         .build(cx);
     });
@@ -315,6 +328,7 @@ fn build_tree(cx: &mut Context, signals: &Signals, ui: &Ui) -> (Entity, Entity) 
     projects::build(cx, signals);
     legacy::build(cx, signals);
     settings::build(cx, signals, settings_ui);
+    region_export::build(cx, signals);
 
     (status_entity.get(), transport_entity.get())
 }
@@ -558,6 +572,12 @@ impl Shell {
         changed |= set_if_changed(&self.signals.viewport, viewport);
         changed |= set_if_changed(&self.signals.lanes, lanes);
         changed |= set_if_changed(&self.signals.region_labels, region_labels);
+        // The region the strip under the lanes shows: written only when the selection
+        // or the region itself really changed (the strip binds to it).
+        let selected_region = self
+            .ui
+            .with_model(|model| model.selected_region_view().cloned());
+        changed |= set_if_changed(&self.signals.selected_region, selected_region);
         changed |= set_if_changed(&self.signals.playhead, playhead);
         changed |= set_if_changed(&self.signals.loop_range, loop_range);
         changed |= set_if_changed(&self.signals.lane_px, lane_px);
@@ -666,18 +686,24 @@ struct Root {
     signals: Signals,
     /// The files that were dropped on the window.
     drops: Rc<RefCell<DropBatcher>>,
+    /// The entity that claimed the keyboard for a text field, if one did.
+    ///
+    /// A field destroyed while focused never reports focus loss — Vizia queues the
+    /// `FocusOut` at the entity it is detaching, and the report is dropped with it
+    /// (round-3 review) — so the window compares this with the entity that has the
+    /// keyboard now and releases the shortcuts when they differ.
+    text_field: Rc<Cell<Entity>>,
 }
 
 impl Root {
     /// The action the key press means, if any.
     ///
-    /// While a text field is being edited, the keyboard belongs to the field: the
-    /// app-level shortcuts do not act.
+    /// While a text field has the keyboard the model says so (`text_focus`) and no
+    /// chord acts — review focus 7: typing a name must not play the song.
     fn action_for(&self, code: Code, modifiers: Modifiers) -> Option<UiAction> {
         let chord = chord(code, modifiers)?;
-        let editing = self.signals.editing_text.get();
         self.ui
-            .with_model(|model| shortcuts::action_for(chord, model, editing))
+            .with_model(|model| shortcuts::action_for(chord, model))
     }
 
     /// Runs an action that may throw the open project away.
@@ -864,10 +890,75 @@ impl Root {
             }
         }
     }
+
+    /// What the region strip asks for.
+    ///
+    /// The export dialog opens itself (a dialog is not a command); everything else is
+    /// a command about the selected region, decided headlessly in
+    /// [`crate::region_strip::strip_command`].
+    fn region_strip(&self, msg: &StripMsg) {
+        if matches!(msg, StripMsg::OpenExport) {
+            let draft = self.ui.with_model(|model| {
+                let region = model.selected_region_view()?;
+                Some(RegionExportDraft::for_region(
+                    region,
+                    &model.settings.export,
+                ))
+            });
+            if let Some(draft) = draft {
+                // The draft first: the dialog's panel is built from it when the
+                // screen signal changes.
+                self.signals.region_export.set(Some(draft));
+                self.signals.screen.set(Screen::RegionExport);
+            }
+            return;
+        }
+        let command = self.ui.with_model(|model| {
+            let region = model.selected_region_view()?;
+            let stems: Vec<StemId> = model.strips.iter().map(|strip| strip.id).collect();
+            strip_command(msg, region, &stems)
+        });
+        if let Some(command) = command {
+            self.ui.send(command);
+        }
+    }
+
+    /// Whether a text field still has the keyboard (round-3 review note).
+    ///
+    /// A field destroyed while focused never reports focus loss, so the window
+    /// notices it itself: the entity that claimed the keyboard is not the one that
+    /// has it now, and the suspension ends here instead of lasting forever.
+    fn release_stale_text_focus(&self, cx: &EventContext) {
+        if self.ui.with_model(|model| model.text_focus) && self.text_field.get() != cx.focused() {
+            self.ui.set_text_focus(false);
+            self.text_field.set(Entity::null());
+        }
+    }
+
+    /// A text field took (`focused`) or lost the keyboard.
+    ///
+    /// Taking it remembers the entity the report is about — the field's text box, the
+    /// one the check above compares with.
+    fn note_text_focus(&self, cx: &EventContext, focused: bool) {
+        if focused {
+            self.text_field.set(cx.focused());
+            self.ui.set_text_focus(true);
+        } else {
+            self.ui.set_text_focus(false);
+            self.text_field.set(Entity::null());
+        }
+    }
 }
 
 impl Model for Root {
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        // A text field that disappears while it has the keyboard never reports focus
+        // loss — Vizia queues the `FocusOut` at the entity it is detaching, and the
+        // report is dropped with it (round-3 review note). So before anything else,
+        // the window checks that the keyboard is still on the field that claimed it
+        // and releases the shortcuts when it is not: the strip or the lanes rebuilt,
+        // the selected region changed, a rename closed its field.
+        self.release_stale_text_focus(cx);
         // The modifiers are read before the event is mapped: the mapping closure cannot
         // borrow the context.
         let modifiers = *cx.modifiers();
@@ -877,6 +968,10 @@ impl Model for Root {
         // The theme the settings screen wants: the mapping closure cannot emit the
         // theme event, so it says so here.
         let mut theme: Option<ThemeId> = None;
+        // What a text field reported about the keyboard (review focus 7). It is only
+        // *collected* here and applied after the maps: a mapping closure cannot borrow
+        // the context, and noting who holds it reads the focus through it.
+        let mut text_focus: Option<bool> = None;
 
         // A dialog of the platform takes the keyboard with it: the button that
         // opened it must not stay focused, or the next Space press would open the
@@ -896,6 +991,16 @@ impl Model for Root {
             }
             ShellEvent::ShowTab(tab) => self.ui.editor().show(*tab),
             ShellEvent::Editor(msg) => self.editor_msg(*msg, &modifiers),
+            ShellEvent::RegionStrip(msg) => self.region_strip(msg),
+            ShellEvent::ExportRegion(draft) => {
+                // The dialog runs the draft with the export settings and closes: the
+                // command's own events (or its error on the status line) say the rest.
+                let command = self
+                    .ui
+                    .with_model(|model| draft.request(&model.settings.export));
+                self.ui.send(command);
+                self.signals.screen.set(Screen::None);
+            }
             ShellEvent::SelectSlot(slot) => self.ui.select_slot(*slot),
             ShellEvent::AddEffect(target, choice) => self.ui.add_effect(*target, choice),
             ShellEvent::ToggleBypass(row) => {
@@ -1080,10 +1185,14 @@ impl Model for Root {
         });
 
         // A text field that has the keyboard says so: the app-level shortcuts must
-        // not act while the user types.
+        // not act while the user types (review focus 7). The ui-kit's `TextField`
+        // reports it as its own `TextFieldFocus` — it consumes the `TextEvent` of
+        // the box inside it — and a plain `Textbox` as the bubbling `TextEvent`
+        // itself; the two never arrive for the same field.
+        event.map(|focus: &gui::TextFieldFocus, _| text_focus = Some(focus.0));
         event.map(|text_event: &TextEvent, _| match text_event {
-            TextEvent::StartEdit => self.signals.editing_text.set(true),
-            TextEvent::EndEdit => self.signals.editing_text.set(false),
+            TextEvent::StartEdit => text_focus = Some(true),
+            TextEvent::EndEdit => text_focus = Some(false),
             _ => {}
         });
 
@@ -1146,6 +1255,11 @@ impl Model for Root {
                 }
             }
         });
+
+        // The field's report, applied now that the context is free again.
+        if let Some(focused) = text_focus {
+            self.note_text_focus(cx, focused);
+        }
 
         if opened_a_dialog {
             // The focus goes back to the window itself: no button stays focused, so
@@ -1493,6 +1607,7 @@ mod gui_tests {
                 ui: ui.clone(),
                 signals,
                 drops,
+                text_field: Rc::new(Cell::new(Entity::null())),
             }
             .build(cx);
         });
@@ -1595,6 +1710,73 @@ mod gui_tests {
             signals.bottom_tab.get(),
             BottomTab::Rack,
             "the heartbeat wrote the tab the bottom area's Binding reads"
+        );
+    }
+
+    /// **Round-3 review + review focus 7, through the real Root: a text field
+    /// destroyed while focused never reports focus loss, so the window must release
+    /// the keyboard itself.** While the field is there, Delete only types (the
+    /// headless half is `shortcuts::tests::shortcuts_are_suspended_while_a_field_has_focus`);
+    /// once the field is gone the same chord removes the selected region again (the
+    /// headless half is `shortcuts::tests::taking_the_focused_field_away_releases_the_shortcuts`).
+    #[test]
+    fn a_focused_field_that_disappears_releases_the_shortcuts() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = app(root.path());
+        let projects = root.path().join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        assert!(ui.send(Command::NewProject {
+            name: infamous_domain::ProjectName::new("Song").unwrap(),
+            parent: projects,
+            sample_rate: infamous_units::SampleRate(48_000),
+        }));
+        let _signals = rooted(&mut harness, &ui);
+        // A region with the selection, so Delete has something to remove.
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureBegin);
+        harness.send(
+            Entity::root(),
+            gui::TimelineEvent::RegionDrag(infamous_ui_kit::timeline::DragOutcome::Create {
+                start: 0,
+                end: 24_000,
+            }),
+        );
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureEnd);
+        assert_eq!(ui.with_model(|model| model.regions.len()), 1);
+
+        // A text field, clicked to the keyboard.
+        let field =
+            infamous_ui_kit::gui::TextField::new(harness.cx(), Signal::new("Verse".to_owned()), 64)
+                .entity();
+        harness.set_bounds(field, BoundingBox::from_min_max(0.0, 0.0, 200.0, 24.0));
+        harness.click_at(10.0, 12.0);
+        assert!(
+            ui.with_model(|model| model.text_focus),
+            "the field claimed the keyboard, so the shortcuts stand down"
+        );
+
+        // Delete with the field on the keyboard: it types, it does not remove.
+        harness.send(Entity::root(), WindowEvent::KeyDown(Code::Delete, None));
+        assert_eq!(
+            ui.with_model(|model| model.regions.len()),
+            1,
+            "Delete while typing must not remove the region"
+        );
+
+        // The field disappears **while focused** — no focus-loss report arrives.
+        harness.cx().remove(field);
+        harness.send(Entity::root(), WindowEvent::MouseMove(0.0, 0.0));
+        assert!(
+            !ui.with_model(|model| model.text_focus),
+            "the field that had the keyboard is gone: the suspension ends with it"
+        );
+
+        // The same chord acts again.
+        harness.send(Entity::root(), WindowEvent::KeyDown(Code::Delete, None));
+        assert_eq!(
+            ui.with_model(|model| model.regions.len()),
+            0,
+            "Delete removes the selected region once the field is gone"
         );
     }
 }

@@ -140,13 +140,16 @@ the trait, both are given.
   playhead field is `EngineHealth::position: FrameCount` (`crates/application/src/engine_ports.rs:32-33`),
   copied to `model.transport.position` at `model/mod.rs:371`. `TelemetrySnapshot { health, master,
   stems }` is `crates/application/src/telemetry_ports.rs:42-49`.
-- `apps/desktop/src/shortcuts.rs`: the key table is `pub fn action_for(chord: Chord, model: &AppModel,
-  editing_text: bool) -> Option<UiAction>` at `shortcuts.rs:89`, a `match` over
-  `(chord.code, chord.ctrl_or_cmd, chord.shift)` at `:93-104` producing `UiAction`
-  (`shortcuts.rs:46-68`). A key event reaches a `UiAction` through `Chord`
-  (`shortcuts.rs:35-42`; `ctrl_or_cmd` is Ctrl on Linux, Cmd on macOS, `:33`) and then
-  `UiAction::Run(Command)` is sent to the pump. While `editing_text` is true `action_for` returns
-  `None` (`shortcuts.rs:90-92`) — the hook for "typing a name must not play the song".
+- `apps/desktop/src/shortcuts.rs`: the key table is `pub fn action_for(chord: Chord, model: &AppModel)
+  -> Option<UiAction>` at `shortcuts.rs:92` (Task 21 changed the signature: the sub-project-4 base
+  this inventory first described still took a third `editing_text: bool`), a `match` over
+  `(chord.code, chord.ctrl_or_cmd, chord.shift)` at `:96` producing `UiAction`
+  (`shortcuts.rs:48-70`). A key event reaches a `UiAction` through `Chord`
+  (`shortcuts.rs:37-44`; `ctrl_or_cmd` is Ctrl on Linux, Cmd on macOS, `:41`) and then
+  `UiAction::Run(Command)` is sent to the pump. While `model.text_focus` is true `action_for` returns
+  `None` (`shortcuts.rs:93-95`) — the hook for "typing a name must not play the song" (review focus
+  7). The window keeps that flag in step with the field's focus report and clears it itself when the
+  focused field disappears (round-3 review): see `Root::release_stale_text_focus`.
 
 ## 5. The old v0.11.0 files (read with `git show v0.11.0:<path>`)
 
