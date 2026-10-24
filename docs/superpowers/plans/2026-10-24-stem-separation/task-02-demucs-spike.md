@@ -13,7 +13,7 @@ fallback is out of scope (S9).
 - Create: `apps/separate/Cargo.toml`, `apps/separate/src/main.rs` (a stub; Task 10 turns it into
   the real CLI), `apps/separate/examples/spike.rs`
 - Modify: root `Cargo.toml` (`members`, **not** `default-members`), `mise.toml` (`rs-check` excludes
-  the helper; a new `helper-check` task)
+  the helper; a new `helper-check` task), `deny.toml` (`allow-git` gains `demucs-rs`)
 - Create: `docs/superpowers/spikes/2026-10-24-demucs.md`
 
 - [ ] **Step 1: The crate**
@@ -74,6 +74,16 @@ description = "The separation helper: clippy and tests with the CPU backend"
 run = [
     "cargo clippy -p infamous-separate --features cpu --all-targets -- -D warnings",
     "cargo test -p infamous-separate --features cpu",
+]
+```
+
+`deny.toml`'s `allow-git` gets the new source **appended** — the Vizia fork is already listed and
+`cargo deny check` fails without it:
+
+```toml
+allow-git = [
+    "https://github.com/Hai-Fai-Solutions/vizia",
+    "https://github.com/nikhilunni/demucs-rs",
 ]
 ```
 
@@ -166,6 +176,6 @@ verdict (`go` / `stop`). If `go`, note the per-minute cost so Task 11's smoke te
 - [ ] **Step 5: Commit**
 
 ```bash
-git add Cargo.toml mise.toml apps/separate docs/superpowers/spikes/2026-10-24-demucs.md
+git add Cargo.toml deny.toml mise.toml apps/separate docs/superpowers/spikes/2026-10-24-demucs.md
 git commit -m "feat(separate): task 2 — demucs-core spike on the real weights"
 ```

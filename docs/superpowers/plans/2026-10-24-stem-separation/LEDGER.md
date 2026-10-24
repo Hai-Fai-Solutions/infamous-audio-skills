@@ -18,7 +18,7 @@ built from `design/rust-rewrite` after 6a and 6b are merged)
 | 4 | 3 | pending | | |
 | 5 | 4 | pending | | needs 3 (`fakes.rs`) |
 | 6 | 4 | pending | | needs Task 1's manifest |
-| 7 | 5 | pending | | |
+| 7 | 5 | pending | | replaces Task 6's `ensure` stub |
 | 8 | 5 | pending | | |
 | 10 | 5 | pending | | |
 | 9 | 6 | pending | | |

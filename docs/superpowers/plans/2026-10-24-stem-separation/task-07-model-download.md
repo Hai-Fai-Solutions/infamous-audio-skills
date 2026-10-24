@@ -15,7 +15,7 @@ touched by a test.
 **Interfaces:**
 - `fn ensure(&self, allow_download, cancel, progress, status) -> Result<PathBuf, SeparationError>`
 - `pub(crate) fn hash_file(path: &Path) -> io::Result<[u8; 32]>`
-- `pub(crate) const PART_SUFFIX: &str = ".part"` (part file: `<hash of the model path>.<pid>.part`)
+- `pub(crate) const PART_SUFFIX: &str = ".part"` (part file: `<id>.<pid>.part`, beside the model)
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -24,38 +24,48 @@ Add to `store.rs`'s tests a tiny server (no new dependency):
 ```rust
 struct Server { url: String, requests: std::sync::Arc<std::sync::atomic::AtomicUsize> }
 
-/// Serves `body` once per request on a loopback port; `truncate` sends half then closes.
-fn serve(body: Vec<u8>, truncate: bool) -> Server {
+/// Serves `body` to the first `requests` connections on a loopback port, then stops (so the
+/// thread ends and the test holds no port); `truncate` sends half of it and closes.
+fn serve(body: Vec<u8>, truncate: bool, requests: usize) -> Server {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
-    let requests = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let count = std::sync::Arc::clone(&requests);
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = std::sync::Arc::clone(&count);
     std::thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        for stream in listener.incoming().take(requests) {
+            let Ok(mut stream) = stream else { break };
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let len = if truncate { body.len() / 2 } else { body.len() };
             let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
             let _ = stream.write_all(head.as_bytes());
             let _ = stream.write_all(&body[..len]);
         }
     });
-    Server { url: format!("http://{addr}/htdemucs.safetensors"), requests }
+    Server { url: format!("http://{addr}/htdemucs.safetensors"), requests: count }
 }
 
-fn store_for(dir: &std::path::Path, url: &str) -> HttpModelStore { /* `with_url` below */ }
+/// A store whose URL, hash and size describe `body`.
+fn store_of(dir: &std::path::Path, url: &str, body: &[u8]) -> HttpModelStore {
+    let mut hasher = Sha256::new();
+    hasher.update(body);
+    HttpModelStore::with_url(dir.to_path_buf(), url.to_owned(), hasher.finalize().into(), body.len() as u64)
+}
+
+fn store_for(dir: &std::path::Path, url: &str) -> HttpModelStore { store_of(dir, url, b"model") }
 ```
 
-The store needs the URL injectable: add `HttpModelStore::with_url(dir, url, sha256, size)` —
-`new` calls it with the constants. Tests use a body whose sha256 they compute with `hash_file` on a
-temp file (or `sha2` directly), and `size = body.len()`.
+The store needs the URL and the pin injectable: add
+`HttpModelStore::with_url(dir: PathBuf, url: String, sha256: [u8; 32], size: u64)` — `new` calls it
+with `models::URL`, `models::SHA256` decoded once and `models::SIZE`. The hash is stored as bytes,
+not as hex, so `ensure` never decodes it again. `serve`'s request count is explicit: a test that
+expects no download passes `0`, and its thread exits instead of waiting for a connection.
 
 Tests:
 
 ```rust
 #[test]
 fn without_consent_nothing_is_downloaded() {
-    let srv = serve(b"model".to_vec(), false);
+    let srv = serve(b"model".to_vec(), false, 0);           // zero requests expected
     let dir = tempfile::tempdir().unwrap();
     let store = store_for(dir.path(), &srv.url);           // sha/size = "model"
     let err = store.ensure(false, &CancelToken::new(), &mut |_| {}, &mut |_| {}).unwrap_err();
@@ -86,9 +96,9 @@ fn a_good_cached_file_is_returned_without_the_network() {
 #[test]
 fn a_download_is_verified_renamed_and_consented() {
     let body = b"the whole model".to_vec();
-    let srv = serve(body.clone(), false);
+    let srv = serve(body.clone(), false, 1);
     let dir = tempfile::tempdir().unwrap();
-    let store = store_for(dir.path(), &srv.url);
+    let store = store_of(dir.path(), &srv.url, &body);
     let path = store.ensure(true, &CancelToken::new(), &mut |_| {}, &mut |_| {}).unwrap();
     assert_eq!(std::fs::read(&path).unwrap(), body);
     assert!(store.consent_given());
@@ -97,9 +107,10 @@ fn a_download_is_verified_renamed_and_consented() {
 
 #[test]
 fn a_truncated_download_is_deleted_and_not_cached() {
-    let srv = serve(b"0123456789".to_vec(), true);
+    let body = b"0123456789".to_vec();
+    let srv = serve(body.clone(), true, 1);
     let dir = tempfile::tempdir().unwrap();
-    let store = store_for(dir.path(), &srv.url);
+    let store = store_of(dir.path(), &srv.url, &body);
     let err = store.ensure(true, &CancelToken::new(), &mut |_| {}, &mut |_| {}).unwrap_err();
     assert!(matches!(err, SeparationError::Download { .. } | SeparationError::ChecksumMismatch));
     assert!(!store.model_path().exists());
@@ -108,9 +119,12 @@ fn a_truncated_download_is_deleted_and_not_cached() {
 
 #[test]
 fn cancelling_stops_the_download_and_deletes_the_part() {
-    let srv = serve(vec![0u8; 1 << 20], false);   // the server sends slowly enough to observe? see Step 3
+    // Cancelled before the call: the first loop turn sees it, so the test cannot race the
+    // loopback transfer (the server gets no connection at all).
+    let body = vec![0u8; 1 << 20];
+    let srv = serve(body.clone(), false, 0);
     let dir = tempfile::tempdir().unwrap();
-    let store = store_for(dir.path(), &srv.url);
+    let store = store_of(dir.path(), &srv.url, &body);
     let cancel = CancelToken::new();
     cancel.cancel();
     let err = store.ensure(true, &cancel, &mut |_| {}, &mut |_| {}).unwrap_err();
@@ -120,9 +134,11 @@ fn cancelling_stops_the_download_and_deletes_the_part() {
 
 #[test]
 fn an_oversized_response_is_refused_before_downloading_it() {
-    let srv = serve(vec![0u8; 2048], false);
+    let body = vec![0u8; 2048];
+    let srv = serve(body.clone(), false, 1);
     let dir = tempfile::tempdir().unwrap();
-    let store = store_for_with_size(dir.path(), &srv.url, 1024);   // SIZE = 1024
+    // The pinned size says 1024, the response is 2048: refused, and never written past the cap.
+    let store = HttpModelStore::with_url(dir.path().to_path_buf(), srv.url.clone(), [0u8; 32], 1024);
     let err = store.ensure(true, &CancelToken::new(), &mut |_| {}, &mut |_| {}).unwrap_err();
     assert!(matches!(err, SeparationError::Download { .. }));
     assert!(!store.model_path().exists());
@@ -150,7 +166,7 @@ impl SeparationModels for HttpModelStore {
         if path.is_file() {
             status("Verifying model");
             match hash_file(&path) {
-                Ok(hash) if hash == self.expected() => { progress(1.0); return Ok(path); }
+                Ok(hash) if hash == self.sha256 => { progress(1.0); return Ok(path); }
                 Ok(_) => {
                     tracing::warn!("the cached model does not match its sha256; quarantining it");
                     let bad = path.with_extension("safetensors.bad");
@@ -175,13 +191,15 @@ impl SeparationModels for HttpModelStore {
         let mut hasher = Sha256::new();
         let result = (|| -> Result<(), SeparationError> {
             let response = ureq::get(&self.url)
-                .timeout(std::time::Duration::from_secs(60))
+                .timeout_connect(std::time::Duration::from_secs(30))
+                .timeout_read(std::time::Duration::from_secs(60))
                 .call()
                 .map_err(|error| SeparationError::Download { message: error.to_string() })?;
-            if let Some(len) = response.header("content-length").and_then(|v| v.parse::<u64>().ok()) {
-                if len > self.size + (1 << 20) {
-                    return Err(SeparationError::Download { message: "the model is larger than expected".into() });
-                }
+            if let Some(len) = response.header("content-length").and_then(|v| v.parse::<u64>().ok())
+                && len != self.size
+            {
+                return Err(SeparationError::Download {
+                    message: format!("the model is {len} bytes, not {}", self.size) });
             }
             let mut out = std::fs::File::create(&part)
                 .map_err(|error| SeparationError::Download { message: error.to_string() })?;
@@ -196,7 +214,7 @@ impl SeparationModels for HttpModelStore {
                     .map_err(|error| SeparationError::Download { message: error.to_string() })?;
                 if n == 0 { break; }
                 written += n as u64;
-                if written > self.size + (1 << 20) {
+                if written > self.size {
                     return Err(SeparationError::Download { message: "the model is larger than expected".into() });
                 }
                 hasher.update(&buf[..n]);
@@ -207,7 +225,8 @@ impl SeparationModels for HttpModelStore {
                 status(&format!("Downloading model {} %", (fraction * 100.0) as u32));
             }
             std::io::Write::flush(&mut out).ok();
-            if written != self.size || hasher.finalize()[..] != self.expected() {
+            let hash: [u8; 32] = hasher.finalize().into();
+            if written != self.size || hash != self.sha256 {
                 return Err(SeparationError::ChecksumMismatch);
             }
             Ok(())
@@ -238,14 +257,11 @@ pub(crate) fn hash_file(path: &Path) -> std::io::Result<[u8; 32]> {
 }
 ```
 
-`self.expected()` decodes `self.sha256` once (Task 6's `hex_to_bytes`) or stores `[u8; 32]` at
-construction. `self.url`, `self.size`, `self.sha256` are fields `new` fills from `models`, and the
-test constructor fills from its arguments.
-
-The cancel test needs an observable window; the 1 MiB body over loopback finishes fast. Make it
-deterministic: cancel **before** the call (as above) — the loop's first iteration catches it — and
-give `serve` an optional delay per chunk for a second variant if the implementation buffers. The
-pre-cancelled test above is the one that must pass.
+`self.url`, `self.size` and `self.sha256: [u8; 32]` are fields: `new` decodes `models::SHA256` once
+(Task 6's `hex_to_bytes`, `expect`ed at construction — the constant is ours) and `with_url` takes
+them as arguments. `ureq`'s `timeout_connect`/`timeout_read` bound each wait; the loop's own 30-minute
+deadline bounds the whole transfer (a slow drip). The size guard is exact — a `Content-Length` that
+is not `self.size` is refused before a byte is written — because the pin is a single known file.
 
 - [ ] **Step 4: Run the tests** — `cargo test -p infamous-adapter-separation`; expect PASS. Then a manual check that the local server serves and the real constants parse:
   `cargo test -p infamous-adapter-separation the_pinned_hash_is_hex`.

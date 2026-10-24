@@ -44,6 +44,10 @@ has. Tasks 2, 8, 10–16 refer to it.
   (a 30 s synthetic mix: two sines + filtered noise) and drops it with the test.
 - **Docs touched:** `README.md` (the user section, Task 17), `ARCHITECTURE.md`'s crate tree and the
   stem-separation section (Tasks 6/10/17), `THIRD_PARTY.md`'s weights row (Task 1).
+- **Test modules and the lints.** `unwrap_used`, `expect_used` and `panic` are denied workspace-wide;
+  a unit test module starts with `#![allow(clippy::expect_used, clippy::panic,
+  clippy::unwrap_used)]` (the house pattern, `process_scanner.rs:253`) and an integration test file
+  with the same inner attribute. Production code never unwraps.
 - **Where plan and code differ the plan is wrong** (provenance: written from the spec and
   `design/rust-rewrite` at `9388790`, nothing compiled).
 

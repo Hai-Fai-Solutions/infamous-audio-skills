@@ -283,11 +283,12 @@ impl StemSeparator for FakeStemSeparator {
 /// A store that answers from fields and records the consent it was asked with.
 pub struct FakeSeparationModels {
     pub info: ModelInfo,
-    status: Cell<ModelStatus>,
-    consent: Cell<bool>,
+    /// `Mutex`/`Atomic`, not `Cell`/`RefCell`: the port is `Send + Sync`.
+    status: Mutex<ModelStatus>,
+    consent: AtomicBool,
     ensured: AtomicUsize,
     /// The `allow_download` of every `ensure` call.
-    pub allowed: RefCell<Vec<bool>>,
+    pub allowed: Mutex<Vec<bool>>,
     path: PathBuf,
 }
 
@@ -306,6 +307,6 @@ impl SeparationModels for FakeSeparationModels { /* info/status/consent_given, a
 - [ ] **Step 5: Commit**
 
 ```bash
-git add crates/application/src/separation_ports.rs crates/application/src/lib.rs
+git add crates/application/src
 git commit -m "feat(application): separation ports, stem kinds and the user-facing errors"
 ```
