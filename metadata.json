@@ -1,0 +1,37 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5PH8PRSCX34E6TQ01M51TWW",
+  "strategy": "manual-commit",
+  "branch": "feat/tempo-analysis-task-08",
+  "checkpoints_count": 5,
+  "files_touched": [
+    "crates/application/src/command.rs",
+    "crates/application/src/session/tempo.rs",
+    "crates/domain/src/tempo.rs",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-08-tempo-commands.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-14-desktop-tempo-model.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 30,
+    "cache_creation_tokens": 19564,
+    "cache_read_tokens": 5013926,
+    "output_tokens": 8787,
+    "api_call_count": 11,
+    "subagent_tokens": {
+      "input_tokens": 172,
+      "cache_creation_tokens": 849215,
+      "cache_read_tokens": 7446452,
+      "output_tokens": 1406,
+      "api_call_count": 82
+    }
+  }
+}
