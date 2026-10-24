@@ -1,0 +1,39 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5PFX9M8CT8AYWR2JFA9WX6C",
+  "strategy": "manual-commit",
+  "branch": "feat/tempo-analysis-task-00",
+  "checkpoints_count": 4,
+  "files_touched": [
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/api-inventory.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-09-analysis-job.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-10-storage-tempo.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-13-grid-views.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-14-desktop-tempo-model.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-15-desktop-tempo-ui.md",
+    "docs/superpowers/plans/2026-10-21-tempo-analysis/task-16-walk-docs-review.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 30,
+    "cache_creation_tokens": 397925,
+    "cache_read_tokens": 5010728,
+    "output_tokens": 7958,
+    "api_call_count": 14,
+    "subagent_tokens": {
+      "input_tokens": 258,
+      "cache_creation_tokens": 1044642,
+      "cache_read_tokens": 29486307,
+      "output_tokens": 1316,
+      "api_call_count": 129
+    }
+  }
+}
