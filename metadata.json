@@ -1,0 +1,34 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5PZ5SS7BMDXTAQ6SJQ26QFX",
+  "strategy": "manual-commit",
+  "branch": "feat/tempo-analysis-task-10",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "crates/adapters/storage/src/convert.rs",
+    "crates/adapters/storage/src/repository.rs"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 10,
+    "cache_creation_tokens": 475529,
+    "cache_read_tokens": 1523085,
+    "output_tokens": 2419,
+    "api_call_count": 4,
+    "subagent_tokens": {
+      "input_tokens": 84,
+      "cache_creation_tokens": 474616,
+      "cache_read_tokens": 5130641,
+      "output_tokens": 1009,
+      "api_call_count": 41
+    }
+  }
+}
