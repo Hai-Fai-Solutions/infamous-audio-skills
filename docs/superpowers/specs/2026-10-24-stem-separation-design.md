@@ -67,7 +67,7 @@ One row per file; every seam the plan must touch is named.
 
 | File | Change |
 |---|---|
-| `crates/application/src/separation_ports.rs` | **new**: `StemSeparator`, `SeparationModels`, `SeparationRequest`, `SeparatedStem`, `StemKind` (+`parse`), `ModelRef`, `ModelInfo`, `ModelStatus`, `SeparationError`, `HELPER_PROTOCOL` |
+| `crates/application/src/separation_ports.rs` | **new**: `StemSeparator`, `SeparationModels`, `SeparationRequest`, `SeparatedStem`, `StemKind` (+`parse`), `ModelRef`, `ModelInfo`, `ModelStatus`, `SeparationError`, `HELPER_PROTOCOL`, `MAX_SEPARATION_SECONDS` |
 | `crates/application/src/session/separation.rs` | **new**: `handle_separation` (the command), the job closure, `apply_separation` |
 | `crates/application/src/session/mod.rs` | fields `separator`, `models`, `next_separation`; builder `with_separation(...)`; the dispatch arm |
 | `crates/application/src/session/lifecycle.rs` | stale `<project>/cache/separation/*` cleanup in `open_project`, **read-write opens only**, after `install`, best-effort |
@@ -78,7 +78,7 @@ One row per file; every seam the plan must touch is named.
 | `crates/application/src/event.rs` | `Event::JobStatus { id, text }` |
 | `crates/application/src/fakes.rs` | `FakeJobRunner` stores job events in `Arc<Mutex<Vec<_>>>` (the status closure must be `Send + Sync`; `Rc<RefCell<_>>` is not); `FakeStemSeparator`, `FakeSeparationModels`, `FakeStemImporter::discard` |
 | `crates/application/src/lib.rs` | re-exports |
-| `crates/adapters/jobs/src/runner.rs` | `JobContext::new(cancel, progress, status)`; the status event on the channel |
+| `crates/adapters/jobs/src/runner.rs` | `JobContext::new(cancel, progress, status)`; the status event on the channel; the tests' `terminal()` helper must stop counting `Status` as terminal |
 | `crates/adapters/separation` (package `infamous-adapter-separation`) | **new** crate (`default-members`): `SubprocessSeparator`, `HttpModelStore`, `models.rs` constants; the process-group spawn/kill copied from `process_scanner.rs` |
 | `crates/adapters/plugins` | **unchanged** |
 | `crates/adapters/audio-files/src/importer.rs` | `StemImporter::discard` implementation |
@@ -86,11 +86,12 @@ One row per file; every seam the plan must touch is named.
 | `apps/desktop/src/paths.rs` | `XdgDirs` gains `cache`; `Paths` gains `cache_dir`, `models_dir()`, `separate_helper: Option<PathBuf>` (an override; `None` = resolve it), set by `for_os`, `under`, `sandboxed`; `none()` sets `None` |
 | `apps/desktop/src/lib.rs`, `options.rs` | read `XDG_CACHE_HOME`/`INFAMOUS_SEPARATE_HELPER`; carry the override into `Options` and the sandbox root |
 | `apps/desktop/src/bootstrap.rs` | resolve the helper next to the existing `scan_helper` (`EXE_SUFFIX`, `<profile>/deps` fallback; an override must be absolute); build `HttpModelStore` + `SubprocessSeparator`; put them in `Parts`; `.with_separation(...)` in `assemble`; `Runtime` gains `pub models: Arc<dyn SeparationModels>` and `pub separator: Arc<dyn StemSeparator>` |
-| `apps/desktop/src/model/mod.rs` | `JobView.status: Option<String>`; the `Event::JobStatus` arm in `AppModel::apply` (set on status, cleared on the three terminal job events); `AppModel.separation: SeparationView { info, status, consent, models_dir, pending: Option<StemId> }` |
+| `apps/desktop/src/model/mod.rs` | `JobView.status: Option<String>`; the `Event::JobStatus` arm in `AppModel::apply` (set on status, cleared on the three terminal job events); `AppModel.separation: Option<SeparationView>` (see §6 for the `None` state; the view derives `Debug, Clone, PartialEq` so `Signals` can hold it); `StemView.has_audio` at the production literal (`:506`) |
 | `apps/desktop/src/model/project.rs` | `StemView.has_audio`; `StripKey.has_audio`; the production literal (`model/mod.rs:400`) and the three test literals (`ui/mixer.rs:372`, `ui/region_strip.rs:204`, `:210`) |
-| `apps/desktop/src/pump.rs` | seed `SeparationView` in `Pump::new`; refresh it after any terminal event of a `SEPARATE` job |
+| `apps/desktop/src/pump.rs` | seed `separation` in `Pump::new`; refresh it after any terminal event of a `SEPARATE` job |
 | `apps/desktop/src/flows.rs` | `separate_command(&AppModel, StemId) -> SeparationChoice::{Send(Command), Consent}` |
 | `apps/desktop/src/shortcuts.rs` | `UiAction::SeparateStem(StemId)`, `ConfirmSeparation`, `CancelSeparation` |
+| `apps/desktop/src/ui/state.rs` | `Signals` gains `separation: Signal<Option<SeparationView>>` (refreshed with the model, so the panel renders `size`/`url`/`licence`/`models_dir` without touching the model on the draw path); `Ui` gains `set_separation_pending(Option<StemId>)` beside `select_stem`/`select_region`, because `with_model` is read-only |
 | `apps/desktop/src/ui/mod.rs` | `Screen::SeparationConsent`; the three `UiAction` arms; `refresh` (~442) renders `"{label} — {status}"` when `JobView.status` is set, else the existing `"{label} {fraction} %"` |
 | `apps/desktop/src/ui/separation_consent.rs` | **new** panel (cf. `ui/region_export.rs`); `apps/desktop/src/dialogs.rs` stays the OS file-dialog port and is untouched |
 | `apps/desktop/src/ui/mixer.rs` | the new `⋯` popup on each strip |
@@ -102,6 +103,10 @@ One row per file; every seam the plan must touch is named.
 ```rust
 /// The helper's protocol version. The binary, the adapter and the tests share it.
 pub const HELPER_PROTOCOL: u32 = 1;
+
+/// The source cap, in seconds. The command's refusal and the helper's default `--max-seconds`
+/// both come from here (the helper takes it as a flag, so a stale helper cannot exceed it).
+pub const MAX_SEPARATION_SECONDS: f64 = 600.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StemKind { Drums, Bass, Vocals, Other }   // as_str(), parse(&str) -> Option<StemKind>
@@ -207,7 +212,7 @@ JobOutput::StemsSeparated { source: StemId, stems: Vec<SeparatedImport> }   // i
 |---|---|
 | No project open | `AppError::NoProject` |
 | The project is read-only | `AppError::ReadOnly` (as `save_project` returns) |
-| The project has no folder on disk (anonymous) | `AppError::Port { .. }`, as the session already does for a missing port |
+| The project has no folder on disk (anonymous) | `AppError::Storage` — the repository's `cache_dir()`/`resolve_audio` fail; this check runs before `resolve_audio` |
 | Unknown stem, or a stem without `audio_file` | `AppError::Port { .. }` |
 | No separator configured | `AppError::Port { .. }` |
 | A `SEPARATE` job is already in flight | `AppError::Separation(Busy)` (S11) |
@@ -250,7 +255,9 @@ The job, in order:
    must be **exactly** `out_dir/<kind>.wav` (same parent, that file name); anything else is `Protocol` and the
    job fails with nothing imported.
 5. For each stem in `StemKind` order: rename `out_dir/<kind>.wav` to `out_dir/<source file stem> - <kind>.wav`,
-   then `StemImporter::import()` — **85, 90, 95, 100 %** (`85 + i * 5`). The importer derives the stem's
+   then `StemImporter::import()` — the importer's own 0…1 callback is mapped into its slice,
+   `job = 85 + (i + fraction) * 5`, so the four slices are 85–90, 90–95, 95–100 (and a cancelled import holds
+   the bar where it stopped). The importer derives the stem's
    display name from the file name, so the project gains `mix - drums`, `mix - bass`, `mix - vocals`,
    `mix - other`. The **`audio/` file** name is what the importer de-duplicates with `-2`, `-3`;
    separating the same mix twice therefore yields two stems both *displayed* `mix - drums` (the second one's
@@ -268,7 +275,8 @@ Cache entries written for discarded stems are left to the cache, which is dispos
 project-relative path; the implementation refuses a name containing a separator or `..`, joins it to
 `audio_dir`, removes it, and logs a failure instead of returning one.
 
-**Applying the result.** The `finish` arm calls `apply_separation`, which requires exactly one stem per kind
+**Applying the result.** The `finish` arm calls `apply_separation` — `pub(super)`, because `finish` lives in
+the sibling `session::import` module — which requires exactly one stem per kind
 (a defensive duplicate of step 4); if that ever fires it discards all four through `self.importer` (with
 `repository.audio_dir()`) and returns `Ok(vec![Event::JobFailed { .. }])`. On success it adds all four to a
 clone, then `apply_project` + `commit_edit(snapshot, events)`: **one** undo step. `Project::add_stem` can
@@ -381,13 +389,15 @@ The helper does not read settings, does not know the project, and never download
   the Rack tab); it does not become a menu. `StripKey.has_audio` (from `StemView.has_audio`, itself from
   `stem.source.audio_file.is_some()`) — not `ready`: a file that is not yet decoded is still separable.
 - **The decision** is `flows::separate_command(&AppModel, StemId)`:
-  - `status == Missing && !consent` → `SeparationChoice::Consent`;
+  - `separation` is `None` (no pump yet), or `status == Missing && !consent` → `SeparationChoice::Consent`;
   - otherwise → `Send(Command::SeparateStem { stem, allow_model_download: consent })`. With consent, a repair
     is allowed; without it, a `Ready` model is verified but never re-downloaded.
-- **State:** `AppModel.separation: SeparationView { info, status, consent, models_dir, pending }`, seeded by
-  `Pump::new` from `models.info()`, `status()`, `consent_given()` and `Runtime.paths.models_dir()`, and
-  refreshed after **every** terminal event of a `SEPARATE` job (finished, failed and cancelled alike — a
-  failure is exactly when the status may have changed).
+- **State:** `AppModel.separation: Option<SeparationView>` where `SeparationView { info, status, consent,
+  models_dir, pending: Option<StemId> }`. It is `None` until `Pump::new` seeds it from `models.info()`,
+  `status()`, `consent_given()` and `Runtime.paths.models_dir()`, and is refreshed after **every** terminal
+  event of a `SEPARATE` job (finished, failed and cancelled alike — a failure is exactly when the status may
+  have changed). `None` is treated as *missing and unconsented* — the conservative choice, so a model built
+  without a pump (a headless test) can never trigger a download; `ModelInfo` therefore needs no `Default`.
 - **Consent screen:** `Screen::SeparationConsent` + `ui/separation_consent.rs`. Choosing Consent sets
   `separation.pending = Some(stem)` and shows the screen; the panel states what (HTDemucs v4 weights), how
   big (`info.size`), from where (`info.url`), under which licence (`info.licence`), and where it is stored
@@ -396,7 +406,9 @@ The helper does not read settings, does not know the project, and never download
   **Cancel** (`UiAction::CancelSeparation`) clears `pending` and closes it.
 - **Progress, status and cancel:** the job appears wherever jobs already appear, labelled `Separate <stem>`;
   `JobView.status` shows "Downloading model 34 %", "Verifying model", "Preparing GPU (first run)" as
-  `"{label} — {status}"` (the store's percentage is its own, not the job's 0–15 %); cancel uses the existing
+  `"{label} — {status}"` (the store's percentage is its own, not the job's 0–15 %). Once a status has arrived
+  the phase text replaces the percentage for the rest of the job — intended, because the phase says more than
+  a stalled-looking bar — and a later `Progress` does not clear it. Cancel uses the existing
   `Command::CancelJob`.
 - **Result:** four new strips, four lanes, four waveforms (peaks arrive as for any stem). The source stem is
   untouched.
@@ -419,7 +431,7 @@ Every row leaves the project exactly as it was.
 | Source longer than the cap | Refused by the command, else by the helper | "This mix is `<m:ss>`; separation is limited to `<m:ss>`" |
 | Stem has no audio file | Refused (the popup is disabled; the command checks too) | "This stem has no audio file" |
 | No usable GPU adapter | Helper exits `no-gpu` | "Separation needs a GPU with Vulkan or Metal" |
-| Helper binary missing | Reported on the first `separate()` | "The separation helper is missing from this installation" |
+| Helper binary missing | Reported on the first `separate()`, i.e. at step 3 — after a possible model download; deliberate, since probing earlier would need a second probe | "The separation helper is missing from this installation" |
 | Helper protocol mismatch | Reported on the first `separate()` | "The separation helper is out of date; reinstall the app" |
 | Unreadable / empty / >2-channel / undecodable source | `bad-input` or `decode` | "This file cannot be separated: <reason>" |
 | Helper crashes (`SIGSEGV`, OOM-kill) | No `error` line; group killed | "The separation helper stopped unexpectedly (signal N)" / "(exit N)" |
@@ -427,12 +439,13 @@ Every row leaves the project exactly as it was.
 | Helper hangs | No `progress` for 5 min (15 min after `warmup`) → kill group | "Separation stopped responding" |
 | Garbage on stdout / oversized line / wrong path | `Protocol`; stdout capped at 1 MiB | "The separation helper sent an unexpected reply" |
 | Cancel | Process group killed, temp dir deleted | Job cancelled |
-| One of four imports fails, or the project is full | Imported `audio/` files discarded; `JobFailed`; nothing added | The import's reason / "This project has too many stems" |
+| One of four imports fails, or the project is full | Imported `audio/` files discarded; `JobFailed`; nothing added | The import's reason, or `ProjectError::TooManyStems`'s own `Display` |
 | Project closed mid-job | Epoch check drops the result (as for imports) | — |
 
 ## 8. Limits and numbers
 
-- **600 s** source cap, checked by the command (prepared frame count, when known) and by the helper (probed
+- **600 s** source cap (`MAX_SEPARATION_SECONDS` in `separation_ports.rs`; the helper takes it as
+  `--max-seconds`), checked by the command (prepared frame count, when known) and by the helper (probed
   duration, then decoded length).
 - **≈1.8 GB** peak helper RAM at the cap. Temp disk for the four WAVs at the **source rate** is **≈0.85 GB at
   44.1 kHz** and **≈1.8 GB at 96 kHz**, under `<project>/cache/separation/`, removed on every outcome.
