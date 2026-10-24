@@ -25,10 +25,10 @@ built from `design/rust-rewrite` after 6a and 6b are merged)
 | 11 | 6 | pending | | needs 1 and 10 |
 | 12 | 6 | pending | | |
 | 13 | 7 | pending | | |
-| 14 | 7 | pending | | desktop hot spots **D** |
-| 15 | 8 | pending | | |
-| 16 | 9 | pending | | |
-| 17 | 10 | pending | | |
+| 14 | 8 | pending | | desktop hot spots **D**; needs 13 |
+| 15 | 9 | pending | | |
+| 16 | 10 | pending | | |
+| 17 | 11 | pending | | |
 
 ## Log
 

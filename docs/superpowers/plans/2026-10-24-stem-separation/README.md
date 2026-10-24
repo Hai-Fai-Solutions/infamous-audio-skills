@@ -52,8 +52,8 @@ blocks the tasks of its round that do not touch the GPU or the weights.
 | 12 | `application`: the result type, `apply_separation`, one undo step | [task-12](task-12-apply-separation.md) |
 | 13 | `application`: the command, the job, atomic discard, cleanup | [task-13](task-13-separation-job.md) |
 | 14 | Desktop: cache dir, helper resolution, wiring | [task-14](task-14-desktop-wiring.md) |
-| 15 | Desktop: model view, `separate_command`, pump refresh | [task-15](task-15-desktop-model.md) |
-| 16 | Desktop: popup, consent screen, status text | [task-16](task-16-desktop-ui.md) |
+| 15 | Desktop: separation view, `separation_choice`, pump refresh, `has_audio` | [task-15](task-15-desktop-model.md) |
+| 16 | Desktop: the strip menu, the consent screen, the status line | [task-16](task-16-desktop-ui.md) |
 | 17 | Headless walk, docs, and the review | [task-17](task-17-walk-docs-review.md) |
 
 ## Parallel execution
@@ -74,7 +74,7 @@ blocks the tasks of its round that do not touch the GPU or the weights.
 | 11 | 10, 1 | apps/separate | – |
 | 12 | 3, 4, 5 | application | **A** (`job_ports.rs`, `import.rs`, `session/mod.rs`) |
 | 13 | 7, 8, 9, 12 | application | **A** (`command.rs`, `session/mod.rs`, `session/lifecycle.rs`) |
-| 14 | 6, 7, 9 | desktop | **D** (`bootstrap.rs`, `paths.rs`, `lib.rs`, `options.rs`) |
+| 14 | 6, 7, 9, 13 | desktop | **D** (`bootstrap.rs`, `paths.rs`, `lib.rs`, `options.rs`) |
 | 15 | 3, 4, 13, 14 | desktop | **D** (`model/mod.rs`, `model/project.rs`, `pump.rs`, `flows.rs`) |
 | 16 | 15 | desktop | **D** (`shortcuts.rs`, `ui/mod.rs`, `ui/state.rs`, `ui/mixer.rs`) |
 | 17 | all | tests, docs | – |
@@ -87,18 +87,22 @@ blocks the tasks of its round that do not touch the GPU or the weights.
 | 4 | 5 ∥ 6 | 5 needs 3 (`fakes.rs`); 6 needs 1's manifest |
 | 5 | 7 ∥ 8 ∥ 10 | store download / helper subprocess / the helper's CLI |
 | 6 | 9 ∥ 11 ∥ 12 | helper failures / inference / the result type |
-| 7 | 13 ∥ 14 | the job / the composition root |
-| 8 | 15 | |
-| 9 | 16 | |
-| 10 | 17 | |
+| 7 | 13 | the job builds on round 6's result type |
+| 8 | 14 | the composition root needs `with_separation` from 13 |
+| 9 | 15 | |
+| 10 | 16 | |
+| 11 | 17 | |
 
 No two tasks in a round edit the same file. Tasks 4 and 5 both touch `job_ports.rs`/`fakes.rs`, so
-they are in different rounds; Tasks 2 and 6 both touch the root `Cargo.toml`, likewise.
+they are in different rounds; Tasks 2 and 6 both touch the root `Cargo.toml`, likewise. Task 14 is
+alone in its round because it calls `SessionHandler::with_separation`, which Task 13 adds: a branch
+cut before 13 merges would not compile, and a task that only compiles after its sibling is a task
+that waits.
 
 **Protocol:** as sub-project 5 (`../2026-10-20-waveform-editor/README.md`) and 6b, with the integration
 branch **`feat/stem-separation`**, worktrees `../infamous-audio-skills-wt/ss-NN` on
 `feat/stem-separation-task-NN`, the orchestrator alone merging and writing `LEDGER.md`, a fresh
-reviewer per round, and a second look at the seams after round 7 (application ↔ desktop) and round 9
+reviewer per round, and a second look at the seams after round 8 (application ↔ desktop) and round 10
 (model ↔ UI). **First act:** this plan and its spec live on `design/stem-separation`; merge that
 branch into `feat/stem-separation` (built from `design/rust-rewrite` after 6a and 6b land) *before*
 dispatching Task 0, or the task branches will not contain the plan. The worker and orchestrator prompts of sub-project 5

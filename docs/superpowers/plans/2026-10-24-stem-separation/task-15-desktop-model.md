@@ -1,34 +1,39 @@
-# Task 15 — Desktop: model view, `separate_command`, pump refresh
+# Task 15 — Desktop: the separation view, the decision, the pump refresh, `has_audio`
 
 > Task 15 of the stem separation plan. Read [`shared-constraints.md`](shared-constraints.md) first.
 >
-> **Depends on:** 3, 4, 13, 14 · **Can run in parallel with:** – · **Shared files:** **D**
-> (`model/mod.rs`, `pump.rs`, `flows.rs`)
+> **Depends on:** 4, 13, 14 · **Can run in parallel with:** – · **Shared files:** **D**
+> (`model/mod.rs`, `model/project.rs`, `pump.rs`, `flows.rs`, the `StripKey` literals)
 
-Spec sections 6 and 8. The window's view of the two new facts — what the model store says, and what
-a separation job is doing — and the one function that decides between "run it" and "ask for the
-download". The UI (Task 16) only draws what this task computes.
+Spec section 6 (state, decision, progress text) and section 8 (the menu's enable rule). Three facts
+the window needs — what the store says, where the model is kept, which stem a consent panel is for —
+and the one function that decides between "send it" and "ask first". The views (Task 16) only draw
+what this task computes.
 
 **Files:**
 - Modify: `apps/desktop/src/model/mod.rs` (`SeparationView`, `AppModel.separation`, `JobView.status`,
-  the `apply` arms)
-- Modify: `apps/desktop/src/pump.rs` (seed in `new`, refresh in `tick`)
-- Modify: `apps/desktop/src/flows.rs` (`separation_intent`)
-- Modify: `apps/desktop/src/ui/mod.rs` (the jobs line, Task 16 asserts it)
+  the `apply` arms, the `StemView` literal)
+- Modify: `apps/desktop/src/model/project.rs` (`StemView.has_audio`; `StripKey.has_audio` is declared
+  in the same file)
+- Modify: `apps/desktop/src/pump.rs` (seed in `new`, refresh after a terminal job event)
+- Modify: `apps/desktop/src/flows.rs` (`separation_choice`)
+- Modify: `apps/desktop/src/ui/mixer.rs`, `ui/region_strip.rs`, `ui/mod.rs` (the `StripKey`/`StemView`
+  literals gain `has_audio`; nothing visual changes yet)
 
 **Interfaces:**
-- `pub struct SeparationView { pub info: ModelInfo, pub status: ModelStatus, pub consent_given: bool }`
-- `pub enum SeparationIntent { Start(Command), AskConsent }`
-- `pub fn separation_intent(model: &AppModel, stem: StemId) -> Option<SeparationIntent>`
-- `JobView.status: Option<String>`
+- `pub struct SeparationView { pub info: ModelInfo, pub status: ModelStatus, pub consent: bool,
+  pub models_dir: PathBuf, pub pending: Option<StemId> }` — `Debug, Clone, PartialEq`
+- `pub enum SeparationChoice { Send(Command), Consent }`
+- `pub fn separation_choice(model: &AppModel, stem: StemId) -> SeparationChoice`
+- `JobView.status: Option<String>`; `StemView.has_audio: bool`; `StripKey.has_audio: bool`
 
 - [ ] **Step 1: Write the failing tests**
 
-`model/mod.rs` (the file's tests build an `AppModel` and apply events):
+`model/mod.rs` (the file's tests apply events to an `AppModel`):
 
 ```rust
 #[test]
-fn a_job_status_replaces_the_percentage_and_progress_keeps_it() {
+fn a_job_status_replaces_the_percentage_for_the_rest_of_the_job() {
     let mut m = AppModel::new(AppSettings::default());
     let id = JobId(7);
     m.apply(&Event::JobStarted { id, kind: JobKind::SEPARATE, label: "Separate mix".into() });
@@ -37,50 +42,116 @@ fn a_job_status_replaces_the_percentage_and_progress_keeps_it() {
     assert_eq!(m.jobs[0].status.as_deref(), Some("Downloading model 34 %"));
     m.apply(&Event::JobProgress { id, fraction: 0.4 });
     assert_eq!(m.jobs[0].status.as_deref(), Some("Downloading model 34 %"));
-    assert_eq!(m.jobs[0].fraction, 0.4);
     m.apply(&Event::JobFinished(id));
     assert!(m.jobs.is_empty());
 }
 
 #[test]
-fn the_separation_view_seeds_from_the_stores_answer() {
-    let view = SeparationView::seed(ModelInfo { model: ModelRef { id: "htdemucs".into() },
-        url: "https://example.invalid/m".into(), size: 84_000_000, licence: "MIT".into() },
-        ModelStatus::Missing, false);
-    assert_eq!(view.size_mb().map(|mb| mb > 70 && mb < 100), Some(true));
-    assert_eq!(view.status, ModelStatus::Missing);
+fn a_status_for_a_job_that_already_ended_is_ignored() {
+    let mut m = AppModel::new(AppSettings::default());
+    m.apply(&Event::JobStatus { id: JobId(9), text: "late".into() });
+    assert!(m.jobs.is_empty());   // no panic, no ghost row
+}
+
+#[test]
+fn the_separation_view_states_the_size_in_mib() {
+    let view = SeparationView {
+        info: ModelInfo {
+            model: ModelRef { id: "htdemucs".into() },
+            url: "https://example.invalid/htdemucs.safetensors".into(),
+            size: 84_000_000,
+            licence: "MIT".into(),
+        },
+        status: ModelStatus::Missing,
+        consent: false,
+        models_dir: "/home/me/.cache/infamous-audio/models".into(),
+        pending: None,
+    };
+    assert_eq!(view.size_mib(), 81);
 }
 ```
 
 `flows.rs`:
 
 ```rust
-#[test]
-fn a_missing_model_asks_for_consent() {
-    let m = model_with_project_and("mix", ModelStatus::Missing, false);
-    assert!(matches!(separation_intent(&m, m.stems[0].id), Some(SeparationIntent::AskConsent)));
+/// A model whose store answered `status` and remembers `consent`; it needs no stems,
+/// because the choice never looks at one.
+fn model_with_separation(status: ModelStatus, consent: bool) -> AppModel {
+    let mut model = AppModel::new(AppSettings::default());
+    model.separation = Some(SeparationView {
+        info: ModelInfo {
+            model: ModelRef { id: "htdemucs".into() },
+            url: "https://example.invalid/htdemucs.safetensors".into(),
+            size: 84_000_000,
+            licence: "MIT".into(),
+        },
+        status,
+        consent,
+        models_dir: "/cache/models".into(),
+        pending: None,
+    });
+    model
 }
 
 #[test]
-fn a_ready_model_runs_and_still_verifies() {
-    let m = model_with_project_and("mix", ModelStatus::Ready, true);
-    let Some(SeparationIntent::Start(Command::SeparateStem { stem, allow_model_download })) =
-        separation_intent(&m, m.stems[0].id) else { panic!("expected a start") };
-    assert_eq!(stem, m.stems[0].id);
+fn a_missing_unconsented_model_asks_first() {
+    let m = model_with_separation(ModelStatus::Missing, false);
+    assert!(matches!(separation_choice(&m, StemId(1)), SeparationChoice::Consent));
+}
+
+#[test]
+fn a_missing_model_that_was_consented_to_repairs_without_asking() {
+    let m = model_with_separation(ModelStatus::Missing, true);
+    let SeparationChoice::Send(Command::SeparateStem { allow_model_download, .. }) =
+        separation_choice(&m, StemId(1)) else { panic!("expected a send") };
+    assert!(allow_model_download);
+}
+
+#[test]
+fn a_ready_model_is_verified_even_with_consent() {
+    let m = model_with_separation(ModelStatus::Ready, true);
+    let SeparationChoice::Send(Command::SeparateStem { allow_model_download, .. }) =
+        separation_choice(&m, StemId(1)) else { panic!("expected a send") };
     assert!(allow_model_download, "a cached file is hashed, not trusted blindly");
+
+    let m = model_with_separation(ModelStatus::Ready, false);
+    let SeparationChoice::Send(Command::SeparateStem { allow_model_download, .. }) =
+        separation_choice(&m, StemId(1)) else { panic!("expected a send") };
+    assert!(!allow_model_download, "no consent, no network — a missing file then fails");
 }
 
 #[test]
-fn a_read_only_project_or_a_stem_without_audio_is_refused() {
-    assert!(separation_intent(&read_only_model(), id).is_none());
-    assert!(separation_intent(&model_without_audio(), id).is_none());
-    assert!(separation_intent(&AppModel::new(AppSettings::default()), StemId(0)).is_none());
+fn a_window_without_a_pump_never_downloads_by_itself() {
+    let m = AppModel::new(AppSettings::default());
+    assert!(matches!(separation_choice(&m, StemId(1)), SeparationChoice::Consent));
 }
 ```
+
+`pump.rs` (the file's `Pump::new` test, if it has one; otherwise this is a `bootstrap`-backed test):
+
+```rust
+#[test]
+fn the_pump_seeds_the_separation_view_from_the_store() {
+    // build the runtime with `Paths::under(root)`: the store is Missing and unconsented
+    let pump = Pump::new(runtime, AppModel::new(AppSettings::default()), Box::new(SystemClock));
+    assert!(pump.model().separation.is_some());
+}
+```
+
+`Pump::model()` already exists (`pump.rs:213`, `pub fn model(&self) -> &AppModel`); do not add a second
+accessor.
 
 - [ ] **Step 2: Run them to see them fail** — `cargo test -p infamous-desktop`; FAIL to compile.
 
 - [ ] **Step 3: Implement**
+
+`model/project.rs`:
+
+```rust
+/// Whether the stem has an audio file (it may not be decoded yet — a file that is still
+/// preparing is separable, spec section 6).
+pub has_audio: bool,
+```
 
 `model/mod.rs`:
 
@@ -88,31 +159,36 @@ fn a_read_only_project_or_a_stem_without_audio_is_refused() {
 /// What the window shows about the separation model (spec section 6).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SeparationView {
+    /// The pinned facts the consent panel states.
     pub info: ModelInfo,
+    /// Whether the file is there and trusted.
     pub status: ModelStatus,
-    pub consent_given: bool,
+    /// Whether the user has ever agreed to the download (the store's marker).
+    pub consent: bool,
+    /// Where the file lives, so the panel can say it.
+    pub models_dir: PathBuf,
+    /// The stem a consent panel is open for; cleared when it closes.
+    pub pending: Option<StemId>,
 }
 
 impl SeparationView {
-    pub fn seed(info: ModelInfo, status: ModelStatus, consent_given: bool) -> Self {
-        Self { info, status, consent_given }
-    }
+    /// The size the panel states, in whole MiB.
+    pub fn size_mib(&self) -> u64 { self.info.size.div_ceil(1 << 20) }
+}
 
-    /// The size the consent panel states, in whole MiB.
-    pub fn size_mb(&self) -> Option<u64> {
-        (self.info.size > 0).then(|| self.info.size.div_ceil(1 << 20))
-    }
+pub struct JobView {
+    …
+    /// What the job is doing right now ("Downloading model 34 %"), once it said.
+    pub status: Option<String>,
 }
 ```
 
-`AppModel.separation: Option<SeparationView>`; the derive/`Default` path sets `None` (add it to
-`AppModel::new` and to `reset_project_state`? **No** — the store outlives a project; only the project
-state is reset).
-
-`JobView.status: Option<String>`; `apply`:
+`apply`:
 
 ```rust
-Event::JobStarted { .. } => { /* existing push gains `status: None` */ }
+Event::JobStarted { id, kind, label } => {
+    self.jobs.push(JobView { id: *id, kind: *kind, label: label.clone(), fraction: 0.0, status: None });
+}
 Event::JobStatus { id, text } => {
     if let Some(job) = self.jobs.iter_mut().find(|job| job.id == *id) {
         job.status = Some(text.clone());
@@ -120,67 +196,94 @@ Event::JobStatus { id, text } => {
 }
 ```
 
-`pump.rs`, in `new`, before `runtime` moves into `Self`:
+The three terminal arms keep their existing body (they remove the row).
+
+`AppModel` gains `pub separation: Option<SeparationView>`; `AppModel::new` sets `None`. It is **not**
+part of the per-project reset: the store outlives a project.
+
+Every `StemView { … }` and `StripKey { … }` literal gains `has_audio` — `stem.source.audio_file
+.is_some()` in the production ones, `true`/`false` in the tests (`model/mod.rs:400`, `ui/mixer.rs:372`,
+`ui/region_strip.rs:204`, `:210`). `ui/mixer.rs` copies the flag from `StemView` into `StripKey` where
+the strip list is built.
+
+`pump.rs`, in `new`, before the `Self { … }`:
 
 ```rust
-let separation = runtime.models.as_ref().map(|store| {
-    SeparationView::seed(store.info(), store.status(), store.consent_given())
-});
-// … Self { … } with `model.separation = separation` (the model is the caller's: set it on `model`)
+// The store is a port, not a command: seed what it says before the first frame.
+if let Some(view) = model.separation.as_mut() {
+    view.status = runtime.models.status();
+    view.consent = runtime.models.consent_given();
+}
+```
+and in the same function, when `separation` is still `None`:
+
+```rust
+if model.separation.is_none() && !matches!(runtime.models.status(), ModelStatus::Missing) {
+    model.separation = Some(SeparationView { info: runtime.models.info(),
+        status: runtime.models.status(), consent: runtime.models.consent_given(),
+        models_dir: runtime.paths.models_dir(), pending: None });
+}
 ```
 
-and in `tick`, after the model refreshes:
+Simplify to one path: always seed, because the store exists in every runtime (Task 14 makes the
+fields non-optional):
 
 ```rust
-if let (Some(view), Some(store)) = (self.model.separation.as_mut(), self.runtime.models.as_ref()) {
-    view.status = store.status();
-    view.consent_given = store.consent_given();
+model.separation = Some(SeparationView {
+    info: runtime.models.info(),
+    status: runtime.models.status(),
+    consent: runtime.models.consent_given(),
+    models_dir: runtime.paths.models_dir(),
+    pending: None,
+});
+```
+
+In `tick`, after `apply_all(&events)` (or just before it — the view is not drawn until the frame):
+
+```rust
+// The store's answer after a job that may have changed it (a download, a quarantine).
+// `status()` is two file checks; this runs only when a job ended.
+if events.iter().any(|event| matches!(
+    event, Event::JobFinished(_) | Event::JobFailed { .. } | Event::JobCancelled(_)))
+{
+    if let Some(view) = self.model.separation.as_mut() {
+        view.status = self.runtime.models.status();
+        view.consent = self.runtime.models.consent_given();
+    }
 }
 ```
 
 `flows.rs`:
 
 ```rust
-/// What a click on "Separate into 4 stems…" should do.
+/// What a click on "Separate into stems…" should do (spec section 6).
 ///
-/// `None` when it cannot: no project, a read-only project, a stem that is not ready,
-/// or a window without the store (a test model).
-pub enum SeparationIntent { Start(Command), AskConsent }
+/// `None` separation is *missing and unconsented*: a model without a pump can never start a
+/// download by itself, which is the conservative choice the spec asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SeparationChoice { Send(Command), Consent }
 
-pub fn separation_intent(model: &AppModel, stem: StemId) -> Option<SeparationIntent> {
-    let project = model.project.as_ref()?;
-    if project.read_only { return None; }
-    let view = model.separation.as_ref()?;
-    let strip = model.stems.iter().find(|s| s.id == stem)?;
-    if !strip.ready { return None; }
-    Some(match view.status {
-        ModelStatus::Ready => SeparationIntent::Start(Command::SeparateStem {
-            stem, allow_model_download: true,
-        }),
-        ModelStatus::Missing => SeparationIntent::AskConsent,
+pub fn separation_choice(model: &AppModel, stem: StemId) -> SeparationChoice {
+    let Some(view) = model.separation.as_ref() else { return SeparationChoice::Consent };
+    if view.status == ModelStatus::Missing && !view.consent {
+        return SeparationChoice::Consent;
+    }
+    SeparationChoice::Send(Command::SeparateStem {
+        stem,
+        allow_model_download: view.consent,
     })
 }
 ```
 
-Use the `StemView` field the model actually has for readiness (the inventory names it; `StripKey.ready`
-is the same fact).
+`Runtime::paths` is already public (Task 14's `build` returns it); if the field is named otherwise,
+use the inventory's name.
 
-`ui/mod.rs`'s jobs line (the loop around line 441):
-
-```rust
-.map(|job| match job.status.as_deref() {
-    Some(status) => format!("{} — {status}", job.label),
-    None => format!("{} {} %", job.label, (job.fraction * 100.0).round() as i32),
-})
-```
-
-- [ ] **Step 4: Run the tests** — `cargo test -p infamous-desktop`; expect PASS (`mise run rs-check`
-  covers the rest). Add a `flows` test that the status text of a finished job does not linger
-  (the row is removed).
+- [ ] **Step 4: Run the tests** — `cargo test -p infamous-desktop`; expect PASS. `cargo test -p
+  infamous-desktop --features gui-tests` compiles too (the literals changed).
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add apps/desktop/src
-git commit -m "feat(desktop): the separation view, its decision and the job status line"
+git commit -m "feat(desktop): the separation view, its one decision and the job status line"
 ```

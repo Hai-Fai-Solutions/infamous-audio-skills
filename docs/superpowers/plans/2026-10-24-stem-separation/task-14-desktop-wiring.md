@@ -1,39 +1,45 @@
-# Task 14 — Desktop: cache dir, helper resolution, wiring
+# Task 14 — Desktop: cache dir, helper override, wiring
 
 > Task 14 of the stem separation plan. Read [`shared-constraints.md`](shared-constraints.md) first.
 >
-> **Depends on:** 6, 7, 9 · **Can run in parallel with:** 13 · **Shared files:** **D** (`paths.rs`,
-> `bootstrap.rs`, `options.rs`), `apps/desktop/Cargo.toml`
+> **Depends on:** 6, 7, 9, **13** (the `with_separation` builder and the handler fields land there) ·
+> **Can run in parallel with:** – · **Shared files:** **D** (`paths.rs`, `lib.rs`, `options.rs`,
+> `bootstrap.rs`), `apps/desktop/Cargo.toml`
 
-Spec sections 5, 8 and 9. The composition root: where the cache lives on each platform, where the
-bundled helper is looked for (the same rule as the scan helper), and the one place the two adapters
-are constructed. Nothing here decides anything about separation — it only hands the ports to the
-session and exposes the store to the window.
+Spec sections 5, 8 and 9. The composition root: where the cache lives on each platform, how the
+helper override is carried (never read inside `Paths`), and the one place the two adapters are
+constructed. Nothing here decides anything about separation — it hands the ports to the session and
+exposes them to the window.
 
 - [ ] **Step 0: Ten minutes with the desktop seams** (read only, no edits)
 
-`paths.rs`: `Paths` fields, `for_os`/`under`/`sandboxed`, `XdgDirs`. `options.rs`: `Cli::to_bootstrap`
-and the `--data-dir` branch. `bootstrap.rs`: `Runtime`, `Parts`, `build`, `assemble`, `scan_helper`,
-`helper_file_name`, `bundled_dir`, and where `exe_dir` comes from. `pump.rs`: `Pump::{new, tick,
-drain_jobs}`, and how `Runtime` is reached from the pump. `model/mod.rs`: `AppModel::new`, every
-`AppModel { … }` literal, `JobView`, the `apply` arms for `JobStarted`/`JobProgress`/`JobFinished`.
-`ui/mod.rs`: the heartbeat that writes `Signals` and the jobs line. If a name below differs from the
-code, fix **this task file** in the same commit and say so.
+`paths.rs`: `Paths` fields, `for_os`/`under`/`sandboxed`/`none`, `XdgDirs`. `options.rs`:
+`Cli::to_bootstrap`. `lib.rs`: the `XdgDirs { … }` literal in `start` (~`:62`) and the CLI branch.
+`bootstrap.rs`: `Runtime`, `Parts`, `build`, `assemble`, `scan_helper`, `helper_file_name`,
+`bundled_dir`, where `exe_dir` comes from. `pump.rs`: `Pump::new`, `tick`, where `Runtime` is
+reached. `model/mod.rs`: `AppModel::new`, every `AppModel { … }` literal, `JobView`, the
+`JobStarted`/`JobProgress`/`JobFinished` arms. If a name below differs from the code, fix **this task
+file** in the same commit and say so in the report.
 
 **Files:**
-- Modify: `apps/desktop/src/paths.rs` (`XdgDirs::cache`, `Paths::cache_dir`, `models_dir()`)
-- Modify: `apps/desktop/src/paths.rs` tests (every `Paths { … }` literal gains the field)
+- Modify: `apps/desktop/src/paths.rs` (`XdgDirs::cache`, `Paths::cache_dir`, `models_dir`,
+  `separate_helper`)
+- Modify: `apps/desktop/src/lib.rs` (the `XdgDirs` literal; the helper override)
+- Modify: `apps/desktop/src/options.rs` (`to_bootstrap` carries the override)
 - Modify: `apps/desktop/src/bootstrap.rs` (`separation_helper`, `Parts`, `Runtime`, `assemble`)
-- Modify: `apps/desktop/src/options.rs` tests (the `--data-dir` expectations)
 - Modify: `apps/desktop/Cargo.toml` (`infamous-adapter-separation`)
+- Modify: the tests that build `Paths { … }` and `Options { … }` literally
 
 **Interfaces:**
-- `Paths::cache_dir: PathBuf`; `Paths::models_dir(&self) -> PathBuf` (`<cache>/models`)
-- `fn separation_helper(exe_dir: &Path) -> PathBuf` — `INFAMOUS_SEPARATE_HELPER` if it names a
-  file, else beside the executable, then one folder above
-- `Runtime::models` — `Option<Arc<dyn SeparationModels>>` (the window seeds its view from it)
+- `Paths::cache_dir: PathBuf`; `Paths::models_dir(&self) -> PathBuf` (`<cache>/models`);
+  `Paths::separate_helper: Option<PathBuf>` (an **absolute** override; `None` = resolve it)
+- `fn separation_helper(exe_dir: &Path, override_: Option<&Path>) -> PathBuf` — absolute override,
+  else beside the executable, else one folder above
+- `Runtime::models: Arc<dyn SeparationModels>`, `Runtime::separator: Arc<dyn StemSeparator>`
 
-- [ ] **Step 1: Write the failing tests** (`paths.rs`):
+- [ ] **Step 1: Write the failing tests**
+
+`paths.rs`:
 
 ```rust
 #[test]
@@ -63,87 +69,145 @@ fn the_sandbox_keeps_the_cache_below_its_root() {
 }
 ```
 
-`bootstrap.rs`:
+`bootstrap.rs` (`#[cfg(unix)]`-free; `EXE_SUFFIX` makes it portable):
 
 ```rust
 #[test]
-fn the_separation_helper_is_looked_for_like_the_scan_helper() {
+fn the_separation_helper_is_resolved_beside_the_executable_then_one_folder_above() {
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("profile/deps");
     std::fs::create_dir_all(&exe).unwrap();
-    assert_eq!(separation_helper(&exe), dir.path().join("profile/infamous-separate"));
-    std::fs::write(dir.path().join("profile/infamous-separate"), b"").unwrap();
-    assert_eq!(separation_helper(&exe), dir.path().join("profile/infamous-separate"));
-    std::fs::write(exe.join("infamous-separate"), b"").unwrap();
-    assert_eq!(separation_helper(&exe), exe.join("infamous-separate"));
+    let above = dir.path().join("profile").join(helper_name("infamous-separate"));
+    // 1. nothing there: the answer is still the place beside the executable
+    assert_eq!(separation_helper(&exe, None), exe.join(helper_name("infamous-separate")));
+    // 2. a real file one folder above wins
+    std::fs::write(&above, b"").unwrap();
+    assert_eq!(separation_helper(&exe, None), above);
+    // 3. a file beside the executable wins over that
+    let beside = exe.join(helper_name("infamous-separate"));
+    std::fs::write(&beside, b"").unwrap();
+    assert_eq!(separation_helper(&exe, None), beside);
+}
+
+#[test]
+fn a_relative_or_missing_override_is_ignored() {
+    let dir = tempfile::tempdir().unwrap();
+    let exe = dir.path().to_path_buf();
+    assert_eq!(separation_helper(&exe, Some(Path::new("relative/helper"))),
+               exe.join(helper_name("infamous-separate")));
+    let named = dir.path().join("named-helper");
+    std::fs::write(&named, b"").unwrap();
+    assert_eq!(separation_helper(&exe, Some(&named)), named);
 }
 ```
 
-And in the existing `build` smoke test (the one that builds with a fake backend and `Paths::under`):
+`helper_name(stem)` is a small wrapper over `EXE_SUFFIX`; `scan_helper` and `helper_file_name` stay as
+they are (do not refactor them — the plugin path is out of scope).
+
+In the existing `build` smoke test (fake backend, `Paths::under`):
 
 ```rust
-assert!(runtime.models.is_some(), "the window needs the store even while the file is missing");
-assert_eq!(runtime.models.as_ref().unwrap().status(), ModelStatus::Missing);
+assert_eq!(runtime.models.status(), ModelStatus::Missing, "the window needs the store");
+assert!(runtime.paths.models_dir().ends_with("models"));
 ```
 
 - [ ] **Step 2: Run them to see them fail** — `cargo test -p infamous-desktop paths`; FAIL to compile.
 
 - [ ] **Step 3: Implement**
 
-`paths.rs`: `XdgDirs { config, cache, state }`; `Paths::for_os`:
+`paths.rs`:
 
 ```rust
-// macOS
-cache_dir: home.join("Library/Caches/infamous-audio"),
-// Linux
-let cache = absolute(&xdg.cache).map_or_else(|| home.join(".cache"), Path::to_path_buf);
-cache_dir: cache.join("infamous-audio"),
+pub struct XdgDirs {
+    pub config: Option<PathBuf>,
+    /// `XDG_CACHE_HOME`.
+    pub cache: Option<PathBuf>,
+    pub state: Option<PathBuf>,
+}
+
+// Paths gains:
+/// Where downloads and temporary caches live (`<cache>/models`, `<cache>/separation`).
+pub cache_dir: PathBuf,
+/// An absolute path that names the separation helper outright; `None` resolves it.
+pub separate_helper: Option<PathBuf>,
+
+/// `<cache>/models`.
+pub fn models_dir(&self) -> PathBuf { self.cache_dir.join("models") }
 ```
 
-`Paths::under` → `cache_dir: root.join("cache")`; `Paths::sandboxed` → `cache_dir: root.join("cache")`
-(the sandbox owns its cache: the weights are a download, not shared with the CLI).
-`pub fn models_dir(&self) -> PathBuf { self.cache_dir.join("models") }`.
+`for_os`: macOS `home/Library/Caches/infamous-audio`; otherwise `absolute(&xdg.cache)` or
+`home/.cache`, then `/infamous-audio`. `under(root)` and `sandboxed(root, platform)` both use
+`root.join("cache")` (the weights are a download: a sandbox never shares the user's). Every
+constructor sets `separate_helper: None` by default; `none()` too.
+
+`lib.rs`'s `start` — the one place the environment is read:
+
+```rust
+let xdg = XdgDirs {
+    config: std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from),
+    cache: std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from),
+    state: std::env::var_os("XDG_STATE_HOME").map(std::path::PathBuf::from),
+};
+// A development tree and the opt-in headless walk point at a helper they built. Only an
+// absolute path counts; a release ships the helper beside the executable and sets nothing.
+let helper = std::env::var_os("INFAMOUS_SEPARATE_HELPER")
+    .map(std::path::PathBuf::from)
+    .filter(|path| path.is_absolute());
+let mut options = cli.to_bootstrap(std::env::consts::OS, &home, &xdg, &exe_dir);
+options.paths.separate_helper = helper;
+```
+
+`options.rs` needs no signature change: `to_bootstrap` keeps building the paths, and `lib.rs` sets
+the override on the returned `Options` (the sandbox included, so `--data-dir` tests can point at a
+fake helper). Add a test that `to_bootstrap` keeps `separate_helper: None` (the default).
 
 `bootstrap.rs`:
 
 ```rust
+/// `<stem>` with the platform's executable suffix.
+fn helper_name(stem: &str) -> String { format!("{stem}{}", std::env::consts::EXE_SUFFIX) }
+
 /// Where the separation helper is.
 ///
-/// The rule is the scan helper's — beside the executable, then the folder above (a cargo
-/// test binary lives in `<profile>/deps/`) — with one override: `INFAMOUS_SEPARATE_HELPER`
-/// names the binary outright. A development tree and the opt-in headless walk use it;
-/// a release ships the helper next to the executable and never sets it.
-fn separation_helper(exe_dir: &Path) -> PathBuf {
-    let name = format!("infamous-separate{}", std::env::consts::EXE_SUFFIX);
-    if let Some(named) = std::env::var_os("INFAMOUS_SEPARATE_HELPER").map(PathBuf::from)
-        && named.is_file()
-    {
-        return named;
+/// An absolute override wins (the headless walk and a development tree); otherwise the scan
+/// helper's rule: beside the executable, then the folder above (a cargo test binary lives in
+/// `<profile>/deps/`, the helper in `<profile>/`).
+fn separation_helper(exe_dir: &Path, override_: Option<&Path>) -> PathBuf {
+    if let Some(named) = override_.filter(|path| path.is_absolute() && path.is_file()) {
+        return named.to_path_buf();
     }
+    let name = helper_name("infamous-separate");
     let beside = exe_dir.join(&name);
     if beside.is_file() { return beside; }
-    exe_dir.parent().map_or_else(|| beside.clone(), |parent| parent.join(&name))
+    exe_dir.parent().map_or(beside, |parent| parent.join(name))
 }
 ```
 
-`Parts` gains `separator: Arc<dyn StemSeparator>`, `models: Arc<dyn SeparationModels>`; `build()`
-constructs them beside the scan helper (`exe_dir` is already there):
+`Parts` gains `separator: Arc<dyn StemSeparator>` and `models: Arc<dyn SeparationModels>`; `build`
+constructs them beside the scan helper (`exe_dir` is already computed):
 
 ```rust
 let models: Arc<dyn SeparationModels> = Arc::new(HttpModelStore::new(paths.models_dir()));
-let separator: Arc<dyn StemSeparator> = Arc::new(SubprocessSeparator::new(separation_helper(&exe_dir)));
+let separator: Arc<dyn StemSeparator> =
+    Arc::new(SubprocessSeparator::new(separation_helper(&exe_dir, paths.separate_helper.as_deref())));
 ```
 
-`Runtime` gains `pub models: Option<Arc<dyn SeparationModels>>` (filled from `parts`); `assemble`
-adds `.with_separation(Arc::clone(&parts.separator), Arc::clone(&parts.models))` after
-`.with_peaks(...)`.
+`Runtime` gains both as **non-optional** fields (`pub models`, `pub separator`), filled from `parts`;
+`assemble` adds, after `.with_peaks(...)`:
+
+```rust
+.with_separation(Arc::clone(&parts.separator), Arc::clone(&parts.models))
+```
+
+`apps/desktop/Cargo.toml`: `infamous-adapter-separation = { workspace = true }` in `[dependencies]`.
 
 - [ ] **Step 4: Run the tests** — `cargo test -p infamous-desktop && mise run rs-check`; expect PASS,
-  including the existing `--data-dir` tests (they gain one `cache_dir` assertion each).
+  including every existing `--data-dir` test (the struct literals gained `cache_dir` and
+  `separate_helper`).
 
 - [ ] **Step 5: Commit**
 
 ```bash
 git add apps/desktop
-git commit -m "feat(desktop): the cache folder and the separation adapters at the composition root"
+git commit -m "feat(desktop): the cache folder, the helper override and the separation adapters"
 ```

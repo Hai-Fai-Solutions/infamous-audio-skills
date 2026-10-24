@@ -13,12 +13,21 @@ and a cancel). The adapter's `Busy` is the second line of defence; this task's c
 - Modify: `crates/application/src/command.rs` (`SeparateStem` + `kind()`)
 - Modify: `crates/application/src/session/mod.rs` (fields, `with_separation`, the dispatch arm)
 - Modify: `crates/application/src/session/lifecycle.rs` (stale-cleanup)
-- Modify: `crates/application/src/session/separation.rs` (`handle_separation`, `run_separation`)
+- Modify: `crates/application/src/session/import.rs` (the `handle_import` dispatch arm)
+- Modify: `crates/application/src/session/separation.rs` (`handle_separation`, `run_separation`;
+  Task 12 created it)
 
 **Interfaces:**
 - `Command::SeparateStem { stem: StemId, allow_model_download: bool }`
 - `SessionHandler::with_separation(separator: Arc<dyn StemSeparator>, models: Arc<dyn SeparationModels>) -> Self`
-- fields `separator`, `models`, `next_separation: u64`
+- fields `separator: Option<Arc<dyn StemSeparator>>`, `models: Option<Arc<dyn SeparationModels>>`,
+  `next_separation: u64`
+- `struct SeparationJob { separator, models, importer, source, source_path, audio_dir, cache_dir, rate,
+  out_dir, stem_name, allow_download, model }`
+- `fn run_separation(&SeparationJob, &JobContext) -> Result<JobOutput, JobFailure>`
+- `fn discard_imported(&Arc<dyn StemImporter>, &Path, &[SeparatedImport])`
+- `handle_separation` is reached from `handle_import`'s group (`session/mod.rs:374`), **not** the
+  catch-all at `mod.rs:391`
 
 - [ ] **Step 1: Write the failing tests** (`session/separation.rs`; fakes from Task 3/5):
 
@@ -69,18 +78,25 @@ fn a_failing_fourth_import_discards_the_three() {
     // the fake importer fails on the 4th call; the fake separator returns four valid stems
     let events = drain(&mut handler);
     assert!(events.iter().any(|e| matches!(e, Event::JobFailed { .. })));
-    assert_eq!(importer.discarded.len(), 3);
+    assert_eq!(importer.discarded.borrow().len(), 3);
     assert_eq!(handler.project().unwrap().stems().len(), 1);
 }
 
 #[test]
 fn a_cancelled_separation_discards_and_stops() {
-    // cancel the token while the fake separator is inside; assert JobFailed("cancelled"),
-    // nothing imported, the temp folder deleted.
+    // The fake separator cancels the job's token from its `during` hook and returns
+    // `SeparationError::Cancelled`. The runner turns a cancelled token's `Err` into
+    // `JobEvent::Cancelled` (runner.rs:193), so the session emits `Event::JobCancelled`:
+    let events = drain(&mut handler);
+    assert!(events.iter().any(|e| matches!(e, Event::JobCancelled(_))));
+    assert!(!events.iter().any(|e| matches!(e, Event::StemAdded { .. })));
+    assert_eq!(handler.project().unwrap().stems().count(), 1);
+    assert!(!out_dir_parent_has_entries(), "the temp folder is gone");
 }
 ```
 
-Add to `lifecycle.rs`'s tests:
+Add to the tests of `crates/application/src/session/mod.rs` (there is **no** test module in
+`lifecycle.rs`; the file's tests at `mod.rs:400` already cover open/read-only):
 
 ```rust
 #[test]
@@ -107,7 +123,11 @@ fn a_read_only_open_leaves_the_cache_alone() {
 SeparateStem { stem: StemId, allow_model_download: bool },
 ```
 
-and its `kind()` arm → `Some(JobKind::SEPARATE)` (matching the file's shape).
+and its `kind()` arm — the file returns `&'static str`, not an `Option` (`command.rs:337`):
+
+```rust
+Self::SeparateStem { .. } => "SeparateStem",
+```
 
 `session/mod.rs`:
 
@@ -124,7 +144,19 @@ pub fn with_separation(mut self, separator: Arc<dyn StemSeparator>, models: Arc<
 }
 ```
 
-The dispatch arm — put it beside `CancelJob` in `handle_import`, the catch-all is a trap:
+The dispatch arm — `SeparateStem` joins the `handle_import` group, and the group edit is part of
+this task (the catch-all at `mod.rs:391` would otherwise reject it as "not a session command"):
+
+```rust
+Command::ImportStems(_)
+| Command::RemoveStem(_)
+| Command::RenameStem { .. }
+| Command::JobUpdate(_)
+| Command::CancelJob(_)
+| Command::SeparateStem { .. } => self.handle_import(command),
+```
+
+and inside `handle_import` (`import.rs`), before its own `match`:
 
 ```rust
 Command::SeparateStem { stem, allow_model_download } => {
@@ -132,10 +164,64 @@ Command::SeparateStem { stem, allow_model_download } => {
 }
 ```
 
-`separation.rs`:
+`separation.rs` — **extend** Task 12's `use` block with these (do not repeat the ones already there):
 
 ```rust
-pub(super) fn handle_separation(&mut self, stem: StemId, allow_model_download: bool) -> Result<Vec<Event>, AppError> {
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use infamous_domain::SampleRate;
+
+use crate::job_ports::{
+    ImportRequest, JobContext, JobFailure, JobKind, JobOutput, JobSpec, ModelRef, SeparatedImport,
+    StemImporter,
+};
+use crate::separation_ports::{
+    MAX_SEPARATION_SECONDS, SeparationError, SeparationModels, SeparationRequest, StemKind,
+    StemSeparator,
+};
+
+/// Everything one separation needs, owned by the job's closure (it runs on a worker thread).
+struct SeparationJob {
+    separator: Arc<dyn StemSeparator>,
+    models: Arc<dyn SeparationModels>,
+    importer: Arc<dyn StemImporter>,
+    /// The stem the four come from.
+    source: StemId,
+    /// The source's file on disk.
+    source_path: PathBuf,
+    /// The project's `audio/` folder (the imports copy into it).
+    audio_dir: PathBuf,
+    /// The project's `cache/` folder (the imports prepare into it).
+    cache_dir: PathBuf,
+    /// The rate the project prepares at.
+    rate: SampleRate,
+    /// This job's own temp folder, under `cache/separation/`.
+    out_dir: PathBuf,
+    /// The source's file stem: `"<this> - drums.wav"`.
+    stem_name: String,
+    /// The user's consent to a download.
+    allow_download: bool,
+    model: ModelRef,
+}
+```
+
+The job is shared with the closure as `Arc<SeparationJob>` (the closure is `FnOnce + Send`, so it
+needs an owned handle):
+
+```rust
+let job = Arc::new(SeparationJob { separator, models, importer, source: stem, source_path: source,
+    audio_dir, cache_dir: cache_dir.clone(), rate, out_dir: out_dir.clone(), stem_name,
+    allow_download: allow_model_download, model: ModelRef { id: "htdemucs".to_owned() } });
+let spec = JobSpec { kind: JobKind::SEPARATE, label: format!("Separate {name}"),
+    run: Box::new({ let job = Arc::clone(&job); move |ctx| run_separation(&job, &ctx) }) };
+```
+
+`handle_separation` (the whole function; the refusals are ordered as spec §7 lists them):
+
+```rust
+pub(super) fn handle_separation(&mut self, stem: StemId, allow_model_download: bool)
+    -> Result<Vec<Event>, AppError> {
     if self.read_only { return Err(AppError::ReadOnly); }
     let project = self.project.as_ref().ok_or(AppError::NoProject)?;
     let entry = project.stem(stem).ok_or_else(|| AppError::Port {
@@ -143,11 +229,14 @@ pub(super) fn handle_separation(&mut self, stem: StemId, allow_model_download: b
     let relative = entry.source.audio_file.clone().ok_or_else(|| AppError::Port {
         port: "Separation", message: "this stem has no audio file".to_owned() })?;
     let name = entry.name.clone();
-    let frames = entry.prepared.as_ref().map(|p| p.info.frames).unwrap_or(0);
-    let rate = project.sample_rate().0 as f64;
-    if frames > 0 && frames as f64 / rate > MAX_SEPARATION_SECONDS {
+    let rate = project.sample_rate();
+    let frames = entry.prepared.as_ref().map_or(0, |prepared| prepared.frames);
+    let seconds = frames as f64 / rate.0 as f64;
+    if frames > 0 && seconds > MAX_SEPARATION_SECONDS {
         return Err(AppError::Separation(SeparationError::SourceTooLong {
-            limit_s: MAX_SEPARATION_SECONDS as u64, actual_s: (frames as f64 / rate).ceil() as u64 }));
+            limit_s: MAX_SEPARATION_SECONDS as u64,
+            actual_s: seconds.ceil() as u64,
+        }));
     }
     if self.in_flight.values().any(|job| job.kind == JobKind::SEPARATE) {
         return Err(AppError::Separation(SeparationError::Busy));
@@ -156,61 +245,116 @@ pub(super) fn handle_separation(&mut self, stem: StemId, allow_model_download: b
         port: "Separation", message: "separation is not configured".to_owned() })?;
     let models = self.models.clone().ok_or_else(|| AppError::Port {
         port: "Separation", message: "separation is not configured".to_owned() })?;
-    let source = self.repository.resolve_audio(&relative)?;
+    let importer = self.importer.clone().ok_or_else(|| AppError::Port {
+        port: "Separation", message: "no importer is configured".to_owned() })?;
+    let source_path = self.repository.resolve_audio(&relative)?;
     let audio_dir = self.repository.audio_dir()?;
-    // `cache_dir()` fails for a project with no folder: that is the anonymous-project refusal.
+    // `cache_dir()` fails for an anonymous project: that is the refusal the spec lists.
     let cache_dir = self.repository.cache_dir()?;
-    let stem_name = std::path::Path::new(&relative).file_stem()
-        .map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "mix".to_owned());
-    let n = self.next_separation; self.next_separation += 1;
-    let out_dir = cache_dir.join("separation").join(format!("{}-{}-{}", std::process::id(), self.epoch, n));
-    let importer = self.importer.clone();
-    let job = SeparationJob { separator, models, importer, audio_dir, source, out_dir, stem_name,
-        allow_download: allow_model_download, model: ModelRef { id: "htdemucs".to_owned() } };
+    let stem_name = Path::new(&relative).file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "mix".to_owned());
+    let n = self.next_separation;
+    self.next_separation += 1;
+    let out_dir = cache_dir.join("separation")
+        .join(format!("{}-{}-{}", std::process::id(), self.epoch, n));
+    let job = Arc::new(SeparationJob { separator, models, importer, source: stem, source_path,
+        audio_dir, cache_dir, rate, out_dir, stem_name,
+        allow_download: allow_model_download,
+        model: ModelRef { id: "htdemucs".to_owned() } });
     let spec = JobSpec { kind: JobKind::SEPARATE, label: format!("Separate {name}"),
-        run: Box::new(move |ctx| run_separation(&job, &ctx)) };
+        run: Box::new({ let job = Arc::clone(&job); move |ctx| run_separation(&job, &ctx) }) };
     Ok(vec![self.start(spec)?])
 }
 ```
 
-`run_separation` (free fn, uses `ctx.cancel()`, `ctx.report`, `ctx.status`):
+`run_separation`:
 
 ```rust
 fn run_separation(job: &SeparationJob, ctx: &JobContext) -> Result<JobOutput, JobFailure> {
     let result = (|| -> Result<Vec<SeparatedImport>, SeparationError> {
-        std::fs::create_dir_all(job.out_dir.parent().ok_or_else(|| SeparationError::Protocol { message: "no parent".into() })?)
+        let parent = job.out_dir.parent().ok_or_else(|| SeparationError::Protocol {
+            message: "no temp folder".to_owned() })?;
+        std::fs::create_dir_all(parent)
             .map_err(|e| SeparationError::Protocol { message: e.to_string() })?;
-        std::fs::create_dir(&job.out_dir).map_err(|e| SeparationError::Protocol { message: e.to_string() })?;
-        let weights = job.models.ensure(job.allow_download, ctx.cancel(),
-            &mut |f| ctx.report(f * 0.15), &mut |s| ctx.status(s))?;
-        let request = SeparationRequest { source: job.source.clone(), out_dir: job.out_dir.clone(),
-            weights, model: job.model.clone(), max_seconds: MAX_SEPARATION_SECONDS };
-        let stems = job.separator.separate(&request, ctx.cancel(),
-            &mut |f| ctx.report(0.15 + f * 0.70), &mut |s| ctx.status(s))?;
-        let mut kinds: Vec<StemKind> = stems.iter().map(|s| s.kind).collect();
+        std::fs::create_dir(&job.out_dir)
+            .map_err(|e| SeparationError::Protocol { message: e.to_string() })?;
+
+        // 0 – 15 %: the model (verify, download, or refuse).
+        let weights = job.models.ensure(
+            job.allow_download,
+            ctx.cancel(),
+            &mut |fraction| ctx.report(fraction * 0.15),
+            &mut |text| ctx.status(text),
+        )?;
+        let request = SeparationRequest {
+            source: job.source_path.clone(),
+            out_dir: job.out_dir.clone(),
+            weights,
+            model: job.model.clone(),
+            max_seconds: MAX_SEPARATION_SECONDS,
+        };
+        // 15 – 85 %: the separation.
+        let stems = job.separator.separate(
+            &request,
+            ctx.cancel(),
+            &mut |fraction| ctx.report(0.15 + fraction * 0.70),
+            &mut |text| ctx.status(text),
+        )?;
+        let mut kinds: Vec<StemKind> = stems.iter().map(|stem| stem.kind).collect();
         kinds.sort_unstable();
-        if kinds != StemKind::ALL { return Err(SeparationError::Protocol { message: "the helper sent an unexpected set".into() }); }
-        let mut imported = Vec::with_capacity(4);
-        for (i, stem) in stems.into_iter().enumerate() {
-            if ctx.cancel().is_cancelled() { discard(&job.importer, &job.audio_dir, &imported); return Err(SeparationError::Cancelled); }
-            let target = job.out_dir.join(format!("{} - {}.wav", job.stem_name, stem.kind.as_str()));
-            std::fs::rename(&stem.path, &target).map_err(|e| SeparationError::Protocol { message: e.to_string() })?;
-            match job.importer.import(/* exactly as handle_import builds it: source = target */) {
-                Ok(imported_stem) => imported.push(SeparatedImport { kind: stem.kind, imported: imported_stem }),
-                Err(error) => { discard(&job.importer, &job.audio_dir, &imported); return Err(SeparationError::BadSource { message: error.to_string() }); }
+        if kinds != StemKind::ALL {
+            return Err(SeparationError::Protocol {
+                message: "the helper sent an unexpected set".to_owned() });
+        }
+        // 85 – 100 %: the imports, each its own slice, all in one later edit.
+        let mut imported: Vec<SeparatedImport> = Vec::with_capacity(4);
+        for (index, stem) in stems.into_iter().enumerate() {
+            if ctx.cancel().is_cancelled() {
+                discard_imported(&job.importer, &job.audio_dir, &imported);
+                return Err(SeparationError::Cancelled);
             }
-            ctx.report(0.85 + (i as f32 + 1.0) * 0.05);   // or the importer's fraction, see the inventory
+            let target = job.out_dir
+                .join(format!("{} - {}.wav", job.stem_name, stem.kind.as_str()));
+            std::fs::rename(&stem.path, &target)
+                .map_err(|e| SeparationError::Protocol { message: e.to_string() })?;
+            let request = ImportRequest {
+                source: target,
+                audio_dir: job.audio_dir.clone(),
+                cache_dir: job.cache_dir.clone(),
+                rate: job.rate,
+            };
+            let from = 0.85 + index as f32 * 0.05;
+            match job.importer.import(&request, ctx.cancel(), &mut |fraction| {
+                ctx.report((from + fraction * 0.05).min(1.0))
+            }) {
+                Ok(imported_stem) => imported.push(SeparatedImport { kind: stem.kind, imported: imported_stem }),
+                Err(error) => {
+                    discard_imported(&job.importer, &job.audio_dir, &imported);
+                    return Err(SeparationError::BadSource { message: error.to_string() });
+                }
+            }
         }
         Ok(imported)
     })();
     let _ = std::fs::remove_dir_all(&job.out_dir);
     let stems = result.map_err(|error| JobFailure(error.to_string()))?;
-    Ok(JobOutput::StemsSeparated { source: source_id, stems })
+    Ok(JobOutput::StemsSeparated { source: job.source, stems })
+}
+
+/// Removes the files of the stems already imported (bare names, the project's `audio/`).
+fn discard_imported(importer: &Arc<dyn StemImporter>, audio_dir: &Path, imported: &[SeparatedImport]) {
+    for stem in imported {
+        if let Some(name) = Path::new(&stem.imported.audio_file).file_name() {
+            importer.discard(&name.to_string_lossy(), audio_dir);
+        }
+    }
 }
 ```
 
-Use the importer's real callback for the per-import slice (`0.85 + (i + f) * 0.05`), as the
-inventory's signature allows; `discard` takes `imported.audio_file`'s bare name (Task 5).
+`ctx.report` takes `f32` (clamped again by the adapter's own report).
+Cancellation is `SeparationError::Cancelled`; the runner sees the cancelled token and emits
+`JobEvent::Cancelled` (`runner.rs:193`), which the session maps to `Event::JobCancelled`.
 
 `lifecycle.rs`, in `open_project` **after** `install`:
 
