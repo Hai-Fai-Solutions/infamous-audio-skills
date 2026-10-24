@@ -11,18 +11,23 @@
 //! Two events rebuild the stem and chain sections, because they carry a whole project:
 //! `ProjectOpened` and `ProjectChanged`. Every other event updates one part in place.
 
+mod editor;
 mod project;
 mod status;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use infamous_application::{
     EffectParam, EngineHealth, EngineNotice, Event, ImportReport, JobId, JobKind, LogRecord,
     LogSettings, Peak, PluginInfo, PluginOrigin, PluginStatus, TelemetrySnapshot,
 };
-use infamous_domain::{AppSettings, Project, SlotId, StemId};
+use infamous_domain::{AppSettings, CacheKey, Project, Region, RegionId, SlotId, StemId};
+use infamous_dsp::PeakPyramid;
 
+use self::editor::region_view;
+pub use editor::RegionView;
 pub use project::{
     MasterView, ProjectView, SlotView, StemView, StripKey, TransportView, slot_title, slot_view,
 };
@@ -77,6 +82,17 @@ pub struct AppModel {
     pub selected_stem: Option<StemId>,
     /// The effect slot the user picked.
     pub selected_slot: Option<SlotId>,
+    /// The region the user picked.
+    pub selected_region: Option<RegionId>,
+    /// Whether a text field of the window has the keyboard right now.
+    ///
+    /// While it does, the app-level shortcuts stand down (review focus 7: typing a
+    /// name must not play the song — Space types, Delete deletes, Ctrl+Z belongs to
+    /// the field). The window keeps this in step with the field's focus report **and**
+    /// clears it itself when the focused field entity disappears: a field destroyed
+    /// while focused never reports focus loss, so the suspension must not outlive the
+    /// field that asked for it (round-3 review).
+    pub text_focus: bool,
     /// An autosave that is newer than the stored project, waiting to be taken.
     pub recovery_offer: Option<PathBuf>,
     /// What the last import of an old project carried over, and what it left behind.
@@ -99,6 +115,20 @@ pub struct AppModel {
     /// this changes: a counter is the cheapest way to see that the rebuilds really
     /// follow the structure.
     pub strips_rebuilds: u64,
+    /// The regions of the open project, in the order the project lists them.
+    ///
+    /// They are rebuilt from **every** project an event carries, so a rebuild, an undo
+    /// and a legacy import all show the regions the project holds.
+    pub regions: Vec<RegionView>,
+    /// The waveform peaks of the open project, keyed by [`CacheKey`].
+    ///
+    /// The key is the **cache entry**, not the stem: an undo that brings a stem back
+    /// finds its waveform at once, without a new job (review focus 1). The entries live
+    /// for the whole open project and are forgotten when it closes or another opens.
+    pub waveforms: HashMap<CacheKey, Arc<PeakPyramid>>,
+    /// The cache entries whose peaks job failed; they show no waveform until it is
+    /// built again.
+    pub waveform_failed: HashSet<CacheKey>,
 }
 
 impl AppModel {
@@ -124,6 +154,11 @@ impl AppModel {
             log_settings: None,
             strips: Vec::new(),
             strips_rebuilds: 0,
+            regions: Vec::new(),
+            waveforms: HashMap::new(),
+            waveform_failed: HashSet::new(),
+            selected_region: None,
+            text_focus: false,
         }
     }
 
@@ -317,6 +352,29 @@ impl AppModel {
                 self.log_settings = Some(settings.clone());
             }
             Event::LogsQueried(result) => self.logs = result.records.clone(),
+            Event::RegionAdded(id) => self.selected_region = Some(*id),
+            Event::RegionsChanged(regions) => self.set_regions(regions),
+            Event::PeaksReady { key, peaks } => {
+                self.waveform_failed.remove(key);
+                self.waveforms.insert(key.clone(), Arc::clone(peaks));
+            }
+            Event::PeaksFailed { key, .. } => {
+                self.waveform_failed.insert(key.clone());
+            }
+            Event::RegionExported { paths, .. } => {
+                let folder = paths
+                    .first()
+                    .and_then(|path| path.parent())
+                    .map_or_else(String::new, |folder| folder.display().to_string());
+                let count = paths.len();
+                self.set_status(
+                    Severity::Info,
+                    format!(
+                        "Exported {count} file{} to {folder}",
+                        if count == 1 { "" } else { "s" }
+                    ),
+                );
+            }
             // The events that carry nothing the window shows: the graph was loaded (the
             // stems come from the project), an effect was added or moved (the rebuild that
             // follows carries them), a stem was added (the rebuild carries it) and the
@@ -390,6 +448,31 @@ impl AppModel {
         self.selected_slot = slot;
     }
 
+    /// Picks the region the user selected, or none.
+    pub fn select_region(&mut self, region: Option<RegionId>) {
+        self.selected_region = region;
+    }
+
+    /// The region the timeline selected, as the window shows it.
+    ///
+    /// The strip under the lanes and its messages are about this region; with no
+    /// selection there is none.
+    pub fn selected_region_view(&self) -> Option<&RegionView> {
+        let selected = self.selected_region?;
+        self.regions.iter().find(|region| region.id == selected)
+    }
+
+    /// Gives the keyboard to a text field, or takes it back.
+    ///
+    /// The window calls this from the field's focus report **and** from its own
+    /// check: a field destroyed while focused never reports focus loss (Vizia queues
+    /// the `FocusOut` at the entity it is detaching, and the report is dropped with
+    /// it — round-3 review), so the window clears the suspension itself when the
+    /// keyboard is no longer on the field that claimed it.
+    pub fn set_text_focus(&mut self, text_focus: bool) {
+        self.text_focus = text_focus;
+    }
+
     /// Clears the status line.
     pub fn dismiss_status(&mut self) {
         self.status = None;
@@ -405,10 +488,12 @@ impl AppModel {
         self.status = Some(StatusLine { severity, text });
     }
 
-    /// Builds the stem and chain sections from a project.
+    /// Builds the stem, chain and region sections from a project.
     ///
     /// The peaks of the stems and of the master bus are kept: a rebuild is not a new
-    /// measurement. The selection survives as long as its target is still there.
+    /// measurement. The **waveforms** are kept too — they are keyed by cache entry, so
+    /// an undo that brings a stem back finds its waveform at once. The selections
+    /// survive as long as their targets are still there.
     fn rebuild(&mut self, project: &Project) {
         let peaks: BTreeMap<StemId, Peak> =
             self.stems.iter().map(|stem| (stem.id, stem.peak)).collect();
@@ -423,6 +508,7 @@ impl AppModel {
                     name: stem.name.clone(),
                     mix: stem.mix,
                     ready: stem.prepared.is_some(),
+                    cache_key: stem.prepared.as_ref().map(|prepared| prepared.key.clone()),
                     peak: peaks.get(&stem.id).copied().unwrap_or_default(),
                     input_slots: stem
                         .input_slots
@@ -471,6 +557,11 @@ impl AppModel {
             view.name = name;
         }
 
+        // The regions come from every project an event carries: a rebuild (of the opened
+        // project, of an edit, of an undo — and of a legacy import, which announces the
+        // regions it placed with a `ProjectChanged`) rebuilds the list.
+        self.set_regions(project.regions());
+
         // The selection stays as long as its target is still there.
         let stem_is_gone = self
             .selected_stem
@@ -487,6 +578,21 @@ impl AppModel {
         self.effect_params.retain(|slot, _| known.contains(slot));
     }
 
+    /// Rebuilds the region list from the ones `regions` carries.
+    ///
+    /// The selection survives while its region is in the new list: `RegionAdded` selects
+    /// the region and the `RegionsChanged` that follows carries it, and a region that
+    /// leaves the list is not selected any more.
+    fn set_regions(&mut self, regions: &[Region]) {
+        self.regions = regions.iter().map(region_view).collect();
+        let selection_is_gone = self
+            .selected_region
+            .is_some_and(|id| !regions.iter().any(|region| region.id == id));
+        if selection_is_gone {
+            self.selected_region = None;
+        }
+    }
+
     /// Forgets everything that belongs to the project that was closed.
     fn reset_project_state(&mut self) {
         let sample_rate = self.transport.sample_rate;
@@ -499,6 +605,12 @@ impl AppModel {
         };
         self.selected_stem = None;
         self.selected_slot = None;
+        self.selected_region = None;
+        self.regions.clear();
+        // The waveforms belong to the closed project's cache entries: the next project
+        // may use the same keys for other audio, so they must not leak into it.
+        self.waveforms.clear();
+        self.waveform_failed.clear();
         self.effect_params.clear();
         self.history = HistoryView::default();
     }
@@ -673,11 +785,13 @@ mod tests {
         LogQueryResult, LogRecord, PluginOrigin, PluginStatus, SkippedItem,
     };
     use infamous_domain::{
-        ChainSection, ChainTarget, EffectKind, PluginId, PreparedStem, Project, ProjectName,
-        StemMix, StemSource,
+        CacheKey, ChainSection, ChainTarget, EffectKind, PluginId, PreparedStem, Project,
+        ProjectName, RegionColour, RegionId, RegionSpan, StemId, StemMix, StemSource,
     };
     use infamous_units::{Db, FrameCount, SampleRate};
+    use std::collections::BTreeSet;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     fn compressor_info(status: PluginStatus) -> PluginInfo {
         PluginInfo {
@@ -1382,5 +1496,140 @@ mod tests {
             "a stem that becomes ready rebuilds its strip"
         );
         assert!(m.strips[1].ready);
+    }
+
+    // --- the editor tab: regions and waveforms ---------------------------
+
+    /// `RegionAdded` selects the new region, and the `RegionsChanged` that follows keeps
+    /// the selection because the region is in the list; a region that leaves the list is
+    /// not selected any more. The view carries every field of the domain region: a
+    /// swapped span, a wrong colour index or a dropped `looping`/`stems` must fail here
+    /// (the round-10 review: this is the only place `region_view` sees a real `Region`).
+    #[test]
+    fn regions_follow_the_events_and_a_new_region_is_selected() {
+        let mut m = AppModel::new(AppSettings::default());
+        let mut p = project();
+        let id = p
+            .add_region(RegionSpan::new(FrameCount(0), FrameCount(10)).unwrap())
+            .unwrap();
+        // Non-default fields, so a swapped or dropped mapping cannot pass by accident.
+        p.rename_region(id, "Chorus").unwrap();
+        p.set_region_colour(id, RegionColour::new(5).unwrap())
+            .unwrap();
+        p.set_region_looping(id, true).unwrap();
+        p.set_region_stems(id, BTreeSet::from([StemId(1)])).unwrap();
+        m.apply(&Event::RegionAdded(id));
+        m.apply(&Event::RegionsChanged(p.regions().to_vec()));
+        assert_eq!(m.regions.len(), 1);
+        assert_eq!(m.selected_region, Some(id));
+        let view = &m.regions[0];
+        assert_eq!(
+            (
+                view.id,
+                view.name.as_str(),
+                view.colour,
+                view.start,
+                view.end,
+                view.looping
+            ),
+            (id, "Chorus", 5, FrameCount(0), FrameCount(10), true),
+            "region_view maps every field of the domain region"
+        );
+        assert_eq!(
+            view.stems,
+            BTreeSet::from([StemId(1)]),
+            "the stems the region renders come over too"
+        );
+        m.apply(&Event::RegionsChanged(Vec::new()));
+        assert_eq!(
+            m.selected_region, None,
+            "a removed region is not selected any more"
+        );
+    }
+
+    /// The review note of round 8: a legacy import places its regions before any audio is
+    /// carried over, and when no audio is carried at all the `ProjectChanged` of the
+    /// placement is the only announcement the window ever sees — the model must show the
+    /// regions from it.
+    #[test]
+    fn a_rebuild_takes_the_regions_from_the_project() {
+        let mut m = AppModel::new(AppSettings::default());
+        let mut p = project();
+        p.add_region(RegionSpan::new(FrameCount(0), FrameCount(10)).unwrap())
+            .unwrap();
+        m.apply(&Event::ProjectChanged(Box::new(p)));
+        assert_eq!(m.regions.len(), 1);
+    }
+
+    /// **Review focus 1:** the waveforms are keyed by `CacheKey`, not by `StemId`, and a
+    /// project rebuild does not touch them — not even when the project holds no stem with
+    /// that key any more. That is the real scenario (the round-10 review: a prune to the
+    /// keys the current project references would pass the old test but break this one):
+    /// an undo removes the prepared stem, no stem holds the key, and when the undo is
+    /// taken back the stem returns **without** a new `PeaksReady` — `request_peaks`
+    /// de-dupes per epoch (`crates/application/src/session/peaks.rs`), so the retained
+    /// map is the only source of the waveform. Closing the project forgets them.
+    #[test]
+    fn peaks_survive_a_project_rebuild() {
+        let mut m = AppModel::new(AppSettings::default());
+        let key = CacheKey("k".into());
+        let peaks = Arc::new(infamous_dsp::PeakBuilder::new(1).finish());
+        m.apply(&Event::PeaksReady {
+            key: key.clone(),
+            peaks,
+        });
+        // The prepared stem leaves the project (an undo removed it): no stem holds the
+        // key any more, and the rebuild must keep the waveform anyway.
+        let mut without = project();
+        without.remove_stem(StemId(1)).unwrap();
+        m.apply(&Event::ProjectChanged(Box::new(without)));
+        assert!(
+            m.waveforms.contains_key(&key),
+            "no stem holds the key any more; the waveform must survive the rebuild"
+        );
+        // The undo is taken back: the stem returns, still without a new PeaksReady.
+        m.apply(&Event::ProjectChanged(Box::new(project())));
+        assert!(m.waveforms.contains_key(&key));
+        m.apply(&Event::ProjectClosed);
+        assert!(m.waveforms.is_empty(), "closing forgets them");
+    }
+
+    #[test]
+    fn a_failed_waveform_is_remembered_until_it_is_ready() {
+        let mut m = AppModel::new(AppSettings::default());
+        let key = CacheKey("k".into());
+        m.apply(&Event::PeaksFailed {
+            key: key.clone(),
+            reason: "disk".into(),
+        });
+        assert!(m.waveform_failed.contains(&key));
+        m.apply(&Event::PeaksReady {
+            key: key.clone(),
+            peaks: Arc::new(infamous_dsp::PeakBuilder::new(1).finish()),
+        });
+        assert!(!m.waveform_failed.contains(&key));
+    }
+
+    #[test]
+    fn a_finished_region_export_says_where_the_files_are() {
+        let mut m = AppModel::new(AppSettings::default());
+        m.apply(&Event::RegionExported {
+            region: RegionId(1),
+            paths: vec![
+                PathBuf::from("/p/exports/a.wav"),
+                PathBuf::from("/p/exports/b.wav"),
+            ],
+        });
+        let status = m.status.unwrap();
+        assert!(status.text.contains("2 files") && status.text.contains("exports"));
+    }
+
+    /// The stem's cache key is what its waveform is looked up by; it exists exactly while
+    /// the stem is prepared (which is when it is ready).
+    #[test]
+    fn a_stem_view_knows_its_cache_key() {
+        let mut m = AppModel::new(AppSettings::default());
+        m.apply(&Event::ProjectChanged(Box::new(project())));
+        assert!(m.stems.iter().all(|s| s.cache_key.is_some() == s.ready));
     }
 }

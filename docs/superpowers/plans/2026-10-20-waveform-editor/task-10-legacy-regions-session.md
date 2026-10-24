@@ -238,11 +238,17 @@ The `let _ =` on the three setters is deliberate (the fallback is the default); 
 `let_underscore_must_use` is not enabled in this workspace — if it is, use `.ok();` instead.
 
 `session/import.rs`:
-- `import_stems`: after `let started = self.start(spec)?;`, when it is `Event::JobStarted { id, .. }`,
-  `self.import_files.insert(id, file_name)` where `file_name` is the source path's file name.
-- `job_update`: take `let file = self.import_files.remove(&id);` together with the other `InFlight`
-  data (for every terminal event, so failed jobs do not leak entries).
-- `add_imported(imported, file.as_deref())`: after `next.add_stem(...)`, for every region id in
+- `import_stems`: the loop currently ends with `events.push(self.start(spec)?);` — there is no
+  `let started = self.start(spec)?;` binding. Bind the event instead, and when it is
+  `Event::JobStarted { id, .. }`, `self.import_files.insert(id, file_name)` where `file_name` is
+  the source path's file name as text (a name that is not UTF-8 never equals a JSON name from the
+  old project and gets no entry).
+- `job_update`: take `let file` right after the stale-epoch check, for every event: a terminal
+  event (`Finished`, `Failed`, `Cancelled`) takes `self.import_files.remove(&id)` with it, so
+  failed and cancelled jobs do not leak entries; a progress report only reads it, because a
+  `Progress` in between must not lose the name before the finish. Hand `file` through `finish` to
+  `add_imported`.
+- `add_imported(imported, file)`: after `next.add_stem(...)`, for every region id in
   `self.legacy_region_stems.get(file)` add the stem to that region's set (`set_region_stems` with
   the old set plus the stem) — inside the same edit, so it is the same undo step as the import.
 
@@ -262,3 +268,26 @@ mise run rs-check
 git add crates/application crates/adapters/legacy-import
 git commit -m "feat(application): an old project's regions arrive with the import and find their stems as the audio lands"
 ```
+
+> **Review note (round 5 decision pending, round 8 addition)** — The mid-gesture `CancelGesture`
+> destruction parked as "decision needed" in [`task-06-cancel-gesture.md`](task-06-cancel-gesture.md)
+> (and [`task-18-editor-model.md`](task-18-editor-model.md)) additionally covers **`legacy_region_stems`
+> fill-in as a victim type**: an import job landing mid-gesture adds the new stem to the old regions'
+> sets, and Esc folds that fill-in back out of the restored snapshot — destroyed with no undo/redo —
+> and the copied file is orphaned. `EndGesture` is safe-ish: the fill-in folds into the drag's single
+> step, so undo/redo replay it.
+
+> **Review note (round 8)** — `placing_the_regions_is_not_an_undo_step` only shows that an Undo right
+> after the import is a no-op. The real property — no later Undo can lose the placed regions — holds
+> by construction (the history is cleared at `create_and_install`, so every undo bottoms out at the
+> created project) but nothing pinned it. Pinned now by
+> `placed_regions_survive_a_later_edit_undo_and_redo` (place → land the import → undo → redo → the
+> regions and their stem sets are intact).
+
+> **Review note (round 8)** — Two known residues, pre-existing shapes that the regions join:
+>
+> - (7) If `handle_import` errors after `create_and_install` + `place_legacy_regions`, the new
+>   project stays open and dirty — against "a failing command leaves the project untouched".
+> - (8) `legacy_region_stems` entries are never pruned after matching: a much later manual import of
+>   `drums.wav` can attach its stem to an old region, and two carried files with the same base name
+>   in different subfolders both fill the same region.

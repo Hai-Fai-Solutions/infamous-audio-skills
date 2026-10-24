@@ -141,6 +141,44 @@ pub trait ProjectRepository {
     /// that replaces it may live somewhere else already. The name must stay inside the
     /// folder: a name that points outside it is refused.
     fn remove_audio(&self, root: &Path, relative: &str) -> Result<(), StorageError>;
+
+    /// A path in the open project's `exports/` folder for `stem.extension` that is not taken
+    /// yet: the name itself, or the first free `stem-N.extension` (N from 2). `stem` must be
+    /// a slug ([`export_slug`]).
+    fn export_path(&self, stem: &str, extension: &str) -> Result<PathBuf, StorageError>;
+}
+
+/// The longest slug [`export_slug`] makes.
+const MAX_SLUG: usize = 48;
+
+/// A file-name-safe form of `text`: lowercase ASCII letters and digits, every other run of
+/// characters one `-`, no dash at either end, at most 48 characters; `export` when nothing is left.
+pub fn export_slug(text: &str) -> String {
+    let mut slug = String::new();
+    let mut dash = false;
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            if dash && !slug.is_empty() {
+                slug.push('-');
+            }
+            dash = false;
+            slug.push(c.to_ascii_lowercase());
+        } else {
+            dash = true;
+        }
+        if slug.len() >= MAX_SLUG {
+            break;
+        }
+    }
+    slug.truncate(MAX_SLUG);
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        "export".to_owned()
+    } else {
+        slug
+    }
 }
 
 /// Tells the source store where the decoded audio of the open project lives.
@@ -187,4 +225,24 @@ pub struct WriteFailure {
     pub label: String,
     /// Why it failed.
     pub reason: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slug_is_safe_ascii() {
+        assert_eq!(export_slug("Song – Chorus 2"), "song-chorus-2");
+        assert_eq!(export_slug("../../etc/passwd"), "etc-passwd");
+        assert_eq!(export_slug("  "), "export");
+        assert_eq!(export_slug("Ärger"), "rger");
+        assert_eq!(export_slug(&"a".repeat(100)).len(), 48);
+    }
+
+    #[test]
+    fn a_slug_cut_at_the_limit_does_not_end_in_a_dash() {
+        let text = format!("{}-b", "a".repeat(47));
+        assert!(!export_slug(&text).ends_with('-'));
+    }
 }

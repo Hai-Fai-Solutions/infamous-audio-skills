@@ -189,6 +189,17 @@ fn format(path: &Path, error: FormatError) -> StorageError {
     }
 }
 
+/// Whether `name` is a file-name-safe slug: lowercase ASCII letters, digits and `-`.
+///
+/// The stem and the extension of an export come out of a project file: they are data,
+/// and only a slug of them may take part in a path.
+fn is_slug(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
 /// Whether two paths name the same folder, however they are spelled.
 fn same_folder(one: &Path, other: &Path) -> bool {
     match (one.canonicalize(), other.canonicalize()) {
@@ -697,6 +708,38 @@ impl ProjectRepository for FolderRepository {
             Err(e) => Err(io(&path, &e)),
         }
     }
+
+    fn export_path(&self, stem: &str, extension: &str) -> Result<PathBuf, StorageError> {
+        // A name that came out of a project file is data, never a path: the stem and the
+        // extension must be slugs, and every candidate is checked against the exports
+        // folder, so no name can hand out a file outside it.
+        if !is_slug(stem) || !is_slug(extension) {
+            return Err(StorageError::Escapes {
+                name: format!("{stem}.{extension}"),
+            });
+        }
+        let root = self.open_root()?;
+        // The exports folder is a real folder of the project: a symlink is refused, and a
+        // folder that is not there yet is created inside the project.
+        let dir = ensure_dir(&root, EXPORTS_DIR)?;
+        // The first free name: the name itself, then `-2`, `-3`, … An export never
+        // overwrites a file that is already in the folder.
+        for n in 1..1_000_u32 {
+            let name = if n == 1 {
+                format!("{stem}.{extension}")
+            } else {
+                format!("{stem}-{n}.{extension}")
+            };
+            let candidate = resolve_inside(&dir, &name)?;
+            if !candidate.exists() {
+                return Ok(candidate);
+            }
+        }
+        Err(StorageError::Io {
+            path: dir,
+            reason: format!("every name for {stem} is taken"),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -975,7 +1018,7 @@ mod tests {
         .unwrap();
         let err = repo().open(&path, OpenMode::ReadWrite, false).unwrap_err();
         assert!(
-            matches!(err, StorageError::NewerFormat { found: 9, supported: 1, written_by: Some(ref v) } if v == "2.0.0"),
+            matches!(err, StorageError::NewerFormat { found: 9, supported: 2, written_by: Some(ref v) } if v == "2.0.0"),
             "{err:?}"
         );
     }
@@ -994,7 +1037,7 @@ mod tests {
         .unwrap();
         let err = repo().open(&path, OpenMode::ReadWrite, false).unwrap_err();
         assert!(
-            matches!(err, StorageError::NewerFormat { found: 0, supported: 1, written_by: Some(ref v) } if v == "0.10.0"),
+            matches!(err, StorageError::NewerFormat { found: 0, supported: 2, written_by: Some(ref v) } if v == "0.10.0"),
             "{err:?}"
         );
     }
@@ -1567,6 +1610,90 @@ mod tests {
                 .open(&path, OpenMode::ReadWrite, false)
                 .unwrap()
                 .autosave_newer
+        );
+    }
+
+    // --- export_path: a name in the project's exports folder that is not taken yet.
+
+    #[test]
+    fn an_export_path_lies_in_the_exports_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = repo();
+        let root = r.create(dir.path(), &project("Song")).unwrap();
+        let path = r.export_path("song-chorus", "wav").unwrap();
+        assert_eq!(path, root.join("exports/song-chorus.wav"));
+    }
+
+    #[test]
+    fn a_taken_name_gets_a_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = repo();
+        let root = r.create(dir.path(), &project("Song")).unwrap();
+        std::fs::write(root.join("exports/song.wav"), b"x").unwrap();
+        std::fs::write(root.join("exports/song-2.wav"), b"x").unwrap();
+        assert_eq!(
+            r.export_path("song", "wav").unwrap(),
+            root.join("exports/song-3.wav")
+        );
+    }
+
+    #[test]
+    fn a_missing_exports_folder_is_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = repo();
+        let root = r.create(dir.path(), &project("Song")).unwrap();
+        std::fs::remove_dir(root.join("exports")).unwrap();
+        r.export_path("song", "wav").unwrap();
+        assert!(root.join("exports").is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_exports_symlink_out_of_the_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let r = repo();
+        let root = r.create(dir.path(), &project("Song")).unwrap();
+        std::fs::remove_dir(root.join("exports")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.join("exports")).unwrap();
+        assert!(matches!(
+            r.export_path("song", "wav"),
+            Err(StorageError::Escapes { .. })
+        ));
+    }
+
+    #[test]
+    fn an_export_path_needs_an_open_project() {
+        assert!(matches!(
+            repo().export_path("song", "wav"),
+            Err(StorageError::NoProject)
+        ));
+    }
+
+    #[test]
+    fn a_hostile_stem_or_extension_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = repo();
+        let root = r.create(dir.path(), &project("Song")).unwrap();
+        // A name that came out of an old project is data, never a path: neither the stem
+        // nor the extension may name a file outside `exports/`.
+        for (stem, extension) in [
+            ("../../outside/stolen", "wav"),
+            ("song", "../../outside/stolen"),
+            ("/etc/passwd", "wav"),
+            ("song", "/etc/passwd"),
+        ] {
+            assert!(
+                matches!(
+                    r.export_path(stem, extension),
+                    Err(StorageError::Escapes { .. })
+                ),
+                "{stem:?} {extension:?} was accepted"
+            );
+        }
+        assert_eq!(
+            r.export_path("song", "wav").unwrap(),
+            root.join("exports/song.wav")
         );
     }
 }

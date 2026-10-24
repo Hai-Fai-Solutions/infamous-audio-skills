@@ -173,7 +173,10 @@ impl<E: AudioEngine> SessionHandler<E> {
         // project that was open before, and its result is dropped. The epoch is the only
         // guard: the running jobs are forgotten when the next job starts.
         self.epoch += 1;
+        self.peaks_requested.clear();
         self.removed_audio.clear();
+        self.legacy_region_stems.clear();
+        self.import_files.clear();
         self.project = Some(project.clone());
         self.path = Some(path.clone());
         self.saved = saved;
@@ -208,7 +211,10 @@ impl<E: AudioEngine> SessionHandler<E> {
         // The jobs that are running belong to the project that is closed now; their results
         // are dropped because their epoch is older than the current one.
         self.epoch += 1;
+        self.peaks_requested.clear();
         self.removed_audio.clear();
+        self.legacy_region_stems.clear();
+        self.import_files.clear();
     }
 
     /// Releases the open folder, if there is one; the project that replaces it has no folder.

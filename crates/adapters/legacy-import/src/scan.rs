@@ -3,8 +3,9 @@
 //! The Python version kept a project in `~/.infamous-audio/projects/<name>/`: the uploaded audio
 //! in `stems/`, the tempo data in `beats.json`, the tempo-warped renders in `warped/`, the MIDI
 //! transcriptions in `midi/`, the region exports in `regions/` and the exported mixes in
-//! `mixdowns/`. Only the audio is carried over (spec S16); everything else is left behind with
-//! the reason why, in the [`ImportReport`].
+//! `mixdowns/`. The audio is carried over (spec S16), and the regions of `regions.json` are
+//! converted to seconds (spec section 8, [`crate::regions`]); everything else is left behind
+//! with the reason why, in the [`ImportReport`].
 //!
 //! The scanner never copies, never opens an audio file and never writes: it reads names and
 //! sizes, and it does not follow a symbolic link (a link could point out of the folder, and the
@@ -15,6 +16,8 @@ use std::path::{Path, PathBuf};
 
 use infamous_application::{ImportReport, LegacyPlan, LegacyScanner, PortError, SkippedItem};
 use infamous_domain::{MAX_STEMS, ProjectName};
+
+use crate::regions;
 
 /// The suffixes an old project may hold, without the dot.
 ///
@@ -51,8 +54,14 @@ const NOT_A_PROJECT_FILE: &str = "not a project file";
 const TEMPO_REASON: &str = "tempo data is recreated by the tempo sub-project";
 
 /// Why the region definitions are left behind: `regions.json` holds the beat-positioned
-/// regions (the markers) of the waveform editor.
+/// regions (the markers) of the waveform editor. This is the walk's line; once the file is
+/// read it is replaced by the converted regions (or by the read error).
 const REGIONS_REASON: &str = "regions and markers arrive with the waveform editor";
+
+/// Why `beats.json` is left behind once its beats placed the old regions: the tempo itself
+/// arrives with sub-project 6, but the regions were converted to seconds with it.
+const CONVERTED_TEMPO_REASON: &str =
+    "tempo arrives with sub-project 6; the regions were converted to seconds";
 
 /// Why the play locator is left behind: `locator.json` holds the position of the playhead.
 const LOCATOR_REASON: &str = "the play locator arrives with the waveform editor";
@@ -188,9 +197,28 @@ impl LegacyScanner for FolderLegacyScanner {
             );
             found.carried.truncate(MAX_STEMS);
         }
+        let carried_names: Vec<String> = found.carried.iter().map(|(n, _)| n.clone()).collect();
+        // The regions of `regions.json`, converted to seconds (spec section 8). A file that
+        // was read leaves no "left behind" line; a damaged one leaves the read error in
+        // place of the walk's line below.
+        let old = regions::read_regions(source, &carried_names);
+        found
+            .skipped
+            .retain(|s| !(s.item == "regions.json" && s.reason == REGIONS_REASON));
+        if old.used_beats {
+            for item in &mut found.skipped {
+                if item.item == "beats.json" {
+                    item.reason = CONVERTED_TEMPO_REASON.into();
+                }
+            }
+        }
+        found.skipped.extend(old.skipped);
         found.skipped.sort_by(|a, b| a.item.cmp(&b.item));
 
-        let carried_names: Vec<String> = found.carried.iter().map(|(n, _)| n.clone()).collect();
+        let mut carried_names = carried_names;
+        if let Some(line) = old.carried {
+            carried_names.push(line);
+        }
         let audio_files: Vec<PathBuf> = found.carried.into_iter().map(|(_, p)| p).collect();
         let skipped = found.skipped;
         tracing::debug!(
@@ -206,6 +234,7 @@ impl LegacyScanner for FolderLegacyScanner {
                 skipped,
             },
             audio_files,
+            regions: old.regions,
         })
     }
 }
@@ -663,7 +692,20 @@ mod tests {
         assert!(skipped["beats.json"].contains("tempo"));
         assert!(skipped["midi/ (1 file)"].contains("MIDI"));
         assert!(skipped["warped/ (2 files)"].contains("tempo-warped"));
-        assert!(skipped["regions.json"].contains("waveform editor"));
+        // The `touch`-made `regions.json` holds "x" and is damaged: it is now one report
+        // line about the read error, not the walk's "waveform editor" line.
+        assert!(skipped["regions.json"].contains("regions file cannot be read"));
+        // Exactly one `regions.json` line — counted in the `Vec`, because `skipped_of`'s
+        // map would collapse a duplicate (later insert wins) and the "exactly one line"
+        // contract (the walk's line is removed, `read_regions`' line stands alone) would
+        // be invisible there.
+        let regions_lines: Vec<&SkippedItem> = plan
+            .report
+            .skipped
+            .iter()
+            .filter(|s| s.item == "regions.json")
+            .collect();
+        assert_eq!(regions_lines.len(), 1, "{:?}", plan.report.skipped);
         assert!(skipped["locator.json"].contains("locator"));
         assert!(skipped["regions/ (1 file)"].contains("region exports"));
         assert!(skipped["mixdowns/ (1 file)"].contains("mixes"));
@@ -685,6 +727,71 @@ mod tests {
         let after = listing(&p);
         assert_eq!(after.lines, before.lines);
         assert_eq!(after.hash, before.hash);
+    }
+
+    #[test]
+    fn regions_are_carried_and_beats_say_why_they_stay() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        fs::create_dir(p.join("stems")).unwrap();
+        touch(&p.join("stems/drums.wav"));
+        fs::write(p.join("beats.json"), r#"{"beats":[0.5,1.0,1.5]}"#).unwrap();
+        fs::write(
+            p.join("regions.json"),
+            r#"[{"id":"a","name":"A","start_beat":0,"end_beat":1,"stems":["drums.wav"]}]"#,
+        )
+        .unwrap();
+        let plan = FolderLegacyScanner::new().scan(p).unwrap();
+        assert_eq!(plan.regions.len(), 1);
+        assert!(
+            plan.report
+                .carried
+                .iter()
+                .any(|c| c == "regions.json (1 region)")
+        );
+        assert!(!plan.report.skipped.iter().any(|s| s.item == "regions.json"));
+        let beats = plan
+            .report
+            .skipped
+            .iter()
+            .find(|s| s.item == "beats.json")
+            .unwrap();
+        assert_eq!(beats.reason, CONVERTED_TEMPO_REASON);
+    }
+
+    /// The gating's other side: when `beats.json` did **not** place the regions (it is
+    /// there but is not tempo data, and the regions came from their anchors) the reason
+    /// is untouched — the tempo still arrives with sub-project 6, and nothing was
+    /// converted *with the beats*.
+    #[test]
+    fn beats_keep_their_tempo_reason_when_the_regions_came_from_anchors() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path();
+        fs::create_dir(p.join("stems")).unwrap();
+        touch(&p.join("stems/drums.wav"));
+        fs::write(p.join("beats.json"), r#"{"beats":[1.0,0.5]}"#).unwrap();
+        fs::write(
+            p.join("regions.json"),
+            r#"[{"id":"a","name":"A","start_beat":0,"end_beat":1,"stems":["drums.wav"],
+            "anchor_start_seconds":1.0,"anchor_end_seconds":2.0}]"#,
+        )
+        .unwrap();
+        let plan = FolderLegacyScanner::new().scan(p).unwrap();
+        assert_eq!(plan.regions.len(), 1, "{:?}", plan.regions);
+        assert!(
+            plan.report
+                .carried
+                .iter()
+                .any(|c| c == "regions.json (1 region)")
+        );
+        assert!(!plan.report.skipped.iter().any(|s| s.item == "regions.json"));
+        let beats = plan
+            .report
+            .skipped
+            .iter()
+            .find(|s| s.item == "beats.json")
+            .unwrap();
+        assert_eq!(beats.reason, TEMPO_REASON);
     }
 
     #[test]
@@ -772,6 +879,39 @@ mod tests {
                 .skipped
                 .iter()
                 .any(|s| s.item == "elsewhere" && s.reason.contains("symbolic link"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_regions_json_is_reported_exactly_once() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("regions.json"), "[]").unwrap();
+        let p = root.path().join("Linked");
+        touch(&p.join("real.wav"));
+        std::os::unix::fs::symlink(outside.path().join("regions.json"), p.join("regions.json"))
+            .unwrap();
+        let plan = FolderLegacyScanner::new().scan(&p).unwrap();
+        // The link keeps its walk line ("symbolic link; links are never followed") and
+        // gains no read line (`read_small` refuses to follow it): exactly one line, with
+        // the walk's reason. Counted in the `Vec`, so a duplicate would be visible.
+        let regions_lines: Vec<&SkippedItem> = plan
+            .report
+            .skipped
+            .iter()
+            .filter(|s| s.item == "regions.json")
+            .collect();
+        assert_eq!(regions_lines.len(), 1, "{:?}", plan.report.skipped);
+        assert_eq!(regions_lines[0].reason, SYMLINK_REASON);
+        assert!(
+            !plan
+                .report
+                .carried
+                .iter()
+                .any(|c| c.starts_with("regions.json")),
+            "{:?}",
+            plan.report.carried
         );
     }
 

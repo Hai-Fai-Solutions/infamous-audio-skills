@@ -39,12 +39,12 @@ A project is a folder `Name.infamous/`:
 
 ```
 Song.infamous/
-  project.json      the project itself: format_version 1
+  project.json      the project itself: format_version 2 (old v1 files still open)
   project.lock      held while the project is open for writing
   audio/            the imported originals, copied in
-  cache/            the decoded audio at the project rate (derived)
+  cache/            the decoded audio at the project rate, and the .peaks waveforms (derived)
   plugin-state/     the state of every effect, one file per slot
-  exports/          the exported mixes
+  exports/          the exported mixes and region exports
   autosave/         the unsaved work, only while it exists
 ```
 
@@ -57,8 +57,51 @@ Song.infamous/
   the next open of that project finds an autosave that is newer than `project.json` and offers
   to recover it; saving deletes the autosave.
 - **A second instance** on the same project gets a "locked" error and may open it read-only.
-- `cache/` is derived data: it may be deleted (the stems are decoded again in the background)
-  and left out of a backup. Copying a project folder carries its decoded audio along.
+- `cache/` is derived data: it may be deleted (the stems are decoded again in the
+  background, the waveforms are rebuilt from them) and left out of a backup. Copying a
+  project folder carries its decoded audio along.
+
+## Waveforms and regions
+
+The bottom area of the window has two tabs — **Editor** and **Rack** — and the Editor tab
+is the one that opens. It shows the time ruler, the region bar, one waveform lane per stem
+and the playhead. The mixer stays on top; the editor zooms and scrolls on its own.
+
+**Regions** are markers over the timeline — named, coloured spans. They never change the
+audio; they mark sections to practise, loop and export.
+
+- **Create** one by dragging on empty space in the region bar; **move** it by dragging its
+  body; **resize** it by dragging its left or right edge. Every drag is one undo step, and
+  **Esc** cancels a drag mid-way, exactly as it was.
+- **Click** a region to select it and jump to its start; **double-click** it to loop it
+  (the same as the ⟲ button in the region strip); **Delete** removes the selected region.
+- Dragging on the ruler sets a free loop range; clicking the ruler seeks. The wheel scrolls
+  the timeline, Ctrl/Cmd+wheel zooms around the pointer, **Fit** shows everything, and
+  **Follow** pages the view when the playhead leaves it.
+- The **region strip** below the lanes edits the selected region: its name, its colour,
+  the ⟲ loop button (which sets the transport loop for practice), the stems its export
+  renders (nothing ticked means all stems), **Export…** and delete.
+- **Export a region** as one **Mixdown** or as one file per **Stems**, repeated 1–16
+  times — the repetitions render in one continuous take, so effect tails carry across the
+  joins like a played loop. The file format can be chosen in the dialog; finalise mode,
+  loudness target and ceiling stay your export settings. Files land in the project's
+  `exports/` folder; a name that is taken gets `-2`, `-3`, …
+- **Rename a stem** by double-clicking its name — in the lane header or on the mixer
+  strip. Enter commits, Esc cancels.
+
+Waveforms come from small peak files the app keeps in the project's `cache/` folder
+(`cache/<key>.peaks`). They are derived data: deleting `cache/` is safe, the waveforms are
+rebuilt in the background the next time the project opens.
+
+*(How this is verified: the whole flow — import, peaks, region create/rename/move, loop,
+export with repetitions, save/reopen — is driven through the real adapters by the headless
+walk test `a_region_is_marked_looped_exported_and_survives_a_reopen`
+(`apps/desktop/tests/headless.rs`); the gesture wiring is covered by the `gui-tests`
+suites; and the window itself was looked at on a live Wayland session in both themes
+(Tasks 19–21) and re-checked once in Task 22 — Editor tab the default, clean exit on
+Wayland, dark theme. No
+pointer-injection tool exists in the review environment, so no manual click-through of the
+drags happened — what a hand could not click was verified through those test suites.)*
 
 ## Plugins
 
@@ -83,7 +126,10 @@ choose where the new `.infamous` folder goes, pick the sample rate and start.
 The import is a one-way copy: the audio is carried over (from `stems/` and from the root of the
 old folder), and everything else is listed in the import report with the reason it was left
 behind — the tempo data waits for the tempo sub-project, the MIDI and separation records for
-theirs. The old project is never modified.
+theirs. **Regions come along**: the old `regions.json` is converted against `beats.json`
+(when it holds real beat times) or against each region's saved anchor times, into regions in
+frames; a region with no tempo data at all is left behind with the reason in the report.
+The old project is never modified.
 
 ## Diagnostics for AI tools (MCP)
 

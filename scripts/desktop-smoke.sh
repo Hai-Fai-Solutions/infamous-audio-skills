@@ -7,6 +7,13 @@
 # window, closes itself after two seconds and must exit with status 0 and an empty
 # stderr (apart from the lines the allow-list names, see $ALLOW below).
 #
+# The window opens with the Editor tab visible: the bottom area's Editor tab is the
+# default (`Signals::new` starts `bottom_tab` at `BottomTab::Editor`, so `build_tree`
+# shows the waveform lanes, ruler and region bar from the first frame). The default
+# itself is pinned headless by `ui::tests::picking_a_stem_opens_the_rack_tab_through_
+# the_heartbeat` (it starts from `bottom_tab == BottomTab::Editor` through `rooted()`);
+# this smoke run covers the same views in a real window on the real display stack.
+#
 # The script is plain POSIX sh: it runs under dash on the CI runners as well as under
 # bash on a developer machine.
 set -eu

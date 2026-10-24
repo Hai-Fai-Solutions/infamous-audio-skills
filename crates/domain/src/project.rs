@@ -1,9 +1,14 @@
 //! The open project: the durable description of a song and its mix.
 
+use std::collections::BTreeSet;
+
 use infamous_units::{FrameCount, SampleRate};
 
 use crate::graph::{GraphError, GraphSpec, MAX_STEMS, MasterSpec, StemSpec};
 use crate::project_name::ProjectName;
+use crate::region::{
+    MAX_REGIONS, NameError, Region, RegionColour, RegionId, RegionName, RegionSpan, display_name,
+};
 use crate::stem::{BusId, CacheKey, Channels, EffectSlot, SlotId, StemId, StemMix};
 use crate::transport::{LoopRegion, TimeMap};
 
@@ -48,8 +53,9 @@ pub struct ProjectStem {
 
 /// Everything a [`Project`] is made of; used by storage to rebuild one.
 ///
-/// The stems are stored in ascending id order, and both counters are above every id in use;
-/// [`Project::restore`] refuses parts that break either rule.
+/// The stems are stored in ascending id order, the regions sorted by start then id, and all
+/// three counters are above every id in use; [`Project::restore`] refuses parts that break any
+/// of these rules.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectParts {
     /// Project name.
@@ -68,6 +74,10 @@ pub struct ProjectParts {
     pub next_stem_id: u32,
     /// Next slot id to hand out; above every slot id in use.
     pub next_slot_id: u32,
+    /// The regions, sorted by start then id.
+    pub regions: Vec<Region>,
+    /// Next region id to hand out; above every region id in use.
+    pub next_region_id: u32,
 }
 
 /// Which id counter an error is about.
@@ -77,6 +87,8 @@ pub enum IdCounter {
     Stem,
     /// The counter that hands out effect slot ids.
     Slot,
+    /// The counter that hands out region ids.
+    Region,
 }
 
 impl std::fmt::Display for IdCounter {
@@ -84,6 +96,7 @@ impl std::fmt::Display for IdCounter {
         match self {
             Self::Stem => f.write_str("stem id"),
             Self::Slot => f.write_str("effect slot id"),
+            Self::Region => f.write_str("region id"),
         }
     }
 }
@@ -131,6 +144,26 @@ pub enum ProjectError {
     /// The stems are not in ascending id order (a damaged file or a hand-made graph).
     #[error("the stems are not in ascending id order")]
     StemsOutOfOrder,
+    /// No region has this id.
+    #[error("unknown region {0:?}")]
+    UnknownRegion(RegionId),
+    /// The project already holds [`MAX_REGIONS`] regions.
+    #[error("a project holds at most {MAX_REGIONS} regions")]
+    TooManyRegions,
+    /// A region would end after the project's audio.
+    #[error("the region ends at frame {}, after the end of the audio at frame {}", end.0, length.0)]
+    RegionPastEnd {
+        /// Where the region would end.
+        end: FrameCount,
+        /// The length of the project.
+        length: FrameCount,
+    },
+    /// The regions are not sorted by start then id, or an id appears twice (a damaged file).
+    #[error("the regions are not in order or an id appears twice")]
+    RegionsOutOfOrder,
+    /// A name breaks the display name rule.
+    #[error("{0}")]
+    Name(#[from] NameError),
     /// A parameter value is NaN or infinite.
     #[error("a parameter value must be a finite number")]
     NonFiniteValue,
@@ -150,6 +183,8 @@ pub struct Project {
     loop_region: Option<LoopRegion>,
     next_stem_id: u32,
     pub(crate) next_slot_id: u32,
+    regions: Vec<Region>,
+    next_region_id: u32,
 }
 
 /// The value an id counter may not reach: at it the id space is exhausted.
@@ -190,6 +225,8 @@ impl Project {
             loop_region: None,
             next_stem_id: 1,
             next_slot_id: 1,
+            regions: Vec::new(),
+            next_region_id: 1,
         }
     }
 
@@ -231,14 +268,16 @@ impl Project {
             loop_region: None,
             next_stem_id,
             next_slot_id,
+            regions: Vec::new(),
+            next_region_id: 1,
         })
     }
 
     /// Rebuilds a project from stored parts, checking every invariant.
     ///
-    /// The parts must hold the stems in ascending id order, and both counters must be above
-    /// every id in use and below `u32::MAX`; anything else is a damaged file and is refused
-    /// without changing anything.
+    /// The parts must hold the stems in ascending id order and the regions sorted by start
+    /// then id with no id twice, and every counter must be above the ids in use and below
+    /// `u32::MAX`; anything else is a damaged file and is refused without changing anything.
     pub fn restore(parts: ProjectParts) -> Result<Self, ProjectError> {
         let project = Self {
             name: parts.name,
@@ -249,6 +288,8 @@ impl Project {
             loop_region: parts.loop_region,
             next_stem_id: parts.next_stem_id,
             next_slot_id: parts.next_slot_id,
+            regions: parts.regions,
+            next_region_id: parts.next_region_id,
         };
         project.spec(false).validate()?;
         if !project.stems.windows(2).all(|pair| pair[0].id < pair[1].id) {
@@ -281,6 +322,30 @@ impl Project {
                 counter: IdCounter::Slot,
             });
         }
+        let ordered = project
+            .regions
+            .windows(2)
+            .all(|pair| (pair[0].span.start(), pair[0].id) < (pair[1].span.start(), pair[1].id));
+        let mut ids: Vec<u32> = project.regions.iter().map(|r| r.id.0).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if !ordered || ids.len() != project.regions.len() {
+            return Err(ProjectError::RegionsOutOfOrder);
+        }
+        if project.regions.len() > MAX_REGIONS {
+            return Err(ProjectError::TooManyRegions);
+        }
+        let max_region = ids.last().copied().unwrap_or(0);
+        if project.next_region_id <= max_region {
+            return Err(ProjectError::CountersTooLow {
+                counter: IdCounter::Region,
+            });
+        }
+        if project.next_region_id == MAX_COUNTER {
+            return Err(ProjectError::IdsExhausted {
+                counter: IdCounter::Region,
+            });
+        }
         Ok(project)
     }
 
@@ -295,6 +360,8 @@ impl Project {
             loop_region: self.loop_region,
             next_stem_id: self.next_stem_id,
             next_slot_id: self.next_slot_id,
+            regions: self.regions.clone(),
+            next_region_id: self.next_region_id,
         }
     }
 
@@ -346,6 +413,7 @@ impl Project {
     pub fn keep_ids_above(&mut self, other: &Project) {
         self.next_stem_id = self.next_stem_id.max(other.next_stem_id);
         self.next_slot_id = self.next_slot_id.max(other.next_slot_id);
+        self.next_region_id = self.next_region_id.max(other.next_region_id);
     }
 
     fn stem_mut(&mut self, id: StemId) -> Result<&mut ProjectStem, ProjectError> {
@@ -379,17 +447,25 @@ impl Project {
     }
 
     /// Removes a stem and returns it.
+    ///
+    /// The stem leaves every region's stem set: a region never renders a stem that is gone.
     pub fn remove_stem(&mut self, id: StemId) -> Result<ProjectStem, ProjectError> {
         let at = self
             .stems
             .iter()
             .position(|s| s.id == id)
             .ok_or(ProjectError::UnknownStem(id))?;
-        Ok(self.stems.remove(at))
+        let removed = self.stems.remove(at);
+        for region in &mut self.regions {
+            region.stems.remove(&id);
+        }
+        Ok(removed)
     }
 
-    /// Renames a stem.
+    /// Renames a stem, storing the name cleaned by [`display_name`] (control characters
+    /// become spaces, the result is trimmed, and an empty or too-long name is refused).
     pub fn rename_stem(&mut self, id: StemId, name: String) -> Result<(), ProjectError> {
+        let name = display_name(&name)?;
         self.stem_mut(id)?.name = name;
         Ok(())
     }
@@ -483,13 +559,152 @@ impl Project {
     }
 }
 
+impl Project {
+    /// The length of the project: the longest prepared stem; 0 when no stem has audio yet.
+    pub fn length(&self) -> FrameCount {
+        self.stems
+            .iter()
+            .filter_map(|s| s.prepared.as_ref().map(|p| p.frames))
+            .max()
+            .unwrap_or_default()
+    }
+
+    /// The regions, sorted by start then id.
+    pub fn regions(&self) -> &[Region] {
+        &self.regions
+    }
+
+    /// The region with `id`.
+    pub fn region(&self, id: RegionId) -> Option<&Region> {
+        self.regions.iter().find(|r| r.id == id)
+    }
+
+    /// Adds a region over `span` and returns its fresh id.
+    ///
+    /// Fails with [`ProjectError::TooManyRegions`] when the project is full, with
+    /// [`ProjectError::RegionPastEnd`] when the span ends after the project's audio (once
+    /// there is any) and with [`ProjectError::IdsExhausted`] when the region id space is used
+    /// up; the project is left untouched in all three cases.
+    pub fn add_region(&mut self, span: RegionSpan) -> Result<RegionId, ProjectError> {
+        if self.regions.len() >= MAX_REGIONS {
+            return Err(ProjectError::TooManyRegions);
+        }
+        self.check_inside(span)?;
+        let id = RegionId(self.next_region_id);
+        advance(&mut self.next_region_id, IdCounter::Region)?;
+        self.regions.push(Region {
+            id,
+            name: RegionName::numbered(id),
+            colour: RegionColour::for_id(id),
+            span,
+            looping: false,
+            stems: BTreeSet::new(),
+        });
+        self.sort_regions();
+        Ok(id)
+    }
+
+    /// Gives a region another name.
+    pub fn rename_region(&mut self, id: RegionId, name: &str) -> Result<(), ProjectError> {
+        let name = RegionName::new(name)?;
+        self.region_mut(id)?.name = name;
+        Ok(())
+    }
+
+    /// Gives a region another colour.
+    pub fn set_region_colour(
+        &mut self,
+        id: RegionId,
+        colour: RegionColour,
+    ) -> Result<(), ProjectError> {
+        self.region_mut(id)?.colour = colour;
+        Ok(())
+    }
+
+    /// Sets whether a region's export offers repetitions.
+    pub fn set_region_looping(&mut self, id: RegionId, looping: bool) -> Result<(), ProjectError> {
+        self.region_mut(id)?.looping = looping;
+        Ok(())
+    }
+
+    /// Sets the stems a region's export renders; every stem must be in the project.
+    pub fn set_region_stems(
+        &mut self,
+        id: RegionId,
+        stems: BTreeSet<StemId>,
+    ) -> Result<(), ProjectError> {
+        if let Some(unknown) = stems.iter().find(|s| self.stem(**s).is_none()) {
+            return Err(ProjectError::UnknownStem(*unknown));
+        }
+        self.region_mut(id)?.stems = stems;
+        Ok(())
+    }
+
+    /// Moves a region to `start`, keeping its length.
+    pub fn move_region(&mut self, id: RegionId, start: FrameCount) -> Result<(), ProjectError> {
+        let span = self
+            .region(id)
+            .ok_or(ProjectError::UnknownRegion(id))?
+            .span
+            .moved_to(start);
+        self.check_inside(span)?;
+        self.region_mut(id)?.span = span;
+        self.sort_regions();
+        Ok(())
+    }
+
+    /// Gives a region a new span.
+    pub fn resize_region(&mut self, id: RegionId, span: RegionSpan) -> Result<(), ProjectError> {
+        self.region(id).ok_or(ProjectError::UnknownRegion(id))?;
+        self.check_inside(span)?;
+        self.region_mut(id)?.span = span;
+        self.sort_regions();
+        Ok(())
+    }
+
+    /// Removes a region and returns it.
+    pub fn remove_region(&mut self, id: RegionId) -> Result<Region, ProjectError> {
+        let at = self
+            .regions
+            .iter()
+            .position(|r| r.id == id)
+            .ok_or(ProjectError::UnknownRegion(id))?;
+        Ok(self.regions.remove(at))
+    }
+
+    fn region_mut(&mut self, id: RegionId) -> Result<&mut Region, ProjectError> {
+        self.regions
+            .iter_mut()
+            .find(|r| r.id == id)
+            .ok_or(ProjectError::UnknownRegion(id))
+    }
+
+    /// A span must end inside the audio, once there is audio.
+    fn check_inside(&self, span: RegionSpan) -> Result<(), ProjectError> {
+        let length = self.length();
+        if length > FrameCount(0) && span.end() > length {
+            return Err(ProjectError::RegionPastEnd {
+                end: span.end(),
+                length,
+            });
+        }
+        Ok(())
+    }
+
+    fn sort_regions(&mut self) {
+        self.regions.sort_by_key(|r| (r.span.start(), r.id));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::chain_edit::{ChainSection, ChainTarget};
     use crate::graph::MAX_STEMS;
     use crate::stem::EffectKind;
+    use crate::{RegionColour, RegionId, RegionSpan};
     use infamous_units::{Db, FrameCount, SampleRate};
+    use std::collections::BTreeSet;
 
     fn project() -> Project {
         Project::new(ProjectName::new("Song").unwrap(), SampleRate(48_000))
@@ -887,5 +1102,213 @@ mod tests {
         p.set_safety_limiter(false);
         assert!(!p.master().safety_limiter);
         assert!(!p.graph().master.safety_limiter);
+    }
+
+    fn span(start: u64, end: u64) -> RegionSpan {
+        RegionSpan::new(FrameCount(start), FrameCount(end)).unwrap()
+    }
+
+    /// A project with one prepared stem of 1 000 frames.
+    fn with_audio() -> (Project, StemId) {
+        let mut p = project();
+        let id = p.add_stem("drums".into(), StemSource::default()).unwrap();
+        p.set_prepared(id, prepared("k1")).unwrap();
+        (p, id)
+    }
+
+    #[test]
+    fn the_length_is_the_longest_prepared_stem() {
+        let mut p = project();
+        assert_eq!(p.length(), FrameCount(0));
+        let a = p.add_stem("a".into(), StemSource::default()).unwrap();
+        p.add_stem("b".into(), StemSource::default()).unwrap();
+        p.set_prepared(a, prepared("ka")).unwrap();
+        assert_eq!(
+            p.length(),
+            FrameCount(1_000),
+            "the unprepared stem does not count"
+        );
+    }
+
+    #[test]
+    fn a_new_region_gets_a_fresh_id_a_numbered_name_and_its_colour() {
+        let (mut p, _) = with_audio();
+        let first = p.add_region(span(0, 100)).unwrap();
+        let second = p.add_region(span(50, 150)).unwrap();
+        assert_eq!((first, second), (RegionId(1), RegionId(2)));
+        let r = p.region(second).unwrap();
+        assert_eq!(r.name.as_str(), "Region 2");
+        assert_eq!(r.colour, RegionColour::for_id(second));
+        assert!(!r.looping && r.stems.is_empty());
+    }
+
+    #[test]
+    fn regions_may_overlap_and_stay_sorted_by_start() {
+        let (mut p, _) = with_audio();
+        let late = p.add_region(span(500, 600)).unwrap();
+        let early = p.add_region(span(100, 900)).unwrap();
+        let ids: Vec<RegionId> = p.regions().iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec![early, late]);
+    }
+
+    #[test]
+    fn a_region_past_the_end_is_refused_and_changes_nothing() {
+        let (mut p, _) = with_audio();
+        let before = p.clone();
+        assert_eq!(
+            p.add_region(span(900, 1_001)),
+            Err(ProjectError::RegionPastEnd {
+                end: FrameCount(1_001),
+                length: FrameCount(1_000)
+            })
+        );
+        assert_eq!(p, before);
+    }
+
+    #[test]
+    fn without_prepared_audio_any_span_is_accepted() {
+        let mut p = project();
+        assert!(p.add_region(span(0, 10_000_000)).is_ok());
+    }
+
+    #[test]
+    fn a_move_past_the_end_is_refused_and_changes_nothing() {
+        let (mut p, _) = with_audio();
+        let id = p.add_region(span(0, 100)).unwrap();
+        let before = p.clone();
+        assert!(matches!(
+            p.move_region(id, FrameCount(950)),
+            Err(ProjectError::RegionPastEnd { .. })
+        ));
+        assert_eq!(p, before);
+        p.move_region(id, FrameCount(900)).unwrap();
+        assert_eq!(p.region(id).unwrap().span, span(900, 1_000));
+    }
+
+    #[test]
+    fn resize_rename_colour_looping_and_stems_change_one_region() {
+        let (mut p, stem) = with_audio();
+        let id = p.add_region(span(0, 100)).unwrap();
+        p.resize_region(id, span(10, 200)).unwrap();
+        p.rename_region(id, "  Chorus ").unwrap();
+        p.set_region_colour(id, RegionColour::new(5).unwrap())
+            .unwrap();
+        p.set_region_looping(id, true).unwrap();
+        p.set_region_stems(id, BTreeSet::from([stem])).unwrap();
+        let r = p.region(id).unwrap();
+        assert_eq!(r.span, span(10, 200));
+        assert_eq!(r.name.as_str(), "Chorus");
+        assert_eq!(r.colour.index(), 5);
+        assert!(r.looping);
+        assert_eq!(r.stems, BTreeSet::from([stem]));
+    }
+
+    #[test]
+    fn an_empty_name_and_an_unknown_stem_are_refused() {
+        let (mut p, _) = with_audio();
+        let id = p.add_region(span(0, 100)).unwrap();
+        assert_eq!(
+            p.rename_region(id, "  "),
+            Err(ProjectError::Name(crate::NameError::Empty))
+        );
+        assert_eq!(
+            p.set_region_stems(id, BTreeSet::from([StemId(99)])),
+            Err(ProjectError::UnknownStem(StemId(99)))
+        );
+    }
+
+    #[test]
+    fn an_unknown_region_is_an_error() {
+        let (mut p, _) = with_audio();
+        assert_eq!(
+            p.remove_region(RegionId(3)),
+            Err(ProjectError::UnknownRegion(RegionId(3)))
+        );
+    }
+
+    #[test]
+    fn at_most_256_regions() {
+        let mut p = project();
+        for _ in 0..crate::MAX_REGIONS {
+            p.add_region(span(0, 10)).unwrap();
+        }
+        assert_eq!(p.add_region(span(0, 10)), Err(ProjectError::TooManyRegions));
+    }
+
+    #[test]
+    fn removing_a_stem_takes_it_out_of_every_region() {
+        let (mut p, stem) = with_audio();
+        let first = p.add_region(span(0, 100)).unwrap();
+        let second = p.add_region(span(100, 200)).unwrap();
+        // The same stem in *both* regions: a removal that cleared only the first region
+        // would pass a one-region test and leave the second one rendering a stem that is
+        // gone (`remove_stem` promises "every region's stem set").
+        p.set_region_stems(first, BTreeSet::from([stem])).unwrap();
+        p.set_region_stems(second, BTreeSet::from([stem])).unwrap();
+        p.remove_stem(stem).unwrap();
+        assert!(p.region(first).unwrap().stems.is_empty());
+        assert!(
+            p.region(second).unwrap().stems.is_empty(),
+            "the second region still holds the removed stem"
+        );
+    }
+
+    #[test]
+    fn a_region_id_is_not_handed_out_twice_after_an_undo() {
+        let (mut p, _) = with_audio();
+        let older = p.clone();
+        p.add_region(span(0, 10)).unwrap();
+        let mut restored = older;
+        restored.keep_ids_above(&p);
+        assert_eq!(restored.add_region(span(0, 10)).unwrap(), RegionId(2));
+    }
+
+    #[test]
+    fn regions_survive_parts_and_restore() {
+        let (mut p, _) = with_audio();
+        p.add_region(span(0, 10)).unwrap();
+        assert_eq!(Project::restore(p.parts()).unwrap(), p);
+    }
+
+    #[test]
+    fn restore_refuses_damaged_regions() {
+        let (mut p, _) = with_audio();
+        p.add_region(span(0, 10)).unwrap();
+        p.add_region(span(20, 30)).unwrap();
+
+        let mut low = p.parts();
+        low.next_region_id = 2;
+        assert_eq!(
+            Project::restore(low),
+            Err(ProjectError::CountersTooLow {
+                counter: IdCounter::Region
+            })
+        );
+
+        let mut swapped = p.parts();
+        swapped.regions.swap(0, 1);
+        assert_eq!(
+            Project::restore(swapped),
+            Err(ProjectError::RegionsOutOfOrder)
+        );
+
+        let mut twice = p.parts();
+        let copy = twice.regions[0].clone();
+        twice.regions.insert(1, copy);
+        assert_eq!(
+            Project::restore(twice),
+            Err(ProjectError::RegionsOutOfOrder)
+        );
+    }
+
+    #[test]
+    fn a_stem_name_follows_the_display_name_rule() {
+        let (mut p, stem) = with_audio();
+        p.rename_stem(stem, " Bass\t2 ".into()).unwrap();
+        assert_eq!(p.stem(stem).unwrap().name, "Bass 2");
+        assert_eq!(
+            p.rename_stem(stem, "".into()),
+            Err(ProjectError::Name(crate::NameError::Empty))
+        );
     }
 }

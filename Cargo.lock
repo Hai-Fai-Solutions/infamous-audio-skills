@@ -2039,10 +2039,12 @@ dependencies = [
  "hound",
  "infamous-application",
  "infamous-domain",
+ "infamous-dsp",
  "infamous-units",
  "rubato",
  "symphonia",
  "tempfile",
+ "tracing",
 ]
 
 [[package]]
@@ -2083,6 +2085,8 @@ dependencies = [
  "blake3",
  "infamous-application",
  "infamous-domain",
+ "serde",
+ "serde_json",
  "tempfile",
  "tracing",
 ]
@@ -2218,6 +2222,7 @@ dependencies = [
  "infamous-adapter-storage",
  "infamous-application",
  "infamous-domain",
+ "infamous-dsp",
  "infamous-ui-kit",
  "infamous-units",
  "rfd",
@@ -2243,6 +2248,7 @@ version = "0.11.0"
 dependencies = [
  "ebur128",
  "infamous-units",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

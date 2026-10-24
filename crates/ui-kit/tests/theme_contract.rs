@@ -316,10 +316,14 @@ fn each_token_file_declares_exactly_its_own_scope() {
     }
 }
 
-/// Classes `widgets.css` styles although no view sets them: the root theme classes come from
-/// `ThemeId::class()` at the window root. `ui-surface` is not here — `gui::install` sets it on the
-/// window root itself, so the view scan finds it like any other class.
-const STYLED_ELSEWHERE: [&str; 2] = ["ui-theme-dark", "ui-theme-light"];
+/// Classes `widgets.css` styles although no *code* in this crate sets them: the root theme classes
+/// come from `ThemeId::class()` at the window root. `ui-surface` is not here — `gui::install` sets
+/// it on the window root itself, so the view scan finds it like any other class. `inaudible` is
+/// toggled by the *caller* (the desktop editor, Task 20) with `.toggle_class`, outside this crate;
+/// the scan reads `gui/waveform.rs`'s doc comment too and so *does* pick up its
+/// `.toggle_class("inaudible"` mention — the entry below is what keeps the contract honest if
+/// that comment is ever reworded.
+const STYLED_ELSEWHERE: [&str; 3] = ["ui-theme-dark", "ui-theme-light", "inaudible"];
 
 /// View classes deliberately without a v1 rule; each is documented where the view sets it.
 const NO_V1_RULE: [&str; 1] = ["stepped"];
@@ -335,12 +339,18 @@ fn view_classes() -> Vec<String> {
         include_str!("../src/gui/meter.rs"),
         include_str!("../src/gui/mod.rs"),
         include_str!("../src/gui/panel.rs"),
+        include_str!("../src/gui/playhead.rs"),
+        include_str!("../src/gui/region_bar.rs"),
+        include_str!("../src/gui/ruler.rs"),
         include_str!("../src/gui/selector.rs"),
         include_str!("../src/gui/slider.rs"),
         include_str!("../src/gui/sync.rs"),
         include_str!("../src/gui/testing.rs"),
         include_str!("../src/gui/theme.rs"),
+        include_str!("../src/gui/text_field.rs"),
+        include_str!("../src/gui/timeline_event.rs"),
         include_str!("../src/gui/toggle.rs"),
+        include_str!("../src/gui/waveform.rs"),
     ];
     let mut found = Vec::new();
     for file in files {
@@ -387,14 +397,23 @@ fn every_ui_class_selector_is_set_by_a_view_and_every_view_class_has_a_rule() {
 }
 
 /// (foreground, background) token pairs that must clear WCAG AA (4.5:1) in every theme:
-/// plain text, dimmed text, text on accent and warn fills, and accent used as small text.
-const TEXT_PAIRS: [(&str, &str); 6] = [
+/// plain text, dimmed text, text on accent and warn fills, accent used as small text, and
+/// the region-name foreground (`--ui-on-accent`) on each of the eight region fills.
+const TEXT_PAIRS: [(&str, &str); 14] = [
     ("--ui-text", "--ui-surface"),
     ("--ui-text", "--ui-panel"),
     ("--ui-text-dim", "--ui-panel"),
     ("--ui-on-accent", "--ui-accent"),
     ("--ui-on-warn", "--ui-warn"),
     ("--ui-accent-text", "--ui-surface"),
+    ("--ui-on-accent", "--ui-region-0"),
+    ("--ui-on-accent", "--ui-region-1"),
+    ("--ui-on-accent", "--ui-region-2"),
+    ("--ui-on-accent", "--ui-region-3"),
+    ("--ui-on-accent", "--ui-region-4"),
+    ("--ui-on-accent", "--ui-region-5"),
+    ("--ui-on-accent", "--ui-region-6"),
+    ("--ui-on-accent", "--ui-region-7"),
 ];
 
 #[test]

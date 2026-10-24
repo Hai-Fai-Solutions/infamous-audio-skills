@@ -11,13 +11,15 @@ mod import;
 mod legacy;
 mod lifecycle;
 mod mix;
+mod peaks;
+mod regions;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use infamous_domain::{Project, StemId};
+use infamous_domain::{CacheKey, Project, RegionId, StemId};
 
 use crate::command::{Command, CommandId};
 use crate::engine_ports::AudioEngine;
@@ -26,6 +28,7 @@ use crate::event::Event;
 use crate::history::History;
 use crate::job_ports::{JobId, JobKind, JobRunner, MixExporter, StemImporter};
 use crate::legacy_ports::LegacyScanner;
+use crate::peak_ports::PeakStore;
 use crate::pipeline::CommandHandler;
 use crate::ports::PortError;
 use crate::storage_ports::{
@@ -55,12 +58,21 @@ pub struct SessionHandler<E> {
     importer: Option<Arc<dyn StemImporter>>,
     /// The exporter that renders the mix to a file.
     exporter: Option<Arc<dyn MixExporter>>,
+    /// The store that loads and builds the waveform peaks of a cache entry.
+    peaks: Option<Arc<dyn PeakStore>>,
+    /// The cache keys a peaks job was already started for, in the current epoch: one job
+    /// per cache entry, however many stems point at it.
+    peaks_requested: HashSet<CacheKey>,
     /// The scanner that looks at an old project folder.
     legacy: Option<Box<dyn LegacyScanner>>,
     /// Bumped by every open and close; a job result from an older epoch is dropped.
     epoch: u64,
     /// The jobs that are running, and the epoch they belong to.
     in_flight: HashMap<JobId, InFlight>,
+    /// The regions of a legacy import that wait for a stem, by the old file name.
+    legacy_region_stems: HashMap<String, Vec<RegionId>>,
+    /// The file name each running import job copies.
+    import_files: HashMap<JobId, String>,
     /// The audio files of the stems that were removed from the open project.
     ///
     /// The files stay in the project folder as long as an undo can bring the stem back.
@@ -78,6 +90,8 @@ struct InFlight {
     kind: JobKind,
     /// The stem the job prepares; `None` for the jobs that do not prepare one.
     stem: Option<StemId>,
+    /// The cache entry whose peaks the job builds; `None` for the other jobs.
+    peaks: Option<CacheKey>,
 }
 
 /// The storage of a session that has none: every call fails.
@@ -137,6 +151,10 @@ impl ProjectRepository for NoRepository {
     fn remove_audio(&self, _root: &Path, _relative: &str) -> Result<(), StorageError> {
         Err(Self::error())
     }
+
+    fn export_path(&self, _stem: &str, _extension: &str) -> Result<PathBuf, StorageError> {
+        Err(Self::error())
+    }
 }
 
 /// Maps an engine failure to the error a command returns.
@@ -163,9 +181,13 @@ impl<E: AudioEngine> SessionHandler<E> {
             jobs: None,
             importer: None,
             exporter: None,
+            peaks: None,
+            peaks_requested: HashSet::new(),
             legacy: None,
             epoch: 0,
             in_flight: HashMap::new(),
+            legacy_region_stems: HashMap::new(),
+            import_files: HashMap::new(),
             removed_audio: BTreeSet::new(),
         }
     }
@@ -198,6 +220,15 @@ impl<E: AudioEngine> SessionHandler<E> {
     /// plugin instances of an export are never shared with the live engine.
     pub fn with_exporter(mut self, exporter: Arc<dyn MixExporter>) -> Self {
         self.exporter = Some(exporter);
+        self
+    }
+
+    /// A handler that loads and builds the waveform peaks with `store`.
+    ///
+    /// The store only ever runs inside peaks jobs on worker threads, so it is
+    /// `Send + Sync` and receives the project's `cache/` folder with every call.
+    pub fn with_peaks(mut self, store: Arc<dyn PeakStore>) -> Self {
+        self.peaks = Some(store);
         self
     }
 
@@ -305,6 +336,7 @@ impl<E: AudioEngine> SessionHandler<E> {
             }
             Command::BeginGesture => self.begin_gesture(),
             Command::EndGesture => self.end_gesture(),
+            Command::CancelGesture => self.cancel_gesture(),
             Command::Undo => self.undo(),
             Command::Redo => self.redo(),
             Command::GetEngineHealth => Ok(vec![Event::EngineHealthReported(self.engine.health())]),
@@ -346,7 +378,16 @@ impl<E: AudioEngine> SessionHandler<E> {
             | Command::JobUpdate(_)
             | Command::CancelJob(_) => self.handle_import(command),
             Command::ImportLegacyProject { .. } => self.import_legacy(command),
+            Command::AddRegion { .. }
+            | Command::RenameRegion { .. }
+            | Command::SetRegionColour { .. }
+            | Command::SetRegionLooping { .. }
+            | Command::SetRegionStems { .. }
+            | Command::MoveRegion { .. }
+            | Command::ResizeRegion { .. }
+            | Command::RemoveRegion(_) => self.handle_region(command),
             Command::ExportMix(request) => self.export_mix(request),
+            Command::ExportRegion(request) => self.export_region(request),
             other => Err(AppError::Port {
                 port: "SessionHandler",
                 message: format!("not a session command: {}", other.kind()),
@@ -843,6 +884,78 @@ mod tests {
         engine.clear_failure();
         run(&mut h, Command::Undo).unwrap();
         assert_eq!(fader(&h, 1), Db(0.0));
+    }
+
+    /// The only place history is touched on an error path: when the engine refuses the
+    /// restore, `cancel_gesture` re-opens the gesture **at its start snapshot**. Anchoring
+    /// it at the mid-drag project instead would make a later `EndGesture` record nothing
+    /// (start == current then) and leave the drag with no undo entry at all.
+    #[test]
+    fn a_failed_cancel_keeps_the_gesture_open_and_records_nothing() {
+        let (mut h, engine) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        run(&mut h, Command::BeginGesture).unwrap();
+        set_gain(&mut h, -12.0);
+        engine.fail_with("device lost");
+        // The restore is refused: the error is reported and the project stays mid-drag.
+        assert_eq!(
+            run(&mut h, Command::CancelGesture).unwrap_err(),
+            AppError::Port {
+                port: "AudioEngine",
+                message: "device lost".into()
+            }
+        );
+        assert_eq!(fader(&h, 1), Db(-12.0), "nothing was restored");
+        assert!(
+            h.history.in_gesture(),
+            "the gesture is reopened at its start"
+        );
+        // A second refused cancel still records nothing.
+        assert!(matches!(
+            run(&mut h, Command::CancelGesture),
+            Err(AppError::Port { .. })
+        ));
+        assert_eq!(fader(&h, 1), Db(-12.0));
+        // Recovery: one step, anchored at the gesture start — not at the mid-drag state.
+        engine.clear_failure();
+        let ended = run(&mut h, Command::EndGesture).unwrap();
+        assert!(ended.contains(&Event::HistoryChanged {
+            can_undo: true,
+            can_redo: false
+        }));
+        run(&mut h, Command::Undo).unwrap();
+        assert_eq!(
+            fader(&h, 1),
+            Db(0.0),
+            "the undo goes back past the drag, not to its middle"
+        );
+        assert_eq!(
+            run(&mut h, Command::Undo).unwrap(),
+            vec![Event::HistoryChanged {
+                can_undo: false,
+                can_redo: true
+            }],
+            "exactly one step was consumed"
+        );
+    }
+
+    #[test]
+    fn ending_a_gesture_that_was_cancelled_records_nothing() {
+        let (mut h, _) = handler();
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        run(&mut h, Command::BeginGesture).unwrap();
+        set_gain(&mut h, -12.0);
+        run(&mut h, Command::CancelGesture).unwrap();
+        assert_eq!(
+            run(&mut h, Command::EndGesture).unwrap(),
+            vec![Event::HistoryChanged {
+                can_undo: false,
+                can_redo: false
+            }],
+            "the cancelled drag leaves nothing behind for a later end to record"
+        );
+        run(&mut h, Command::Undo).unwrap();
+        assert_eq!(fader(&h, 1), Db(0.0), "there is nothing to undo");
     }
 
     #[test]
@@ -2194,6 +2307,9 @@ mod tests {
         assert_eq!(job.format, crate::OutputFormat::Pcm24);
         assert_eq!(job.mode, infamous_dsp::FinalizeMode::Peak);
         assert_eq!((job.start, job.end), (FrameCount(0), FrameCount(1_000)));
+        // A plain mix export overwrites the path the user chose in the save dialog; only
+        // region exports claim their name exclusively (round-2 review note).
+        assert!(!job.create_exclusive);
         let events = run(&mut h, Command::JobUpdate(done)).unwrap();
         assert!(events.iter().any(|e| matches!(e, Event::ExportFinished { path, .. } if path == &PathBuf::from("/out/mix.wav"))));
     }
@@ -2619,6 +2735,7 @@ mod tests {
                     reason: "tempo data waits for the tempo sub-project".into(),
                 }],
             },
+            regions: Vec::new(),
         }
     }
 
@@ -2722,6 +2839,68 @@ mod tests {
             Err(AppError::Storage(StorageError::Exists { .. }))
         ));
         assert!(h.project().is_none());
+    }
+
+    /// A graph is a new project with new id counters: the old project's file-name claims
+    /// must not find a region in it — a same-named import would fill its stem into
+    /// whatever region shares the id.
+    #[test]
+    fn loading_a_graph_clears_the_legacy_region_and_import_file_state() {
+        let (mut h, _, _, _, _) = with_jobs();
+        h.legacy_region_stems
+            .insert("drums.wav".to_owned(), vec![RegionId(1)]);
+        h.import_files.insert(JobId(1), "drums.wav".to_owned());
+        run(&mut h, Command::LoadGraph(spec())).unwrap();
+        assert!(
+            h.legacy_region_stems.is_empty(),
+            "a stale file name must not find a region in the new graph"
+        );
+        assert!(
+            h.import_files.is_empty(),
+            "the running imports of the replaced project never report"
+        );
+    }
+
+    /// A terminal report takes the file-name claim with it: no entry outlives its job.
+    #[test]
+    fn a_finished_import_job_takes_its_file_name_claim_with_it() {
+        let (mut h, _, _, runner, _) = with_jobs();
+        new_project(&mut h);
+        let events = import(&mut h, &["kick"]);
+        let &Event::JobStarted { id, .. } = &events[0] else {
+            panic!("expected a started job, got {events:?}");
+        };
+        assert_eq!(
+            h.import_files.get(&id).map(String::as_str),
+            Some("kick.wav")
+        );
+        finish_next(&mut h, &runner);
+        assert!(
+            !h.import_files.contains_key(&id),
+            "the finished job leaves no claim"
+        );
+    }
+
+    /// A progress report is not terminal: the finish that follows still needs the name.
+    #[test]
+    fn a_progress_report_keeps_the_file_name_claim_for_the_finish() {
+        let (mut h, _, _, runner, _) = with_jobs();
+        new_project(&mut h);
+        let events = import(&mut h, &["kick"]);
+        let &Event::JobStarted { id, .. } = &events[0] else {
+            panic!("expected a started job, got {events:?}");
+        };
+        run(
+            &mut h,
+            Command::JobUpdate(JobEvent::Progress { id, fraction: 0.5 }),
+        )
+        .unwrap();
+        assert_eq!(
+            h.import_files.get(&id).map(String::as_str),
+            Some("kick.wav")
+        );
+        finish_next(&mut h, &runner);
+        assert!(!h.import_files.contains_key(&id));
     }
 
     #[test]

@@ -1,0 +1,43 @@
+[
+  {
+    "id": "7f3a9c21",
+    "name": "Verse",
+    "color": "#e57373",
+    "start_beat": 0.0,
+    "end_beat": 3.0,
+    "loop": false,
+    "stems": [
+      "drums.wav"
+    ],
+    "anchor_start_seconds": null,
+    "anchor_end_seconds": null,
+    "beats_fingerprint": ""
+  },
+  {
+    "id": "b2d4e8f0",
+    "name": "Chorus",
+    "color": "#64b5f6",
+    "start_beat": 2.5,
+    "end_beat": 4.5,
+    "loop": true,
+    "stems": [
+      "drums.wav",
+      "bass.wav"
+    ],
+    "anchor_start_seconds": null,
+    "anchor_end_seconds": null,
+    "beats_fingerprint": ""
+  },
+  {
+    "id": "c9a1b7d3",
+    "name": "Bridge",
+    "color": "#ffb74d",
+    "start_beat": 4.0,
+    "end_beat": 5.0,
+    "loop": false,
+    "stems": [],
+    "anchor_start_seconds": 3.25,
+    "anchor_end_seconds": 9.75,
+    "beats_fingerprint": "51a2b7c9d43e8f20"
+  }
+]

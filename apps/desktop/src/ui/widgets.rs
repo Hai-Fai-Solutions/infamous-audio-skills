@@ -6,6 +6,8 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use infamous_application::Command;
+use infamous_domain::StemId;
 use infamous_ui_kit::binding::{BindingError, ParamBinding, ParamMeta};
 use infamous_ui_kit::gui;
 use infamous_ui_kit::input::Controller;
@@ -13,8 +15,10 @@ use infamous_ui_kit::value::Normalized;
 use vizia::prelude::*;
 
 use crate::flows::RATES;
+use crate::shortcuts::UiAction;
 
 use super::Screen;
+use super::ShellEvent;
 use super::state::Signals;
 
 /// The scrim of a modal panel: the layer that dims the shell and takes its clicks.
@@ -133,6 +137,46 @@ pub fn report(failure: &infamous_ui_kit::binding::BindingFailure) {
         ui.error.type = %failure.error,
         "a panel of the window could not follow the widget"
     );
+}
+
+/// What a rename field does when its text is committed: the name its row shows
+/// becomes a label again (the field would otherwise stay open over the row forever)
+/// and the rename becomes a command. Esc runs the field's cancel callback instead —
+/// the edit ends and no command is sent.
+///
+/// The lane headers of the editor and the strips of the mixer share it, so both
+/// rename a stem the same way (spec section 6, follow-up F7).
+pub fn rename_commit(
+    renaming: Signal<Option<StemId>>,
+    stem: StemId,
+) -> impl Fn(&mut EventContext, String) {
+    move |cx, text| {
+        renaming.set(None);
+        cx.emit(ShellEvent::Action(UiAction::Run(Command::RenameStem {
+            stem,
+            name: text,
+        })));
+    }
+}
+
+/// Hands the keyboard to a field that just opened: the same move
+/// [`infamous_ui_kit::gui::TextField`] makes for a click on its own frame — the inner
+/// box focused (invisibly: the gesture opened the field, so there is no focus ring to
+/// show) and editing from the first keystroke.
+///
+/// The lane headers' rename field and the mixer strips' own share it (round-12 and
+/// round-13 reviews): a field that opens *without* it appears while the app-level
+/// shortcuts stay armed — the first Space plays the song and the first Delete removes
+/// a region with the rename box visibly open — and the characters typed before the
+/// next click into the box are lost.
+pub fn focus_open_field(cx: &mut Context, field: Entity) {
+    let Some(box_entity) = EventContext::new_with_current(cx, field).nth_child(0) else {
+        return;
+    };
+    cx.with_current(box_entity, |cx| {
+        cx.focus_with_visibility(false);
+        cx.emit(TextEvent::StartEdit);
+    });
 }
 
 #[cfg(all(test, feature = "gui-tests"))]

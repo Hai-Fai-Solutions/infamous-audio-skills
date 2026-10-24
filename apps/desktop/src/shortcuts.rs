@@ -28,6 +28,8 @@ pub enum KeyName {
     E,
     /// The comma.
     Comma,
+    /// The Delete key: with a region selected, it removes that region (spec section 6).
+    Delete,
 }
 
 /// A key with its modifiers. `ctrl_or_cmd` is Ctrl on Linux and Cmd on macOS.
@@ -83,11 +85,12 @@ impl UiAction {
 /// The space bar is the only chord that depends on the model: it plays what is stopped
 /// and pauses what is playing. Everything else is a fixed table.
 ///
-/// `editing_text` says whether a text field of the window is being edited. While it
-/// is, the keyboard belongs to the field: the app-level shortcuts do not act, so that
-/// typing a name with a space does not start the transport.
-pub fn action_for(chord: Chord, model: &AppModel, editing_text: bool) -> Option<UiAction> {
-    if editing_text {
+/// While a text field has the keyboard (`model.text_focus`), **every** chord returns
+/// `None`: the keyboard belongs to the field, so that typing a name with a space does
+/// not start the transport, Delete only edits text and Ctrl+Z undoes nothing outside
+/// the field (review focus 7).
+pub fn action_for(chord: Chord, model: &AppModel) -> Option<UiAction> {
+    if model.text_focus {
         return None;
     }
     match (chord.code, chord.ctrl_or_cmd, chord.shift) {
@@ -100,6 +103,9 @@ pub fn action_for(chord: Chord, model: &AppModel, editing_text: bool) -> Option<
         (KeyName::N, true, false) => Some(UiAction::NewProject),
         (KeyName::E, true, false) => Some(UiAction::ExportMix),
         (KeyName::Comma, true, false) => Some(UiAction::OpenSettings),
+        (KeyName::Delete, false, false) => model
+            .selected_region
+            .map(|region| UiAction::Run(Command::RemoveRegion(region))),
         _ => None,
     }
 }
@@ -139,12 +145,12 @@ mod tests {
     fn space_toggles_play_and_pause_from_the_transport_state() {
         let mut m = AppModel::new(Default::default());
         assert_eq!(
-            action_for(plain(KeyName::Space), &m, false),
+            action_for(plain(KeyName::Space), &m),
             Some(UiAction::Run(Command::Play))
         );
         m.apply(&Event::Played);
         assert_eq!(
-            action_for(plain(KeyName::Space), &m, false),
+            action_for(plain(KeyName::Space), &m),
             Some(UiAction::Run(Command::Pause))
         );
     }
@@ -163,7 +169,7 @@ mod tests {
     fn undo_redo_and_save_use_the_platform_modifier() {
         let m = AppModel::new(Default::default());
         assert_eq!(
-            action_for(ctrl(KeyName::Z), &m, false),
+            action_for(ctrl(KeyName::Z), &m),
             Some(UiAction::Run(Command::Undo))
         );
         assert_eq!(
@@ -172,31 +178,27 @@ mod tests {
                     shift: true,
                     ..ctrl(KeyName::Z)
                 },
-                &m,
-                false
+                &m
             ),
             Some(UiAction::Run(Command::Redo))
         );
         assert_eq!(
-            action_for(ctrl(KeyName::Y), &m, false),
+            action_for(ctrl(KeyName::Y), &m),
             Some(UiAction::Run(Command::Redo))
         );
         assert_eq!(
-            action_for(ctrl(KeyName::S), &m, false),
+            action_for(ctrl(KeyName::S), &m),
             Some(UiAction::Run(Command::SaveProject))
         );
         assert_eq!(
-            action_for(ctrl(KeyName::O), &m, false),
+            action_for(ctrl(KeyName::O), &m),
             Some(UiAction::OpenProject)
         );
         assert_eq!(
-            action_for(ctrl(KeyName::I), &m, false),
+            action_for(ctrl(KeyName::I), &m),
             Some(UiAction::ImportStems)
         );
-        assert_eq!(
-            action_for(ctrl(KeyName::N), &m, false),
-            Some(UiAction::NewProject)
-        );
+        assert_eq!(action_for(ctrl(KeyName::N), &m), Some(UiAction::NewProject));
     }
 
     /// The settings screen has a shortcut of its own, so that it can be opened
@@ -205,28 +207,27 @@ mod tests {
     fn the_settings_screen_has_a_shortcut() {
         let m = AppModel::new(Default::default());
         assert_eq!(
-            action_for(ctrl(KeyName::Comma), &m, false),
+            action_for(ctrl(KeyName::Comma), &m),
             Some(UiAction::OpenSettings)
         );
-        assert_eq!(action_for(plain(KeyName::Comma), &m, false), None);
+        assert_eq!(action_for(plain(KeyName::Comma), &m), None);
     }
 
     #[test]
     fn letters_without_the_modifier_and_unknown_chords_do_nothing() {
         let m = AppModel::new(Default::default());
-        assert_eq!(action_for(plain(KeyName::Z), &m, false), None);
+        assert_eq!(action_for(plain(KeyName::Z), &m), None);
         assert_eq!(
             action_for(
                 Chord {
                     shift: true,
                     ..plain(KeyName::Space)
                 },
-                &m,
-                false
+                &m
             ),
             None
         );
-        assert_eq!(action_for(ctrl(KeyName::Space), &m, false), None);
+        assert_eq!(action_for(ctrl(KeyName::Space), &m), None);
     }
 
     /// **While a text field is being edited, the keyboard belongs to the field.**
@@ -235,20 +236,109 @@ mod tests {
     /// user types: without this rule, typing a name with a space starts the playback.
     #[test]
     fn the_shortcuts_do_not_act_while_a_text_field_is_being_edited() {
-        let m = AppModel::new(Default::default());
+        let mut m = AppModel::new(Default::default());
+        m.text_focus = true;
         for chord in [
             plain(KeyName::Space),
             ctrl(KeyName::Z),
             ctrl(KeyName::S),
             ctrl(KeyName::N),
             ctrl(KeyName::Comma),
+            plain(KeyName::Delete),
         ] {
             assert_eq!(
-                action_for(chord, &m, true),
+                action_for(chord, &m),
                 None,
                 "the keyboard belongs to the text field: {chord:?}"
             );
         }
+    }
+
+    /// **Delete with a region selected removes that region (spec section 6); without a
+    /// selection it does nothing** — a Delete that removes *something anyway* would
+    /// delete work the user never pointed at.
+    #[test]
+    fn delete_with_a_region_selected_removes_it_and_without_one_does_nothing() {
+        let mut m = AppModel::new(Default::default());
+        assert_eq!(action_for(plain(KeyName::Delete), &m), None);
+        m.apply(&Event::RegionAdded(infamous_domain::RegionId(4)));
+        assert_eq!(
+            action_for(plain(KeyName::Delete), &m),
+            Some(UiAction::Run(Command::RemoveRegion(
+                infamous_domain::RegionId(4)
+            )))
+        );
+        assert_eq!(
+            action_for(ctrl(KeyName::Delete), &m),
+            None,
+            "Delete has no modifier chord"
+        );
+    }
+
+    /// **Review focus 7: typing a name must not play the song.** While a text field
+    /// has the keyboard — the region's name, a stem's name, a dialog's field — the
+    /// chords that would otherwise act on the transport or on the regions return
+    /// nothing at all: Space types a space, Delete deletes a character and Ctrl+Z
+    /// undoes nothing outside the field.
+    #[test]
+    fn shortcuts_are_suspended_while_a_field_has_focus() {
+        let mut m = AppModel::new(Default::default());
+        m.text_focus = true;
+        assert_eq!(
+            action_for(plain(KeyName::Space), &m),
+            None,
+            "Space types; it does not start the transport"
+        );
+        assert_eq!(
+            action_for(ctrl(KeyName::Z), &m),
+            None,
+            "the undo key belongs to the field"
+        );
+        m.selected_region = Some(infamous_domain::RegionId(4));
+        let delete = plain(KeyName::Delete);
+        assert_eq!(
+            action_for(delete, &m),
+            None,
+            "Delete deletes a character; it does not remove the region"
+        );
+        m.text_focus = false;
+        assert_eq!(
+            action_for(delete, &m),
+            Some(UiAction::Run(Command::RemoveRegion(
+                infamous_domain::RegionId(4)
+            ))),
+            "without a field on the keyboard Delete removes the selected region again"
+        );
+    }
+
+    /// **Round-3 review: a field that disappears while it has the keyboard must not
+    /// leave the shortcuts suspended forever.** A `TextField` destroyed while focused
+    /// never reports focus loss — Vizia queues the `FocusOut` at the entity it is
+    /// detaching, and the report is dropped with it — so the window clears the
+    /// suspension itself with [`AppModel::set_text_focus`] when it sees the keyboard
+    /// on an entity that is not the field that claimed it, and the chords act again.
+    /// (The window's half of that rule is tested through the harness in
+    /// `ui::mod::gui_tests::a_focused_field_that_disappears_releases_the_shortcuts`.)
+    #[test]
+    fn taking_the_focused_field_away_releases_the_shortcuts() {
+        let mut m = AppModel::new(Default::default());
+        m.text_focus = true;
+        assert_eq!(action_for(plain(KeyName::Space), &m), None);
+        assert_eq!(action_for(ctrl(KeyName::Z), &m), None);
+
+        // What the window does when the focused field is gone.
+        m.set_text_focus(false);
+
+        assert_eq!(
+            action_for(plain(KeyName::Space), &m),
+            Some(UiAction::Run(Command::Play)),
+            "the space bar plays again"
+        );
+        assert_eq!(
+            action_for(ctrl(KeyName::Z), &m),
+            Some(UiAction::Run(Command::Undo)),
+            "the undo key undoes again"
+        );
     }
 
     /// The actions that open a dialog of the platform are the two that ask the user
@@ -272,7 +362,9 @@ mod tests {
     /// The chords the window binds and nothing else.
     #[test]
     fn the_table_binds_exactly_the_documented_chords() {
-        let m = AppModel::new(Default::default());
+        let mut m = AppModel::new(Default::default());
+        // Delete acts on the selected region, so the model has one for the table walk.
+        m.selected_region = Some(infamous_domain::RegionId(1));
         let bound = [
             (KeyName::Space, false, false),
             (KeyName::Z, true, false),
@@ -284,6 +376,7 @@ mod tests {
             (KeyName::N, true, false),
             (KeyName::E, true, false),
             (KeyName::Comma, true, false),
+            (KeyName::Delete, false, false),
         ];
         for code in [
             KeyName::Space,
@@ -295,6 +388,7 @@ mod tests {
             KeyName::N,
             KeyName::E,
             KeyName::Comma,
+            KeyName::Delete,
         ] {
             for ctrl_or_cmd in [false, true] {
                 for shift in [false, true] {
@@ -304,7 +398,7 @@ mod tests {
                         shift,
                     };
                     assert_eq!(
-                        action_for(chord, &m, false).is_some(),
+                        action_for(chord, &m).is_some(),
                         bound.contains(&(code, ctrl_or_cmd, shift)),
                         "{code:?} ctrl={ctrl_or_cmd} shift={shift}"
                     );

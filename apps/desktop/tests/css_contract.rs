@@ -11,6 +11,19 @@ fn shell_css() -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"))
 }
 
+/// The code of `code` up to its first test module, whatever gate carries it: the probe
+/// classes of the tests are not part of the view contract, and a module gated
+/// `#[cfg(all(test, feature = "gui-tests"))]` is a test module as much as one gated
+/// plain `#[cfg(test)]` (round-11 review note, Finding 5).
+fn strip_test_code(code: &str) -> String {
+    let cuts = ["#[cfg(test)]", "#[cfg(all(test"];
+    let at = cuts.iter().filter_map(|cut| code.find(cut)).min();
+    match at {
+        Some(start) => code[..start].to_owned(),
+        None => code.to_owned(),
+    }
+}
+
 /// The shell's own sources: the files that set the classes the stylesheet names.
 fn view_sources() -> Vec<(String, String)> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
@@ -36,10 +49,7 @@ fn view_sources() -> Vec<(String, String)> {
             let code =
                 std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path:?}: {error}"));
             // A test's probe class is not part of the view contract.
-            let code = match code.find("#[cfg(test)]") {
-                Some(start) => code[..start].to_owned(),
-                None => code,
-            };
+            let code = strip_test_code(&code);
             found.push((name, code));
         }
     }
@@ -204,6 +214,20 @@ fn every_class_the_views_set_has_a_rule_and_every_rule_has_a_class() {
             "{name} is set by a view but shell.css has no rule for it"
         );
     }
+}
+
+#[test]
+fn the_scanner_cuts_test_code_behind_every_gate() {
+    // A probe class inside a gated test module must not be read as a view class
+    // (round-11 review note, Finding 5).
+    let plain = "fn a() { .class(\"real\"); }\n#[cfg(test)]\nmod t { .class(\"probe\"); }";
+    let gated = "fn a() { .class(\"real\"); }\n#[cfg(all(test, feature = \"gui-tests\"))]\nmod t { .class(\"probe\"); }";
+    assert_eq!(strip_test_code(plain), "fn a() { .class(\"real\"); }\n");
+    assert_eq!(strip_test_code(gated), "fn a() { .class(\"real\"); }\n");
+    // Production code after the gate does not exist, but a file without a test module
+    // is taken as it is.
+    let none = "fn a() { .class(\"real\"); }";
+    assert_eq!(strip_test_code(none), none);
 }
 
 #[test]

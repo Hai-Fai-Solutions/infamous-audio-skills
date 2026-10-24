@@ -20,7 +20,9 @@ events; the views only read it). Three parts:
 - Modify: `apps/desktop/src/model/project.rs` (`StemView.cache_key`)
 - Modify: `apps/desktop/src/lib.rs` (`pub mod editor;`)
 - Modify: `apps/desktop/src/bootstrap.rs` (`.with_peaks(Arc::new(FilePeakStore::new()))`)
-- Modify: `apps/desktop/Cargo.toml` (`infamous-dsp.workspace = true` if missing)
+- Modify: `apps/desktop/Cargo.toml` (`infamous-dsp.workspace = true` — it was only a
+  **dev**-dependency and has to become a regular one: `AppModel::waveforms` holds
+  `Arc<PeakPyramid>` in non-test code)
 
 **Interfaces:**
 - Consumes: the commands and events of Tasks 5–10, `infamous_ui_kit::timeline::{Viewport, PeakLevels, DragOutcome}`, `infamous_ui_kit::gui::TimelineEvent` (feature `gui` only — see below), `FilePeakStore` (Task 12).
@@ -55,7 +57,37 @@ events; the views only read it). Three parts:
 | `Clicked(key)` | none; `model.select_region(Some(key))` happens in the view; then `Seek(start of key)` |
 | `Loop(key)` | `SetLoop(Some(span of key))` |
 
-- [ ] **Step 1: Write the failing tests**
+- **Review note (round 4):** `TimelineEvent` → `Command` is unwired by design this round (Task 18
+  owns `TryFrom<TimelineEvent> for Gesture`, Task 20 owns the Root handler), and
+  `RegionGestureCancel` has **no command counterpart until Task 6's `CancelGesture` lands** — so a
+  cancelled drag only stays out of the undo history once Task 6 is merged. Keep it visible.
+- **Review note (round 5):** **A job result that lands mid-gesture is destroyed by Esc without a
+  trace — decision needed; behaviour left as the spec makes it.** The interleaving: the user opens
+  a gesture (`BeginGesture`) → an import/prepare job finishes while the drag is open and is applied
+  (`add_imported` / `StemPrepared`) → the user presses Esc. Inside a gesture `snapshot()` is `None`
+  (`session/mod.rs`), so `add_imported` (`crates/application/src/session/import.rs:347-359`)
+  records **no step**, and `StemPrepared` never records by design
+  (`crates/application/src/session/import.rs:292-313`); `CancelGesture` then restores the
+  gesture-start snapshot, so the imported stem — or the stem's prepared flag — is **silently
+  destroyed with no undo and no redo entry** (unrecoverable in session). For the import the audio
+  file has already been copied into the project folder and is left **orphaned**: `stale_audio` only
+  sweeps `removed_audio` (`crates/application/src/session/import.rs:405`), which a cancelled import
+  never entered. Options to decide between: **(a)** defer applying job results while
+  `history.in_gesture()` (hold the finished result until the gesture closes), vs **(b)** accept the
+  spec-literal behaviour and document it — prepare then simply re-runs on reopen (the reverted stem
+  has `prepared == None` and its file is still in the folder), while the import case remains the
+  lossy one. No behaviour change until a human decides. (Same note in
+  [`task-06-cancel-gesture.md`](task-06-cancel-gesture.md).)
+- **Review note (round 10):** **A fitted view stops fitting when the window narrows —
+  behaviour left as the plan's snippet makes it; flagged, not redesigned.** In
+  `EditorState::sync` (`apps/desktop/src/editor.rs`), `was_fitted` is only evaluated inside the
+  `if self.viewport.total_frames() != total` branch, so a pure window-width change keeps the
+  old `frames_per_px` and the shown span shrinks below the project when the window gets
+  narrower. The fix is to re-fit on the width change too (re-evaluate `was_fitted` before
+  `set_width` and call `fit()` again when it holds); this note records the UX gap rather than
+  changing the plan's code.
+
+- [x] **Step 1: Write the failing tests**
 
 `apps/desktop/src/editor.rs` tests:
 
@@ -242,12 +274,13 @@ mod tests {
 (Adjust the field names `status.text` / `ProjectView` to what `model/status.rs` has. Use the
 fixture's own import list; add `RegionSpan`, `RegionId`, `CacheKey`, `Arc`, `PathBuf` as needed.)
 
-- [ ] **Step 2: Run the tests to see them fail**
+- [x] **Step 2: Run the tests to see them fail**
 
-Run: `cargo test -p infamous-desktop --no-default-features editor model::`
+Run: `cargo test -p infamous-desktop --no-default-features -- editor model::`
+(the `--` is required: cargo takes only one positional TESTNAME, libtest takes the two filters)
 Expected: FAIL to compile — `EditorState`, `Gesture`, `RegionView`, `waveforms` not found.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 `model/editor.rs`: `RegionView` and `fn region_view(r: &Region) -> RegionView`.
 
@@ -309,12 +342,12 @@ level is the closest zoom, spec section 4).
 The `gui`-only pieces (`TryFrom<TimelineEvent>`, `region_labels`) sit behind
 `#[cfg(feature = "gui")]`; the headless tests do not need them.
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `cargo test -p infamous-desktop --no-default-features` and `cargo build -p infamous-desktop`
 Expected: PASS; the GUI build compiles.
 
-- [ ] **Step 5: Gate and commit**
+- [x] **Step 5: Gate and commit**
 
 ```sh
 mise run rs-check

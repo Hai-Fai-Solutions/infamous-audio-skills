@@ -77,8 +77,9 @@ impl OfflineRenderer for OfflineEngine {
         .map_err(|e| PortError(e.to_string()))?;
         let master = build_master(spec, &ctx, false).map_err(|e| PortError(e.to_string()))?;
         let mut core = RealtimeCore::new(voices, master, MAX_BLOCK);
+        let looped = request.loop_region.map(|l| (l.start().0, l.end().0));
         for voice in &mut core.voices {
-            voice.restart(request.start.0, None);
+            voice.restart(request.start.0, looped);
         }
 
         let latency = u64::from(core.latency());
@@ -121,7 +122,9 @@ mod tests {
     use infamous_application::{
         CancelToken, OfflineRenderer, PortError, RenderRequest, RenderSink,
     };
-    use infamous_domain::{CacheKey, Channels, EffectKind, EffectSlot, GraphSpec, SlotId};
+    use infamous_domain::{
+        CacheKey, Channels, EffectKind, EffectSlot, GraphSpec, LoopRegion, SlotId,
+    };
     use infamous_dsp::{AudioEffect, ChannelSupport, DelayLine};
     use infamous_units::{Db, FrameCount, SampleRate};
     use std::collections::BTreeMap;
@@ -209,6 +212,7 @@ mod tests {
             start: FrameCount(0),
             end: spec.length(),
             block_frames: block,
+            loop_region: None,
         };
         engine
             .render(&request, &mut sink, &CancelToken::new(), &mut |_| {})
@@ -382,6 +386,7 @@ mod tests {
             start: FrameCount(0),
             end: FrameCount(100),
             block_frames: 64,
+            loop_region: None,
         };
         let err = engine
             .render(&request, &mut Null, &CancelToken::new(), &mut |_| {})
@@ -395,6 +400,7 @@ mod tests {
             start: FrameCount(0),
             end: FrameCount(100),
             block_frames: 64,
+            loop_region: None,
         };
         let engine = OfflineEngine::new(
             EffectRegistry::with_builtin(),
@@ -504,6 +510,7 @@ mod tests {
             start: FrameCount(0),
             end: FrameCount(100),
             block_frames: 64,
+            loop_region: None,
         };
         let err = engine
             .render(
@@ -532,6 +539,7 @@ mod tests {
             start: FrameCount(0),
             end: spec.length(),
             block_frames: 512,
+            loop_region: None,
         };
         let mut sink = Vec::new();
         struct Collect<'a>(&'a mut Vec<f32>);
@@ -552,5 +560,74 @@ mod tests {
         assert!(err.0.contains("read"), "{}", err.0);
         assert!(err.0.contains("stem 1"), "{}", err.0);
         assert!(err.0.contains("injected read failure"), "{}", err.0);
+    }
+
+    /// Renders `[start, end)` with the voices looping over `looped`.
+    fn render_looped(
+        spec: &GraphSpec,
+        sources: Vec<(&str, Channels, Vec<f32>)>,
+        start: u64,
+        end: u64,
+        looped: (u64, u64),
+    ) -> Vec<f32> {
+        let engine = OfflineEngine::new(EffectRegistry::with_builtin(), Arc::new(opener(sources)));
+        let mut sink = Sink(Vec::new());
+        let request = RenderRequest {
+            spec,
+            start: FrameCount(start),
+            end: FrameCount(end),
+            block_frames: 64,
+            loop_region: Some(LoopRegion::new(FrameCount(looped.0), FrameCount(looped.1)).unwrap()),
+        };
+        engine
+            .render(&request, &mut sink, &CancelToken::new(), &mut |_| {})
+            .unwrap();
+        sink.0
+    }
+
+    #[test]
+    fn a_looped_render_repeats_the_range_sample_exactly() {
+        let x = ramp_signal(1_000);
+        let spec = graph(vec![stem(1, "a", Channels::Mono, 1_000)]);
+        let out = render_looped(
+            &spec,
+            vec![("a", Channels::Mono, x.clone())],
+            100,
+            250,
+            (100, 150),
+        );
+        assert_eq!(out.len(), 2 * 150);
+        for n in 0..150 {
+            let expected = x[100 + n % 50];
+            assert_eq!(out[2 * n], expected, "frame {n}");
+        }
+    }
+
+    #[test]
+    fn a_looped_render_keeps_the_effect_tails_across_the_join() {
+        let x = sine(997.0, 0.5, 4_800);
+        let mut s = stem(1, "a", Channels::Mono, 4_800);
+        s.insert_slots = vec![lowpass_slot(1)];
+        let spec = graph(vec![s]);
+        let looped = render_looped(
+            &spec,
+            vec![("a", Channels::Mono, x.clone())],
+            1_000,
+            3_000,
+            (1_000, 2_000),
+        );
+        let fresh = render_looped(
+            &spec,
+            vec![("a", Channels::Mono, x)],
+            1_000,
+            2_000,
+            (1_000, 2_000),
+        );
+        // The second pass starts with the filter's state from the first pass, not from rest.
+        assert_ne!(
+            looped[2 * 1_000],
+            fresh[0],
+            "the filter was not reset at the join"
+        );
     }
 }

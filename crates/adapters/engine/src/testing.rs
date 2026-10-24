@@ -75,6 +75,7 @@ pub fn render_all(spec: &GraphSpec, opener: MemorySourceOpener, block: u32) -> V
         start: FrameCount(0),
         end: spec.length(),
         block_frames: block,
+        loop_region: None,
     };
     engine
         .render(&request, &mut sink, &CancelToken::new(), &mut |_| {})

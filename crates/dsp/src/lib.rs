@@ -11,6 +11,7 @@ mod effects;
 mod limiter;
 mod loudness;
 mod pan;
+mod peaks;
 mod ramp;
 mod true_peak;
 
@@ -25,5 +26,9 @@ pub use effects::{GainEffect, LowPass};
 pub use limiter::TruePeakLimiter;
 pub use loudness::{FinalizeMode, LoudnessMeter, finalize_gain};
 pub use pan::{BalanceGains, apply_balance, balance_gains, mono_gains};
+pub use peaks::{
+    PEAK_BASE_FRAMES, PEAK_LEVEL_FACTOR, PeakBuilder, PeakError, PeakPair, PeakPyramid,
+    to_peak_sample,
+};
 pub use ramp::Ramp;
 pub use true_peak::{TRUE_PEAK_LATENCY, TruePeakDetector, TruePeakMeter, true_peak};

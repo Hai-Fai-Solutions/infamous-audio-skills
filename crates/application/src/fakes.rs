@@ -2,7 +2,7 @@
 //! one clone for assertions and hand another to the application.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -19,6 +19,7 @@ use crate::job_ports::{
     JobRunner, JobSpec, MixExporter, StemImporter,
 };
 use crate::legacy_ports::{LegacyPlan, LegacyScanner};
+use crate::peak_ports::PeakStore;
 use crate::plugin_ports::{
     LocateError, PluginCatalog, PluginInfo, PluginLocation, PluginLocator, PluginStatus,
 };
@@ -38,6 +39,7 @@ use infamous_domain::{
     AppSettings, CacheKey, Channels, EffectState, GraphSpec, LoopRegion, PluginId, Project, SlotId,
     StemId, StemMix,
 };
+use infamous_dsp::{PeakBuilder, PeakPyramid};
 use infamous_units::{FrameCount, SampleRate};
 
 /// `LogControl` that stores settings in memory and records every successful apply.
@@ -684,6 +686,7 @@ impl SourceCache for FakeSourceCache {
 pub struct FakeRenderer {
     samples: Arc<Vec<f32>>,
     renders: Arc<AtomicUsize>,
+    loops: Arc<Mutex<Vec<Option<LoopRegion>>>>,
 }
 
 impl FakeRenderer {
@@ -692,12 +695,18 @@ impl FakeRenderer {
         Self {
             samples: Arc::new(interleaved_stereo),
             renders: Arc::new(AtomicUsize::new(0)),
+            loops: Arc::new(Mutex::new(Vec::new())),
         }
     }
 
     /// How many renders were started.
     pub fn renders(&self) -> usize {
         self.renders.load(Ordering::Relaxed)
+    }
+
+    /// The loop of every render, in order.
+    pub fn loops(&self) -> Vec<Option<LoopRegion>> {
+        locked(&self.loops).clone()
     }
 }
 
@@ -710,6 +719,7 @@ impl OfflineRenderer for FakeRenderer {
         progress: &mut dyn FnMut(FrameCount),
     ) -> Result<FrameCount, PortError> {
         self.renders.fetch_add(1, Ordering::Relaxed);
+        locked(&self.loops).push(request.loop_region);
         let block = request.block_frames.max(1) as usize * 2;
         let mut written = 0_u64;
         for chunk in self.samples.chunks(block) {
@@ -831,6 +841,8 @@ pub struct FakeProjectRepository {
     cache_dirs: Rc<RefCell<Vec<PathBuf>>>,
     /// Whether the open project may be written.
     read_only: Rc<Cell<bool>>,
+    /// The export file names a test marked as taken.
+    taken: Rc<RefCell<BTreeSet<String>>>,
 }
 
 impl FakeProjectRepository {
@@ -874,6 +886,16 @@ impl FakeProjectRepository {
     /// The project of the last successful `autosave`.
     pub fn last_autosaved(&self) -> Option<Project> {
         self.autosaved.borrow().clone()
+    }
+
+    /// Marks the export file name `file_name` (for example `song.wav`) as taken.
+    ///
+    /// [`export_path`] hands out the next free name instead of that one, like the real
+    /// repository does for a file that is already in the exports folder.
+    ///
+    /// [`export_path`]: ProjectRepository::export_path
+    pub fn take_export(&self, file_name: &str) {
+        self.taken.borrow_mut().insert(file_name.to_owned());
     }
 
     fn record(&self, call: RepositoryCall) -> Result<(), StorageError> {
@@ -963,6 +985,73 @@ impl ProjectRepository for FakeProjectRepository {
             root: root.to_path_buf(),
             relative: relative.to_owned(),
         })
+    }
+
+    fn export_path(&self, stem: &str, extension: &str) -> Result<PathBuf, StorageError> {
+        // Like the real repository: the name itself, then `-2`, `-3`, … over the names a
+        // test marked taken. No file system, and nothing recorded in `calls` — but the
+        // failure lever applies, so "the export folder is not writable" is testable
+        // through this port (review focus 5).
+        if let Some(error) = self.failure.borrow().clone() {
+            return Err(error);
+        }
+        let taken = self.taken.borrow();
+        for n in 1..1_000_u32 {
+            let name = if n == 1 {
+                format!("{stem}.{extension}")
+            } else {
+                format!("{stem}-{n}.{extension}")
+            };
+            if !taken.contains(&name) {
+                return Ok(PathBuf::from("/project/exports").join(name));
+            }
+        }
+        Err(StorageError::Io {
+            path: PathBuf::from("/project/exports"),
+            reason: format!("every name for {stem} is taken"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod export_path_tests {
+    use super::*;
+
+    /// A name the test marked taken is stepped over, and handing out a path is not a
+    /// recorded call: it names no disk operation the test watches.
+    #[test]
+    fn a_taken_export_name_gets_a_number() {
+        let repo = FakeProjectRepository::new();
+        assert_eq!(
+            repo.export_path("song", "wav").unwrap(),
+            PathBuf::from("/project/exports/song.wav")
+        );
+        repo.take_export("song.wav");
+        repo.take_export("song-2.wav");
+        assert_eq!(
+            repo.export_path("song", "wav").unwrap(),
+            PathBuf::from("/project/exports/song-3.wav")
+        );
+        assert!(repo.calls().is_empty());
+    }
+
+    /// The failure lever applies to `export_path` as well: an export folder that cannot
+    /// be written is refused at hand-out time (review focus 5). Still no recorded call.
+    #[test]
+    fn a_failing_repository_hands_out_no_export_path() {
+        let repo = FakeProjectRepository::new();
+        repo.fail_with(StorageError::Io {
+            path: PathBuf::from("/project/exports"),
+            reason: "permission denied".into(),
+        });
+        assert_eq!(
+            repo.export_path("song", "wav"),
+            Err(StorageError::Io {
+                path: PathBuf::from("/project/exports"),
+                reason: "permission denied".into(),
+            })
+        );
+        assert!(repo.calls().is_empty());
     }
 }
 
@@ -1352,6 +1441,8 @@ impl JobRunner for FakeJobRunner {
 pub struct FakeStemImporter {
     imported: Arc<Mutex<Vec<PathBuf>>>,
     failing: Arc<Mutex<Option<String>>>,
+    /// File name → cache key, for the files a test maps onto one cache entry.
+    shared_keys: Arc<Mutex<HashMap<String, CacheKey>>>,
 }
 
 impl FakeStemImporter {
@@ -1370,6 +1461,12 @@ impl FakeStemImporter {
         *locked(&self.failing) = None;
     }
 
+    /// Prepares `file_name` under `key` instead of `key-<file_name>`, so two files can
+    /// share one cache entry — the "two stems, one file" case, with different names.
+    pub fn key_for(&self, file_name: &str, key: &str) {
+        locked(&self.shared_keys).insert(file_name.to_owned(), CacheKey(key.to_owned()));
+    }
+
     /// Source paths imported so far.
     pub fn imported(&self) -> Vec<PathBuf> {
         locked(&self.imported).clone()
@@ -1386,6 +1483,17 @@ impl FakeStemImporter {
             },
             from_cache: false,
         }
+    }
+
+    /// The prepared source of `name`: [`prepared`], with the key the test mapped it to.
+    ///
+    /// [`prepared`]: FakeStemImporter::prepared
+    fn prepared_for(&self, name: &str) -> PreparedSource {
+        let mut prepared = Self::prepared(name);
+        if let Some(key) = locked(&self.shared_keys).get(name) {
+            prepared.key = key.clone();
+        }
+        prepared
     }
 }
 
@@ -1410,7 +1518,7 @@ impl StemImporter for FakeStemImporter {
         Ok(ImportedStem {
             audio_file: format!("audio/{name}.wav"),
             content_hash: format!("hash-{name}"),
-            prepared: Self::prepared(&name),
+            prepared: self.prepared_for(&name),
             display_name: name,
         })
     }
@@ -1430,7 +1538,7 @@ impl StemImporter for FakeStemImporter {
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("stem");
-        Ok(Self::prepared(name))
+        Ok(self.prepared_for(name))
     }
 }
 
@@ -1439,6 +1547,12 @@ impl StemImporter for FakeStemImporter {
 pub struct FakeMixExporter {
     jobs: Arc<Mutex<Vec<ExportJob>>>,
     failing: Arc<Mutex<Option<String>>>,
+    /// The 1-based call number that fails, when set.
+    fail_on: Arc<Mutex<Option<usize>>>,
+    /// How many exports were attempted, counting the failing ones.
+    calls: Arc<AtomicUsize>,
+    /// The files `discard` was asked to remove.
+    discarded: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 impl FakeMixExporter {
@@ -1456,6 +1570,17 @@ impl FakeMixExporter {
     pub fn fail_with(&self, message: &str) {
         *locked(&self.failing) = Some(message.to_owned());
     }
+
+    /// The n-th export (counting from 1) fails; the others succeed. The failing export
+    /// is not recorded in `jobs`: it was never written.
+    pub fn fail_on_call(&self, n: usize) {
+        *locked(&self.fail_on) = Some(n);
+    }
+
+    /// The files `discard` was asked to remove, in order.
+    pub fn discarded(&self) -> Vec<PathBuf> {
+        locked(&self.discarded).clone()
+    }
 }
 
 impl MixExporter for FakeMixExporter {
@@ -1465,8 +1590,14 @@ impl MixExporter for FakeMixExporter {
         _cancel: &CancelToken,
         progress: &mut dyn FnMut(f32),
     ) -> Result<RenderOutcome, RenderError> {
+        let n = self.calls.fetch_add(1, Ordering::Relaxed) + 1;
         if let Some(message) = locked(&self.failing).clone() {
             return Err(RenderError::Port(PortError(message)));
+        }
+        if *locked(&self.fail_on) == Some(n) {
+            return Err(RenderError::Port(PortError(format!(
+                "fake export call {n} failed"
+            ))));
         }
         progress(1.0);
         locked(&self.jobs).push(job.clone());
@@ -1476,6 +1607,53 @@ impl MixExporter for FakeMixExporter {
             true_peak_db: -1.0,
             gain_db: 0.0,
         })
+    }
+
+    fn discard(&self, path: &Path) {
+        locked(&self.discarded).push(path.to_path_buf());
+    }
+}
+
+/// `PeakStore` handing out a fixed pyramid; clones share state.
+#[derive(Clone, Default)]
+pub struct FakePeakStore {
+    requested: Arc<Mutex<Vec<CacheKey>>>,
+    failing: Arc<Mutex<Option<String>>>,
+}
+
+impl FakePeakStore {
+    /// A store that succeeds.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Every request fails with `message`.
+    pub fn fail_with(&self, message: &str) {
+        *locked(&self.failing) = Some(message.to_owned());
+    }
+
+    /// The keys asked for so far.
+    pub fn requested(&self) -> Vec<CacheKey> {
+        locked(&self.requested).clone()
+    }
+}
+
+impl PeakStore for FakePeakStore {
+    fn peaks(
+        &self,
+        _cache_dir: &Path,
+        key: &CacheKey,
+        _cancel: &CancelToken,
+        progress: &mut dyn FnMut(f32),
+    ) -> Result<PeakPyramid, PortError> {
+        locked(&self.requested).push(key.clone());
+        if let Some(message) = locked(&self.failing).clone() {
+            return Err(PortError(message));
+        }
+        progress(1.0);
+        let mut builder = PeakBuilder::new(1);
+        builder.push(&[0.5; 1_000]);
+        Ok(builder.finish())
     }
 }
 

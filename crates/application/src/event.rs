@@ -1,11 +1,13 @@
 //! Events: what happened as a result of a command. The UI updates only from events.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use infamous_domain::{
-    AppSettings, ChainTarget, LoopRegion, PluginId, Project, SettingsWarning, SlotId, StemId,
-    StemMix,
+    AppSettings, CacheKey, ChainTarget, LoopRegion, PluginId, Project, Region, RegionId,
+    SettingsWarning, SlotId, StemId, StemMix,
 };
+use infamous_dsp::PeakPyramid;
 use infamous_units::FrameCount;
 
 use crate::diagnostics::{LogQueryResult, LogSettings};
@@ -203,12 +205,34 @@ pub enum Event {
         /// Why it cannot be used.
         reason: String,
     },
+    /// The waveform peaks of a cache entry are ready to show.
+    PeaksReady {
+        /// The cache entry the peaks belong to; the UI keys its waveforms by it, so an undo
+        /// that brings a stem back finds its peaks again.
+        key: CacheKey,
+        /// The peaks, built in the background job.
+        peaks: Arc<PeakPyramid>,
+    },
+    /// A peaks job failed: the cache entry has no peaks to show.
+    PeaksFailed {
+        /// The cache entry that has no peaks.
+        key: CacheKey,
+        /// Why the job failed.
+        reason: String,
+    },
     /// The mix was written to a file.
     ExportFinished {
         /// The file that was written.
         path: PathBuf,
         /// What the render measured.
         outcome: RenderOutcome,
+    },
+    /// A region was written to one file (mixdown) or one file per stem.
+    RegionExported {
+        /// The region that was exported.
+        region: RegionId,
+        /// The files that were written.
+        paths: Vec<PathBuf>,
     },
     /// An old project was imported: what was carried over and what was left behind.
     LegacyReport {
@@ -217,4 +241,8 @@ pub enum Event {
         /// What was carried over and what was left behind.
         report: ImportReport,
     },
+    /// A region was created; the list follows in `RegionsChanged`.
+    RegionAdded(RegionId),
+    /// The regions as they now stand, sorted by start.
+    RegionsChanged(Vec<Region>),
 }

@@ -16,6 +16,10 @@ view itself only calls it and fills a path.
 - Modify: `crates/ui-kit/src/gui/mod.rs` (`mod waveform; pub use waveform::{WaveState, Waveform};`)
 - Modify: `crates/ui-kit/assets/themes/tokens-dark.css`, `tokens-light.css` (`--ui-wave`, `--ui-wave-dim`)
 - Modify: `crates/ui-kit/assets/themes/widgets.css` (the `waveform` rules)
+- Modify: `crates/ui-kit/tests/theme_contract.rs` — its `view_classes()` scan is a fixed
+  `include_str!` list: `waveform.rs` must be added or `.waveform-note` fails the contract;
+  and `inaudible` must join `STYLED_ELSEWHERE`, because the class is toggled by the *caller*
+  (Task 20's editor) outside ui-kit, so no view in this crate sets it.
 
 **Interfaces:**
 - Consumes: Task 14 (`Viewport`, `PeakLevels`, `Column`, `columns`).
@@ -109,13 +113,20 @@ mod tests {
     fn the_element_is_named_waveform_for_the_stylesheet() {
         let mut h = Harness::new();
         let w = Waveform::new(h.cx(), Signal::new(WaveState::Preparing), Signal::new(Viewport::new(1, 1.0, 128.0))).entity();
-        assert_eq!(h.cx().with_current(w, |cx| cx.element()), Some("waveform"));
+        // `Context` has no `element()` method: the element name lives on Vizia's
+        // crate-private `ViewHandler`. The public read is
+        // `EventContext::get_entity_by_element_id`, which walks the subtree of the
+        // current entity (the entity itself included) comparing view element names.
+        let cx = EventContext::new_with_current(h.cx(), w);
+        assert_eq!(cx.get_entity_by_element_id("waveform"), Some(w));
     }
 }
 ```
 
-(Use the signal constructor and the "read the element name" call that `api-inventory.md` section 1
-and the existing meter tests use; `Harness::sync` delivers the sync tick.)
+(Use the signal constructor `Signal::new`; `Harness::sync` delivers the sync tick. There is
+no "read the element name" call in api-inventory.md section 1 or in the meter tests — the
+plan originally claimed both; the real call is `EventContext::get_entity_by_element_id`,
+as above.)
 
 - [ ] **Step 2: Run the tests to see them fail**
 
@@ -171,9 +182,18 @@ pub fn wave_shape(columns: &[Column], x: f32, y: f32, w: f32, h: f32) -> WaveSha
   build `wave_shape(&columns, 0.0, 0.0, viewport.width_px(), bounds.h / scale)` and map every point
   to `(bounds.x + px · scale, bounds.y + py · scale)` with `scale = cx.scale_factor()`; make one
   closed path (top points left to right, bottom points right to left) and fill it with
-  `cx.font_color()`; then `cx.draw_border(canvas)`. Use the path/paint types recorded in the
-  inventory, section 1.
-- A change of `state` or `viewport` requests a redraw (the call recorded in the inventory).
+  `cx.font_color()`; then `cx.draw_border(canvas)`.
+  Build the path with **`vg::PathBuilder`**, not `vg::Path`: the inventory's "`vg::Path` *is*
+  `skia_safe::Path`" is true, but skia-safe 0.93.1's `Path` is a `Handle<SkPath>` with no
+  `move_to`/`line_to`/`close` — those live on `PathBuilder`, whose `detach()` yields the `Path`
+  that `canvas.draw_path` takes (this is what vizia's own `DrawContext::build_path` does). The
+  paint is `vg::Paint::default()` + `set_color(…)` + `set_anti_alias(true)`.
+- A change of `state` or `viewport` requests a redraw. From inside `event` the usable call is
+  `EventContext::needs_redraw()` (inventory §1 records the `DrawContext` one, which is only
+  callable during `draw`); both insert the current entity into the parent window's
+  `redraw_list`. Compare-then-set: remember the last `(ready-payload, viewport)` pair and only
+  call it when it changed — `Signal::set` runs no code of its own, so the view pulls the signals
+  on the sync tick, like the meter and the slider.
 
 Tokens in both theme files; `widgets.css`:
 

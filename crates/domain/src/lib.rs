@@ -8,6 +8,7 @@ mod graph;
 mod plugin;
 mod project;
 mod project_name;
+mod region;
 mod settings;
 mod stem;
 mod transport;
@@ -22,6 +23,10 @@ pub use project::{
     IdCounter, PreparedStem, Project, ProjectError, ProjectParts, ProjectStem, StemSource,
 };
 pub use project_name::{ProjectName, ProjectNameError};
+pub use region::{
+    MAX_NAME_CHARS, MAX_REGIONS, NameError, REGION_COLOURS, Region, RegionColour, RegionError,
+    RegionId, RegionName, RegionSpan, display_name,
+};
 pub use settings::{
     AppSettings, AudioSettings, ExportFormat, ExportMode, ExportSettings, PluginSettings,
     SettingsWarning, UiSettings,

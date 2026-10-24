@@ -39,10 +39,51 @@
     opacity: 0.4;
 }
 
-/* The three regions the transport, the mixer and the rack come into. */
-.shell-regions {
+/* The two areas of the window: the top one holds the transport and the mixer, the
+   bottom one the Editor and Rack tabs (spec W5). The splitter between them is fixed
+   in v1 — the bottom area takes 45 % of the height (0.82s against 1s), at least
+   220 px; follow-up G7 makes it draggable. */
+.shell-top {
     layout-type: row;
     gap: 8px;
+    width: 1s;
+    height: 1s;
+    min-height: 200px;
+}
+.shell-bottom {
+    layout-type: column;
+    width: 1s;
+    height: 0.82s;
+    min-height: 220px;
+    background-color: var(--ui-panel);
+}
+/* The row of the two tabs above the content of the open one. */
+.bottom-tabs {
+    layout-type: row;
+    gap: 4px;
+    width: 1s;
+    height: 28px;
+    background-color: var(--ui-surface);
+}
+.bottom-tab {
+    layout-type: row;
+    alignment: center;
+    height: 22px;
+    width: auto;
+    padding-left: 12px;
+    padding-right: 12px;
+    background-color: var(--ui-surface);
+    color: var(--ui-text-dim);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+/* The tab that is open. */
+.bottom-tab.active {
+    background-color: var(--ui-panel);
+    color: var(--ui-text);
+}
+/* The editor's own area; Task 20 fills it. */
+.editor-panel {
     width: 1s;
     height: 1s;
 }
@@ -302,6 +343,18 @@
     width: 1s;
     text-align: center;
 }
+/* The `M ▾` button: it opens the stem's effects — the bottom area's Rack tab shows
+   the stem's chain (spec W5). */
+.strip-effects-open {
+    layout-type: row;
+    alignment: center;
+    height: 20px;
+    width: 1s;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 6px;
+    font-size: 11px;
+}
 /* The master strip is a little wider than the stems. */
 .strip-master {
     width: 110px;
@@ -422,6 +475,125 @@
     color: var(--ui-warn);
 }
 
+
+/* The editor's own area (Task 20 fills it): the toolbar, the ruler, the region bar
+   and the lanes with the playhead over them. The timeline's own width is the
+   waveform column — the lane area minus the 120 px name column — so the ruler and
+   the region bar take the same margin and the playhead the same offset. */
+.editor-panel-wrap {
+    width: 1s;
+    height: 1s;
+}
+.editor-panel {
+    background-color: var(--ui-panel);
+}
+.editor-header {
+    layout-type: row;
+    gap: 4px;
+    height: 26px;
+    width: 1s;
+    alignment: center;
+    padding-left: 4px;
+    padding-right: 4px;
+}
+/* One toolbar button: zoom − + Fit, Follow, and the lane heights S M L. The one that
+   is on or matches the lanes carries the `active` class. */
+.editor-tool {
+    layout-type: row;
+    alignment: center;
+    height: 20px;
+    width: auto;
+    padding-left: 8px;
+    padding-right: 8px;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 4px;
+    font-size: 12px;
+}
+.editor-tool.active {
+    background-color: var(--ui-accent-dim);
+    color: var(--ui-text);
+}
+/* The ruler and the region bar start where the waveforms start: after the lane names
+   (the same 120 px `ui/editor.rs`'s LANE_NAME_PX reports as the timeline's offset). */
+.editor-ruler {
+    margin-left: 120px;
+    width: 1s;
+}
+.editor-regions {
+    margin-left: 120px;
+    width: 1s;
+}
+/* The lanes area: the scroll view holds the lanes and its own wheel handling. */
+.editor-lanes-wrap {
+    width: 1s;
+    height: 1s;
+}
+.editor-lanes {
+    width: 1s;
+    height: 1s;
+    overflow: hidden;
+}
+/* What the scrolling region holds is as wide as the region and as tall as its lanes:
+   the height is the content's, or the lanes would never overflow and never scroll. */
+.editor-lanes > scroll-content {
+    width: 1s;
+    height: auto;
+}
+.lane-area {
+    layout-type: column;
+    width: 1s;
+    height: auto;
+}
+/* One lane: the name and the waveform, with the grip at the bottom. The height comes
+   from the editor's lane height (set by the views, not by the stylesheet). */
+.lane-row {
+    layout-type: column;
+    width: 1s;
+}
+.lane {
+    layout-type: row;
+    width: 1s;
+    height: 1s;
+}
+.lane-name {
+    width: 120px;
+    color: var(--ui-text);
+    font-size: 12px;
+    text-align: left;
+    padding-left: 4px;
+}
+/* A lane that is not heard dims its name; the waveform dims through the ui-kit's own
+   `waveform.inaudible` rule. */
+.lane-name.inaudible {
+    color: var(--ui-text-dim);
+}
+.lane-wave {
+    width: 1s;
+    height: 1s;
+}
+/* The lane's bottom edge: a 4 px grip whose drag sets every lane's height. */
+.lane-grip {
+    height: 4px;
+    width: 1s;
+    background-color: var(--ui-track);
+}
+/* The rename field of a lane's name (double-click). */
+.lane-rename {
+    width: 116px;
+    height: 22px;
+}
+/* The playhead over the lanes, at the timeline's own x (after the lane names). */
+.editor-playhead {
+    position-type: absolute;
+    /* Decoration only: it overlays the lanes, so it must never take the pointer —
+       the wheel, the clicks and the drags all belong to what is under it. */
+    pointer-events: none;
+    left: 120px;
+    right: 0px;
+    top: 0px;
+    bottom: 0px;
+}
 
 /* The plugin manager: a modal panel over the shell. */
 /* The scrim: it dims the shell and takes its clicks while the panel is open. */
@@ -956,6 +1128,255 @@
     height: auto;
 }
 
+
+/* The region strip under the lanes: the selected region's own controls (Task 21).
+   One row: the name field, the eight swatches, the loop flag, loop playback, one
+   toggle per stem, Export… and delete. Without a selected region no strip is built. */
+.region-strip {
+    layout-type: row;
+    gap: 6px;
+    width: 1s;
+    height: auto;
+    alignment: center;
+    padding: 4px;
+    background-color: var(--ui-surface);
+}
+/* The region's name, as a text field. */
+.region-name {
+    width: 160px;
+    height: 22px;
+}
+/* One colour swatch of the palette: a 16 px round button (spec section 6). */
+.swatch {
+    width: 16px;
+    height: 16px;
+    corner-radius: 8px;
+    background-color: var(--ui-track);
+    border-width: 1px;
+    border-color: var(--ui-panel);
+}
+.swatch.c0 {
+    background-color: var(--ui-region-0);
+}
+.swatch.c1 {
+    background-color: var(--ui-region-1);
+}
+.swatch.c2 {
+    background-color: var(--ui-region-2);
+}
+.swatch.c3 {
+    background-color: var(--ui-region-3);
+}
+.swatch.c4 {
+    background-color: var(--ui-region-4);
+}
+.swatch.c5 {
+    background-color: var(--ui-region-5);
+}
+.swatch.c6 {
+    background-color: var(--ui-region-6);
+}
+.swatch.c7 {
+    background-color: var(--ui-region-7);
+}
+/* The swatch of the region's own colour is ringed in the focus colour. */
+.swatch.active {
+    border-width: 2px;
+    border-color: var(--ui-focus);
+}
+/* The loop flag: the export default (a looping region presets four repetitions),
+   and ⟲, which loops playback over the region. */
+.region-loop {
+    layout-type: row;
+    alignment: center;
+    height: 20px;
+    width: auto;
+    padding-left: 8px;
+    padding-right: 8px;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 4px;
+    font-size: 12px;
+}
+.region-loop.active {
+    background-color: var(--ui-accent-dim);
+    color: var(--ui-text);
+}
+.region-loop-play {
+    layout-type: row;
+    alignment: center;
+    height: 20px;
+    width: 24px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 4px;
+    font-size: 12px;
+}
+/* One toggle per stem: its name, active while the region exports it (an empty set
+   ticks every stem — W10). */
+.region-stem {
+    layout-type: row;
+    alignment: center;
+    height: 20px;
+    width: auto;
+    padding-left: 8px;
+    padding-right: 8px;
+    background-color: var(--ui-track);
+    color: var(--ui-text-dim);
+    corner-radius: 4px;
+    font-size: 11px;
+}
+.region-stem.active {
+    background-color: var(--ui-accent-dim);
+    color: var(--ui-text);
+}
+/* Export… of the strip. */
+.region-export-button {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+/* The delete button: the row's only control that removes work. */
+.region-delete {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: 28px;
+    background-color: var(--ui-track);
+    color: var(--ui-danger);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+/* The rename field of a mixer strip (double-click on its name). */
+.strip-rename {
+    width: 1s;
+    height: 22px;
+}
+
+/* The region export dialog: a modal panel over the shell (Task 21), like the other
+   screens of the window. */
+/* The scrim: it dims the shell and takes its clicks while the dialog is open. */
+.region-export-scrim {
+    display: none;
+    pointer-events: none;
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    background-color: var(--ui-surface);
+    opacity: 0.6;
+}
+/* The layer: it centres the dialog over the window. It takes no click itself, so
+   the shell stays usable while the dialog is closed. */
+.region-export-layer {
+    position-type: absolute;
+    width: 1s;
+    height: 1s;
+    alignment: center;
+    pointer-events: none;
+}
+/* The column inside the layer: the panel is centred in it. */
+.region-export-layer-inner {
+    layout-type: column;
+    alignment: center;
+    width: 1s;
+    height: auto;
+}
+/* The panel itself. */
+.region-export-panel {
+    layout-type: column;
+    gap: 8px;
+    width: 420px;
+    height: auto;
+    padding: 12px;
+    background-color: var(--ui-panel);
+    corner-radius: 8px;
+    pointer-events: auto;
+    /* The panel's own children are lined up on the left; the layer centred them. */
+    alignment: top-left;
+}
+.region-export-title {
+    color: var(--ui-text);
+    font-size: 14px;
+    width: auto;
+    text-align: left;
+}
+/* The label of the repetitions row. */
+.region-export-label {
+    color: var(--ui-text-dim);
+    font-size: 12px;
+    width: auto;
+    text-align: left;
+}
+/* The repetitions stepper: −, the count and + — always 1…16. */
+.region-export-repetitions {
+    layout-type: row;
+    gap: 6px;
+    width: 1s;
+    height: auto;
+    alignment: center;
+}
+.region-export-value {
+    color: var(--ui-text);
+    font-size: 12px;
+    width: 24px;
+    text-align: center;
+}
+.region-export-step {
+    layout-type: row;
+    alignment: center;
+    height: 20px;
+    width: 24px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 4px;
+    font-size: 12px;
+}
+/* Where the rest of the export's settings come from. */
+.region-export-note {
+    color: var(--ui-text-dim);
+    font-size: 11px;
+    width: 1s;
+    text-align: left;
+}
+/* Cancel and Export. */
+.region-export-actions {
+    layout-type: row;
+    gap: 8px;
+    width: 1s;
+    height: auto;
+}
+.region-export-cancel {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-track);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+}
+/* Export is the dialog's primary action. */
+.region-export-primary {
+    layout-type: row;
+    alignment: center;
+    height: 24px;
+    width: auto;
+    padding-left: 10px;
+    padding-right: 10px;
+    background-color: var(--ui-accent-dim);
+    color: var(--ui-text);
+    corner-radius: 6px;
+    font-size: 12px;
+}
 
 /* The scrim of an open modal panel: it is drawn over the shell and it takes
    the clicks, so that the shell behind it cannot be used. The class is set

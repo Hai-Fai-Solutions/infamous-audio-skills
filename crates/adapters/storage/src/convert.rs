@@ -9,16 +9,19 @@
 //! the only thing that touches the disk. The repository (Task 18) owns that closure and checks
 //! that the path it is given stays inside the project folder.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use infamous_application::StorageError;
 use infamous_domain::{
-    EffectKind, EffectSlot, EffectState, LoopRegion, MasterSpec, Project, ProjectName,
-    ProjectParts, ProjectStem, SlotId, StemId, StemMix, StemSource,
+    EffectKind, EffectSlot, EffectState, LoopRegion, MAX_REGIONS, MasterSpec, Project, ProjectName,
+    ProjectParts, ProjectStem, Region, RegionColour, RegionId, RegionName, RegionSpan, SlotId,
+    StemId, StemMix, StemSource,
 };
 use infamous_units::{Db, FrameCount, SampleRate};
 
-use crate::format::{FORMAT_VERSION, LoopDto, MasterDto, MixDto, ProjectFile, SlotDto, StemDto};
+use crate::format::{
+    FORMAT_VERSION, LoopDto, MasterDto, MixDto, ProjectFile, RegionDto, SlotDto, StemDto,
+};
 
 /// A named piece of binary state to store next to `project.json`.
 #[derive(Debug, Clone, PartialEq)]
@@ -136,8 +139,9 @@ fn slot_to_dto(slot: &EffectSlot, blobs: &mut Vec<StateBlob>) -> SlotDto {
 
 /// The file and the state blobs of `project`.
 ///
-/// The plugin state is not in the file: it is returned as blobs, one per effect that has a
-/// state. The caller writes them beside `project.json`.
+/// The file is always format version 2 and always carries the project's regions (a version
+/// 1 file could not hold them). The plugin state is not in the file: it is returned as
+/// blobs, one per effect that has a state. The caller writes them beside `project.json`.
 pub fn to_file(project: &Project, app_version: &str) -> (ProjectFile, Vec<StateBlob>) {
     let mut blobs = Vec::new();
     let master = project.master();
@@ -187,6 +191,20 @@ pub fn to_file(project: &Project, app_version: &str) -> (ProjectFile, Vec<StateB
         mono_pan_compensation: project.mono_pan_compensation(),
         next_stem_id: parts.next_stem_id,
         next_slot_id: parts.next_slot_id,
+        next_region_id: parts.next_region_id,
+        regions: parts
+            .regions
+            .iter()
+            .map(|region| RegionDto {
+                id: region.id.0,
+                name: region.name.as_str().to_owned(),
+                colour: region.colour.index(),
+                start: region.span.start().0,
+                end: region.span.end().0,
+                looping: region.looping,
+                stems: region.stems.iter().map(|stem| stem.0).collect(),
+            })
+            .collect(),
         r#loop: project.loop_region().map(|region| LoopDto {
             start: region.start().0,
             end: region.end().0,
@@ -275,6 +293,7 @@ fn parts_of(
 ) -> Result<ProjectParts, FormatError> {
     let name = ProjectName::new(&file.name).map_err(|e| FormatError::Invalid(e.to_string()))?;
     let mut stems = Vec::with_capacity(file.stems.len());
+    let mut known_stems = BTreeSet::new();
     for stem in &file.stems {
         let mix = StemMix {
             trim: Db(finite("trim_db", stem.mix.trim_db)?),
@@ -306,6 +325,7 @@ fn parts_of(
             input_slots,
             insert_slots,
         });
+        known_stems.insert(StemId(stem.id));
     }
     let mut master_slots = Vec::with_capacity(file.master.slots.len());
     for slot in &file.master.slots {
@@ -323,6 +343,29 @@ fn parts_of(
         ),
         None => None,
     };
+    // The regions are rebuilt with the domain's own checks: a span that does not end after
+    // it starts, a name or colour out of rule and a stem that no longer exists make the
+    // file damaged. Order, duplicate ids and the counter are checked by `Project::restore`.
+    let invalid = |e: &dyn std::fmt::Display| FormatError::Invalid(e.to_string());
+    let mut regions = Vec::with_capacity(file.regions.len().min(MAX_REGIONS));
+    for dto in &file.regions {
+        let stems: BTreeSet<StemId> = dto.stems.iter().copied().map(StemId).collect();
+        if let Some(unknown) = stems.iter().find(|stem| !known_stems.contains(stem)) {
+            return Err(FormatError::Invalid(format!(
+                "region {} names unknown stem {}",
+                dto.id, unknown.0
+            )));
+        }
+        regions.push(Region {
+            id: RegionId(dto.id),
+            name: RegionName::new(&dto.name).map_err(|e| invalid(&e))?,
+            colour: RegionColour::new(dto.colour).map_err(|e| invalid(&e))?,
+            span: RegionSpan::new(FrameCount(dto.start), FrameCount(dto.end))
+                .map_err(|e| invalid(&e))?,
+            looping: dto.looping,
+            stems,
+        });
+    }
     Ok(ProjectParts {
         name,
         sample_rate: SampleRate(file.sample_rate),
@@ -332,6 +375,10 @@ fn parts_of(
         loop_region,
         next_stem_id: file.next_stem_id,
         next_slot_id: file.next_slot_id,
+        // A version 1 file holds neither field: it is read as a project without regions,
+        // its counter starting at one.
+        next_region_id: file.next_region_id,
+        regions,
     })
 }
 
@@ -342,7 +389,8 @@ mod tests {
     use infamous_application::StorageError;
     use infamous_domain::{
         CacheKey, ChainSection, ChainTarget, Channels, EffectKind, EffectState, LoopRegion,
-        PluginId, PreparedStem, Project, ProjectName, StemMix, StemSource,
+        PluginId, PreparedStem, Project, ProjectName, RegionColour, RegionSpan, StemMix,
+        StemSource,
     };
     use infamous_units::{Db, FrameCount, SampleRate};
 
@@ -433,7 +481,7 @@ mod tests {
     fn the_json_carries_the_documented_fields() {
         let (file, _) = to_file(&project(), "0.11.0");
         let v: serde_json::Value = serde_json::to_value(&file).unwrap();
-        assert_eq!(v["format_version"], 1);
+        assert_eq!(v["format_version"], 2);
         assert_eq!(v["app_version"], "0.11.0");
         assert_eq!(v["name"], "My Song");
         assert_eq!(v["sample_rate"], 44_100);
@@ -462,7 +510,7 @@ mod tests {
         }
         let err = check_supported(7, Some("9.9.9".into())).unwrap_err();
         assert!(
-            matches!(err, FormatError::NewerFormat { found: 7, supported: 1, written_by: Some(ref v) } if v == "9.9.9")
+            matches!(err, FormatError::NewerFormat { found: 7, supported: 2, written_by: Some(ref v) } if v == "9.9.9")
         );
         assert!(check_supported(1, None).is_ok());
     }
@@ -477,7 +525,7 @@ mod tests {
             Ok(Vec::new())
         });
         assert!(
-            matches!(result, Err(FormatError::NewerFormat { found: 7, supported: 1, written_by: Some(ref v) }) if v == "9.9.9")
+            matches!(result, Err(FormatError::NewerFormat { found: 7, supported: 2, written_by: Some(ref v) }) if v == "9.9.9")
         );
         assert!(
             !read,
@@ -721,10 +769,10 @@ mod tests {
     fn a_format_version_of_zero_is_refused() {
         let err = check_supported(0, Some("0.10.0".into())).unwrap_err();
         assert!(
-            matches!(err, FormatError::NewerFormat { found: 0, supported: 1, written_by: Some(ref v) } if v == "0.10.0"),
+            matches!(err, FormatError::NewerFormat { found: 0, supported: 2, written_by: Some(ref v) } if v == "0.10.0"),
             "{err:?}"
         );
-        assert!(err.to_string().contains("1"), "{err}");
+        assert!(err.to_string().contains("2"), "{err}");
         let mut file = to_file(&project(), "x").0;
         file.format_version = 0;
         assert!(matches!(
@@ -742,6 +790,93 @@ mod tests {
         match result {
             Err(FormatError::Invalid(reason)) => assert!(reason.contains("ceiling"), "{reason}"),
             other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// A project with two regions, one of them renamed, coloured, looping and bound to a stem.
+    fn with_regions() -> Project {
+        let mut p = project();
+        let id = p
+            .add_region(RegionSpan::new(FrameCount(10), FrameCount(20)).unwrap())
+            .unwrap();
+        p.rename_region(id, "Chorus").unwrap();
+        p.set_region_colour(id, RegionColour::new(6).unwrap())
+            .unwrap();
+        p.set_region_looping(id, true).unwrap();
+        let stem = p.stems()[0].id;
+        p.set_region_stems(id, std::collections::BTreeSet::from([stem]))
+            .unwrap();
+        p.add_region(RegionSpan::new(FrameCount(0), FrameCount(5)).unwrap())
+            .unwrap();
+        p
+    }
+
+    #[test]
+    fn regions_round_trip_exactly() {
+        let p = with_regions();
+        assert_eq!(round_trip(&p).regions(), p.regions());
+        assert_eq!(
+            round_trip(&p).parts().next_region_id,
+            p.parts().next_region_id
+        );
+    }
+
+    #[test]
+    fn the_file_is_format_two_with_the_documented_region_fields() {
+        let (file, _) = to_file(&with_regions(), "test");
+        let v = serde_json::to_value(&file).unwrap();
+        assert_eq!(v["format_version"], 2);
+        let first = &v["regions"][0];
+        assert_eq!(first["start"], 0);
+        assert_eq!(v["regions"][1]["name"], "Chorus");
+        assert_eq!(v["regions"][1]["colour"], 6);
+        assert_eq!(v["regions"][1]["looping"], true);
+        assert!(v["regions"][1]["stems"].is_array());
+        assert_eq!(v["next_region_id"], 3);
+    }
+
+    #[test]
+    fn a_version_one_file_opens_without_regions() {
+        let json = r#"{
+            "format_version": 1, "name": "Tiny", "sample_rate": 48000,
+            "next_stem_id": 1, "next_slot_id": 1,
+            "master": { "ceiling_db": -1.0 }, "stems": []
+        }"#;
+        let file: ProjectFile = serde_json::from_str(json).unwrap();
+        let p = from_file(file, &mut |_| unreachable!("a v1 file references no state")).unwrap();
+        assert!(p.regions().is_empty());
+        assert_eq!(p.parts().next_region_id, 1);
+    }
+
+    #[test]
+    fn a_version_three_file_is_refused() {
+        assert!(matches!(
+            check_supported(3, None),
+            Err(FormatError::NewerFormat {
+                found: 3,
+                supported: 2,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn damaged_regions_are_invalid_not_a_panic() {
+        let damages: Vec<Damage> = vec![
+            Box::new(|f| f.regions[0].end = f.regions[0].start),
+            Box::new(|f| f.regions[0].colour = 8),
+            Box::new(|f| f.regions[0].name = "   ".into()),
+            Box::new(|f| f.regions[0].stems = vec![999]),
+            Box::new(|f| f.next_region_id = 1),
+            Box::new(|f| f.regions.swap(0, 1)),
+        ];
+        for damage in damages {
+            let (mut file, _) = to_file(&with_regions(), "test");
+            damage(&mut file);
+            assert!(matches!(
+                from_file(file, &mut |_| unreachable!("no state is referenced")),
+                Err(FormatError::Invalid(_))
+            ));
         }
     }
 }

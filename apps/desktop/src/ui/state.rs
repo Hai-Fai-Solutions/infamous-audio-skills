@@ -4,17 +4,18 @@
 //! model through the signals. The heartbeat (the window's 30 Hz ticker) writes the
 //! model into the signals, so a view never has to know that a pump exists.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, RefMut};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use infamous_application::{AppError, Command, Event, ImportReport, Peak};
-use infamous_domain::{AppSettings, SlotId, StemId, StemMix};
+use infamous_domain::{AppSettings, RegionId, SlotId, StemId, StemMix};
 use vizia::prelude::Signal;
 
 use crate::bindings::{SessionIo, StripKey};
 use crate::controls::Controls;
 use crate::dialogs::Dialogs;
+use crate::editor::{BottomTab, EditorState};
 use crate::flows::PendingAction;
 use crate::legacy::ReportLine;
 use crate::model::{AppModel, Severity};
@@ -46,6 +47,12 @@ pub struct Ui {
     /// Cancel goes back to it: the light/dark switch takes effect at once, so it has
     /// to be undone when the user throws the draft away.
     theme_at_open: Rc<Cell<bool>>,
+    /// What the Editor tab decides: the viewport, the lane height, the follow mode and
+    /// which of the bottom area's tabs is open (spec W5).
+    ///
+    /// The window's views share it like they share the dialogs: it belongs to the
+    /// window, not to the model, so it lives beside the pump and not inside it.
+    editor: Rc<RefCell<EditorState>>,
 }
 
 impl Ui {
@@ -69,7 +76,18 @@ impl Ui {
             draft: Rc::new(RefCell::new(None)),
             theme_light: Rc::new(Cell::new(theme_light)),
             theme_at_open: Rc::new(Cell::new(theme_light)),
+            editor: Rc::new(RefCell::new(EditorState::new())),
         }
+    }
+
+    /// The Editor tab's own state: the viewport, the lane height, the follow mode and
+    /// which of the bottom area's tabs is open (spec W5).
+    ///
+    /// The window's views and the root model share it: a tab button or a stem's
+    /// effects in the mixer change it, and the heartbeat writes the open tab into
+    /// [`Signals::bottom_tab`].
+    pub fn editor(&self) -> RefMut<'_, EditorState> {
+        self.editor.borrow_mut()
     }
 
     /// The settings the app started with.
@@ -230,6 +248,28 @@ impl Ui {
         let model = pump.model_mut();
         model.select_stem(Some(stem));
         model.select_slot(None);
+    }
+
+    /// Picks the region the user clicked in the timeline.
+    ///
+    /// The selection is the model's (the region bar draws it, and Delete acts on it);
+    /// the timeline's clicks arrive at the window's root as `TimelineEvent`s and land
+    /// here.
+    pub fn select_region(&self, region: Option<RegionId>) {
+        self.pump.borrow_mut().model_mut().select_region(region);
+    }
+
+    /// Gives the keyboard of the window to a text field, or takes it back.
+    ///
+    /// While a field has it the app-level shortcuts stand down (review focus 7:
+    /// typing a name must not play the song), and the window clears it itself when
+    /// the focused field disappears (round 3: a field destroyed while focused never
+    /// reports focus loss). See [`AppModel::set_text_focus`].
+    pub fn set_text_focus(&self, text_focus: bool) {
+        self.pump
+            .borrow_mut()
+            .model_mut()
+            .set_text_focus(text_focus);
     }
 
     /// Picks the effect slot the user selected and asks for its parameters.
@@ -426,6 +466,12 @@ pub struct Signals {
     pub rack_selected: Signal<Option<SlotId>>,
     /// What the rack's parameter panel shows.
     pub rack_panel: Signal<Option<RackPanel>>,
+    /// Which tab of the bottom area is open (spec W5).
+    ///
+    /// Written by the heartbeat from [`crate::editor::EditorState::tab`]: the tab
+    /// buttons and a stem's effects in the mixer change the editor's own state, and
+    /// the views read it from here.
+    pub bottom_tab: Signal<BottomTab>,
     /// The screen the window shows over the shell.
     ///
     /// The shell itself is [`Screen::None`]; the other screens are the modal panels
@@ -473,11 +519,43 @@ pub struct Signals {
     /// It changes only when the draft really changes, so the panel's texts are
     /// rewritten when the user edits something and not thirty times a second.
     pub settings: Signal<SettingsView>,
-    /// Whether a text field of the window is being edited.
+    /// The region the strip under the lanes shows: the timeline's selection.
     ///
-    /// While it is, the keyboard belongs to the field: the app-level shortcuts do
-    /// not act, so that typing a name with a space does not start the transport.
-    pub editing_text: Signal<bool>,
+    /// Written by the heartbeat from
+    /// [`crate::model::AppModel::selected_region_view`]: the strip binds to it, and
+    /// without a selection it is `None` and no strip is built at all.
+    pub selected_region: Signal<Option<crate::model::RegionView>>,
+    /// The draft the region export dialog opens on.
+    ///
+    /// The strip's `Export…` writes it (before the screen), the dialog's panel reads
+    /// it when the screen opens, and the panel's buttons send it back to the window.
+    pub region_export: Signal<Option<crate::region_strip::RegionExportDraft>>,
+    /// Which part of the project the timeline shows (the Editor tab's viewport).
+    ///
+    /// Written by the heartbeat from [`crate::editor::EditorState::viewport`]; the
+    /// ruler, the region bar, the waveforms and the playhead all read it, so one
+    /// zoom or scroll moves the whole timeline together.
+    pub viewport: Signal<infamous_ui_kit::timeline::Viewport>,
+    /// One lane per stem: the name, whether it is heard and its waveform's state.
+    ///
+    /// Written by the heartbeat from [`crate::editor::lane_views`]; the lanes area
+    /// rebuilds its rows when the list really changed.
+    pub lanes: Signal<Vec<crate::editor::LaneView>>,
+    /// The regions as the region bar draws them.
+    ///
+    /// Written by the heartbeat from [`crate::editor::region_labels`].
+    pub region_labels: Signal<Vec<infamous_ui_kit::gui::RegionLabel>>,
+    /// The playhead's position in frames.
+    pub playhead: Signal<u64>,
+    /// The transport's loop, if there is one, as its frame span.
+    pub loop_range: Signal<Option<(u64, u64)>>,
+    /// How tall every lane is, in logical pixels ([`crate::editor::LaneHeight::px`]).
+    pub lane_px: Signal<f32>,
+    /// Whether the view pages along with the playhead while the transport plays.
+    pub follow: Signal<bool>,
+    /// The project's sample rate: the ruler's labels are seconds, and only the rate
+    /// turns frames into them. The ruler is rebuilt when it changes.
+    pub rate: Signal<u32>,
 }
 
 impl Signals {
@@ -504,6 +582,7 @@ impl Signals {
             rack_rows: Signal::new(Vec::new()),
             rack_selected: Signal::new(None),
             rack_panel: Signal::new(None),
+            bottom_tab: Signal::new(BottomTab::Editor),
             screen: Signal::new(Screen::None),
             plugin_rows: Signal::new(Vec::new()),
             plugin_confirm: Signal::new(None),
@@ -523,7 +602,23 @@ impl Signals {
             legacy_report: Signal::new(None),
             has_legacy_report: Signal::new(false),
             settings: Signal::new(SettingsView::default()),
-            editing_text: Signal::new(false),
+            selected_region: Signal::new(None),
+            region_export: Signal::new(None),
+            // The timeline: a viewport that holds one frame until the first heartbeat
+            // syncs it, no lanes, no regions, no playhead, normal lane height, follow
+            // on, and the rate the model's transport starts with.
+            viewport: Signal::new(infamous_ui_kit::timeline::Viewport::new(
+                1,
+                1.0,
+                f64::from(infamous_dsp::PEAK_BASE_FRAMES),
+            )),
+            lanes: Signal::new(Vec::new()),
+            region_labels: Signal::new(Vec::new()),
+            playhead: Signal::new(0),
+            loop_range: Signal::new(None),
+            lane_px: Signal::new(crate::editor::LaneHeight::Normal.px()),
+            follow: Signal::new(true),
+            rate: Signal::new(48_000),
         }
     }
 }

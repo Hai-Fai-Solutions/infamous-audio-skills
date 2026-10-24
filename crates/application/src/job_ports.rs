@@ -5,9 +5,10 @@
 //! (paths, a cancel token) and gets the result back as a [`JobEvent`].
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use infamous_domain::{GraphSpec, StemId};
-use infamous_dsp::FinalizeMode;
+use infamous_domain::{CacheKey, GraphSpec, LoopRegion, RegionId, StemId};
+use infamous_dsp::{FinalizeMode, PeakPyramid};
 use infamous_units::{FrameCount, SampleRate};
 
 use crate::prepare_source::{PrepareError, PreparedSource};
@@ -29,6 +30,10 @@ impl JobKind {
     pub const PREPARE_STEM: JobKind = JobKind("prepare-stem");
     /// Rendering the mix to a file.
     pub const EXPORT_MIX: JobKind = JobKind("export-mix");
+    /// Rendering one region to one file (mixdown) or to one file per stem.
+    pub const EXPORT_REGION: JobKind = JobKind("export-region");
+    /// Building the waveform peaks of a cache entry.
+    pub const PEAKS: JobKind = JobKind("peaks");
 }
 
 /// What a running job can see: its cancel token and a way to report progress.
@@ -80,6 +85,21 @@ pub enum JobOutput {
         path: PathBuf,
         /// What the render measured.
         outcome: RenderOutcome,
+    },
+    /// A region was rendered to one file (mixdown) or one file per stem.
+    RegionExported {
+        /// The region that was exported.
+        region: RegionId,
+        /// The files that were written.
+        paths: Vec<PathBuf>,
+    },
+    /// The waveform peaks of a cache entry were built.
+    Peaks {
+        /// The cache entry the peaks belong to; keyed by it, so an undo that brings a stem
+        /// back finds its peaks again.
+        key: CacheKey,
+        /// The peaks, built in the job thread.
+        peaks: Arc<PeakPyramid>,
     },
 }
 
@@ -198,6 +218,17 @@ pub struct ExportJob {
     pub ceiling_db: f64,
     /// The processing block size.
     pub block_frames: u32,
+    /// Loop the voices over this region; `None` plays straight through.
+    pub loop_region: Option<LoopRegion>,
+    /// Whether the final file is created exclusively, claiming the name when the render
+    /// starts.
+    ///
+    /// `ProjectRepository::export_path` only holds a name free at hand-out time: between
+    /// the hand-out and the publish rename a file can appear at the path, and a `rename`
+    /// would silently clobber it. An exclusive claim makes that race fail the export
+    /// naming the path instead. Region exports set this; a plain mix export overwrites
+    /// the path the user chose in the save dialog.
+    pub create_exclusive: bool,
 }
 
 /// Renders the mix to a file.
@@ -213,6 +244,10 @@ pub trait MixExporter: Send + Sync {
         cancel: &CancelToken,
         progress: &mut dyn FnMut(f32),
     ) -> Result<RenderOutcome, RenderError>;
+
+    /// Removes a file this exporter wrote, after a later file of the same job failed.
+    /// A failure to remove is logged by the adapter, not returned.
+    fn discard(&self, path: &Path);
 }
 
 /// Imports a file into a project folder and prepares its audio.

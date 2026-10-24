@@ -151,6 +151,126 @@ fn a_project_is_created_imported_played_saved_exported_and_reopened() {
     rt.shutdown();
 }
 
+/// The whole waveform-editor feature through the real adapters: import a tone, peaks
+/// arrive from the cache file, a region is created, renamed, dragged in one gesture,
+/// looped, exported four times, and both the region and the waveform survive a reopen.
+#[test]
+fn a_region_is_marked_looped_exported_and_survives_a_reopen() {
+    use infamous_application::{RegionExportKind, RegionExportRequest};
+    use infamous_domain::RegionId;
+    use infamous_units::FrameCount;
+
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("in")).unwrap();
+    let wav = root.path().join("in/kick.wav");
+    tone(&wav, 48_000, 48_000 * 2);
+    let mut rt = runtime(root.path());
+    let parent = root.path().join("projects");
+    std::fs::create_dir_all(&parent).unwrap();
+    rt.execute(Command::NewProject {
+        name: ProjectName::new("Song").unwrap(),
+        parent: parent.clone(),
+        sample_rate: SampleRate(48_000),
+    })
+    .unwrap();
+    rt.execute(Command::ImportStems(vec![wav])).unwrap();
+
+    // The waveform arrives after the stem, from a peak file in cache/.
+    let events = until(&mut rt, |e| {
+        e.iter().any(|x| matches!(x, Event::PeaksReady { .. }))
+    });
+    let key = events
+        .iter()
+        .find_map(|e| match e {
+            Event::PeaksReady { key, peaks } => {
+                assert_eq!(peaks.frames(), 96_000);
+                Some(key.clone())
+            }
+            _ => None,
+        })
+        .unwrap();
+    let project_dir = parent.join("Song.infamous");
+    assert!(project_dir.join(format!("cache/{}.peaks", key.0)).is_file());
+
+    // A region, renamed, dragged in one gesture, looped.
+    rt.execute(Command::AddRegion {
+        start: FrameCount(12_000),
+        end: FrameCount(24_000),
+    })
+    .unwrap();
+    rt.execute(Command::RenameRegion {
+        region: RegionId(1),
+        name: "Hit".into(),
+    })
+    .unwrap();
+    rt.execute(Command::BeginGesture).unwrap();
+    for start in [13_000, 14_000, 15_000] {
+        rt.execute(Command::MoveRegion {
+            region: RegionId(1),
+            start: FrameCount(start),
+        })
+        .unwrap();
+    }
+    rt.execute(Command::EndGesture).unwrap();
+    rt.execute(Command::SetLoop(Some(
+        infamous_domain::LoopRegion::new(FrameCount(15_000), FrameCount(27_000)).unwrap(),
+    )))
+    .unwrap();
+
+    // Export it four times as a mixdown: one file, four region lengths long.
+    rt.execute(Command::ExportRegion(Box::new(RegionExportRequest {
+        region: RegionId(1),
+        kind: RegionExportKind::Mixdown,
+        repetitions: 4,
+        format: ExportFormat::Float32,
+        mode: ExportMode::Peak,
+        target_lufs: -23.0,
+        ceiling_db: -1.0,
+    })))
+    .unwrap();
+    let events = until(&mut rt, |e| {
+        e.iter().any(|x| matches!(x, Event::RegionExported { .. }))
+    });
+    let path = events
+        .iter()
+        .find_map(|e| match e {
+            Event::RegionExported { paths, .. } => Some(paths[0].clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(path.starts_with(project_dir.join("exports")));
+    assert_eq!(hound::WavReader::open(&path).unwrap().duration(), 48_000);
+
+    // Save, close, reopen: the region is there and the waveform comes from the file.
+    rt.execute(Command::SaveProject).unwrap();
+    rt.execute(Command::CloseProject {
+        discard_changes: false,
+    })
+    .unwrap();
+    let events = rt
+        .execute(Command::OpenProject {
+            path: project_dir.clone(),
+            read_only: false,
+        })
+        .unwrap();
+    let project = events
+        .iter()
+        .find_map(|e| match e {
+            Event::ProjectOpened { project, .. } => Some(project.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let region = &project.regions()[0];
+    assert_eq!(
+        (region.name.as_str(), region.span.start()),
+        ("Hit", FrameCount(15_000))
+    );
+    until(&mut rt, |e| {
+        e.iter().any(|x| matches!(x, Event::PeaksReady { .. }))
+    });
+    rt.shutdown();
+}
+
 /// A project whose `audio/` folder is a symlink out of the project folder: the import must
 /// fail, and nothing may be written outside the project folder.
 #[cfg(unix)]
@@ -235,6 +355,15 @@ fn an_old_project_is_imported_and_the_report_says_what_was_left_behind() {
     std::fs::create_dir_all(old.join("warped")).unwrap();
     tone(&old.join("stems/kick.wav"), 44_100, 4_410);
     std::fs::write(old.join("beats.json"), "{}").unwrap();
+    // A `regions.json` whose regions are placed by their anchors (`beats.json` above is
+    // not tempo data): its count line joins the carried list, and it must not be counted
+    // as an audio file in the summary.
+    std::fs::write(
+        old.join("regions.json"),
+        r#"[{"id":"a","name":"Groove","start_beat":0,"end_beat":1,"stems":["kick.wav"],
+        "anchor_start_seconds":0.0,"anchor_end_seconds":0.05}]"#,
+    )
+    .unwrap();
     std::fs::write(old.join("warped/kick.wav"), b"render").unwrap();
     let before = tree(&root.path().join("old"));
 
@@ -257,7 +386,13 @@ fn an_old_project_is_imported_and_the_report_says_what_was_left_behind() {
             _ => None,
         })
         .expect("the import reported what it carried over");
-    assert_eq!(report.carried, vec!["kick.wav".to_owned()]);
+    // The report says what came along and what stayed: the audio file, plus the count
+    // line of the converted regions — only the former is an audio file (the summary
+    // below must still count one).
+    assert_eq!(
+        report.carried,
+        vec!["kick.wav".to_owned(), "regions.json (1 region)".to_owned()]
+    );
     assert!(
         report.skipped.iter().any(|item| item.item == "beats.json"),
         "{:?}",

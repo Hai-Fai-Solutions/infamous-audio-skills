@@ -10,11 +10,15 @@
 //! the 30 Hz heartbeat is scheduled on the ui-kit's [`gui::Ticker`] and never on
 //! `cx.add_timer`.
 
+pub mod bottom;
+pub mod editor;
 pub mod legacy;
 pub mod mixer;
 pub mod plugins;
 pub mod projects;
 pub mod rack;
+pub mod region_export;
+pub mod region_strip;
 pub mod settings;
 pub mod state;
 pub mod statusbar;
@@ -28,16 +32,18 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use infamous_adapter_legacy_import::legacy_projects_dir;
-use infamous_application::Command;
-use infamous_domain::{PluginId, SlotId, StemId};
+use infamous_application::{Command, Event as AppEvent};
+use infamous_domain::{PluginId, RegionId, SlotId, StemId};
 use infamous_ui_kit::gui;
 use infamous_ui_kit::theme::ThemeId;
+use infamous_units::FrameCount;
 use vizia::prelude::*;
 
 use crate::bootstrap::Runtime;
 use crate::close_policy::{self, CloseDecision};
 use crate::controls::{Control, Controls};
 use crate::dialogs::{Dialogs, NativeDialogs};
+use crate::editor::{BottomTab, Gesture};
 use crate::flows::{self, DropBatcher, Guarded, NewProjectDraft, PendingAction, UnsavedChoice};
 use crate::legacy::LegacyDraft;
 use crate::model::{AppModel, Severity};
@@ -45,6 +51,7 @@ use crate::options::Cli;
 use crate::plugin_rows::{PluginAction, PluginClick, plugin_click};
 use crate::pump::{Pump, SystemClock};
 use crate::rack::{EffectChoice, RackTarget, SlotRow};
+use crate::region_strip::{RegionExportDraft, StripMsg, strip_command};
 use crate::shortcuts::{self, Chord, KeyName, UiAction};
 
 use state::{LegacyReportView, RackPanel, Signals, Ui};
@@ -92,6 +99,9 @@ pub enum Screen {
     ConfirmUnsaved,
     /// The recovery of a newer autosave.
     Recovery,
+    /// The export dialog of the selected region (spec section 6): kind,
+    /// repetitions and format, run with the export settings.
+    RegionExport,
 }
 
 /// The events the shell's own views send to the window.
@@ -103,6 +113,8 @@ pub enum ShellEvent {
     DismissStatus,
     /// Pick the stem the user clicked.
     SelectStem(StemId),
+    /// Show one tab of the bottom area (spec W5): the tab buttons ask for it.
+    ShowTab(BottomTab),
     /// Pick the effect slot the user clicked and ask for its parameters.
     SelectSlot(SlotId),
     /// Add an effect to the rack's chain.
@@ -162,6 +174,15 @@ pub enum ShellEvent {
     DeviceName(String),
     /// The settings screen wants the folder the projects are created in.
     ChooseProjectsFolder,
+    /// The Editor tab's own controls ask for something (zoom, fit, follow, lane
+    /// height, the wheel, the lanes area's width, a click on a waveform).
+    Editor(editor::EditorMsg),
+    /// The region strip's controls ask for something about the selected region
+    /// (rename, colour, loop flag, loop playback, a stem toggle, delete, and the
+    /// export dialog, which opens itself).
+    RegionStrip(StripMsg),
+    /// The export dialog's Export button: run this draft (spec section 6).
+    ExportRegion(RegionExportDraft),
 }
 
 /// Opens the window and runs the app until the window is closed.
@@ -250,6 +271,7 @@ fn build(
             ui: ui.clone(),
             signals,
             drops,
+            text_field: Rc::new(Cell::new(Entity::null())),
         }
         .build(cx);
     });
@@ -269,10 +291,12 @@ fn build(
     Ok(())
 }
 
-/// The window's tree: the toolbar, the three regions and the status bar.
+/// The window's tree: the toolbar, the top area, the bottom area and the status bar.
 ///
-/// The transport is one of the three regions (the mixer and the rack are still
-/// placeholders); the transport's own view lives in [`transport`].
+/// The top area holds the transport and the mixer; the bottom area holds the Editor
+/// and Rack tabs (spec W5). The splitter between the two areas is fixed in v1 — the
+/// bottom area takes 45 % of the height, at least 220 px (follow-up G7 makes it
+/// draggable). The transport's own view lives in [`transport`].
 fn build_tree(cx: &mut Context, signals: &Signals, ui: &Ui) -> (Entity, Entity) {
     let status_entity = Rc::new(Cell::new(Entity::null()));
     let capture = Rc::clone(&status_entity);
@@ -285,12 +309,13 @@ fn build_tree(cx: &mut Context, signals: &Signals, ui: &Ui) -> (Entity, Entity) 
 
     gui::column(cx, move |cx| {
         toolbar::build(cx, signals);
+        let top_ui = ui.clone();
         gui::row(cx, move |cx| {
-            capture_transport.set(transport::build(cx, signals, ui.clone()).entity());
-            mixer::build(cx, signals, ui.clone()).class("shell-region");
-            rack::build(cx, signals, ui.clone()).class("shell-region");
+            capture_transport.set(transport::build(cx, signals, top_ui.clone()).entity());
+            mixer::build(cx, signals, top_ui.clone()).class("shell-region");
         })
-        .class("shell-regions");
+        .class("shell-top");
+        bottom::build(cx, signals, ui.clone()).class("shell-bottom");
         capture.set(statusbar::build(cx, signals));
     })
     .class("shell-window")
@@ -303,6 +328,7 @@ fn build_tree(cx: &mut Context, signals: &Signals, ui: &Ui) -> (Entity, Entity) 
     projects::build(cx, signals);
     legacy::build(cx, signals);
     settings::build(cx, signals, settings_ui);
+    region_export::build(cx, signals);
 
     (status_entity.get(), transport_entity.get())
 }
@@ -515,6 +541,48 @@ impl Shell {
         set_if_changed(&self.signals.rack_rows, rack_rows);
         set_if_changed(&self.signals.rack_selected, rack_selected);
         set_if_changed(&self.signals.rack_panel, rack_panel);
+        // Which of the bottom area's tabs is open. It is the editor's own decision —
+        // a tab button or a stem's effects in the mixer changed it — and the views
+        // read it from the signal (spec W5).
+        set_if_changed(&self.signals.bottom_tab, self.ui.editor().tab);
+        // The editor's own state: the viewport is synced with the model and the width
+        // the lanes area reported (`EditorMsg::Width` went into the editor state), and
+        // everything the timeline draws comes back as signals.
+        let width = self.ui.editor().width_px();
+        let (viewport, lanes, region_labels, playhead, loop_range, lane_px, follow, rate) =
+            self.ui.with_model(|model| {
+                self.ui.editor().sync(model, width);
+                let viewport = self.ui.editor().viewport;
+                let lane_px = self.ui.editor().lane.px();
+                let follow = self.ui.editor().follow;
+                (
+                    viewport,
+                    crate::editor::lane_views(model),
+                    crate::editor::region_labels(model),
+                    model.transport.position.0,
+                    model
+                        .transport
+                        .loop_region
+                        .map(|loop_region| (loop_region.start().0, loop_region.end().0)),
+                    lane_px,
+                    follow,
+                    model.transport.sample_rate.0,
+                )
+            });
+        changed |= set_if_changed(&self.signals.viewport, viewport);
+        changed |= set_if_changed(&self.signals.lanes, lanes);
+        changed |= set_if_changed(&self.signals.region_labels, region_labels);
+        // The region the strip under the lanes shows: written only when the selection
+        // or the region itself really changed (the strip binds to it).
+        let selected_region = self
+            .ui
+            .with_model(|model| model.selected_region_view().cloned());
+        changed |= set_if_changed(&self.signals.selected_region, selected_region);
+        changed |= set_if_changed(&self.signals.playhead, playhead);
+        changed |= set_if_changed(&self.signals.loop_range, loop_range);
+        changed |= set_if_changed(&self.signals.lane_px, lane_px);
+        changed |= set_if_changed(&self.signals.follow, follow);
+        changed |= set_if_changed(&self.signals.rate, rate);
         // The plugin list is written only when it really changed: the panel rebuilds
         // its rows when it does, and the heartbeat runs 30 times a second.
         set_if_changed(&self.signals.plugin_rows, plugin_rows);
@@ -618,18 +686,24 @@ struct Root {
     signals: Signals,
     /// The files that were dropped on the window.
     drops: Rc<RefCell<DropBatcher>>,
+    /// The entity that claimed the keyboard for a text field, if one did.
+    ///
+    /// A field destroyed while focused never reports focus loss — Vizia queues the
+    /// `FocusOut` at the entity it is detaching, and the report is dropped with it
+    /// (round-3 review) — so the window compares this with the entity that has the
+    /// keyboard now and releases the shortcuts when they differ.
+    text_field: Rc<Cell<Entity>>,
 }
 
 impl Root {
     /// The action the key press means, if any.
     ///
-    /// While a text field is being edited, the keyboard belongs to the field: the
-    /// app-level shortcuts do not act.
+    /// While a text field has the keyboard the model says so (`text_focus`) and no
+    /// chord acts — review focus 7: typing a name must not play the song.
     fn action_for(&self, code: Code, modifiers: Modifiers) -> Option<UiAction> {
         let chord = chord(code, modifiers)?;
-        let editing = self.signals.editing_text.get();
         self.ui
-            .with_model(|model| shortcuts::action_for(chord, model, editing))
+            .with_model(|model| shortcuts::action_for(chord, model))
     }
 
     /// Runs an action that may throw the open project away.
@@ -785,10 +859,106 @@ impl Root {
             }
         }
     }
+
+    /// What the Editor tab's own controls ask for: zoom, fit, follow, the lane height,
+    /// the wheel, the lanes area's width and a click on a waveform.
+    ///
+    /// Every message lands in [`editor::EditorState`] — the editor's own headless
+    /// state — except the waveform click, which becomes a seek through the viewport
+    /// the state holds.
+    fn editor_msg(&self, msg: editor::EditorMsg, modifiers: &Modifiers) {
+        match msg {
+            editor::EditorMsg::ZoomIn => self.ui.editor().zoom_centre(editor::ZOOM_STEP),
+            editor::EditorMsg::ZoomOut => self.ui.editor().zoom_centre(1.0 / editor::ZOOM_STEP),
+            editor::EditorMsg::Fit => self.ui.editor().viewport.fit(),
+            editor::EditorMsg::ToggleFollow => self.ui.editor().toggle_follow(),
+            editor::EditorMsg::Lane(lane) => self.ui.editor().lane = lane,
+            editor::EditorMsg::Wheel { dx, dy, at_px } => {
+                let action = crate::editor::wheel_action(
+                    dx,
+                    dy,
+                    ctrl_or_cmd(modifiers),
+                    modifiers.shift(),
+                    at_px,
+                );
+                self.ui.editor().apply_wheel(action);
+            }
+            editor::EditorMsg::Width(px) => self.ui.editor().note_width(px),
+            editor::EditorMsg::SeekAt(px) => {
+                let frame = self.ui.editor().viewport.frame_at(px);
+                self.ui.send(Command::Seek(FrameCount(frame)));
+            }
+        }
+    }
+
+    /// What the region strip asks for.
+    ///
+    /// The export dialog opens itself (a dialog is not a command); everything else is
+    /// a command about the selected region, decided headlessly in
+    /// [`crate::region_strip::strip_command`].
+    fn region_strip(&self, msg: &StripMsg) {
+        if matches!(msg, StripMsg::OpenExport) {
+            let draft = self.ui.with_model(|model| {
+                let region = model.selected_region_view()?;
+                Some(RegionExportDraft::for_region(
+                    region,
+                    &model.settings.export,
+                ))
+            });
+            if let Some(draft) = draft {
+                // The draft first: the dialog's panel is built from it when the
+                // screen signal changes.
+                self.signals.region_export.set(Some(draft));
+                self.signals.screen.set(Screen::RegionExport);
+            }
+            return;
+        }
+        let command = self.ui.with_model(|model| {
+            let region = model.selected_region_view()?;
+            let stems: Vec<StemId> = model.strips.iter().map(|strip| strip.id).collect();
+            strip_command(msg, region, &stems)
+        });
+        if let Some(command) = command {
+            self.ui.send(command);
+        }
+    }
+
+    /// Whether a text field still has the keyboard (round-3 review note).
+    ///
+    /// A field destroyed while focused never reports focus loss, so the window
+    /// notices it itself: the entity that claimed the keyboard is not the one that
+    /// has it now, and the suspension ends here instead of lasting forever.
+    fn release_stale_text_focus(&self, cx: &EventContext) {
+        if self.ui.with_model(|model| model.text_focus) && self.text_field.get() != cx.focused() {
+            self.ui.set_text_focus(false);
+            self.text_field.set(Entity::null());
+        }
+    }
+
+    /// A text field took (`focused`) or lost the keyboard.
+    ///
+    /// Taking it remembers the entity the report is about — the field's text box, the
+    /// one the check above compares with.
+    fn note_text_focus(&self, cx: &EventContext, focused: bool) {
+        if focused {
+            self.text_field.set(cx.focused());
+            self.ui.set_text_focus(true);
+        } else {
+            self.ui.set_text_focus(false);
+            self.text_field.set(Entity::null());
+        }
+    }
 }
 
 impl Model for Root {
     fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        // A text field that disappears while it has the keyboard never reports focus
+        // loss — Vizia queues the `FocusOut` at the entity it is detaching, and the
+        // report is dropped with it (round-3 review note). So before anything else,
+        // the window checks that the keyboard is still on the field that claimed it
+        // and releases the shortcuts when it is not: the strip or the lanes rebuilt,
+        // the selected region changed, a rename closed its field.
+        self.release_stale_text_focus(cx);
         // The modifiers are read before the event is mapped: the mapping closure cannot
         // borrow the context.
         let modifiers = *cx.modifiers();
@@ -798,6 +968,10 @@ impl Model for Root {
         // The theme the settings screen wants: the mapping closure cannot emit the
         // theme event, so it says so here.
         let mut theme: Option<ThemeId> = None;
+        // What a text field reported about the keyboard (review focus 7). It is only
+        // *collected* here and applied after the maps: a mapping closure cannot borrow
+        // the context, and noting who holds it reads the focus through it.
+        let mut text_focus: Option<bool> = None;
 
         // A dialog of the platform takes the keyboard with it: the button that
         // opened it must not stay focused, or the next Space press would open the
@@ -809,7 +983,24 @@ impl Model for Root {
                 run_action(&self.ui, &self.signals, action.clone());
             }
             ShellEvent::DismissStatus => self.ui.dismiss_status(),
-            ShellEvent::SelectStem(stem) => self.ui.select_stem(*stem),
+            ShellEvent::SelectStem(stem) => {
+                // Picking a stem's effects (the `M ▾` control, or the strip's name)
+                // shows the Rack tab: its chain is that stem's now (spec W5).
+                self.ui.editor().stem_selected();
+                self.ui.select_stem(*stem);
+            }
+            ShellEvent::ShowTab(tab) => self.ui.editor().show(*tab),
+            ShellEvent::Editor(msg) => self.editor_msg(*msg, &modifiers),
+            ShellEvent::RegionStrip(msg) => self.region_strip(msg),
+            ShellEvent::ExportRegion(draft) => {
+                // The dialog runs the draft with the export settings and closes: the
+                // command's own events (or its error on the status line) say the rest.
+                let command = self
+                    .ui
+                    .with_model(|model| draft.request(&model.settings.export));
+                self.ui.send(command);
+                self.signals.screen.set(Screen::None);
+            }
             ShellEvent::SelectSlot(slot) => self.ui.select_slot(*slot),
             ShellEvent::AddEffect(target, choice) => self.ui.add_effect(*target, choice),
             ShellEvent::ToggleBypass(row) => {
@@ -994,15 +1185,47 @@ impl Model for Root {
         });
 
         // A text field that has the keyboard says so: the app-level shortcuts must
-        // not act while the user types.
+        // not act while the user types (review focus 7). The ui-kit's `TextField`
+        // reports it as its own `TextFieldFocus` — it consumes the `TextEvent` of
+        // the box inside it — and a plain `Textbox` as the bubbling `TextEvent`
+        // itself; the two never arrive for the same field.
+        event.map(|focus: &gui::TextFieldFocus, _| text_focus = Some(focus.0));
         event.map(|text_event: &TextEvent, _| match text_event {
-            TextEvent::StartEdit => self.signals.editing_text.set(true),
-            TextEvent::EndEdit => self.signals.editing_text.set(false),
+            TextEvent::StartEdit => text_focus = Some(true),
+            TextEvent::EndEdit => text_focus = Some(false),
             _ => {}
+        });
+
+        // The timeline's gestures: the ruler and the region bar emit them upward and
+        // this is where they become commands (the round-4 review note: Task 18 owns
+        // `Gesture::try_from`, Task 20 — this handler — owns `TimelineEvent →
+        // Command`). A click selects first, then every command the gesture asks for is
+        // sent in order; the region a create drag added is noted back into the editor
+        // so the drags that follow resize *that* region.
+        event.map(|timeline: &gui::TimelineEvent, _| {
+            if let gui::TimelineEvent::RegionClicked(key) = timeline {
+                self.ui.select_region(Some(RegionId(*key)));
+            }
+            let Ok(gesture) = Gesture::try_from(timeline.clone()) else {
+                return;
+            };
+            let commands = self
+                .ui
+                .with_model(|model| self.ui.editor().commands_for(gesture, model));
+            for command in commands {
+                let adds = matches!(command, Command::AddRegion { .. });
+                if self.ui.send(command)
+                    && adds
+                    && let Some(id) = self.ui.with_model(|model| model.selected_region)
+                {
+                    self.ui.editor().note_event(&AppEvent::RegionAdded(id));
+                }
+            }
         });
 
         event.map(|window_event: &WindowEvent, meta| {
             if let WindowEvent::KeyDown(code, _) = window_event
+                && self.signals.screen.get() == Screen::None
                 && let Some(action) = self.action_for(*code, modifiers)
             {
                 run_action(&self.ui, &self.signals, action);
@@ -1033,6 +1256,11 @@ impl Model for Root {
                 }
             }
         });
+
+        // The field's report, applied now that the context is free again.
+        if let Some(focused) = text_focus {
+            self.note_text_focus(cx, focused);
+        }
 
         if opened_a_dialog {
             // The focus goes back to the window itself: no button stays focused, so
@@ -1177,6 +1405,7 @@ fn key_name(code: Code) -> Option<KeyName> {
         Code::KeyN => Some(KeyName::N),
         Code::KeyE => Some(KeyName::E),
         Code::Comma => Some(KeyName::Comma),
+        Code::Delete => Some(KeyName::Delete),
         _ => None,
     }
 }
@@ -1258,6 +1487,7 @@ mod tests {
             (Code::KeyN, KeyName::N),
             (Code::KeyE, KeyName::E),
             (Code::Comma, KeyName::Comma),
+            (Code::Delete, KeyName::Delete),
         ];
         for (code, name) in bound {
             assert_eq!(key_name(code), Some(name), "{code:?}");
@@ -1292,6 +1522,8 @@ mod tests {
 
 #[cfg(all(test, feature = "gui-tests"))]
 mod gui_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -1342,6 +1574,715 @@ mod gui_tests {
             rebuilds.get(),
             2,
             "the view is rebuilt when the value changed"
+        );
+    }
+
+    /// The app the root talks to: a fake audio device and no project yet.
+    fn app(root: &std::path::Path) -> Ui {
+        let runtime = match crate::bootstrap::build(crate::bootstrap::Options {
+            paths: crate::paths::Paths::under(root),
+            fake_audio: true,
+            allow_third_party_override: None,
+            writer: None,
+        }) {
+            Ok(runtime) => runtime,
+            Err(error) => panic!("the app builds: {error}"),
+        };
+        Ui::new(
+            Pump::new(
+                runtime,
+                AppModel::new(Default::default()),
+                Box::new(SystemClock),
+            ),
+            std::rc::Rc::new(crate::dialogs::NativeDialogs::new()),
+            root.to_path_buf(),
+        )
+    }
+
+    /// A 440 Hz stereo tone as a WAV file: the fixture the imports of the region
+    /// strip's glue need (`hound` is the workspace's test WAV writer, the same one
+    /// `tests/headless.rs` builds its tones with).
+    fn tone(path: &std::path::Path, rate: u32, frames: u32) {
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        for n in 0..frames {
+            let v = ((2.0 * std::f32::consts::PI * 440.0 * n as f32 / rate as f32).sin()
+                * 0.5
+                * 32_767.0) as i16;
+            writer.write_sample(v).unwrap();
+            writer.write_sample(v).unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+
+    /// A project with **two imported stems** — the fixture the region strip's glue
+    /// needs (the join over `model.selected_region_view` and `model.strips`). The
+    /// imports run as the real jobs they are; nothing here waits on the model
+    /// directly, only on the heartbeat that carries the results.
+    fn a_project_with_two_stems(root: &std::path::Path) -> Ui {
+        let ui = app(root);
+        let projects = root.join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        assert!(ui.send(Command::NewProject {
+            name: infamous_domain::ProjectName::new("Song").unwrap(),
+            parent: projects,
+            sample_rate: infamous_units::SampleRate(48_000),
+        }));
+        std::fs::create_dir_all(root.join("in")).unwrap();
+        let kick = root.join("in/kick.wav");
+        let snare = root.join("in/snare.wav");
+        // Half a second each: the region the tests drag (0…24 000) reaches exactly the
+        // project's end, which is as far as `Project::add_region` lets a region go.
+        tone(&kick, 48_000, 24_000);
+        tone(&snare, 48_000, 24_000);
+        assert!(ui.send(Command::ImportStems(vec![kick, snare])));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ui.with_model(|model| model.stems.len()) < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "the import did not produce two stems: {:?}",
+                ui.with_model(|model| model.stems.clone())
+            );
+            ui.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        ui
+    }
+
+    /// A region over `start…end` with the selection, through the Root's own
+    /// `TimelineEvent` handler (the same gesture the round-10 review test walks).
+    fn a_selected_region(
+        harness: &mut Harness,
+        ui: &Ui,
+        start: u64,
+        end: u64,
+    ) -> infamous_domain::RegionId {
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureBegin);
+        harness.send(
+            Entity::root(),
+            gui::TimelineEvent::RegionDrag(infamous_ui_kit::timeline::DragOutcome::Create {
+                start,
+                end,
+            }),
+        );
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureEnd);
+        ui.with_model(|model| {
+            model
+                .selected_region_view()
+                .expect("the new region is the selected one")
+                .id
+        })
+    }
+
+    /// A harness with the root model built on the window's root entity.
+    ///
+    /// `pub(super)` so the panels' own suites (`ui::mixer`, …) can build the same root:
+    /// a field only reports focus through it, so a test that asserts `model.text_focus`
+    /// has to run under the real [`Root`].
+    pub(super) fn rooted(harness: &mut Harness, ui: &Ui) -> Signals {
+        let signals = Signals::new();
+        let drops = Rc::new(RefCell::new(DropBatcher::new(DROP_IDLE)));
+        harness.cx().with_current(Entity::root(), |cx| {
+            Root {
+                ui: ui.clone(),
+                signals,
+                drops,
+                text_field: Rc::new(Cell::new(Entity::null())),
+            }
+            .build(cx);
+        });
+        signals
+    }
+
+    /// Every entity in the subtree of `entity` that carries `class`.
+    fn with_class(harness: &mut Harness, entity: Entity, class: &str) -> Vec<Entity> {
+        EventContext::new_with_current(harness.cx(), entity).get_entities_by_class(class)
+    }
+
+    /// **A cancelled drag through the Root's `TimelineEvent` handler records no undo
+    /// step** (round-10 review note): the two halves — `TimelineEvent → [BeginGesture,
+    /// CancelGesture]` in `editor.rs` and the history side in the application — are
+    /// glued by this handler, and only this test walks the glue with a real pump. The
+    /// contrast (a drag that ends normally *is* one step) makes the assertion mean
+    /// something.
+    #[test]
+    fn a_cancelled_drag_through_the_root_records_no_undo_step() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = app(root.path());
+        let projects = root.path().join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        assert!(ui.send(Command::NewProject {
+            name: infamous_domain::ProjectName::new("Song").unwrap(),
+            parent: projects,
+            sample_rate: infamous_units::SampleRate(48_000),
+        }));
+        let _signals = rooted(&mut harness, &ui);
+
+        // A drag that ends normally records one step and one region.
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureBegin);
+        harness.send(
+            Entity::root(),
+            gui::TimelineEvent::RegionDrag(infamous_ui_kit::timeline::DragOutcome::Create {
+                start: 0,
+                end: 24_000,
+            }),
+        );
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureEnd);
+        assert!(
+            ui.with_model(|model| model.history.can_undo),
+            "the committed drag is one undo step"
+        );
+        assert_eq!(ui.with_model(|model| model.regions.len()), 1);
+        ui.send(Command::Undo);
+        let before = ui.with_model(|model| (model.history, model.regions.len()));
+
+        // The same drag, cancelled mid-way: the history and the regions stay as they
+        // were — no undo step, no region.
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureBegin);
+        harness.send(
+            Entity::root(),
+            gui::TimelineEvent::RegionDrag(infamous_ui_kit::timeline::DragOutcome::Create {
+                start: 100,
+                end: 200,
+            }),
+        );
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureCancel);
+        let after = ui.with_model(|model| (model.history, model.regions.len()));
+        assert_eq!(
+            before, after,
+            "a cancelled drag leaves the undo history and the regions unchanged"
+        );
+    }
+
+    /// **Picking a stem reaches the Rack tab through the heartbeat** (round-11 review
+    /// note): `SelectStem` → `EditorState::stem_selected()` → `Shell::refresh` writes
+    /// `bottom_tab`, the signal the bottom area's `Binding` reads. Breaking any link
+    /// of that chain now fails here instead of hiding behind the disconnected pieces.
+    #[test]
+    fn picking_a_stem_opens_the_rack_tab_through_the_heartbeat() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = app(root.path());
+        let signals = rooted(&mut harness, &ui);
+        assert_eq!(signals.bottom_tab.get(), BottomTab::Editor);
+
+        harness.send(Entity::root(), ShellEvent::SelectStem(StemId(1)));
+        assert_eq!(
+            ui.editor().tab,
+            BottomTab::Rack,
+            "the root opened the Rack tab"
+        );
+
+        // The heartbeat writes what the editor decided into the signal the Binding
+        // reads. The status and transport entities the refresh would also touch were
+        // never built here, so the classes it would set are preset.
+        let shell = Shell {
+            ui: ui.clone(),
+            signals,
+            status_entity: Entity::null(),
+            transport_entity: Entity::null(),
+            pending_project: Rc::new(RefCell::new(None)),
+            title: Rc::new(RefCell::new(String::new())),
+            drops: Rc::new(RefCell::new(DropBatcher::new(DROP_IDLE))),
+            ticks: Rc::new(Cell::new(0)),
+            status_classes: Rc::new(Cell::new((true, false, false))),
+            transport_idle: Rc::new(Cell::new(Some(true))),
+        };
+        let mut cx = EventContext::new(harness.cx());
+        shell.refresh(&mut cx);
+        assert_eq!(
+            signals.bottom_tab.get(),
+            BottomTab::Rack,
+            "the heartbeat wrote the tab the bottom area's Binding reads"
+        );
+    }
+
+    /// **Round-3 review + review focus 7, through the real Root: a text field
+    /// destroyed while focused never reports focus loss, so the window must release
+    /// the keyboard itself.** While the field is there, Delete only types (the
+    /// headless half is `shortcuts::tests::shortcuts_are_suspended_while_a_field_has_focus`);
+    /// once the field is gone the same chord removes the selected region again (the
+    /// headless half is `shortcuts::tests::taking_the_focused_field_away_releases_the_shortcuts`).
+    #[test]
+    fn a_focused_field_that_disappears_releases_the_shortcuts() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = app(root.path());
+        let projects = root.path().join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        assert!(ui.send(Command::NewProject {
+            name: infamous_domain::ProjectName::new("Song").unwrap(),
+            parent: projects,
+            sample_rate: infamous_units::SampleRate(48_000),
+        }));
+        let _signals = rooted(&mut harness, &ui);
+        // A region with the selection, so Delete has something to remove.
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureBegin);
+        harness.send(
+            Entity::root(),
+            gui::TimelineEvent::RegionDrag(infamous_ui_kit::timeline::DragOutcome::Create {
+                start: 0,
+                end: 24_000,
+            }),
+        );
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureEnd);
+        assert_eq!(ui.with_model(|model| model.regions.len()), 1);
+
+        // A text field, clicked to the keyboard.
+        let field =
+            infamous_ui_kit::gui::TextField::new(harness.cx(), Signal::new("Verse".to_owned()), 64)
+                .entity();
+        harness.set_bounds(field, BoundingBox::from_min_max(0.0, 0.0, 200.0, 24.0));
+        harness.click_at(10.0, 12.0);
+        assert!(
+            ui.with_model(|model| model.text_focus),
+            "the field claimed the keyboard, so the shortcuts stand down"
+        );
+
+        // Delete with the field on the keyboard: it types, it does not remove.
+        harness.send(Entity::root(), WindowEvent::KeyDown(Code::Delete, None));
+        assert_eq!(
+            ui.with_model(|model| model.regions.len()),
+            1,
+            "Delete while typing must not remove the region"
+        );
+
+        // The field disappears **while focused** — no focus-loss report arrives.
+        harness.cx().remove(field);
+        harness.send(Entity::root(), WindowEvent::MouseMove(0.0, 0.0));
+        assert!(
+            !ui.with_model(|model| model.text_focus),
+            "the field that had the keyboard is gone: the suspension ends with it"
+        );
+
+        // The same chord acts again.
+        harness.send(Entity::root(), WindowEvent::KeyDown(Code::Delete, None));
+        assert_eq!(
+            ui.with_model(|model| model.regions.len()),
+            0,
+            "Delete removes the selected region once the field is gone"
+        );
+    }
+
+    /// **A rename committed with Enter through the real Root gives every shortcut
+    /// back** (round-12 review): the field takes the keyboard the moment the
+    /// double-click opens it
+    /// (`editor::tests::a_lane_name_double_click_opens_the_rename_field_focused`), so
+    /// Space and Delete stand down; the commit destroys the focused field, which
+    /// never reports focus loss — the root itself releases the suspension when it
+    /// sees the keyboard on an entity that is not the field that claimed it, and
+    /// Delete removes the selected region again. (The headless half is
+    /// `shortcuts::tests::taking_the_focused_field_away_releases_the_shortcuts`.)
+    #[test]
+    fn a_rename_committed_with_enter_gives_the_shortcuts_back() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = app(root.path());
+        let projects = root.path().join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        assert!(ui.send(Command::NewProject {
+            name: infamous_domain::ProjectName::new("Song").unwrap(),
+            parent: projects,
+            sample_rate: infamous_units::SampleRate(48_000),
+        }));
+        let signals = rooted(&mut harness, &ui);
+        // A region with the selection, so Delete has something to remove.
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureBegin);
+        harness.send(
+            Entity::root(),
+            gui::TimelineEvent::RegionDrag(infamous_ui_kit::timeline::DragOutcome::Create {
+                start: 0,
+                end: 24_000,
+            }),
+        );
+        harness.send(Entity::root(), gui::TimelineEvent::RegionGestureEnd);
+        assert_eq!(ui.with_model(|model| model.regions.len()), 1);
+        // One lane to rename: the panel is the real one, over the root's own signals.
+        signals.lanes.set(vec![crate::editor::LaneView {
+            stem: StemId(1),
+            name: "stem 0".to_owned(),
+            audible: true,
+            wave: crate::editor::LaneWave::Preparing,
+        }]);
+        let panel = editor::build(harness.cx(), signals, ui.clone()).entity();
+
+        // The double-click opens the rename field and hands it the keyboard.
+        let name = with_class(&mut harness, panel, "lane-name");
+        assert_eq!(name.len(), 1, "the lane shows its name as a label");
+        harness.set_bounds(name[0], BoundingBox::from_min_max(0.0, 26.0, 120.0, 90.0));
+        harness.click_at(60.0, 50.0);
+        harness.click_at(60.0, 50.0);
+        assert_eq!(
+            with_class(&mut harness, panel, "lane-rename").len(),
+            1,
+            "the double-click opened the rename field"
+        );
+        assert!(
+            ui.with_model(|model| model.text_focus),
+            "the field that opened has the keyboard: the shortcuts stand down"
+        );
+
+        // Delete belongs to the field: it must not remove the region.
+        harness.send(Entity::root(), WindowEvent::KeyDown(Code::Delete, None));
+        assert_eq!(
+            ui.with_model(|model| model.regions.len()),
+            1,
+            "Delete while renaming must not remove the region"
+        );
+
+        // The commit: the field closes and the rename goes out.
+        harness.route(WindowEvent::CharInput('X'));
+        harness.route(WindowEvent::KeyDown(Code::Enter, None));
+        harness.sync();
+        assert!(
+            with_class(&mut harness, panel, "lane-rename").is_empty(),
+            "the commit closed the field"
+        );
+
+        // The field that had the keyboard is gone and never reported the loss: the
+        // next event through the root releases the suspension, and chords act again.
+        harness.send(Entity::root(), WindowEvent::MouseMove(0.0, 0.0));
+        assert!(
+            !ui.with_model(|model| model.text_focus),
+            "the field that had the keyboard is gone: the suspension ends with it"
+        );
+        harness.send(Entity::root(), WindowEvent::KeyDown(Code::Delete, None));
+        assert_eq!(
+            ui.with_model(|model| model.regions.len()),
+            0,
+            "Delete removes the selected region once the rename is committed"
+        );
+    }
+
+    /// **The editor messages reach the viewport and the transport through the Root**
+    /// (round-12 review): the panel only emits `ShellEvent::Editor(EditorMsg)` — the
+    /// wheel carries the modifiers the root reads (Ctrl zooms, plain scrolls), the
+    /// waveform click becomes a seek through the viewport the root's editor state
+    /// holds — and without this test the two halves of that chain were never glued
+    /// (the same hole round 10 condemned for the `TimelineEvent` chain). The panel's
+    /// own half is
+    /// `editor::tests::the_wheel_scrolls_the_timeline_and_the_shifted_wheel_scrolls_the_lanes`.
+    #[test]
+    fn the_editor_messages_reach_the_viewport_and_the_transport_through_the_root() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = app(root.path());
+        let projects = root.path().join("projects");
+        std::fs::create_dir_all(&projects).unwrap();
+        assert!(ui.send(Command::NewProject {
+            name: infamous_domain::ProjectName::new("Song").unwrap(),
+            parent: projects,
+            sample_rate: infamous_units::SampleRate(48_000),
+        }));
+        let _signals = rooted(&mut harness, &ui);
+
+        // A timeline the viewport can move: fitted to 480 000 frames over 800 px, so
+        // one pixel is 600 frames and a zoom leaves room to scroll.
+        {
+            let mut editor = ui.editor();
+            editor.viewport.set_total(480_000);
+            editor.viewport.set_width(800.0);
+            editor.viewport.fit();
+        }
+        assert_eq!(ui.editor().viewport.frames_per_px(), 600.0);
+
+        // A Ctrl notch zooms instead of scrolling — the root reads the modifiers and
+        // zooms around the pointer (400 px into the timeline).
+        *harness.backend.modifiers() = Modifiers::CTRL;
+        harness.send(
+            Entity::root(),
+            ShellEvent::Editor(editor::EditorMsg::Wheel {
+                dx: 0.0,
+                dy: 1.0,
+                at_px: 400.0,
+            }),
+        );
+        *harness.backend.modifiers() = Modifiers::empty();
+        {
+            let viewport = ui.editor().viewport;
+            assert_eq!(
+                viewport.frames_per_px(),
+                600.0 / 1.25,
+                "the Ctrl notch zoomed in by one step"
+            );
+            assert_eq!(
+                viewport.start(),
+                240_000.0 - 400.0 * (600.0 / 1.25),
+                "the zoom kept the pointer's frame at the pointer"
+            );
+        }
+
+        // A plain notch scrolls the timeline by one notch (60 px) at the pointer.
+        harness.send(
+            Entity::root(),
+            ShellEvent::Editor(editor::EditorMsg::Wheel {
+                dx: 0.0,
+                dy: -1.0,
+                at_px: 400.0,
+            }),
+        );
+        assert_eq!(
+            ui.editor().viewport.start(),
+            48_000.0 + 60.0 * 480.0,
+            "one notch scrolls 60 px of timeline"
+        );
+
+        // A click on a waveform becomes a seek at the frame the viewport maps the px
+        // to — and the transport goes there.
+        harness.send(
+            Entity::root(),
+            ShellEvent::Editor(editor::EditorMsg::SeekAt(380.0)),
+        );
+        assert_eq!(
+            ui.with_model(|model| model.transport.position),
+            FrameCount(ui.editor().viewport.frame_at(380.0)),
+            "the click's pixel became a seek through the viewport"
+        );
+    }
+
+    /// **The Root turns the region strip's messages into commands about the model**
+    /// (round-13 review): [`Root::region_strip`] — the join over
+    /// `model.selected_region_view` and `model.strips` — was glued and reached the
+    /// pump in **no test at all**, `Command::RenameRegion` most of all. The messages
+    /// act on the *region* and leave the stems of the project alone; a stem's own
+    /// rename (the mixer's `rename_commit`) is the mirror and leaves the regions
+    /// alone.
+    #[test]
+    fn the_region_strips_messages_reach_the_pump_through_the_root() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = a_project_with_two_stems(root.path());
+        let _signals = rooted(&mut harness, &ui);
+        let region = a_selected_region(&mut harness, &ui, 0, 24_000);
+        let stems: Vec<StemId> =
+            ui.with_model(|model| model.stems.iter().map(|stem| stem.id).collect());
+        assert_eq!(stems.len(), 2, "the fixture has two stems");
+        let first_name = ui.with_model(|model| model.stems[0].name.clone());
+
+        // A stem's toggle in the strip: the region's own stem set, through the pump.
+        harness.send(
+            Entity::root(),
+            ShellEvent::RegionStrip(StripMsg::ToggleStem(stems[0])),
+        );
+        assert_eq!(
+            ui.with_model(|model| model.regions[0].stems.clone()),
+            std::collections::BTreeSet::from([stems[1]]),
+            "the toggle reached the pump: the region heard exactly the other stem"
+        );
+        assert_eq!(
+            ui.with_model(|model| model.stems[0].name.clone()),
+            first_name,
+            "the toggle leaves the stem names alone"
+        );
+
+        // The rename: the region's name changes and no stem's does.
+        harness.send(
+            Entity::root(),
+            ShellEvent::RegionStrip(StripMsg::Rename("X".to_owned())),
+        );
+        assert_eq!(
+            ui.with_model(|model| model.regions[0].id),
+            region,
+            "the renamed region is the selected one"
+        );
+        assert_eq!(
+            ui.with_model(|model| model.regions[0].name.clone()),
+            "X",
+            "the rename reached the pump"
+        );
+        assert_eq!(
+            ui.with_model(|model| model.stems[0].name.clone()),
+            first_name,
+            "a region rename leaves the stem names alone"
+        );
+
+        // The mirror: a stem's rename (the mixer's own commit closure) leaves the
+        // regions alone.
+        harness.send(
+            Entity::root(),
+            ShellEvent::Action(UiAction::Run(Command::RenameStem {
+                stem: stems[0],
+                name: "kick".to_owned(),
+            })),
+        );
+        assert_eq!(
+            ui.with_model(|model| model.stems[0].name.clone()),
+            "kick",
+            "the stem rename reached the pump"
+        );
+        assert_eq!(
+            ui.with_model(|model| model.regions[0].name.clone()),
+            "X",
+            "a stem rename leaves the region names alone"
+        );
+    }
+
+    /// **The strip's `Export…` opens the dialog on a draft of the selected region**
+    /// (round-13 review): the draft is written into the signal **before** the screen,
+    /// so the dialog's panel — built when the screen signal changes — finds it there.
+    #[test]
+    fn the_exports_button_opens_the_dialog_on_a_draft_of_the_selected_region() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = a_project_with_two_stems(root.path());
+        let signals = rooted(&mut harness, &ui);
+        let region = a_selected_region(&mut harness, &ui, 0, 24_000);
+
+        harness.send(
+            Entity::root(),
+            ShellEvent::RegionStrip(StripMsg::OpenExport),
+        );
+
+        let draft = signals
+            .region_export
+            .get()
+            .expect("the strip wrote the draft the dialog is built from");
+        assert_eq!(
+            draft,
+            ui.with_model(|model| RegionExportDraft::for_region(
+                model
+                    .selected_region_view()
+                    .expect("the region is still selected"),
+                &model.settings.export,
+            )),
+            "the draft is the dialog's start for the selected region and the settings"
+        );
+        assert_eq!(draft.region, region, "the draft is about that region");
+        assert_eq!(
+            signals.screen.get(),
+            Screen::RegionExport,
+            "the dialog opens over the draft"
+        );
+    }
+
+    /// **The dialog's draft runs the export and closes the screen** (round-13
+    /// review): `ShellEvent::ExportRegion` → `draft.request(&model.settings.export)`
+    /// → the pump → the render job, and the screen goes with it. The dialog's own
+    /// half — that Export sends the draft it holds — is
+    /// `region_export::tests::the_dialog_sends_its_draft_and_cancel_closes_the_screen`.
+    #[test]
+    fn the_export_dialogs_draft_runs_the_export_and_closes_the_screen() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = a_project_with_two_stems(root.path());
+        let signals = rooted(&mut harness, &ui);
+        a_selected_region(&mut harness, &ui, 0, 24_000);
+
+        // The dialog, opened by the strip with a draft of its own: two repetitions of
+        // the half-second region, so the render is exactly one second long.
+        let draft = ui.with_model(|model| RegionExportDraft {
+            repetitions: 2,
+            ..RegionExportDraft::for_region(
+                model
+                    .selected_region_view()
+                    .expect("the region is selected"),
+                &model.settings.export,
+            )
+        });
+        signals.region_export.set(Some(draft));
+        signals.screen.set(Screen::RegionExport);
+
+        harness.send(Entity::root(), ShellEvent::ExportRegion(draft));
+        assert_eq!(
+            signals.screen.get(),
+            Screen::None,
+            "the export closes the screen it came from"
+        );
+
+        // The render happens on a worker thread; the heartbeat takes its result.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !ui.with_model(|model| {
+            model
+                .status
+                .as_ref()
+                .is_some_and(|status| status.text.starts_with("Exported"))
+        }) {
+            assert!(
+                Instant::now() < deadline,
+                "the export never finished: {:?}",
+                ui.with_model(|model| model.status.clone())
+            );
+            ui.tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        // The command ran: one mixdown of 2 × 24 000 frames is in the project's
+        // exports folder.
+        let exports = root.path().join("projects/Song.infamous/exports");
+        let files: Vec<std::path::PathBuf> = std::fs::read_dir(&exports)
+            .unwrap_or_else(|error| panic!("no exports folder at {}: {error}", exports.display()))
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(files.len(), 1, "one file: {files:?}");
+        let reader = hound::WavReader::open(&files[0]).unwrap();
+        assert!(
+            (i64::from(reader.duration()) - 48_000).abs() < 100,
+            "{} frames — two repetitions of the region",
+            reader.duration()
+        );
+    }
+
+    /// **A plain `Textbox` reports its keyboard through the bubbling `TextEvent`**
+    /// (review focus 7's other half): the ui-kit's `TextField` answers as its own
+    /// `TextFieldFocus`, but the window's own fields — the project name
+    /// (`ui/projects.rs`) and the audio device (`ui/settings.rs`) — are raw
+    /// `Textbox`es, and the Root listens for both reports so the shortcuts stand
+    /// down for either.
+    #[test]
+    fn a_plain_textbox_under_the_root_reports_the_keyboard() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = app(root.path());
+        let _signals = rooted(&mut harness, &ui);
+
+        let field = Textbox::new(harness.cx(), Signal::new("Song".to_owned())).entity();
+        harness.set_bounds(field, BoundingBox::from_min_max(0.0, 0.0, 200.0, 24.0));
+        harness.click_at(10.0, 12.0);
+        assert!(
+            ui.with_model(|model| model.text_focus),
+            "the plain Textbox started editing: the shortcuts stand down for it too"
+        );
+    }
+
+    /// **A modal screen open and no field focused must swallow the app's chords**
+    /// (follow-up G11): `action_for` only consults `model.text_focus`, so with a
+    /// settings/export/confirm panel up and no field active a Space press would play
+    /// or pause. The Root's key arm now asks `signals.screen == Screen::None` first.
+    /// `Delete` is used here because its effect is synchronous; `Space` would need the
+    /// audio thread's `Event::Played`, which is not what this guard is about.
+    #[test]
+    fn chords_are_suspended_while_a_modal_screen_is_open() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = a_project_with_two_stems(root.path());
+        let signals = rooted(&mut harness, &ui);
+        let region = a_selected_region(&mut harness, &ui, 0, 12_000);
+        assert_eq!(
+            ui.with_model(|model| model.selected_region),
+            Some(region),
+            "the region is selected so Delete has a target"
+        );
+
+        signals.screen.set(Screen::Settings);
+        harness.send(Entity::root(), WindowEvent::KeyDown(Code::Delete, None));
+        assert_eq!(
+            ui.with_model(|model| model.regions.len()),
+            1,
+            "Delete with a modal screen open must not remove the region"
+        );
+
+        // With the screen closed, Delete removes the selected region as usual.
+        signals.screen.set(Screen::None);
+        harness.send(Entity::root(), WindowEvent::KeyDown(Code::Delete, None));
+        assert!(
+            ui.with_model(|model| model.regions.is_empty()),
+            "Delete with no screen open removes the selected region"
         );
     }
 }

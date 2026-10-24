@@ -23,7 +23,7 @@ The value types of a region, each holding its own rule, so no other code can bui
   - `NameError::{Empty, TooLong}`, `RegionError::{Empty, ColourOutOfRange(u8)}`
   - `pub const MAX_REGIONS: usize = 256`, `MAX_NAME_CHARS: usize = 64`, `REGION_COLOURS: u8 = 8`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/domain/src/region.rs` with only the tests module:
 
@@ -102,12 +102,12 @@ mod tests {
 Add to `crates/domain/src/lib.rs`: `mod region;` and
 `pub use region::{MAX_NAME_CHARS, MAX_REGIONS, NameError, REGION_COLOURS, Region, RegionColour, RegionError, RegionId, RegionName, RegionSpan, display_name};`
 
-- [ ] **Step 2: Run the tests to see them fail**
+- [x] **Step 2: Run the tests to see them fail**
 
 Run: `cargo test -p infamous-domain region::`
 Expected: FAIL to compile — `display_name`, `RegionName`, `RegionSpan` … not found.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Put above the tests module in `region.rs`:
 
@@ -285,12 +285,12 @@ The test `moving_to_the_end_of_the_frame_space_saturates_instead_of_wrapping` ex
 the end is `u64::MAX`. Check `FrameCount` is `pub struct FrameCount(pub u64)` with `PartialOrd`
 (it is in `crates/units`).
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `cargo test -p infamous-domain region::`
 Expected: PASS (8 tests).
 
-- [ ] **Step 5: Gate and commit**
+- [x] **Step 5: Gate and commit**
 
 ```sh
 mise run rs-check

@@ -41,6 +41,12 @@ impl<E: AudioEngine> SessionHandler<E> {
         // results are dropped, so a late import cannot add a stem to this graph. The epoch
         // is the only guard: the running jobs are forgotten when the next job starts.
         self.epoch += 1;
+        self.peaks_requested.clear();
+        // The graph is a new project with new id counters: the old project's file-name
+        // claims must not find a region in it, and the file names its running imports
+        // copy belong to jobs whose results the epoch already drops.
+        self.legacy_region_stems.clear();
+        self.import_files.clear();
         Ok(vec![Event::GraphLoaded {
             stems: spec.stems.len(),
         }])

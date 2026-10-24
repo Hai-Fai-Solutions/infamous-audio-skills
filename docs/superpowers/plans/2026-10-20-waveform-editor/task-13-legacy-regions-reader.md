@@ -3,6 +3,53 @@
 > Task 13 of the waveform editor plan. Read [`shared-constraints.md`](shared-constraints.md) and section 5 of [`api-inventory.md`](api-inventory.md) first.
 >
 > **Depends on:** 10 · **Can run in parallel with:** none · **Shared files:** `crates/adapters/legacy-import/src/scan.rs`, `crates/adapters/legacy-import/Cargo.toml`
+>
+> **Corrections (Task 13 as built).** The places below disagreed with the real `serde_json` /
+> code behaviour, with the spec, or were not pinned by a test; they were fixed here in the same
+> commit as the code (item 6 added in round 9):
+> 1. Step 3's `Vec<serde_json::Value>` top-level parse fails **wholesale** on one out-of-range
+>    number (`1e999` is a "number out of range" parse error, not infinity), losing every
+>    region — contradicting both the note under the block and the test
+>    `one_bad_region_does_not_lose_the_others`. The top level is parsed as
+>    `Vec<&serde_json::value::RawValue>` (needs `serde_json`'s `raw_value` feature) and each
+>    element individually, so one bad region costs one report line.
+> 2. The scan.rs bullet said to drop the walk's `regions.json` line only `when old.carried
+>    .is_some()`; a **damaged** file then kept the walk's "waveform editor" line *and* the
+>    read-error line (two `regions.json` lines with conflicting reasons), contradicting the
+>    note under the scan tests. The walk's line is now always removed — matched by item
+>    **and** reason `REGIONS_REASON`, so a symlinked `regions.json` keeps its "symbolic
+>    link" line — and `read_regions`' line (if any) stands alone.
+> 3. The interface list's `"the file is larger than 4 MiB"` constant has no use in the
+>    specified implementation and would be dead code: an oversized `beats.json` is simply
+>    *not* tempo data (regions fall back to the anchors or report `"no tempo data"`). Only
+>    `TOO_LARGE_REGIONS` is defined.
+> 4. The symlink test is `#[cfg(unix)]`-gated, like the scanner's own symlink tests.
+> 5. Step 1 gained the spec §10 **golden test** `a_real_v0_11_0_project_converts` with
+>    fixtures under `crates/adapters/legacy-import/tests/fixtures/demo-session/`: `beats.json`
+>    is byte-verbatim the committed v0.11.0 fixture
+>    `tests/fixtures/legacy_home/.infamous-audio/projects/Demo Session/beats.json`, and
+>    `regions.json` (no v0.11.0 fixture existed) is **hand-written** in the `_save` shape
+>    (`json.dumps([r.model_dump() …], indent=2)`, field order and palette colours of the
+>    `Region` model). The golden run confirmed a moved region with valid beats is placed by
+>    the beats, not its stored anchors: conversion path 1 beats path 2. **Round 9:** the
+>    earlier wording of this note ("`null` anchors of the `Region` model") claimed a shape
+>    the old writer never produced — `_validated(project, body)` always returns an `Anchor`
+>    (`waveform_routes.py:672-688,779,788`), so a real file has anchors on every region and
+>    a 16-hex-digit `beats_fingerprint` (`sha1(…)[:16]`, `domain/regions.py:111-117`), never
+>    `null`/`""`. The fixture's `null`/`""` are the hand-written shortcut, its fingerprint
+>    length is corrected to 16, and Bridge's anchors `3.25`/`9.75` (nothing like what `_save`
+>    would write against this `beats.json`: `2.5`/`3.0`) are stated as a **re-analysis after
+>    creation** — the story the golden test's "beats beat anchors" discrimination rests on.
+> 6. The Order list above and Step 3's code block disagreed (round 9): the list follows spec
+>    §8 — beats first, **else the anchors**, else a report line — but the block's
+>    `(Some(None), _) => OUTSIDE_BEATS` arm short-circuited, so a region the beats could not
+>    place was left behind *even when it had usable anchors*. v0.11.0 enforced the beat range
+>    at write time (`waveform_routes.py:673-679` `_validated`), so an out-of-range region in a
+>    real file means the grid was re-analysed since — exactly what the stored anchors exist
+>    for (`resolve_region`, `waveform_routes.py:806-810`). The block now falls back to the
+>    anchors and reports `OUTSIDE_BEATS` only when there are none, with the new test
+>    `a_region_the_beats_cannot_place_falls_back_to_its_anchors` (the five specified tests are
+>    unchanged and still pass).
 
 The scanner reads the old project's regions and converts them to seconds (spec section 8). The old
 app defined a region by **beat positions** (`start_beat`, `end_beat`, fractional) and, on the
@@ -14,8 +61,11 @@ between the two neighbouring beats.
 Order (spec section 8):
 1. `beats.json` is valid tempo data (≥ 2 beats, all finite, strictly increasing) **and** the region
    satisfies `0 ≤ start_beat < end_beat ≤ n − 1` → interpolate;
-2. else the region has finite `anchor_start_seconds` < `anchor_end_seconds` → use them;
-3. else the region becomes a report line.
+2. else the region has finite `anchor_start_seconds` < `anchor_end_seconds` → use them (this
+   includes a region step 1 cannot place: the grid may have been re-analysed since the region was
+   written, which is what the anchors are for — see correction 6);
+3. else the region becomes a report line: `"its beats are outside the analysed beats"` when tempo
+   data exists but cannot place it and there are no anchors, `"no tempo data"` when there is none.
 
 **Files:**
 - Create: `crates/adapters/legacy-import/src/regions.rs`
@@ -23,7 +73,8 @@ Order (spec section 8):
   behind" when it was read; the `beats.json` reason changes)
 - Modify: `crates/adapters/legacy-import/src/lib.rs` (`mod regions;`)
 - Modify: `crates/adapters/legacy-import/Cargo.toml` (`serde.workspace = true`,
-  `serde_json.workspace = true`)
+  `serde_json = { workspace = true, features = ["raw_value"] }` — the feature keeps one
+  out-of-range number from failing the whole `regions.json` parse; see correction 1)
 
 **Interfaces:**
 - Consumes: Task 10's `LegacyRegion`, `LegacyPlan.regions`, `SkippedItem`.
@@ -39,7 +90,8 @@ Order (spec section 8):
 - New report reasons (constants in `regions.rs`):
   - `"its beats are outside the analysed beats"`, `"no tempo data"`,
     `"the regions file cannot be read: <error>"`, `"region <name>: the stem file <file> was not carried over"`,
-    `"the file is larger than 1 MiB"` / `"… 4 MiB"`
+    `"the file is larger than 1 MiB"` (the 4 MiB `beats.json` cap is silently "no tempo
+    data", not a line of its own; see correction 3)
 - `TEMPO_REASON` becomes `"tempo arrives with sub-project 6; the regions were converted to seconds"`
   when `used_beats`, and stays as it is otherwise.
 
@@ -188,6 +240,7 @@ mod tests {
         assert_eq!(nearest_colour("red"), 255);
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_symlinked_regions_file_is_not_followed() {
         let dir = tempfile::tempdir().unwrap();
@@ -216,7 +269,7 @@ In `scan.rs` tests, add:
         assert!(plan.report.carried.iter().any(|c| c == "regions.json (1 region)"));
         assert!(!plan.report.skipped.iter().any(|s| s.item == "regions.json"));
         let beats = plan.report.skipped.iter().find(|s| s.item == "beats.json").unwrap();
-        assert!(beats.reason.contains("converted to seconds"));
+        assert_eq!(beats.reason, CONVERTED_TEMPO_REASON);
     }
 ```
 
@@ -247,6 +300,9 @@ pub(crate) const MAX_BEATS_FILE: u64 = 4 * 1024 * 1024;
 pub(crate) const NO_TEMPO: &str = "no tempo data";
 pub(crate) const OUTSIDE_BEATS: &str = "its beats are outside the analysed beats";
 pub(crate) const TOO_LARGE_REGIONS: &str = "the file is larger than 1 MiB";
+
+/// The prefix of every "this file could not be parsed" report line.
+pub(crate) const UNREADABLE: &str = "the regions file cannot be read";
 
 /// `PALETTE` of `src/infamous_audio/ui/regions.py` at v0.11.0, in order.
 pub(crate) const OLD_PALETTE: [(u8, u8, u8); 8] = [
@@ -338,7 +394,7 @@ fn read_small(path: &Path, cap: u64, too_large: &str) -> Result<Option<Vec<u8>>,
     let mut bytes = Vec::new();
     fs::File::open(path)
         .and_then(|f| f.take(cap).read_to_end(&mut bytes))
-        .map_err(|e| format!("the regions file cannot be read: {e}"))?;
+        .map_err(|e| format!("{UNREADABLE}: {e}"))?;
     Ok(Some(bytes))
 }
 
@@ -363,19 +419,21 @@ pub(crate) fn read_regions(project: &Path, carried_files: &[String]) -> OldRegio
             return out;
         }
     };
-    let items: Vec<serde_json::Value> = match serde_json::from_slice(&bytes) {
+    // As built (correction 1): the elements are kept raw, so one out-of-range number
+    // (`1e999`) costs one report line instead of failing the whole file.
+    let items: Vec<&serde_json::value::RawValue> = match serde_json::from_slice(&bytes) {
         Ok(items) => items,
         Err(e) => {
             out.skipped.push(SkippedItem {
                 item: "regions.json".into(),
-                reason: format!("the regions file cannot be read: {e}"),
+                reason: format!("{UNREADABLE}: {e}"),
             });
             return out;
         }
     };
     let beats = tempo(project);
-    for (n, item) in items.into_iter().enumerate() {
-        let old: OldRegion = match serde_json::from_value(item) {
+    for (n, item) in items.iter().enumerate() {
+        let old: OldRegion = match serde_json::from_str(item.get()) {
             Ok(old) => old,
             Err(e) => {
                 out.skipped.push(SkippedItem { item: format!("region #{}", n + 1), reason: e.to_string() });
@@ -397,11 +455,14 @@ pub(crate) fn read_regions(project: &Path, carried_files: &[String]) -> OldRegio
                 out.used_beats = true;
                 span
             }
-            (Some(None), _) => {
+            // Spec section 8, order 2 — as built (correction 6): the anchors place the
+            // region also when tempo data exists but cannot reach it (the grid was
+            // re-analysed after the region was written).
+            (_, Some(span)) => span,
+            (Some(None), None) => {
                 out.skipped.push(SkippedItem { item: label, reason: OUTSIDE_BEATS.into() });
                 continue;
             }
-            (None, Some(span)) => span,
             (None, None) => {
                 out.skipped.push(SkippedItem { item: label, reason: NO_TEMPO.into() });
                 continue;
@@ -433,18 +494,23 @@ pub(crate) fn read_regions(project: &Path, carried_files: &[String]) -> OldRegio
 }
 ```
 
-`1e999` parses as infinity in `serde_json`? It does not — it is a parse error for `f64`, which makes
-that entry a report line too; the test only needs two lines, so either way it holds.
+`1e999` is **not** parsed as infinity by `serde_json`: it is a "number out of range" error —
+and because the original sketch parsed the top level as `Vec<serde_json::Value>`, that error
+failed the *whole* array and lost every region. The top level is now parsed as raw values
+(`raw_value` feature) and each element individually, so the entry becomes its own report
+line and the test's "two lines, one surviving region" holds (correction 1).
 (`as` casts above are on values already range-checked; add `#[allow(clippy::cast_…)]` only if the
 workspace enables those lints.)
 
 `scan.rs`:
 - in `scan`, after the carried files are known: `let files: Vec<String> = carried file names (last
   path component)`; `let old = regions::read_regions(source, &files);`
-- remove the `regions.json` entry the root walk pushed (`found.skipped.retain(|s| s.item != "regions.json")`)
-  when `old.carried.is_some()`; extend `skipped` with `old.skipped`; push `old.carried` onto the
-  carried list; when `old.used_beats`, replace the `beats.json` line's reason with
-  `"tempo arrives with sub-project 6; the regions were converted to seconds"`
+- remove the `regions.json` entry the root walk pushed — **always**, matched by item *and*
+  reason `REGIONS_REASON` (so a symlinked `regions.json` keeps its "symbolic link" line), not
+  only when `old.carried.is_some()` (correction 2): a damaged file then has exactly one line,
+  the read error `read_regions` produced; extend `skipped` with `old.skipped`; push
+  `old.carried` onto the carried list; when `old.used_beats`, replace the `beats.json` line's
+  reason with `"tempo arrives with sub-project 6; the regions were converted to seconds"`
 - `LegacyPlan.regions = old.regions`
 - keep `regions.json` as project data for the "recognised" rule.
 
@@ -462,3 +528,32 @@ mise run rs-check
 git add crates/adapters/legacy-import
 git commit -m "feat(legacy-import): old regions are read and converted from beats to seconds"
 ```
+
+> **Review note (round 8)** — This task and [`task-10-legacy-regions-session.md`](task-10-legacy-regions-session.md)
+> must not land apart. Task 10 (merged) already has the session place `plan.regions` and announce them
+> in the event stream, but the scanner still reports `regions.json` as left behind with "regions and
+> markers arrive with the waveform editor" (`scan.rs:55` `REGIONS_REASON`, matched at `scan.rs:322`)
+> and still plans `regions: Vec::new()` (`scan.rs:211`) — so no real old project brings its regions
+> across until this task flips both. Verified still true as of round 8 (`7f973c4` merge Task 10; no
+> Task 13 commit yet).
+
+> **Review note (round 9)** — Recorded here (and corrected in code where said):
+>
+> 1. **(review note 6 — done)** `regions_are_carried_and_beats_say_why_they_stay` asserted only
+>    `beats.reason.contains("converted to seconds")`, so a mutation losing the "tempo arrives with
+>    sub-project 6" half of `CONVERTED_TEMPO_REASON` passed: the assertion is now equality with the
+>    constant. The gating's other side was never exercised — `beats_keep_their_tempo_reason_when_
+>    the_regions_came_from_anchors` (round 9) pins that a `beats.json` which is present but is not
+>    tempo data keeps `TEMPO_REASON` when the regions were placed from their anchors
+>    (`used_beats == false`).
+> 2. **(review note 7 — recorded only)** `beat_seconds` (`regions.rs:98-101`) returns
+>    `Some(beats[0])` for a one-element slice, where Python's `beat_position_seconds` raises.
+>    Unreachable in production (`tempo()` demands ≥ 2 beats), but the module doc promises "exactly
+>    as `beat_position_seconds` did"; a `beats.len() < 2 → None` guard would make that literally
+>    true (recorded; no guard added in round 9). Also recorded: rejecting a whole
+>    `beats.json` over one duplicate or out-of-order pair is stricter than the old app.
+> 3. **(review note 8 — recorded only)** `read_small` (`regions.rs:138-155`) is check-then-open
+>    (TOCTOU): a file swapped for a symlink between `symlink_metadata` and `File::open` is
+>    followed — read-only, still capped at the size limit — while the doc says "without following
+>    a symbolic link" absolutely. `std` has no `O_NOFOLLOW`, so this is likely accepted as it
+>    stands; noted rather than changed.

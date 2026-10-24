@@ -28,7 +28,7 @@ and max of maxes into level-0 buckets of 128 frames, and a pyramid whose level *
   - `PeakError::{Shape(&'static str)}`
   - `fn to_peak_sample(x: f32) -> i16` — `NaN`/∞ → 0, clamp to ±1, `round(x · 32767)`
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Create `crates/dsp/src/peaks.rs` with the tests module only:
 
@@ -165,12 +165,12 @@ Add `mod peaks;` and
 `pub use peaks::{PEAK_BASE_FRAMES, PEAK_LEVEL_FACTOR, PeakBuilder, PeakError, PeakPair, PeakPyramid, to_peak_sample};`
 to `lib.rs`.
 
-- [ ] **Step 2: Run the tests to see them fail**
+- [x] **Step 2: Run the tests to see them fail**
 
 Run: `cargo test -p infamous-dsp peaks::`
 Expected: FAIL to compile — `PeakBuilder`, `PeakPyramid`, `to_peak_sample` not found.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 ```rust
 /// Frames per bucket of level 0.
@@ -349,15 +349,26 @@ The `push` loop uses no allocation besides the growing `level0`; the builder nev
 thread (it runs in the peaks job, Task 12), so the module doc says "used by jobs, not real time"
 instead of the crate's `process()` rule.
 
-- [ ] **Step 4: Run the tests**
+- [x] **Step 4: Run the tests**
 
 Run: `cargo test -p infamous-dsp peaks::`
 Expected: PASS (11 tests).
 
-- [ ] **Step 5: Gate and commit**
+- [x] **Step 5: Gate and commit**
 
 ```sh
 mise run rs-check
-git add crates/dsp
+git add crates/dsp Cargo.lock
 git commit -m "feat(dsp): a peak pyramid for waveforms — outer-peak stereo fold, clamped, four times coarser per level"
 ```
+
+## Plan notes (fixed 2026-10-20 with the code)
+
+- The Step 1 snippet shows `#[cfg(test)] mod tests` at the top of `peaks.rs`; in the final
+  file it must be at the **end**: `clippy::items_after_test_module` is in `clippy::all`
+  (deny), so no item may follow the test module.
+- `cargo fmt` (no `rustfmt.toml`, default width) reflows a few of the snippet's long lines;
+  rustfmt output is authoritative over the snippet's layout.
+- Step 5's staging command is `git add crates/dsp Cargo.lock`: adding `thiserror` to
+  `crates/dsp/Cargo.toml` changes `Cargo.lock` (the `infamous-dsp` entry gains the
+  dependency), and leaving it out would commit a manifest that disagrees with the lock.

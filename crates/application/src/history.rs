@@ -49,6 +49,11 @@ impl History {
         }
     }
 
+    /// Drops the open gesture and hands back the project from its start; nothing is recorded.
+    pub(crate) fn cancel_gesture(&mut self) -> Option<Project> {
+        self.gesture.take()
+    }
+
     /// Records the state before one edit.
     pub(crate) fn record(&mut self, before: Project) {
         self.push_undo(before);
@@ -145,6 +150,17 @@ mod tests {
     fn ending_a_gesture_that_never_began_does_nothing() {
         let mut h = History::new();
         assert!(!h.end_gesture(&project("a")));
+    }
+
+    #[test]
+    fn cancelling_a_gesture_hands_back_its_start_and_records_nothing() {
+        let mut h = History::new();
+        let start = project("start");
+        h.begin_gesture(&start);
+        assert_eq!(h.cancel_gesture(), Some(start));
+        assert!(!h.in_gesture());
+        assert!(!h.can_undo());
+        assert_eq!(h.cancel_gesture(), None, "nothing is open any more");
     }
 
     #[test]
