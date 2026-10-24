@@ -33,53 +33,77 @@ pub fn build(cx: &mut Context, signals: Signals) {
 
 /// The strip itself: the name field, the eight swatches, the loop flag, loop
 /// playback, one toggle per stem, the export button and the delete button.
-fn strip(cx: &mut Context, region: RegionView, signals: Signals) {
-    HStack::new(cx, move |cx| {
-        name_field(cx, region.name.clone());
-        for index in 0..8u8 {
-            swatch(cx, region.colour, index);
-        }
-        // The loop flag: the export's default. On, the export dialog presets four
-        // repetitions; off, one (spec section 6).
-        let looping = region.looping;
-        let handle = Button::new(cx, |cx| Label::new(cx, "Loop")).class("region-loop");
-        let handle = if looping {
-            handle.class("active")
-        } else {
-            handle
-        };
-        handle.on_press(move |cx| cx.emit(ShellEvent::RegionStrip(StripMsg::Looping(!looping))));
-        // Loop playback over the region: the transport's own loop.
-        Button::new(cx, |cx| Label::new(cx, "⟲"))
-            .class("region-loop-play")
-            .on_press(|cx| cx.emit(ShellEvent::RegionStrip(StripMsg::LoopPlayback)));
-        // One toggle per stem of the project; the row is rebuilt when the structure
-        // of the project changes, and the strip itself when the region does.
-        let shown = region.clone();
-        Binding::new(cx, signals.strips, move |cx| {
-            for strip in signals.strips.get() {
-                let id = strip.id;
-                let ticked = stem_ticked(&shown, id);
-                let title = strip.name.clone();
-                let handle = Button::new(cx, move |cx| Label::new(cx, title)).class("region-stem");
-                let handle = if ticked {
-                    handle.class("active")
-                } else {
-                    handle
-                };
-                handle
-                    .on_press(move |cx| cx.emit(ShellEvent::RegionStrip(StripMsg::ToggleStem(id))));
+///
+/// The strip is a custom view so it can swallow unconsumed wheels: a wheel over its
+/// own controls must not bubble up to the editor panel and become a timeline scroll
+/// (follow-up G10).
+struct RegionStrip;
+
+impl View for RegionStrip {
+    fn element(&self) -> Option<&'static str> {
+        Some("region-strip")
+    }
+
+    fn event(&mut self, _cx: &mut EventContext, event: &mut Event) {
+        event.map(|window_event: &WindowEvent, meta| {
+            if matches!(window_event, WindowEvent::MouseScroll(..)) {
+                meta.consume();
             }
         });
-        // The dialog, and the region itself.
-        Button::new(cx, |cx| Label::new(cx, "Export…"))
-            .class("region-export-button")
-            .on_press(|cx| cx.emit(ShellEvent::RegionStrip(StripMsg::OpenExport)));
-        Button::new(cx, |cx| Label::new(cx, "🗑"))
-            .class("region-delete")
-            .on_press(|cx| cx.emit(ShellEvent::RegionStrip(StripMsg::Delete)));
-    })
-    .class("region-strip");
+    }
+}
+
+fn strip(cx: &mut Context, region: RegionView, signals: Signals) {
+    RegionStrip
+        .build(cx, move |cx| {
+            name_field(cx, region.name.clone());
+            for index in 0..8u8 {
+                swatch(cx, region.colour, index);
+            }
+            // The loop flag: the export's default. On, the export dialog presets four
+            // repetitions; off, one (spec section 6).
+            let looping = region.looping;
+            let handle = Button::new(cx, |cx| Label::new(cx, "Loop")).class("region-loop");
+            let handle = if looping {
+                handle.class("active")
+            } else {
+                handle
+            };
+            handle
+                .on_press(move |cx| cx.emit(ShellEvent::RegionStrip(StripMsg::Looping(!looping))));
+            // Loop playback over the region: the transport's own loop.
+            Button::new(cx, |cx| Label::new(cx, "⟲"))
+                .class("region-loop-play")
+                .on_press(|cx| cx.emit(ShellEvent::RegionStrip(StripMsg::LoopPlayback)));
+            // One toggle per stem of the project; the row is rebuilt when the structure
+            // of the project changes, and the strip itself when the region does.
+            let shown = region.clone();
+            Binding::new(cx, signals.strips, move |cx| {
+                for strip in signals.strips.get() {
+                    let id = strip.id;
+                    let ticked = stem_ticked(&shown, id);
+                    let title = strip.name.clone();
+                    let handle =
+                        Button::new(cx, move |cx| Label::new(cx, title)).class("region-stem");
+                    let handle = if ticked {
+                        handle.class("active")
+                    } else {
+                        handle
+                    };
+                    handle.on_press(move |cx| {
+                        cx.emit(ShellEvent::RegionStrip(StripMsg::ToggleStem(id)))
+                    });
+                }
+            });
+            // The dialog, and the region itself.
+            Button::new(cx, |cx| Label::new(cx, "Export…"))
+                .class("region-export-button")
+                .on_press(|cx| cx.emit(ShellEvent::RegionStrip(StripMsg::OpenExport)));
+            Button::new(cx, |cx| Label::new(cx, "🗑"))
+                .class("region-delete")
+                .on_press(|cx| cx.emit(ShellEvent::RegionStrip(StripMsg::Delete)));
+        })
+        .class("region-strip");
 }
 
 /// The strip's name field: it commits the new name as a strip message.

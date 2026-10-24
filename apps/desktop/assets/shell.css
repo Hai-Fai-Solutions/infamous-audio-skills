@@ -480,6 +480,10 @@
    and the lanes with the playhead over them. The timeline's own width is the
    waveform column — the lane area minus the 120 px name column — so the ruler and
    the region bar take the same margin and the playhead the same offset. */
+.editor-panel-wrap {
+    width: 1s;
+    height: 1s;
+}
 .editor-panel {
     background-color: var(--ui-panel);
 }

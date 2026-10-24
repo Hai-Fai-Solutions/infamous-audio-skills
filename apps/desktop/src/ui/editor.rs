@@ -70,48 +70,98 @@ pub const ZOOM_STEP: f64 = 1.5;
 /// `assets/shell.css`.
 pub const LANE_NAME_PX: f32 = 120.0;
 
+/// The panel around the Editor tab: toolbar, ruler, region bar, lanes and region strip.
+///
+/// It exists so a wheel over any part of the panel that does not already consume the
+/// event scrolls or zooms the timeline, while the region strip below the lanes swallows
+/// its own wheels so they never become timeline scrolls (follow-up G10).
+pub struct EditorPanel;
+
+impl View for EditorPanel {
+    fn element(&self) -> Option<&'static str> {
+        Some("editor-panel-wrap")
+    }
+
+    fn event(&mut self, cx: &mut EventContext, event: &mut Event) {
+        event.map(|window_event: &WindowEvent, meta| {
+            if let WindowEvent::MouseScroll(dx, dy) = window_event {
+                let ctrl_or_cmd = if cfg!(target_os = "macos") {
+                    cx.modifiers().logo()
+                } else {
+                    cx.modifiers().ctrl()
+                };
+                let shift = cx.modifiers().shift();
+                let scale = f64::from(cx.scale_factor());
+                // The timeline starts after the lane name column: the same offset the
+                // lanes area uses.
+                let at_px = (f64::from(cx.mouse().cursor_x - cx.bounds().x) / scale
+                    - f64::from(LANE_NAME_PX)) as f32;
+                match wheel_action(*dx, *dy, ctrl_or_cmd, shift, at_px) {
+                    crate::editor::WheelAction::PassOn => {
+                        // The vertical lane scroll is intentionally left to the lanes
+                        // area: this fallback covers the rest of the panel.
+                    }
+                    _ => {
+                        cx.emit(ShellEvent::Editor(EditorMsg::Wheel {
+                            dx: *dx,
+                            dy: *dy,
+                            at_px,
+                        }));
+                        meta.consume();
+                    }
+                }
+            }
+        });
+    }
+}
+
 /// Builds the Editor tab's panel: the toolbar, the ruler, the region bar and the
 /// lanes with the playhead over them.
 ///
 /// `_ui` is passed for parity with the other panels: everything the editor asks for
 /// goes out as a `ShellEvent` the window's root handles, so the panel holds no app
 /// handle itself.
-pub fn build(cx: &mut Context, signals: Signals, _ui: super::state::Ui) -> Handle<'_, VStack> {
+pub fn build(cx: &mut Context, signals: Signals, _ui: super::state::Ui) -> Handle<'_, EditorPanel> {
     // Which stem's lane name is being renamed (double-click), if any.
     let renaming: Signal<Option<StemId>> = Signal::new(None);
-    VStack::new(cx, move |cx| {
-        header(cx, signals);
-        // The ruler is rebuilt when the project's rate changes: its labels are
-        // seconds, and only the rate turns frames into them. (This vizia rev cannot
-        // zip two signals into one binding, so the bindings nest.)
-        let ruler_viewport = signals.viewport;
-        let ruler_loop = signals.loop_range;
-        Binding::new(cx, signals.rate, move |cx| {
-            Ruler::new(cx, ruler_viewport, signals.rate.get(), ruler_loop).class("editor-ruler");
-        });
-        RegionBar::new(cx, signals.viewport, signals.region_labels).class("editor-regions");
-        ZStack::new(cx, move |cx| {
-            // The lanes scroll vertically; the wheel belongs to the lanes area *inside*
-            // the scroll view, because a scroll view consumes the bubbling wheel of an
-            // overflowing axis before any ancestor could see it. The scroll view's
-            // entity is needed for the vertical wheel's arithmetic and is only known
-            // after the build, so it is handed over through a cell.
-            let scroll_slot = Rc::new(Cell::new(Entity::null()));
-            let for_area = Rc::clone(&scroll_slot);
-            let scroll = ScrollView::new(cx, move |cx| {
-                LaneArea::new(cx, for_area, signals, renaming);
+    EditorPanel
+        .build(cx, move |cx| {
+            VStack::new(cx, move |cx| {
+                header(cx, signals);
+                // The ruler is rebuilt when the project's rate changes: its labels are
+                // seconds, and only the rate turns frames into them. (This vizia rev cannot
+                // zip two signals into one binding, so the bindings nest.)
+                let ruler_viewport = signals.viewport;
+                let ruler_loop = signals.loop_range;
+                Binding::new(cx, signals.rate, move |cx| {
+                    Ruler::new(cx, ruler_viewport, signals.rate.get(), ruler_loop)
+                        .class("editor-ruler");
+                });
+                RegionBar::new(cx, signals.viewport, signals.region_labels).class("editor-regions");
+                ZStack::new(cx, move |cx| {
+                    // The lanes scroll vertically; the wheel belongs to the lanes area *inside*
+                    // the scroll view, because a scroll view consumes the bubbling wheel of an
+                    // overflowing axis before any ancestor could see it. The scroll view's
+                    // entity is needed for the vertical wheel's arithmetic and is only known
+                    // after the build, so it is handed over through a cell.
+                    let scroll_slot = Rc::new(Cell::new(Entity::null()));
+                    let for_area = Rc::clone(&scroll_slot);
+                    let scroll = ScrollView::new(cx, move |cx| {
+                        LaneArea::new(cx, for_area, signals, renaming);
+                    })
+                    .class("editor-lanes");
+                    scroll_slot.set(scroll.entity());
+                    // The playhead over all the lanes, at the timeline's own x.
+                    Playhead::new(cx, signals.viewport, signals.playhead).class("editor-playhead");
+                })
+                .class("editor-lanes-wrap");
+                // The strip under the lanes: the selected region's own controls (spec
+                // section 6). It is bound to the selection, so without one there is no strip.
+                region_strip::build(cx, signals);
             })
-            .class("editor-lanes");
-            scroll_slot.set(scroll.entity());
-            // The playhead over all the lanes, at the timeline's own x.
-            Playhead::new(cx, signals.viewport, signals.playhead).class("editor-playhead");
+            .class("editor-panel");
         })
-        .class("editor-lanes-wrap");
-        // The strip under the lanes: the selected region's own controls (spec
-        // section 6). It is bound to the selection, so without one there is no strip.
-        region_strip::build(cx, signals);
-    })
-    .class("editor-panel")
+        .class("editor-panel-wrap")
 }
 
 /// The toolbar: zoom `−`, `+`, `Fit`, the `Follow` switch and the lane heights S, M, L.
@@ -684,6 +734,54 @@ mod tests {
                 at_px: expected_at
             })),
             "a Ctrl notch asks for the same wheel message"
+        );
+    }
+
+    /// **A wheel over the panel outside the lanes still scrolls or zooms the timeline**
+    /// (follow-up G10): the lanes area already consumes wheels over the lanes, but the
+    /// ruler, the region bar, the header and the blank space below the lanes left them
+    /// unconsumed. The panel wrapper catches those bubbles and emits the same `Wheel`
+    /// message the lanes area does.
+    #[test]
+    fn a_wheel_over_the_panel_outside_the_lanes_scrolls_the_timeline() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = shell();
+        let (panel, _, seen) = editor(&mut harness, root.path(), lanes(1));
+        harness.set_bounds(panel, BoundingBox::from_min_max(0.0, 0.0, 1_000.0, 600.0));
+        harness.set_cursor(200.0, 50.0);
+        harness.send(panel, WindowEvent::MouseScroll(0.0, -1.0));
+        assert_eq!(
+            *seen.borrow(),
+            vec![ShellEvent::Editor(EditorMsg::Wheel {
+                dx: 0.0,
+                dy: -1.0,
+                at_px: 80.0,
+            })],
+            "a wheel over the panel's ruler/header area scrolls the timeline"
+        );
+    }
+
+    /// **A wheel over the region strip does not bubble up to the timeline** (follow-up
+    /// G10): the strip's own controls may want their wheels, and any wheel that is not
+    /// consumed there is swallowed by the strip itself so it cannot become a timeline
+    /// scroll.
+    #[test]
+    fn a_wheel_over_the_region_strip_does_not_scroll_the_timeline() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = shell();
+        let (panel, _, seen) = editor(&mut harness, root.path(), lanes(1));
+        let strip = with_class(&mut harness, panel, "region-strip");
+        assert_eq!(strip.len(), 1, "the selected region has a strip");
+        harness.set_bounds(
+            strip[0],
+            BoundingBox::from_min_max(0.0, 500.0, 1_000.0, 560.0),
+        );
+        harness.set_cursor(200.0, 530.0);
+        harness.send(strip[0], WindowEvent::MouseScroll(0.0, -1.0));
+        assert!(
+            seen.borrow().is_empty(),
+            "the region strip swallowed the wheel: {:?}",
+            *seen.borrow()
         );
     }
 

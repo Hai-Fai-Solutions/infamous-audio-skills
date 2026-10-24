@@ -76,11 +76,14 @@ impl OutputFile for WavFile {
 
     fn finish(mut self: Box<Self>) -> Result<(), PortError> {
         if let Some(writer) = self.writer.take() {
-            writer
-                .finalize()
-                .map_err(|e| error("cannot finish the WAV file", e))?;
-            fs::rename(&self.temp, &self.target)
-                .map_err(|e| error("cannot publish the WAV file", e))?;
+            if let Err(e) = writer.finalize() {
+                let _ = fs::remove_file(&self.temp);
+                return Err(error("cannot finish the WAV file", e));
+            }
+            if let Err(e) = fs::rename(&self.temp, &self.target) {
+                let _ = fs::remove_file(&self.temp);
+                return Err(error("cannot publish the WAV file", e));
+            }
         }
         Ok(())
     }
@@ -143,5 +146,19 @@ mod tests {
             file.write(&[0.1, 0.1]).unwrap();
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_failed_publish_removes_the_part_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mix.wav");
+        // The target path is a directory, so the rename must fail.
+        std::fs::create_dir(&path).unwrap();
+        let mut file = WavFileFactory
+            .create(&path, SampleRate(48_000), OutputFormat::Float32)
+            .unwrap();
+        file.write(&[0.1, 0.1]).unwrap();
+        assert!(file.finish().is_err());
+        assert!(!dir.path().join("mix.wav.part").exists());
     }
 }

@@ -207,9 +207,9 @@ review's reviewers added. **Existing entries are never deleted.**
 | G6 | Input-slot UI, polarity switch | rest of app-shell F7 |
 | G7 | A splitter between the top and bottom areas | fixed 45 % in v1 (Task 19) |
 | G8 | Hatched rendering past the end | Vizia CSS has no pattern fill; dimmed in v1 (Task 16) |
-| G9 | A `.wav.part` can be left behind when `finalize()` fails (round 7, pre-existing: `crates/adapters/audio-files/src/wav.rs` takes the writer before the rename, so the error path cannot remove it; `export_mix` is affected as much as region export) | predates this sub-project; needs the writer kept until the rename succeeds |
-| G10 | A panel-level wheel fallback for unconsumed scrolls (round 12: the wheel works over the lanes area only, not literally "anywhere") | needs a target allow-list so a wheel over the region strip's controls never scrolls the timeline |
-| G11 | Space plays with a modal screen open (round 13: `action_for` only consults `model.text_focus`, not `Signals.screen`, so the scrim swallows clicks but not chords) | needs a window-level guard (e.g. the Root's key arm asking `signals.screen == Screen::None`) plus a test through `rooted()` |
+| G9 | A `.wav.part` can be left behind when `finalize()` fails (round 7, pre-existing: `crates/adapters/audio-files/src/wav.rs` takes the writer before the rename, so the error path cannot remove it; `export_mix` is affected as much as region export) | **Fixed** in the G9/G10/G11 follow-up: the error path now removes the `.part` file, pinned by `a_failed_publish_removes_the_part_file` |
+| G10 | A panel-level wheel fallback for unconsumed scrolls (round 12: the wheel works over the lanes area only, not literally "anywhere") | **Fixed** in the G9/G10/G11 follow-up: `EditorPanel` catches bubbled wheels over the ruler/region bar/header/blank space and emits the same `EditorMsg::Wheel`; `RegionStrip` swallows its own unconsumed wheels so the region strip's controls never scroll the timeline; pinned by two harness tests |
+| G11 | Space plays with a modal screen open (round 13: `action_for` only consults `model.text_focus`, not `Signals.screen`, so the scrim swallows clicks but not chords) | **Fixed** in the G9/G10/G11 follow-up: the Root's key arm now asks `signals.screen == Screen::None` before mapping any chord, and `chords_are_suspended_while_a_modal_screen_is_open` pins it |
 
 The reviewers appended no follow-ups of their own — the restart interrupted them before
 their reports — and the re-verification pass (findings W-A1…W-D2 above) added none: G9–G11

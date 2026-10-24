@@ -1225,6 +1225,7 @@ impl Model for Root {
 
         event.map(|window_event: &WindowEvent, meta| {
             if let WindowEvent::KeyDown(code, _) = window_event
+                && self.signals.screen.get() == Screen::None
                 && let Some(action) = self.action_for(*code, modifiers)
             {
                 run_action(&self.ui, &self.signals, action);
@@ -2246,6 +2247,42 @@ mod gui_tests {
         assert!(
             ui.with_model(|model| model.text_focus),
             "the plain Textbox started editing: the shortcuts stand down for it too"
+        );
+    }
+
+    /// **A modal screen open and no field focused must swallow the app's chords**
+    /// (follow-up G11): `action_for` only consults `model.text_focus`, so with a
+    /// settings/export/confirm panel up and no field active a Space press would play
+    /// or pause. The Root's key arm now asks `signals.screen == Screen::None` first.
+    /// `Delete` is used here because its effect is synchronous; `Space` would need the
+    /// audio thread's `Event::Played`, which is not what this guard is about.
+    #[test]
+    fn chords_are_suspended_while_a_modal_screen_is_open() {
+        let root = tempfile::tempdir().unwrap();
+        let mut harness = Harness::new();
+        let ui = a_project_with_two_stems(root.path());
+        let signals = rooted(&mut harness, &ui);
+        let region = a_selected_region(&mut harness, &ui, 0, 12_000);
+        assert_eq!(
+            ui.with_model(|model| model.selected_region),
+            Some(region),
+            "the region is selected so Delete has a target"
+        );
+
+        signals.screen.set(Screen::Settings);
+        harness.send(Entity::root(), WindowEvent::KeyDown(Code::Delete, None));
+        assert_eq!(
+            ui.with_model(|model| model.regions.len()),
+            1,
+            "Delete with a modal screen open must not remove the region"
+        );
+
+        // With the screen closed, Delete removes the selected region as usual.
+        signals.screen.set(Screen::None);
+        harness.send(Entity::root(), WindowEvent::KeyDown(Code::Delete, None));
+        assert!(
+            ui.with_model(|model| model.regions.is_empty()),
+            "Delete with no screen open removes the selected region"
         );
     }
 }
