@@ -14,6 +14,8 @@ hook is **not** needed (a separation never fills a legacy region).
 - Modify: `crates/application/src/job_ports.rs` (`JobKind::SEPARATE`, `JobOutput::StemsSeparated`,
   `SeparatedImport`)
 - Create: `crates/application/src/session/separation.rs` (this task: `apply_separation` only)
+- Modify: `crates/application/src/session/mod.rs` (`mod separation;` — without it the new file is never
+  compiled — and the tests)
 - Modify: `crates/application/src/session/import.rs` (the `finish` arm; `prepared_stem` becomes
   `pub(super)`)
 - Modify: `crates/application/src/lib.rs` (`pub use job_ports::{…, SeparatedImport}`)
@@ -21,84 +23,130 @@ hook is **not** needed (a separation never fills a legacy region).
 **Interfaces:**
 - `struct SeparatedImport { pub kind: StemKind, pub imported: ImportedStem }` — `Debug`, `Clone`, `PartialEq`
 - `JobOutput::StemsSeparated { source: StemId, stems: Vec<SeparatedImport> }`
-- `pub(super) fn apply_separation(&mut self, source: StemId, stems: Vec<SeparatedImport>) -> Result<Vec<Event>, String>`
+- `pub(super) fn apply_separation(&mut self, source: StemId, stems: &[SeparatedImport]) -> Result<Vec<Event>, String>`
 
-- [ ] **Step 1: Write the failing tests** (`session/separation.rs`)
+- [ ] **Step 1: Write the failing tests**
 
-The file is a sibling of `import.rs`, so it sees `pub(super)` items but not the private ones. Its test
-module uses the same fixtures as `import.rs`'s tests (read them first, `import.rs:640`+): a handler
-with one project and a `FakeStemImporter` the test keeps a handle on
-(`Arc<FakeStemImporter>`, `importer.discarded` is Task 5's record).
+They go in `session/mod.rs`'s existing `mod tests` (the module that already owns `with_jobs`,
+`new_project`, `import`, `finish_next`, `run` — read them at `mod.rs:1564` and `:2032`). A separate
+test module in `separation.rs` would have to rebuild all of that, and the plan wants the fixtures read
+once. `apply_separation` is `pub(super)`, so the child module sees it.
+
+Note `Project::stems()` returns a **slice** (`project.rs:389`): `stems().len()`, `stems()[0]`,
+`stems().iter()` — never `.count()`/`.next()`.
 
 ```rust
-#[test]
-fn four_stems_are_one_undo_step() {
-    let (mut handler, importer) = handler_with_source();
-    let source = handler.project().unwrap().stems().next().unwrap().id;
-    let events = handler.apply_separation(source, four("mix")).unwrap();
+use crate::job_ports::{ImportedStem, SeparatedImport};
+use crate::separation_ports::StemKind;
+use infamous_domain::{MAX_STEMS, Project, StemSource};
 
-    assert_eq!(events.iter().filter(|e| matches!(e, Event::StemAdded { .. })).count(), 4);
-    assert_eq!(events.iter().filter(|e| matches!(e, Event::ProjectChanged(_))).count(), 1);
-    // One recorded step is one HistoryChanged (and exactly one ProjectChanged).
-    assert_eq!(events.iter().filter(|e| matches!(e, Event::HistoryChanged { .. })).count(), 1);
-    assert!(events.iter().any(|e| matches!(e, Event::HistoryChanged { can_undo: true, .. })));
-    assert_eq!(handler.project().unwrap().stems().count(), 5);
-    assert!(importer.discarded.borrow().is_empty());
-
-    let names: Vec<String> = handler.project().unwrap().stems().map(|s| s.name.clone()).collect();
-    for kind in StemKind::ALL {
-        assert!(names.iter().any(|n| n == &format!("mix - {kind}")), "{names:?}");
-    }
-}
-
-#[test]
-fn a_short_result_is_refused_with_nothing_added_and_everything_discarded() {
-    let (mut handler, importer) = handler_with_source();
-    let source = handler.project().unwrap().stems().next().unwrap().id;
-    let err = handler.apply_separation(source, three("mix")).unwrap_err();
-    assert!(!err.is_empty());
-    assert_eq!(handler.project().unwrap().stems().count(), 1);
-    assert_eq!(importer.discarded.borrow().len(), 3, "the files it was given are discarded");
-}
-
-#[test]
-fn a_repeated_kind_is_refused() {
-    let (mut handler, importer) = handler_with_source();
-    let source = handler.project().unwrap().stems().next().unwrap().id;
-    let mut four = four("mix");
-    four[3].kind = four[0].kind;
-    assert!(handler.apply_separation(source, four).is_err());
-    assert_eq!(handler.project().unwrap().stems().count(), 1);
-    assert_eq!(importer.discarded.borrow().len(), 4);
-}
-
-#[test]
-fn a_full_project_discards_the_four_files() {
-    let (mut handler, importer) = handler_with_source();
-    let source = handler.project().unwrap().stems().next().unwrap().id;
-    while handler.project().unwrap().stems().count() < MAX_STEMS {
-        // add one more stem directly through the domain type, as the neighbouring tests do
-    }
-    let err = handler.apply_separation(source, four("mix")).unwrap_err();
-    assert!(!err.is_empty());
-    assert_eq!(handler.project().unwrap().stems().count(), MAX_STEMS);
-    assert_eq!(importer.discarded.borrow().len(), 4);
-}
-
-#[test]
-fn the_four_stems_keep_the_source_untouched() {
-    let (mut handler, _importer) = handler_with_source();
-    let source = handler.project().unwrap().stems().next().unwrap().id;
-    let before = handler.project().unwrap().stem(source).cloned();
-    handler.apply_separation(source, four("mix")).unwrap();
-    assert_eq!(handler.project().unwrap().stem(source).cloned(), before);
+/// One separation result: four imports named `<prefix> - <kind>.wav`, in kind order.
+fn separated(prefix: &str) -> Vec<SeparatedImport> {
+    StemKind::ALL
+        .into_iter()
+        .map(|kind| {
+            let name = format!("{prefix} - {}", kind.as_str());
+            SeparatedImport {
+                kind,
+                imported: ImportedStem {
+                    audio_file: format!("audio/{name}.wav"),
+                    content_hash: format!("hash-{name}"),
+                    display_name: name.clone(),
+                    prepared: FakeStemImporter::prepared(&name),
+                },
+            }
+        })
+        .collect()
 }
 ```
 
-`four(prefix)` / `three(prefix)` build `ImportableFour`-style fixtures: four `SeparatedImport`s whose
-`ImportedStem.audio_file` is `"<prefix> - drums.wav"` … and whose `prepared` is
-`FakeStemImporter::prepared(...)`. `importer.discarded: RefCell<Vec<String>>` is Task 5's field (the
-borrow in the tests is a `RefCell` borrow, not a `&`).
+```rust
+/// A handler with one imported stem — the source — and the fake importer in hand.
+fn with_source() -> (SessionHandler<FakeEngine>, FakeJobRunner, FakeStemImporter, StemId) {
+    let (mut h, _, _, runner, importer) = with_jobs();
+    new_project(&mut h);
+    import(&mut h, &["mix"]);
+    finish_next(&mut h, &runner);
+    let source = h.project().unwrap().stems()[0].id;
+    (h, runner, importer, source)
+}
+
+#[test]
+fn four_stems_are_one_undo_step() {
+    let (mut h, _, importer, source) = with_source();
+    let events = h.apply_separation(source, &separated("mix")).unwrap();
+
+    assert_eq!(events.iter().filter(|e| matches!(e, Event::StemAdded { .. })).count(), 4);
+    assert_eq!(events.iter().filter(|e| matches!(e, Event::ProjectChanged(_))).count(), 1);
+    // One recorded step is one HistoryChanged.
+    assert_eq!(events.iter().filter(|e| matches!(e, Event::HistoryChanged { .. })).count(), 1);
+    assert!(events.iter().any(|e| matches!(e, Event::HistoryChanged { can_undo: true, .. })));
+
+    let project = h.project().unwrap();
+    assert_eq!(project.stems().len(), 5);
+    let names: Vec<&str> = project.stems().iter().skip(1).map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["mix - drums", "mix - bass", "mix - vocals", "mix - other"]);
+    assert!(importer.discarded().is_empty(), "a clean result discards nothing");
+}
+
+#[test]
+fn a_duplicated_kind_is_refused_and_all_four_are_discarded() {
+    let (mut h, _, importer, source) = with_source();
+    let mut four = separated("mix");
+    four[3].kind = four[0].kind;
+
+    let err = h.apply_separation(source, &four).unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(h.project().unwrap().stems().len(), 1);
+    assert_eq!(importer.discarded().len(), 4);
+}
+
+#[test]
+fn a_full_project_refuses_the_fourth_and_discards_what_it_took() {
+    // 64 stems: two more fit, the third add is refused, so this is the partial-add rollback.
+    let mut project = Project::new(ProjectName::new("Song").unwrap(), SampleRate(48_000));
+    for number in 0..MAX_STEMS - 2 {
+        project
+            .add_stem(format!("stem{number}"), StemSource { audio_file: None, content_hash: None })
+            .unwrap();
+    }
+    let source = project.stems()[0].id;
+    let (mut h, _, repo, _, importer) = with_jobs();
+    repo.will_open(OpenedProject {
+        project,
+        path: PathBuf::from("/music/Song.infamous"),
+        read_only: false,
+        autosave_newer: false,
+    });
+    run(&mut h, Command::OpenProject { path: PathBuf::from("/music/Song.infamous"), read_only: false })
+        .unwrap();
+
+    let err = h.apply_separation(source, &separated("mix")).unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(h.project().unwrap().stems().len(), MAX_STEMS - 2);
+    assert_eq!(importer.discarded().len(), 4);
+}
+
+#[test]
+fn a_separation_without_a_project_discards_everything() {
+    let (mut h, _, _, _, importer) = with_jobs();
+    let err = h.apply_separation(StemId(1), &separated("mix")).unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(importer.discarded().len(), 4);
+}
+
+#[test]
+fn the_source_stem_is_untouched() {
+    let (mut h, _, _, source) = with_source();
+    let before = h.project().unwrap().stems()[0].clone();
+    h.apply_separation(source, &separated("mix")).unwrap();
+    assert_eq!(h.project().unwrap().stems()[0], before);
+}
+```
+
+`with_jobs` returns the repository as its third element. The full-project test needs
+`FakeProjectRepository::will_open`, `OpenedProject`, `Command::OpenProject` and `run` (all already
+imported or defined in that module's tests). `MAX_STEMS` is `infamous_domain::MAX_STEMS` (64).
 
 - [ ] **Step 2: Run them to see them fail** — `cargo test -p infamous-application apply_separation`; FAIL to compile.
 
@@ -120,7 +168,7 @@ pub struct SeparatedImport {
 pub const SEPARATE: JobKind = JobKind("separate-stem");
 
 // in JobOutput:
-/// Four separated stems, in `StemKind` order, all imported.
+/// Four separated stems, all imported (the order is the helper's; Task 11 sorts it by kind).
 StemsSeparated { source: StemId, stems: Vec<SeparatedImport> },
 ```
 
@@ -129,18 +177,17 @@ StemsSeparated { source: StemId, stems: Vec<SeparatedImport> },
 ```rust
 //! Stem separation: applying the result (this task) and the job that produces it (Task 13).
 
-use std::path::Path;
-
 use infamous_domain::{StemId, StemSource};
 
 use super::import::prepared_stem;   // `pub(super)` from this task
 use super::SessionHandler;
+use crate::engine_ports::AudioEngine;
 use crate::error::AppError;
 use crate::event::Event;
 use crate::job_ports::SeparatedImport;
 use crate::separation_ports::StemKind;
 
-impl SessionHandler {
+impl<E: AudioEngine> SessionHandler<E> {
     /// Adds the four separated stems in **one** edit. `Err` is the message for `Event::JobFailed`,
     /// and every file the stems brought is discarded: the project is unchanged.
     pub(super) fn apply_separation(
@@ -155,7 +202,11 @@ impl SessionHandler {
             return Err("the separation helper sent an unexpected set of stems".to_owned());
         }
         let before = self.snapshot();
-        let mut next = self.project.clone().ok_or_else(|| AppError::NoProject.to_string())?;
+        // No project is a refusal like any other: the files the job brought go too.
+        let Some(mut next) = self.project.clone() else {
+            self.discard_separated(stems);
+            return Err(AppError::NoProject.to_string());
+        };
         let mut added = Vec::with_capacity(4);
         for SeparatedImport { imported, .. } in stems {
             let stem = match next.add_stem(

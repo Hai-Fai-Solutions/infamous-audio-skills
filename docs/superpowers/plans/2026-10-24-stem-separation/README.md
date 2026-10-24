@@ -52,7 +52,7 @@ blocks the tasks of its round that do not touch the GPU or the weights.
 | 12 | `application`: the result type, `apply_separation`, one undo step | [task-12](task-12-apply-separation.md) |
 | 13 | `application`: the command, the job, atomic discard, cleanup | [task-13](task-13-separation-job.md) |
 | 14 | Desktop: cache dir, helper resolution, wiring | [task-14](task-14-desktop-wiring.md) |
-| 15 | Desktop: separation view, `separation_choice`, pump refresh, `has_audio` | [task-15](task-15-desktop-model.md) |
+| 15 | Desktop: separation view, `separate_command`, pump refresh, `has_audio` | [task-15](task-15-desktop-model.md) |
 | 16 | Desktop: the strip menu, the consent screen, the status line | [task-16](task-16-desktop-ui.md) |
 | 17 | Headless walk, docs, and the review | [task-17](task-17-walk-docs-review.md) |
 

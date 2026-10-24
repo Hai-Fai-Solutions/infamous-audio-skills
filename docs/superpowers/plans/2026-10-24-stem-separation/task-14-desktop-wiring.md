@@ -178,18 +178,49 @@ fn separation_helper(exe_dir: &Path, override_: Option<&Path>) -> PathBuf {
     }
     let name = helper_name("infamous-separate");
     let beside = exe_dir.join(&name);
-    if beside.is_file() { return beside; }
-    exe_dir.parent().map_or(beside, |parent| parent.join(name))
+    if beside.is_file() {
+        return beside;
+    }
+    // `cargo test` runs from `target/debug/deps`, `cargo run` from `target/debug`: the
+    // one-folder-up rule is what makes a dev build find the helper. With neither there,
+    // beside the executable is the answer (the release layout).
+    exe_dir
+        .parent()
+        .map(|parent| parent.join(&name))
+        .filter(|above| above.is_file())
+        .unwrap_or(beside)
 }
 ```
 
-`Parts` gains `separator: Arc<dyn StemSeparator>` and `models: Arc<dyn SeparationModels>`; `build`
-constructs them beside the scan helper (`exe_dir` is already computed):
+`Options` gains one test-only field, the same escape hatch `fake_audio` is:
 
 ```rust
-let models: Arc<dyn SeparationModels> = Arc::new(HttpModelStore::new(paths.models_dir()));
-let separator: Arc<dyn StemSeparator> =
-    Arc::new(SubprocessSeparator::new(separation_helper(&exe_dir, paths.separate_helper.as_deref())));
+/// The separation ports to use instead of the real ones; `None` builds the adapters.
+///
+/// A test hands in the application's fakes: the whole desktop chain then runs without the
+/// 84 MB weights, which no test can fabricate (the store hashes them against a pin). The
+/// process boundary itself is the adapter's own shell-script tests (Tasks 8 and 9).
+pub separation: Option<(Arc<dyn StemSeparator>, Arc<dyn SeparationModels>)>,
+```
+
+Every `Options { … }` literal gains `separation: None` (`lib.rs` included), and
+`tests/headless.rs` gains the one walk of Task 17 that passes `Some(...)`.
+
+`Parts` gains `separator: Arc<dyn StemSeparator>` and `models: Arc<dyn SeparationModels>`; `build`
+fills them from the option when it is there, and otherwise constructs them beside the scan helper
+(`exe_dir` is already computed):
+
+```rust
+let (separator, models) = match options.separation.clone() {
+    Some(ports) => ports,
+    None => (
+        Arc::new(SubprocessSeparator::new(separation_helper(
+            &exe_dir,
+            options.paths.separate_helper.as_deref(),
+        ))) as Arc<dyn StemSeparator>,
+        Arc::new(HttpModelStore::new(options.paths.models_dir())) as Arc<dyn SeparationModels>,
+    ),
+};
 ```
 
 `Runtime` gains both as **non-optional** fields (`pub models`, `pub separator`), filled from `parts`;

@@ -16,7 +16,7 @@ what this task computes.
 - Modify: `apps/desktop/src/model/project.rs` (`StemView.has_audio`; `StripKey.has_audio` is declared
   in the same file)
 - Modify: `apps/desktop/src/pump.rs` (seed in `new`, refresh after a terminal job event)
-- Modify: `apps/desktop/src/flows.rs` (`separation_choice`)
+- Modify: `apps/desktop/src/flows.rs` (`separate_command`)
 - Modify: `apps/desktop/src/ui/mixer.rs`, `ui/region_strip.rs`, `ui/mod.rs` (the `StripKey`/`StemView`
   literals gain `has_audio`; nothing visual changes yet)
 
@@ -24,7 +24,7 @@ what this task computes.
 - `pub struct SeparationView { pub info: ModelInfo, pub status: ModelStatus, pub consent: bool,
   pub models_dir: PathBuf, pub pending: Option<StemId> }` — `Debug, Clone, PartialEq`
 - `pub enum SeparationChoice { Send(Command), Consent }`
-- `pub fn separation_choice(model: &AppModel, stem: StemId) -> SeparationChoice`
+- `pub fn separate_command(model: &AppModel, stem: StemId) -> SeparationChoice`
 - `JobView.status: Option<String>`; `StemView.has_audio: bool`; `StripKey.has_audio: bool`
 
 - [ ] **Step 1: Write the failing tests**
@@ -96,14 +96,14 @@ fn model_with_separation(status: ModelStatus, consent: bool) -> AppModel {
 #[test]
 fn a_missing_unconsented_model_asks_first() {
     let m = model_with_separation(ModelStatus::Missing, false);
-    assert!(matches!(separation_choice(&m, StemId(1)), SeparationChoice::Consent));
+    assert!(matches!(separate_command(&m, StemId(1)), SeparationChoice::Consent));
 }
 
 #[test]
 fn a_missing_model_that_was_consented_to_repairs_without_asking() {
     let m = model_with_separation(ModelStatus::Missing, true);
     let SeparationChoice::Send(Command::SeparateStem { allow_model_download, .. }) =
-        separation_choice(&m, StemId(1)) else { panic!("expected a send") };
+        separate_command(&m, StemId(1)) else { panic!("expected a send") };
     assert!(allow_model_download);
 }
 
@@ -111,19 +111,19 @@ fn a_missing_model_that_was_consented_to_repairs_without_asking() {
 fn a_ready_model_is_verified_even_with_consent() {
     let m = model_with_separation(ModelStatus::Ready, true);
     let SeparationChoice::Send(Command::SeparateStem { allow_model_download, .. }) =
-        separation_choice(&m, StemId(1)) else { panic!("expected a send") };
+        separate_command(&m, StemId(1)) else { panic!("expected a send") };
     assert!(allow_model_download, "a cached file is hashed, not trusted blindly");
 
     let m = model_with_separation(ModelStatus::Ready, false);
     let SeparationChoice::Send(Command::SeparateStem { allow_model_download, .. }) =
-        separation_choice(&m, StemId(1)) else { panic!("expected a send") };
+        separate_command(&m, StemId(1)) else { panic!("expected a send") };
     assert!(!allow_model_download, "no consent, no network — a missing file then fails");
 }
 
 #[test]
 fn a_window_without_a_pump_never_downloads_by_itself() {
     let m = AppModel::new(AppSettings::default());
-    assert!(matches!(separation_choice(&m, StemId(1)), SeparationChoice::Consent));
+    assert!(matches!(separate_command(&m, StemId(1)), SeparationChoice::Consent));
 }
 ```
 
@@ -263,7 +263,7 @@ if events.iter().any(|event| matches!(
 #[derive(Debug, Clone, PartialEq)]
 pub enum SeparationChoice { Send(Command), Consent }
 
-pub fn separation_choice(model: &AppModel, stem: StemId) -> SeparationChoice {
+pub fn separate_command(model: &AppModel, stem: StemId) -> SeparationChoice {
     let Some(view) = model.separation.as_ref() else { return SeparationChoice::Consent };
     if view.status == ModelStatus::Missing && !view.consent {
         return SeparationChoice::Consent;

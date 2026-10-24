@@ -48,8 +48,10 @@ fn discarding_a_missing_file_only_logs() {
 }
 ```
 
-`FakeStemImporter` gains a `discarded: RefCell<Vec<(String, PathBuf)>>` (or whatever the file's
-style is) and a test that a recorded discard is visible to the job tests.
+`FakeStemImporter` gains `discarded: Arc<Mutex<Vec<(String, PathBuf)>>>` and a `discarded()` accessor
+(`Arc<Mutex<_>>`, not `RefCell`: `StemImporter` is held as `Arc<dyn StemImporter>` and must be `Sync`;
+the file's other fakes use the same `locked(...)` helper). A test asserts that a recorded discard is
+visible to the job tests: `importer.discarded()` returns the `(name, audio_dir)` pairs.
 
 - [ ] **Step 2: Run them to see them fail** — `cargo test -p infamous-adapter-audio-files discard`; FAIL to compile (no method).
 

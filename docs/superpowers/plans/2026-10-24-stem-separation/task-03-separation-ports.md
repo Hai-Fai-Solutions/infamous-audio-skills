@@ -66,6 +66,7 @@ mod tests {
                    "Separation needs a GPU with Vulkan or Metal");
         assert_eq!(SeparationError::BadSource { message: "4 channels".into() }.to_string(),
                    "This file cannot be separated: 4 channels");
+        assert_eq!(SeparationError::NoAudio.to_string(), "This stem has no audio file");
         assert_eq!(SeparationError::HelperCrashed { exit: None, signal: Some(11), stderr: String::new() }.to_string(),
                    "The separation helper stopped unexpectedly (signal 11)");
         assert_eq!(SeparationError::HelperCrashed { exit: Some(2), signal: None, stderr: String::new() }.to_string(),
@@ -205,6 +206,8 @@ pub enum SeparationError {
     NoGpu { message: String },
     #[error("This file cannot be separated: {message}")]
     BadSource { message: String },
+    #[error("This stem has no audio file")]
+    NoAudio,
     #[error("{}", crash_text(.exit, .signal))]
     HelperCrashed { exit: Option<i32>, signal: Option<i32>, stderr: String },
     #[error("The separation helper failed: {message}")]
@@ -254,29 +257,39 @@ pub use separation_ports::{
 them:
 
 ```rust
-/// A separator that answers with a scripted result and records whether it was asked.
+/// A separator that runs the closure a test gives it (writing the four files it reports)
+/// and records whether it was asked. The closure form, not a fixed outcome, because the
+/// real helper writes into `request.out_dir` and Task 13's job checks those paths.
 pub struct FakeStemSeparator {
     calls: AtomicUsize,
-    outcome: Mutex<VecDeque<Result<Vec<SeparatedStem>, SeparationError>>>,
-    /// Runs inside `separate` before it answers: a test cancels or fails from here.
-    during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    run: Box<dyn Fn(&SeparationRequest) -> Result<Vec<SeparatedStem>, SeparationError>
+        + Send + Sync>,
+    /// Runs inside `separate` before the closure: a test cancels the job's own token from
+    /// here, which is the only way the runner sees a cancellation.
+    during: Mutex<Option<Box<dyn FnOnce(&CancelToken) + Send>>>,
 }
 
 impl FakeStemSeparator {
-    pub fn new(outcome: Result<Vec<SeparatedStem>, SeparationError>) -> Self { /* one outcome */ }
+    /// A separator that answers from `run`.
+    pub fn new(run: impl Fn(&SeparationRequest) -> Result<Vec<SeparatedStem>, SeparationError>
+        + Send + Sync + 'static) -> Self
+    {
+        Self { calls: AtomicUsize::new(0), run: Box::new(run), during: Mutex::new(None) }
+    }
     pub fn calls(&self) -> usize { self.calls.load(Ordering::SeqCst) }
-    pub fn during(&self, run: impl FnOnce() + Send + 'static) { *self.during.lock().unwrap() = Some(Box::new(run)); }
+    pub fn during(&self, run: impl FnOnce(&CancelToken) + Send + 'static) {
+        *self.during.lock().unwrap() = Some(Box::new(run));
+    }
 }
 
 impl StemSeparator for FakeStemSeparator {
-    fn separate(&self, _request: &SeparationRequest, _cancel: &CancelToken,
+    fn separate(&self, request: &SeparationRequest, cancel: &CancelToken,
                 progress: &mut dyn FnMut(f32), _status: &mut dyn FnMut(&str))
         -> Result<Vec<SeparatedStem>, SeparationError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        if let Some(run) = self.during.lock().unwrap().take() { run(); }
+        if let Some(run) = self.during.lock().unwrap().take() { run(cancel); }
         progress(1.0);
-        self.outcome.lock().unwrap().pop_front()
-            .unwrap_or(Err(SeparationError::Protocol { message: "no outcome left".into() }))
+        (self.run)(request)
     }
 }
 
@@ -293,7 +306,7 @@ pub struct FakeSeparationModels {
 }
 
 impl FakeSeparationModels {
-    pub fn ready(dir: &Path) -> Self { /* status Ready, consent true, path dir.join("w.safetensors") */ }
+    pub fn ready(dir: &Path) -> Self { /* status Ready, consent true, path dir.join("w.safetensors"); the file need not exist */ }
     pub fn missing(dir: &Path) -> Self { /* status Missing, consent false */ }
     pub fn ensured(&self) -> usize { self.ensured.load(Ordering::SeqCst) }
 }
