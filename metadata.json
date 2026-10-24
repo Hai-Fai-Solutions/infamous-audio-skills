@@ -1,0 +1,34 @@
+{
+  "cli_version": "0.11.5",
+  "checkpoint_id": "01M5PVEVBFP7FQ63TCK14JRP30",
+  "strategy": "manual-commit",
+  "branch": "design/stem-separation",
+  "checkpoints_count": 2,
+  "files_touched": [
+    "docs/superpowers/plans/2026-10-24-stem-separation/README.md",
+    "docs/superpowers/plans/2026-10-24-stem-separation/task-03-separation-ports.md",
+    "docs/superpowers/plans/2026-10-24-stem-separation/task-05-importer-discard.md",
+    "docs/superpowers/plans/2026-10-24-stem-separation/task-12-apply-separation.md",
+    "docs/superpowers/plans/2026-10-24-stem-separation/task-13-separation-job.md",
+    "docs/superpowers/plans/2026-10-24-stem-separation/task-14-desktop-wiring.md",
+    "docs/superpowers/plans/2026-10-24-stem-separation/task-15-desktop-model.md",
+    "docs/superpowers/plans/2026-10-24-stem-separation/task-16-desktop-ui.md",
+    "docs/superpowers/plans/2026-10-24-stem-separation/task-17-walk-docs-review.md"
+  ],
+  "sessions": [
+    {
+      "metadata": "/0/metadata.json",
+      "transcript": "/0/full.jsonl",
+      "compact_transcript": "/0/transcript.jsonl",
+      "content_hash": "/0/content_hash.txt",
+      "prompt": "/0/prompt.txt"
+    }
+  ],
+  "token_usage": {
+    "input_tokens": 0,
+    "cache_creation_tokens": 0,
+    "cache_read_tokens": 0,
+    "output_tokens": 0,
+    "api_call_count": 0
+  }
+}
