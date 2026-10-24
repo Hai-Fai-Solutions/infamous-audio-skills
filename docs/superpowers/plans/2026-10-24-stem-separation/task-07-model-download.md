@@ -2,7 +2,7 @@
 
 > Task 7 of the stem separation plan. Read [`shared-constraints.md`](shared-constraints.md) first.
 >
-> **Depends on:** 6 · **Can run in parallel with:** 9, 10 · **Shared files:** none
+> **Depends on:** 6 · **Can run in parallel with:** 8, 10 · **Shared files:** none
 
 Spec section 5, the whole `ensure` contract: hashing on every run, quarantine of a corrupt file,
 `allow_download` gating the network, a per-process `.part`, a size guard, a transfer deadline, an

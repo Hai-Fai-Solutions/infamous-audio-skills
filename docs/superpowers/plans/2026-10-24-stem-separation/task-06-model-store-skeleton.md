@@ -2,7 +2,7 @@
 
 > Task 6 of the stem separation plan. Read [`shared-constraints.md`](shared-constraints.md) first.
 >
-> **Depends on:** 0, 1 · **Can run in parallel with:** 2, 8 · **Shared files:** root `Cargo.toml`, `deny.toml`
+> **Depends on:** 0, 1 · **Can run in parallel with:** 5 · **Shared files:** root `Cargo.toml`, `deny.toml`
 
 Spec sections 5 and 2. A new adapter crate holding **both** ports, with no GPU code and no HTTP in
 this task: the constants come verbatim from Task 1's manifest, and `status`/`consent` are file
@@ -11,7 +11,6 @@ existence checks so the UI can ask on its own thread.
 **Files:**
 - Create: `crates/adapters/separation/Cargo.toml`, `src/lib.rs`, `src/models.rs`, `src/store.rs`
 - Modify: root `Cargo.toml` (`members`, `default-members`), `deny.toml` (`allow-git`)
-- Modify: `crates/xtask`'s arch tables (the new adapter depends on `application` only)
 
 **Interfaces:**
 - `pub struct HttpModelStore { … }`; `HttpModelStore::new(models_dir: PathBuf) -> Self`
@@ -48,8 +47,8 @@ Add `"crates/adapters/separation"` to `members` **and** `default-members`. In `d
 allow-git = ["https://github.com/nikhilunni/demucs-rs"]
 ```
 
-(Task 10 adds the helper; this entry is for the whole workspace.) Update `xtask`'s crate table:
-`infamous-adapter-separation → [infamous-application]`. `cargo deny check` must pass.
+(Task 10 adds the helper; this entry is for the whole workspace.) `cargo xtask arch-check` needs no
+edit: the layer comes from the folder (`xtask/src/arch.rs:64`). `cargo deny check` must pass.
 
 - [ ] **Step 2: Write the failing tests** (`store.rs`):
 
@@ -195,6 +194,6 @@ Task 6 does not wire the store into the app, so nothing can call it.
 - [ ] **Step 6: Commit**
 
 ```bash
-git add Cargo.toml deny.toml crates/adapters/separation crates/xtask
+git add Cargo.toml deny.toml crates/adapters/separation
 git commit -m "feat(separation): the model store crate, pinned weights and consent marker"
 ```

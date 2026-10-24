@@ -2,9 +2,8 @@
 
 > Task 5 of the stem separation plan. Read [`shared-constraints.md`](shared-constraints.md) first.
 >
-> **Depends on:** 3 (only for the plan's ordering — the change itself needs nothing) ·
-> **Can run in parallel with:** 1, 3, 4 · **Shared files:** **A** (`job_ports.rs`, `fakes.rs`),
-> `adapters/audio-files/src/importer.rs`
+> **Depends on:** 3 (they share `fakes.rs`; Task 3 lands first) · **Can run in parallel with:** 6 ·
+> **Shared files:** **A** (`job_ports.rs`, `fakes.rs`), `adapters/audio-files/src/importer.rs`
 
 Spec section 3, "Atomicity". A separation imports four files; if the third fails, the first two must
 go. `StemImporter` has no removal today and `MixExporter::discard` is the pattern to mirror. The
@@ -27,7 +26,7 @@ fn discard_removes_a_file_it_wrote() {
     let dir = tempdir().unwrap();
     let file = dir.path().join("mix - drums.wav");
     std::fs::write(&file, b"x").unwrap();
-    importer().discard("mix - drums.wav", dir.path());
+    FileStemImporter::new().discard("mix - drums.wav", dir.path());
     assert!(!file.exists());
 }
 
@@ -37,7 +36,7 @@ fn discard_refuses_anything_that_is_not_a_bare_name() {
     let outside = dir.path().parent().unwrap().join("outside.wav");
     std::fs::write(&outside, b"x").unwrap();
     for name in ["../outside.wav", "a/b.wav", "a\\b.wav", ".", "..", "", "/etc/passwd"] {
-        importer().discard(name, dir.path());
+        FileStemImporter::new().discard(name, dir.path());
     }
     assert!(outside.exists(), "a traversal name must not delete outside audio/");
 }
@@ -45,7 +44,7 @@ fn discard_refuses_anything_that_is_not_a_bare_name() {
 #[test]
 fn discarding_a_missing_file_only_logs() {
     let dir = tempdir().unwrap();
-    importer().discard("gone.wav", dir.path());   // must not panic
+    FileStemImporter::new().discard("gone.wav", dir.path());   // must not panic
 }
 ```
 

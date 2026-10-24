@@ -2,7 +2,7 @@
 
 > Task 12 of the stem separation plan. Read [`shared-constraints.md`](shared-constraints.md) first.
 >
-> **Depends on:** 3, 4, 5 · **Can run in parallel with:** 11 · **Shared files:** **A** (`job_ports.rs`,
+> **Depends on:** 3, 4, 5 · **Can run in parallel with:** 9, 11 · **Shared files:** **A** (`job_ports.rs`,
 > `import.rs`, `session/mod.rs`, `lib.rs`)
 
 Spec section 3, the second half: a `JobOutput` that survives the job boundary with its kinds, and the

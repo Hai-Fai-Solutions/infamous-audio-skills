@@ -2,7 +2,7 @@
 
 > Task 10 of the stem separation plan. Read [`shared-constraints.md`](shared-constraints.md) first.
 >
-> **Depends on:** 2 · **Can run in parallel with:** 7, 9 · **Shared files:** `apps/separate/*`
+> **Depends on:** 2 · **Can run in parallel with:** 7, 8 · **Shared files:** `apps/separate/*`
 
 Spec section 4, everything **before** the model loads: the argument surface, the probe (format,
 channels, duration — refused before decoding), the protocol emitter and `--version`. The spike's

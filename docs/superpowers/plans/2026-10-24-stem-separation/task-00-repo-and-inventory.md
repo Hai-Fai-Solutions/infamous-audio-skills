@@ -22,8 +22,9 @@ mise run rs-check
 cargo deny check
 ```
 
-Expected: a clean tree on `feat/stem-separation` (or `design/rust-rewrite` if 6a/6b are not merged
-yet — record which), and `rs-check` green. Note the commit hash: every task's "the code disagrees"
+Expected: a clean tree on **this task's own branch** `feat/stem-separation-task-00` (cut from
+`feat/stem-separation`, which already carries this plan — see the README's protocol), and `rs-check`
+green. Note the commit hash: every task's "the code disagrees"
 correction is relative to it. If `rs-check` is already red, stop and report — do not start from a
 red baseline.
 
@@ -51,7 +52,7 @@ facts, not prose:
 Baseline: `feat/stem-separation` at <hash>, `rs-check` green.
 
 ## Application seams
-- `JobKind`, the existing variants, and `JobKind::new`/`JobKind(&'static str)` — `job_ports.rs:<line>`
+- `JobKind` (a `JobKind(pub &'static str)` tuple struct), its constants — `job_ports.rs:<line>`
 - `JobOutput` variants and its derives — `job_ports.rs:<line>`
 - `JobEvent` variants; `JobContext` fields and `new` — `job_ports.rs:<line>`
 - `JobSpec` fields; `start()` / `start_for()` signatures — `<file>:<line>`
@@ -68,28 +69,21 @@ Baseline: `feat/stem-separation` at <hash>, `rs-check` green.
 - `FakeJobRunner`'s event sink type; how a fake job is submitted in tests — `fakes.rs:<line>`
 
 ## Desktop seams
-- `Paths` fields and `for_os`/`under`/`sandboxed`/`none`; `XdgDirs` — `apps/desktop/src/paths.rs`
-- `Options` fields and `to_bootstrap` — `options.rs`; the `--data-dir` path — `lib.rs`
-- `bootstrap::{build, assemble, Parts, Runtime}`; `scan_helper` and `bundled_dir` — `bootstrap.rs`
-- `Pump::{new, tick, drain_jobs}`; `AppModel::apply` and its exhaustive arms — `pump.rs`, `model/mod.rs`
-- `JobView` fields; where the job row's text is formatted — `model/mod.rs:<line>`, `ui/mod.rs:<line>`
-- `AppModel` construction sites (count them) — `model/mod.rs:<line>`
-- `StemView`, `StripKey` and **every** construction literal — `model/project.rs`, `model/mod.rs`,
-  `ui/mixer.rs`, `ui/region_strip.rs`
-- `UiAction` (which file?), `run_action`'s arms, `Screen`, `Signals`, `Ui::{with_model, dialogs,
-  select_stem, send}`, `PopupEvent` usage in `ui/toolbar.rs` — `shortcuts.rs`, `ui/{mod,state}.rs`
-- The mixer strip's popup/`M ▾` implementation — `ui/mixer.rs:<line>`
+
+Not here: Task 14 is the first task that touches them and opens with its own inventory step. A task
+file plus the inventory it needs is what the worker holds.
 
 ## Jobs adapter
 - `JobContext::new` and where the events are sent — `adapters/jobs/src/runner.rs:<line>`
 - The runner tests' `terminal()` helper — `runner.rs:<line>`
 
 ## External
-- `demucs-core` commit hash, its `Cargo.toml` (features, burn version), `Demucs::from_bytes`,
-  `separate_with_listener`, the listener trait, `StemId::as_str`, `num_chunks`, `warmup`,
-  `ModelOptions`' four-stem variant, the device type — from the checkout Task 1 makes
 - `ureq` version and its rustls feature; `sha2` (is it already a workspace dep?); `serde_json`;
   `symphonia` feature list used by `audio-files`; `hound`
+- `demucs-core`'s API: **Task 1 appends its own section** after the checkout (this task runs before
+  the clone exists) — `Demucs::from_bytes`, `separate_with_listener`, the listener trait,
+  `StemId::as_str`, `num_chunks`, `warmup`, `ModelOptions`' four-stem variant, the device type, and
+  its Burn pin.
 - `xtask arch-check`'s crate tables
 
 ## Workspace

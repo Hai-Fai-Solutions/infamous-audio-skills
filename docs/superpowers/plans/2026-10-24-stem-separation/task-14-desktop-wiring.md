@@ -10,6 +10,16 @@ bundled helper is looked for (the same rule as the scan helper), and the one pla
 are constructed. Nothing here decides anything about separation — it only hands the ports to the
 session and exposes the store to the window.
 
+- [ ] **Step 0: Ten minutes with the desktop seams** (read only, no edits)
+
+`paths.rs`: `Paths` fields, `for_os`/`under`/`sandboxed`, `XdgDirs`. `options.rs`: `Cli::to_bootstrap`
+and the `--data-dir` branch. `bootstrap.rs`: `Runtime`, `Parts`, `build`, `assemble`, `scan_helper`,
+`helper_file_name`, `bundled_dir`, and where `exe_dir` comes from. `pump.rs`: `Pump::{new, tick,
+drain_jobs}`, and how `Runtime` is reached from the pump. `model/mod.rs`: `AppModel::new`, every
+`AppModel { … }` literal, `JobView`, the `apply` arms for `JobStarted`/`JobProgress`/`JobFinished`.
+`ui/mod.rs`: the heartbeat that writes `Signals` and the jobs line. If a name below differs from the
+code, fix **this task file** in the same commit and say so.
+
 **Files:**
 - Modify: `apps/desktop/src/paths.rs` (`XdgDirs::cache`, `Paths::cache_dir`, `models_dir()`)
 - Modify: `apps/desktop/src/paths.rs` tests (every `Paths { … }` literal gains the field)

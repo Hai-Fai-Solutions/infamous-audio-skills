@@ -2,7 +2,7 @@
 
 > Task 3 of the stem separation plan. Read [`shared-constraints.md`](shared-constraints.md) first.
 >
-> **Depends on:** 0 · **Can run in parallel with:** 1, 4, 5 · **Shared files:** `application/src/lib.rs`
+> **Depends on:** 0 · **Can run in parallel with:** 1 · **Shared files:** `application/src/lib.rs`
 
 Spec section 2. Pure types and two ports, no I/O, no other file touched except the re-export. The
 error `Display` strings **are** the user-facing messages of spec section 7 — they are tested here so
@@ -10,7 +10,13 @@ no later task invents its own wording.
 
 **Files:**
 - Create: `crates/application/src/separation_ports.rs`
-- Modify: `crates/application/src/lib.rs` (module + re-exports)
+- Modify: `crates/application/src/lib.rs` (`pub mod separation_ports;` + `pub use separation_ports::{…}`)
+- Modify: `crates/application/src/error.rs` (`AppError::Separation`)
+- Modify: `crates/application/src/fakes.rs` (`FakeStemSeparator`, `FakeSeparationModels`)
+
+`fakes.rs` is in this task because Task 13's tests need both fakes; `error.rs` because the command
+(Section 7, "Command errors") refuses with `AppError::Separation(SeparationError)` — the same shape
+as `AppError::Port` but typed.
 
 **Interfaces:**
 - `pub const HELPER_PROTOCOL: u32 = 1;`
@@ -88,7 +94,7 @@ mod tests {
 
 use std::path::PathBuf;
 
-use crate::job_ports::CancelToken;
+use crate::source_ports::CancelToken;   // `job_ports` imports it from there too
 
 /// The helper's protocol version. The binary, the adapter and the tests share it.
 pub const HELPER_PROTOCOL: u32 = 1;
@@ -193,13 +199,13 @@ pub enum SeparationError {
     HelperMissing,
     #[error("The separation helper is out of date; reinstall the app")]
     HelperOutdated { found: u32, expected: u32 },
-    #[error("This mix is {actual}; separation is limited to {limit}", limit = mmss(*limit_s), actual = mmss(*actual_s))]
+    #[error("This mix is {}; separation is limited to {}", mmss(.actual_s), mmss(.limit_s))]
     SourceTooLong { limit_s: u64, actual_s: u64 },
     #[error("Separation needs a GPU with Vulkan or Metal")]
     NoGpu { message: String },
     #[error("This file cannot be separated: {message}")]
     BadSource { message: String },
-    #[error("{}", crash_text(exit, signal))]
+    #[error("{}", crash_text(.exit, .signal))]
     HelperCrashed { exit: Option<i32>, signal: Option<i32>, stderr: String },
     #[error("The separation helper failed: {message}")]
     HelperFailed { message: String },
@@ -212,7 +218,7 @@ pub enum SeparationError {
     Cancelled,
 }
 
-fn crash_text(exit: &Option<i32>, signal: &Option<i32>) -> String {
+fn crash_text(exit: Option<i32>, signal: Option<i32>) -> String {
     match (signal, exit) {
         (Some(s), _) => format!("The separation helper stopped unexpectedly (signal {s})"),
         (None, Some(e)) => format!("The separation helper stopped unexpectedly (exit {e})"),
@@ -226,7 +232,76 @@ pub fn mmss(seconds: u64) -> String {
 }
 ```
 
-- [ ] **Step 4: Run the tests** — `cargo test -p infamous-application separation_ports`; expect PASS. Then `cargo xtask arch-check` (the module adds no dependency).
+`error.rs`:
+
+```rust
+/// A separation was refused before it became a job (the cap, `Busy`, no project, read-only).
+#[error("{0}")]
+Separation(SeparationError),
+```
+
+`lib.rs`:
+
+```rust
+pub mod separation_ports;
+pub use separation_ports::{
+    HELPER_PROTOCOL, MAX_SEPARATION_SECONDS, ModelInfo, ModelRef, ModelStatus, SeparatedStem,
+    SeparationError, SeparationModels, SeparationRequest, StemKind, StemSeparator,
+};
+```
+
+`fakes.rs` — two fakes with the ports' whole surface, because Task 13's tests drive the job through
+them:
+
+```rust
+/// A separator that answers with a scripted result and records whether it was asked.
+pub struct FakeStemSeparator {
+    calls: AtomicUsize,
+    outcome: Mutex<VecDeque<Result<Vec<SeparatedStem>, SeparationError>>>,
+    /// Runs inside `separate` before it answers: a test cancels or fails from here.
+    during: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl FakeStemSeparator {
+    pub fn new(outcome: Result<Vec<SeparatedStem>, SeparationError>) -> Self { /* one outcome */ }
+    pub fn calls(&self) -> usize { self.calls.load(Ordering::SeqCst) }
+    pub fn during(&self, run: impl FnOnce() + Send + 'static) { *self.during.lock().unwrap() = Some(Box::new(run)); }
+}
+
+impl StemSeparator for FakeStemSeparator {
+    fn separate(&self, _request: &SeparationRequest, _cancel: &CancelToken,
+                progress: &mut dyn FnMut(f32), _status: &mut dyn FnMut(&str))
+        -> Result<Vec<SeparatedStem>, SeparationError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(run) = self.during.lock().unwrap().take() { run(); }
+        progress(1.0);
+        self.outcome.lock().unwrap().pop_front()
+            .unwrap_or(Err(SeparationError::Protocol { message: "no outcome left".into() }))
+    }
+}
+
+/// A store that answers from fields and records the consent it was asked with.
+pub struct FakeSeparationModels {
+    pub info: ModelInfo,
+    status: Cell<ModelStatus>,
+    consent: Cell<bool>,
+    ensured: AtomicUsize,
+    /// The `allow_download` of every `ensure` call.
+    pub allowed: RefCell<Vec<bool>>,
+    path: PathBuf,
+}
+
+impl FakeSeparationModels {
+    pub fn ready(dir: &Path) -> Self { /* status Ready, consent true, path dir.join("w.safetensors") */ }
+    pub fn missing(dir: &Path) -> Self { /* status Missing, consent false */ }
+    pub fn ensured(&self) -> usize { self.ensured.load(Ordering::SeqCst) }
+}
+
+impl SeparationModels for FakeSeparationModels { /* info/status/consent_given, and ensure records
+    `allow_download` in `allowed`, bumps `ensured`, and returns `path` or ModelMissing */ }
+```
+
+- [ ] **Step 4: Run the tests** — `cargo test -p infamous-application separation_ports`; expect PASS. Then `cargo xtask arch-check` (no new dependency) and `cargo test -p infamous-application` (the new `AppError` variant needs no match arm: it is not matched exhaustively anywhere).
 
 - [ ] **Step 5: Commit**
 

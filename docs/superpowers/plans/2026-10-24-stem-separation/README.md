@@ -62,7 +62,7 @@ blocks the tasks of its round that do not touch the GPU or the weights.
 |---|---|---|---|
 | 0 | – | docs | – |
 | 1 | 0 | docs, a release asset | – |
-| 2 | 1 | `apps/separate` (new), docs | root `Cargo.toml` |
+| 2 | 1 | `apps/separate` (new), `mise.toml`, docs | root `Cargo.toml` |
 | 3 | 0 | application | `application/src/lib.rs` |
 | 4 | 0 | application, jobs | **A** (`job_ports.rs`, `event.rs`, `fakes.rs`, `import.rs`), `jobs/src/runner.rs` |
 | 5 | 3 | application, audio-files | **A** (`job_ports.rs`, `fakes.rs`), `audio-files/src/importer.rs` |
@@ -82,20 +82,26 @@ blocks the tasks of its round that do not touch the GPU or the weights.
 | Round | Tasks | Notes |
 |---|---|---|
 | 1 | 0 | |
-| 2 | 1 ∥ 3 ∥ 4 ∥ 5 | the weights gate runs beside the pure application work |
-| 3 | 2 ∥ 6 ∥ 8 | 2 needs 1; 6 needs 1's manifest; 8 needs 3 |
-| 4 | 7 ∥ 9 ∥ 10 | |
-| 5 | 11 ∥ 12 | |
-| 6 | 13 ∥ 14 | application / desktop |
-| 7 | 15 | |
-| 8 | 16 | |
-| 9 | 17 | |
+| 2 | 1 ∥ 3 | the weights gate runs beside the first pure application work |
+| 3 | 2 ∥ 4 | root `Cargo.toml` + `mise.toml` vs the jobs/application seams |
+| 4 | 5 ∥ 6 | 5 needs 3 (`fakes.rs`); 6 needs 1's manifest |
+| 5 | 7 ∥ 8 ∥ 10 | store download / helper subprocess / the helper's CLI |
+| 6 | 9 ∥ 11 ∥ 12 | helper failures / inference / the result type |
+| 7 | 13 ∥ 14 | the job / the composition root |
+| 8 | 15 | |
+| 9 | 16 | |
+| 10 | 17 | |
+
+No two tasks in a round edit the same file. Tasks 4 and 5 both touch `job_ports.rs`/`fakes.rs`, so
+they are in different rounds; Tasks 2 and 6 both touch the root `Cargo.toml`, likewise.
 
 **Protocol:** as sub-project 5 (`../2026-10-20-waveform-editor/README.md`) and 6b, with the integration
-branch **`feat/stem-separation`** (from `design/rust-rewrite` after 6a and 6b are merged), worktrees
-`../infamous-audio-skills-wt/ss-NN` on `feat/stem-separation-task-NN`, the orchestrator alone merging
-and writing `LEDGER.md`, a fresh reviewer per round, and a second look at the seams after rounds 6
-(application ↔ desktop) and 8 (model ↔ UI). The worker and orchestrator prompts of sub-project 5
+branch **`feat/stem-separation`**, worktrees `../infamous-audio-skills-wt/ss-NN` on
+`feat/stem-separation-task-NN`, the orchestrator alone merging and writing `LEDGER.md`, a fresh
+reviewer per round, and a second look at the seams after round 7 (application ↔ desktop) and round 9
+(model ↔ UI). **First act:** this plan and its spec live on `design/stem-separation`; merge that
+branch into `feat/stem-separation` (built from `design/rust-rewrite` after 6a and 6b land) *before*
+dispatching Task 0, or the task branches will not contain the plan. The worker and orchestrator prompts of sub-project 5
 apply with the names replaced ("sub-project 8 (stem separation)", this plan's path,
 `feat/stem-separation`, and "Tasks 2, 8, 10–16 may also read api-inventory.md").
 
@@ -104,4 +110,5 @@ apply with the names replaced ("sub-project 8 (stem separation)", this plan's pa
 **Before Task 0:** confirm `design/rust-rewrite` contains 6a and 6b, or note that this plan only
 touches `crates/application/src/{command,event,job_ports,lib}.rs` and the desktop hot spots — the
 two new crates are conflict-free, so it can start on the current `design/rust-rewrite` and land
-after them.
+after them. Either way, the merge of `design/stem-separation` into `feat/stem-separation` comes
+first.

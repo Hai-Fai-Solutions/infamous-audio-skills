@@ -2,7 +2,7 @@
 
 > Task 9 of the stem separation plan. Read [`shared-constraints.md`](shared-constraints.md) first.
 >
-> **Depends on:** 8 · **Can run in parallel with:** 7, 10 · **Shared files:** none
+> **Depends on:** 8 · **Can run in parallel with:** 11, 12 · **Shared files:** none
 
 Spec sections 4 and 7. Every way the child can misbehave becomes one of the typed errors, and the
 watchdog becomes two deadlines. This is the task that makes review focus 1 (the app survives a GPU

@@ -2,7 +2,7 @@
 
 > Task 11 of the stem separation plan. Read [`shared-constraints.md`](shared-constraints.md) first.
 >
-> **Depends on:** 10, 1 · **Can run in parallel with:** 12 · **Shared files:** `apps/separate/*`
+> **Depends on:** 10, 1 · **Can run in parallel with:** 9, 12 · **Shared files:** `apps/separate/*`
 
 Spec section 4, the model half: decode the source once, re-check the cap on the **decoded** length,
 load the safetensors, warm up (with the `warmup` phase line), separate with chunk progress, and write

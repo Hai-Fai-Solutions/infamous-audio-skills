@@ -2,7 +2,7 @@
 
 > Task 8 of the stem separation plan. Read [`shared-constraints.md`](shared-constraints.md) first.
 >
-> **Depends on:** 3 · **Can run in parallel with:** 2, 6 · **Shared files:** none
+> **Depends on:** 3 · **Can run in parallel with:** 7, 10 · **Shared files:** none
 
 Spec sections 3 and 4. The child process half: its own process group, a lazily probed protocol
 version, a one-at-a-time slot, a stdout reader that cannot be flooded into memory, an `out_dir`
