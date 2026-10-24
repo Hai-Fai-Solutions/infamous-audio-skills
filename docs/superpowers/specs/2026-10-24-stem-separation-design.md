@@ -172,6 +172,7 @@ pub enum SeparationError {
     HelperFailed { message: String },                  // the helper's own `internal` error
     HelperUnresponsive,
     Protocol { message: String },
+    Cancelled,                                         // a port stopped because the job was cancelled
 }
 ```
 
