@@ -1,0 +1,73 @@
+<h2>Where does the bottom editor area fit?</h2>
+<p class="subtitle">The editor sits at the bottom, with its own zoom and scroll. What's still open: what happens to the rack panel, which sits at the bottom today. Remember the 900×600 minimum window.</p>
+
+<style>
+  .win { border:1px solid var(--border,#555); font-size:11px; line-height:1.2; display:flex; flex-direction:column; height:300px; }
+  .win > div, .row > div { border:1px solid var(--border,#555); padding:3px 5px; box-sizing:border-box; }
+  .tb { background:rgba(127,127,127,.15); }
+  .mix { background:rgba(100,181,246,.18); }
+  .rack { background:rgba(255,183,77,.22); }
+  .ed { background:rgba(129,199,132,.22); flex:1; }
+  .row { display:flex; padding:0 !important; border:none !important; }
+  .split { border-top:3px double var(--border,#888) !important; }
+  .lane { height:14px; margin:2px 0; background:repeating-linear-gradient(90deg, rgba(127,127,127,.5) 0 2px, transparent 2px 5px); }
+  .ruler { height:12px; position:relative; background:rgba(127,127,127,.15); }
+  .reg { position:absolute; top:0; height:12px; font-size:9px; padding-left:2px; }
+  .tabs span { padding:1px 6px; border:1px solid var(--border,#888); margin-right:3px; }
+  .tabs .on { background:rgba(129,199,132,.4); }
+</style>
+
+<div class="cards">
+  <div class="card" data-choice="a" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="win">
+        <div class="tb">toolbar · transport</div>
+        <div class="mix" style="height:70px">mixer: strips side by side</div>
+        <div class="rack" style="height:50px">rack (selected stem)</div>
+        <div class="ed split">
+          <div class="ruler"><span class="reg" style="left:10%;width:25%;background:#e57373aa">Verse</span><span class="reg" style="left:40%;width:30%;background:#64b5f6aa">Chorus</span></div>
+          <div class="lane"></div><div class="lane"></div><div class="lane"></div>
+          <div style="font-size:9px">◀ scroll ▶ · zoom − +</div>
+        </div>
+        <div class="tb">status bar</div>
+      </div>
+    </div>
+    <div class="card-body"><h3>A. Stack all four</h3><p>Mixer, rack, editor top to bottom, with a splitter above the editor. Simple, but cramped at 600 px high.</p></div>
+  </div>
+
+  <div class="card" data-choice="b" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="win">
+        <div class="tb">toolbar · transport</div>
+        <div class="row" style="height:110px">
+          <div class="mix" style="flex:2">mixer: strips side by side</div>
+          <div class="rack" style="flex:1">rack (selected stem)</div>
+        </div>
+        <div class="ed split">
+          <div class="ruler"><span class="reg" style="left:10%;width:25%;background:#e57373aa">Verse</span><span class="reg" style="left:40%;width:30%;background:#64b5f6aa">Chorus</span></div>
+          <div class="lane"></div><div class="lane"></div><div class="lane"></div><div class="lane"></div>
+          <div style="font-size:9px">◀ scroll ▶ · zoom − +</div>
+        </div>
+        <div class="tb">status bar</div>
+      </div>
+    </div>
+    <div class="card-body"><h3>B. Rack moves beside the mixer (recommended)</h3><p>The top row is mixer plus rack. The editor gets the full width below, with a draggable splitter. The best use of a wide screen.</p></div>
+  </div>
+
+  <div class="card" data-choice="c" onclick="toggleSelect(this)">
+    <div class="card-image">
+      <div class="win">
+        <div class="tb">toolbar · transport</div>
+        <div class="mix" style="height:90px">mixer: strips side by side</div>
+        <div class="ed split">
+          <div class="tabs"><span class="on">Editor</span><span>Rack</span></div>
+          <div class="ruler"><span class="reg" style="left:10%;width:25%;background:#e57373aa">Verse</span><span class="reg" style="left:40%;width:30%;background:#64b5f6aa">Chorus</span></div>
+          <div class="lane"></div><div class="lane"></div><div class="lane"></div><div class="lane"></div>
+          <div style="font-size:9px">◀ scroll ▶ · zoom − +</div>
+        </div>
+        <div class="tb">status bar</div>
+      </div>
+    </div>
+    <div class="card-body"><h3>C. Bottom area with tabs</h3><p>Editor and rack share the bottom area, and you switch between them. The most room for each, but you can't see the waveform and the effect parameters at once.</p></div>
+  </div>
+</div>
