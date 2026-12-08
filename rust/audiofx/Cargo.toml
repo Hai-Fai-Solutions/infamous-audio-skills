@@ -11,7 +11,7 @@ wasm = ["dep:wasm-bindgen", "dep:js-sys", "dep:serde", "dep:serde_json"]
 py = ["dep:pyo3"]
 
 [dependencies]
-pyo3 = { version = "0.22", optional = true, features = ["extension-module"] }
+pyo3 = { version = "0.29", optional = true, features = ["extension-module"] }
 wasm-bindgen = { version = "0.2", optional = true }
 js-sys = { version = "0.3", optional = true }
 serde = { version = "1", optional = true, features = ["derive"] }
